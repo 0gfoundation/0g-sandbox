@@ -89,7 +89,7 @@ func newGrantsEnv(t *testing.T, extraSandboxes ...daytona.Sandbox) *grantsEnv {
 		Labels: map[string]string{ownerLabel: addrOf(ownerKey)},
 	})
 	for i := range sbs {
-		sbs[i].ID = sbs[i].ID
+		_ = sbs[i]
 	}
 	srv, _ := mockDaytona(t, sbs)
 	dtona := daytona.NewClient(srv.URL, "key")

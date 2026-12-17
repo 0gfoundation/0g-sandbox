@@ -30,6 +30,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/config"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/events"
+	"github.com/0gfoundation/0g-sandbox/internal/grants"
 	"github.com/0gfoundation/0g-sandbox/internal/notice"
 	"github.com/0gfoundation/0g-sandbox/internal/observability"
 	"github.com/0gfoundation/0g-sandbox/internal/proxy"
@@ -585,6 +586,7 @@ func main() {
 		Strict:          cfg.Server.AuthStrict,
 	}))
 	proxyHandler := proxy.NewHandler(dtona, billingHandler, onchain, onchain, onchain, createFee, pricePerCPUPerSec, pricePerMemGBPerSec, computePricePerSec, providerHex, cfg.Chain.AdminList(), cfg.Server.SSHGatewayHost, rdb, log, cfg.Server.BrokerURL, onchain.ProviderKey(), onchain.ProviderKey(), cfg.Billing.VoucherIntervalSec)
+	proxyHandler.Grants = &grants.Store{RDB: rdb}
 	proxyHandler.SealIssuer = func(ctx context.Context) (proxy.SealIssuer, error) {
 		epoch, err := onchain.GetSealedAppInstance(ctx, backendAppName)
 		if err != nil {

@@ -298,6 +298,11 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	// mount (authorization binds to :id while the raw path is forwarded as
 	// admin — see PathTraversalGuard).
 	rg.Use(PathTraversalGuard())
+	// ── Owner grants ────────────────────────────────────────────────────────
+	rg.POST("/grants", h.handleGrantCreate)
+	rg.GET("/grants", h.handleGrantList)
+	rg.DELETE("/grants/:grantee", h.handleGrantRevoke)
+
 	// ── Create sandbox ─────────────────────────────────────────────────────
 	rg.POST("/sandbox", h.handleCreate)
 
@@ -347,6 +352,7 @@ func (h *Handler) RegisterPublic(rg *gin.RouterGroup) {
 	// On-chain VoucherSettled events. Anyone can derive the same data from
 	// the public RPC + contract address; no value in gating it.
 	rg.GET("/events", h.handleEvents)
+	rg.GET("/grants/:owner/:grantee", h.handleGrantLookup)
 }
 
 // ── Create ─────────────────────────────────────────────────────────────────
@@ -1492,8 +1498,8 @@ type sandboxAction struct {
 // same table decides which spellings are refused as aliases (isManagedAlias),
 // so an action added here is covered by both.
 var sandboxActions = map[string]sandboxAction{
-	"/start":          {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwner(h.handleStart) }},
-	"/stop":           {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleStop) }},
+	"/start":          {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withGrant("start", h.withOwner(h.handleStart)) }},
+	"/stop":           {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withGrant("stop", h.withOwnerOrAdmin(h.handleStop)) }},
 	"/archive":        {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleArchive) }},
 	"/ensure-billing": {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleEnsureBilling) }},
 	"/ssh-access":     {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwner(h.handleSSHAccess) }},
