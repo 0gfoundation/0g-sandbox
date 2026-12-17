@@ -319,10 +319,6 @@ func (r *recordingAckChecker) IsAcknowledged(_ context.Context, addr common.Addr
 	return r.acked[addr], nil
 }
 
-// newTestEngineStartGate mounts the proxy with the start gate's dependencies
-// (redis for reservations, balance and ack checkers) and one wallet admitted
-// as an app admin through the AppAdmin lookup — the attestor's stable app
-// signer, as cmd/billing wires it.
 func newTestEngineStartGate(dtona *daytona.Client, bh BillingHooks, bal BalanceChecker, ack AckChecker, wallet, adminWallet string, rdb *redis.Client) *gin.Engine {
 	r := gin.New()
 	api := r.Group("/api", func(c *gin.Context) {
