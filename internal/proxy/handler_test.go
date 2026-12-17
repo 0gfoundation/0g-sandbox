@@ -341,7 +341,7 @@ func adminStartFixture(t *testing.T, ownerBal *big.Int) (*gin.Engine, *recording
 	t.Helper()
 	sb := daytona.Sandbox{
 		ID:     "sb-stopped",
-		Labels: map[string]string{ownerLabel: "0xOWNER"},
+		Labels: map[string]string{ownerLabel: "0x1111111111111111111111111111111111111111"},
 		CPU:    1,
 		Memory: 1,
 	}
@@ -349,14 +349,14 @@ func adminStartFixture(t *testing.T, ownerBal *big.Int) (*gin.Engine, *recording
 	dtona := daytona.NewClient(srv.URL, "key")
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	ack := &recordingAckChecker{acked: map[common.Address]bool{
-		common.HexToAddress("0xOWNER"): true,
+		common.HexToAddress("0x1111111111111111111111111111111111111111"): true,
 	}}
 	bal := perAddressBalChecker{bal: map[common.Address]*big.Int{
-		common.HexToAddress("0xOWNER"):    ownerBal,
-		common.HexToAddress("0xATTESTOR"): big.NewInt(1_000_000),
+		common.HexToAddress("0x1111111111111111111111111111111111111111"): ownerBal,
+		common.HexToAddress("0x2222222222222222222222222222222222222222"): big.NewInt(1_000_000),
 	}}
 	bh := &mockBilling{}
-	r := newTestEngineStartGate(dtona, bh, bal, ack, "0xATTESTOR", "0xATTESTOR", rdb)
+	r := newTestEngineStartGate(dtona, bh, bal, ack, "0x2222222222222222222222222222222222222222", "0x2222222222222222222222222222222222222222", rdb)
 	return r, ack, bh
 }
 
@@ -369,11 +369,23 @@ func TestHandleStart_AdminAppSigner_Pass(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	if len(ack.checked) != 1 || ack.checked[0] != common.HexToAddress("0xOWNER") {
+	if len(ack.checked) != 1 || ack.checked[0] != common.HexToAddress("0x1111111111111111111111111111111111111111") {
 		t.Fatalf("ack check must run against the sandbox owner 0xOWNER, got %v", ack.checked)
 	}
-	if len(bh.startWallets) != 1 || bh.startWallets[0] != "0xOWNER" {
-		t.Fatalf("billing session must open for the sandbox owner 0xOWNER, got %v", bh.startWallets)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		bh.mu.Lock()
+		done := len(bh.startWallets) == 1
+		bh.mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	bh.mu.Lock()
+	defer bh.mu.Unlock()
+	if len(bh.startWallets) != 1 || bh.startWallets[0] != "0x1111111111111111111111111111111111111111" {
+		t.Fatalf("billing session must open for the sandbox owner, got %v", bh.startWallets)
 	}
 }
 
@@ -399,7 +411,7 @@ func TestHandleStart_Stranger_Forbidden(t *testing.T) {
 	srv, _ := mockDaytona(t, []daytona.Sandbox{sb})
 	dtona := daytona.NewClient(srv.URL, "key")
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-	r := newTestEngineStartGate(dtona, &mockBilling{}, nil, nil, "0xSTRANGER", "0xATTESTOR", rdb)
+	r := newTestEngineStartGate(dtona, &mockBilling{}, nil, nil, "0xSTRANGER", "0x2222222222222222222222222222222222222222", rdb)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-others/start", nil)
 	w := httptest.NewRecorder()
@@ -413,12 +425,12 @@ func TestHandleStart_Stranger_Forbidden(t *testing.T) {
 func TestHandleStart_OwnerCheck_Pass(t *testing.T) {
 	sb := daytona.Sandbox{
 		ID:     "sb-mine",
-		Labels: map[string]string{ownerLabel: "0xOWNER"},
+		Labels: map[string]string{ownerLabel: "0x1111111111111111111111111111111111111111"},
 	}
 	srv, _ := mockDaytona(t, []daytona.Sandbox{sb})
 	dtona := daytona.NewClient(srv.URL, "key")
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-	r := newTestEngineStartGate(dtona, &mockBilling{}, nil, nil, "0xOWNER", "0xATTESTOR", rdb)
+	r := newTestEngineStartGate(dtona, &mockBilling{}, nil, nil, "0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222", rdb)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-mine/start", nil)
 	w := httptest.NewRecorder()

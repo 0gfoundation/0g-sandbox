@@ -751,13 +751,31 @@ func (h *Handler) handleCreate(c *gin.Context) {
 // For these endpoints we only need the status code; write directly to c.Writer
 // and read c.Writer.Status() afterwards.
 
+func (h *Handler) sandboxOwner(ctx context.Context, sandboxID string) (string, bool) {
+	sb, err := h.dtona.GetSandbox(ctx, sandboxID)
+	if err != nil {
+		return "", false
+	}
+	owner, ok := sb.Labels[ownerLabel]
+	if !ok || owner == "" {
+		return "", false
+	}
+	return strings.ToLower(owner), true
+}
+
 func (h *Handler) handleStart(c *gin.Context) {
 	id := c.Param("id")
 	wallet := c.GetString("wallet_address")
+	billingWallet := wallet
+	if h.isAdmin(wallet) {
+		if owner, ok := h.sandboxOwner(c.Request.Context(), id); ok && !strings.EqualFold(owner, wallet) {
+			billingWallet = owner
+		}
+	}
 
 	// Pre-check: reject if user has not acknowledged the TEE signer.
 	if h.ackCheck != nil {
-		acked, err := h.ackCheck.IsAcknowledged(c.Request.Context(), common.HexToAddress(wallet))
+		acked, err := h.ackCheck.IsAcknowledged(c.Request.Context(), common.HexToAddress(billingWallet))
 		if err != nil {
 			h.log.Error("ack check", zap.String("wallet", wallet), zap.Error(err))
 			c.JSON(http.StatusBadGateway, gin.H{"error": "acknowledgement check failed"})
@@ -793,9 +811,9 @@ func (h *Handler) handleStart(c *gin.Context) {
 	startReserved := false
 	if h.balCheck != nil && !sessionOpen {
 		startRequired = h.intervalCost(cpu, memGB)
-		held, pending := h.outstandingDebt(c.Request.Context(), wallet)
+		held, pending := h.outstandingDebt(c.Request.Context(), billingWallet)
 		heldDebt := new(big.Int).Add(held, pending)
-		balance, err := h.balCheck.GetBalance(c.Request.Context(), common.HexToAddress(wallet), common.HexToAddress(h.providerAddress))
+		balance, err := h.balCheck.GetBalance(c.Request.Context(), common.HexToAddress(billingWallet), common.HexToAddress(h.providerAddress))
 		if err != nil {
 			h.log.Error("balance check (start)", zap.String("wallet", wallet), zap.Error(err))
 			c.JSON(http.StatusBadGateway, gin.H{"error": "balance check failed"})
@@ -805,23 +823,23 @@ func (h *Handler) handleStart(c *gin.Context) {
 		// against the post-increment total, roll back the reservation on
 		// rejection.
 		ttl := time.Duration(h.voucherIntervalSec*2) * time.Second
-		totalReserved, rerr := billing.Reserve(c.Request.Context(), h.rdb, wallet, h.providerAddress, startRequired, ttl)
+		totalReserved, rerr := billing.Reserve(c.Request.Context(), h.rdb, billingWallet, h.providerAddress, startRequired, ttl)
 		if rerr != nil {
 			h.log.Warn("balance reservation failed; advisory check only", zap.String("wallet", wallet), zap.Error(rerr))
-			totalReserved = new(big.Int).Add(billing.GetReserved(c.Request.Context(), h.rdb, wallet, h.providerAddress), startRequired)
+			totalReserved = new(big.Int).Add(billing.GetReserved(c.Request.Context(), h.rdb, billingWallet, h.providerAddress), startRequired)
 		} else {
 			startReserved = true
 		}
 		shortfall := new(big.Int).Sub(new(big.Int).Sub(balance, heldDebt), totalReserved)
 		if shortfall.Sign() < 0 && h.broker != nil {
-			if berr := h.broker.registerSession(c.Request.Context(), id, wallet, int64(cpu), int64(memGB)); berr != nil {
+			if berr := h.broker.registerSession(c.Request.Context(), id, billingWallet, int64(cpu), int64(memGB)); berr != nil {
 				h.log.Warn("broker pre-start fund", zap.String("id", id), zap.Error(berr))
 			} else {
 				// Re-check balance after broker waited for deposit.
-				balance, err = h.balCheck.GetBalance(c.Request.Context(), common.HexToAddress(wallet), common.HexToAddress(h.providerAddress))
+				balance, err = h.balCheck.GetBalance(c.Request.Context(), common.HexToAddress(billingWallet), common.HexToAddress(h.providerAddress))
 				if err != nil {
 					if startReserved {
-						billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, startRequired)
+						billing.Release(c.Request.Context(), h.rdb, billingWallet, h.providerAddress, startRequired)
 					}
 					h.log.Error("balance re-check (start)", zap.String("wallet", wallet), zap.Error(err))
 					c.JSON(http.StatusBadGateway, gin.H{"error": "balance check failed"})
@@ -831,11 +849,11 @@ func (h *Handler) handleStart(c *gin.Context) {
 			}
 		} else if h.broker != nil {
 			// Balance sufficient: register for monitoring only (non-blocking).
-			go h.broker.registerSession(context.WithoutCancel(c.Request.Context()), id, wallet, int64(cpu), int64(memGB))
+			go h.broker.registerSession(context.WithoutCancel(c.Request.Context()), id, billingWallet, int64(cpu), int64(memGB))
 		}
 		if shortfall.Sign() < 0 {
 			if startReserved {
-				billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, startRequired)
+				billing.Release(c.Request.Context(), h.rdb, billingWallet, h.providerAddress, startRequired)
 				startReserved = false
 			}
 			display := new(big.Int).Add(shortfall, startRequired)
@@ -864,14 +882,14 @@ func (h *Handler) handleStart(c *gin.Context) {
 					sandboxID = sb.ID // :id may be a name; usage records are by ID
 				}
 			}
-			h.billing.OnStart(ctx, id, wallet, cpu, memGB)
+			h.billing.OnStart(ctx, id, billingWallet, cpu, memGB)
 			// OnStart enqueues voucher; reservation released there.
 			if h.Usage != nil {
 				h.Usage.OnStarted(ctx, sandboxID)
 			}
 		}()
 	} else if startReserved {
-		billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, startRequired)
+		billing.Release(c.Request.Context(), h.rdb, billingWallet, h.providerAddress, startRequired)
 	}
 }
 
@@ -1490,7 +1508,7 @@ type sandboxAction struct {
 // same table decides which spellings are refused as aliases (isManagedAlias),
 // so an action added here is covered by both.
 var sandboxActions = map[string]sandboxAction{
-	"/start":          {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwner(h.handleStart) }},
+	"/start":          {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleStart) }},
 	"/stop":           {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleStop) }},
 	"/archive":        {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleArchive) }},
 	"/ensure-billing": {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleEnsureBilling) }},
