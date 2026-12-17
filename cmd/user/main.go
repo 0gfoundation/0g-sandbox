@@ -99,6 +99,12 @@ func main() {
 		runProviders(os.Args[2:])
 	case "snapshots":
 		runListSnapshots(os.Args[2:])
+	case "grant":
+		runGrant(os.Args[2:])
+	case "grants":
+		runGrants(os.Args[2:])
+	case "revoke-grant":
+		runRevokeGrant(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", os.Args[1])
 		printUsage()
@@ -109,7 +115,7 @@ func main() {
 func printUsage() {
 	fmt.Fprintln(os.Stderr, "usage: user <subcommand> [flags]")
 	fmt.Fprintln(os.Stderr, "  chain:  balance | deposit | acknowledge")
-	fmt.Fprintln(os.Stderr, "  api:    providers | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots")
+	fmt.Fprintln(os.Stderr, "  api:    providers | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots | grant | grants | revoke-grant")
 }
 
 // ── Shared chain flags ───────────────────────────────────────────────────────
@@ -992,6 +998,127 @@ func runListSnapshots(args []string) {
 	for _, s := range result.Items {
 		fmt.Println(prettyJSON(s))
 	}
+}
+
+// ── grants ───────────────────────────────────────────────────────────────────
+
+func runGrant(args []string) {
+	fs := flag.NewFlagSet("grant", flag.ExitOnError)
+	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
+	grantee := fs.String("grantee", "", "Grantee wallet address (required)")
+	actions := fs.String("actions", "start,stop", "Comma-separated actions to allow (start, stop)")
+	validUntil := fs.Int64("valid-until", 0, "Grant end as unix seconds; 0 means no end")
+	_ = fs.Parse(args)
+
+	if *grantee == "" {
+		fatalf("--grantee is required")
+	}
+	var allowed []string
+	for _, a := range strings.Split(*actions, ",") {
+		a = strings.TrimSpace(a)
+		if a != "" {
+			allowed = append(allowed, a)
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{"actions": allowed, "valid_until": *validUntil})
+
+	privKey := mustLoadKey(*keyHex)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), "grant", *grantee, payload)
+
+	req, err := http.NewRequest(http.MethodPost, *apiURL+"/api/grants", bytes.NewReader(payload))
+	if err != nil {
+		fatalf("build request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Wallet-Address", walletAddr)
+	req.Header.Set("X-Signed-Message", msg)
+	req.Header.Set("X-Wallet-Signature", sig)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fatalf("grant: %v", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		fatalf("grant: HTTP %d: %s", resp.StatusCode, respBody)
+	}
+	fmt.Printf("Granted: %s\n", prettyJSON(json.RawMessage(respBody)))
+}
+
+func runGrants(args []string) {
+	fs := flag.NewFlagSet("grants", flag.ExitOnError)
+	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
+	_ = fs.Parse(args)
+
+	privKey := mustLoadKey(*keyHex)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), "list-grants", "", json.RawMessage(`{}`))
+
+	req, err := http.NewRequest(http.MethodGet, *apiURL+"/api/grants", nil)
+	if err != nil {
+		fatalf("build request: %v", err)
+	}
+	req.Header.Set("X-Wallet-Address", walletAddr)
+	req.Header.Set("X-Signed-Message", msg)
+	req.Header.Set("X-Wallet-Signature", sig)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fatalf("grants: %v", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		fatalf("grants: HTTP %d: %s", resp.StatusCode, respBody)
+	}
+	var result struct {
+		Grants []any `json:"grants"`
+	}
+	if err := json.Unmarshal(respBody, &result); err != nil || len(result.Grants) == 0 {
+		fmt.Println("No grants.")
+		return
+	}
+	for _, g := range result.Grants {
+		fmt.Println(prettyJSON(g))
+	}
+}
+
+func runRevokeGrant(args []string) {
+	fs := flag.NewFlagSet("revoke-grant", flag.ExitOnError)
+	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
+	grantee := fs.String("grantee", "", "Grantee wallet address (required)")
+	_ = fs.Parse(args)
+
+	if *grantee == "" {
+		fatalf("--grantee is required")
+	}
+	privKey := mustLoadKey(*keyHex)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), "revoke-grant", *grantee, json.RawMessage(`{}`))
+
+	req, err := http.NewRequest(http.MethodDelete, *apiURL+"/api/grants/"+*grantee, nil)
+	if err != nil {
+		fatalf("build request: %v", err)
+	}
+	req.Header.Set("X-Wallet-Address", walletAddr)
+	req.Header.Set("X-Signed-Message", msg)
+	req.Header.Set("X-Wallet-Signature", sig)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fatalf("revoke-grant: %v", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		fatalf("revoke-grant: HTTP %d: %s", resp.StatusCode, respBody)
+	}
+	fmt.Printf("Revoked: %s\n", string(respBody))
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
