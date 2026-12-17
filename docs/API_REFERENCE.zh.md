@@ -482,8 +482,8 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 `valid_until` 为 unix 秒;`0` 表示永不结束。每个 owner 和 grantee 只有一条 grant,重复创建会替换。
 
 **响应 `200`:** 存储的 grant
-**响应 `401`:** 签名的 `action` 不是 `grant`;`provider` 为空;签名的 `resource_id` 不是 grantee
-**响应 `400`:** grantee 不是地址、是零地址或 signer 自己;`actions` 为空、有重复或超出 `start`/`stop`;`valid_until` 非 `0` 且不在未来;payload 含未知字段
+**响应 `401`:** 签名的 `action` 不是 `grant`;`provider` 为空
+**响应 `400`:** grantee(即签名的 `resource_id`)不是地址、是零地址或 signer 自己;`actions` 为空、有重复或超出 `start`/`stop`;`valid_until` 非 `0` 且不在未来;payload 含未知字段
 
 #### `GET /api/grants` — 列出调用者的 grant
 

@@ -506,8 +506,8 @@ fired (e.g., client disconnected before the 2xx response arrived).
 `valid_until` is unix seconds; `0` means no end. One grant per owner and grantee; creating again replaces it.
 
 **Response `200`:** The stored grant
-**Response `401`:** Signed `action` is not `grant`; `provider` empty; signed `resource_id` is not the grantee
-**Response `400`:** Grantee is not an address, is the zero address or the signer itself; `actions` empty, duplicated or outside `start`/`stop`; `valid_until` not `0` and not in the future; unknown payload field
+**Response `401`:** Signed `action` is not `grant`; `provider` empty
+**Response `400`:** Grantee (the signed `resource_id`) is not an address, is the zero address or the signer itself; `actions` empty, duplicated or outside `start`/`stop`; `valid_until` not `0` and not in the future; unknown payload field
 
 #### `GET /api/grants` — List the caller's grants
 
