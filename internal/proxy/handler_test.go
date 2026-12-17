@@ -31,14 +31,15 @@ func init() { gin.SetMode(gin.TestMode) }
 // ── Mock billing hooks ────────────────────────────────────────────────────────
 
 type mockBilling struct {
-	mu        sync.Mutex
-	creates   []string
-	starts    []string
-	stops     []string
-	deletes   []string
-	archives  []string
-	createCPU int // cpu of the last OnCreate — pins the billed spec (#118 nit)
-	createMem int
+	mu           sync.Mutex
+	creates      []string
+	starts       []string
+	startWallets []string
+	stops        []string
+	deletes      []string
+	archives     []string
+	createCPU    int // cpu of the last OnCreate — pins the billed spec (#118 nit)
+	createMem    int
 }
 
 func (m *mockBilling) OnCreate(_ context.Context, sandboxID, _ string, cpu, memGB int) {
@@ -47,10 +48,11 @@ func (m *mockBilling) OnCreate(_ context.Context, sandboxID, _ string, cpu, memG
 	m.creates = append(m.creates, sandboxID)
 	m.createCPU, m.createMem = cpu, memGB
 }
-func (m *mockBilling) OnStart(_ context.Context, sandboxID, _ string, _, _ int) {
+func (m *mockBilling) OnStart(_ context.Context, sandboxID, wallet string, _, _ int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.starts = append(m.starts, sandboxID)
+	m.startWallets = append(m.startWallets, wallet)
 }
 func (m *mockBilling) OnStop(_ context.Context, sandboxID string) {
 	m.mu.Lock()
@@ -294,6 +296,138 @@ func TestHandleList_FiltersByOwner(t *testing.T) {
 }
 
 // ── Owner check: 403 on mismatch ──────────────────────────────────────────────
+
+type perAddressBalChecker struct{ bal map[common.Address]*big.Int }
+
+func (m perAddressBalChecker) GetBalance(_ context.Context, user, _ common.Address) (*big.Int, error) {
+	if b, ok := m.bal[user]; ok {
+		return b, nil
+	}
+	return new(big.Int), nil
+}
+
+type recordingAckChecker struct {
+	mu      sync.Mutex
+	checked []common.Address
+	acked   map[common.Address]bool
+}
+
+func (r *recordingAckChecker) IsAcknowledged(_ context.Context, addr common.Address) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.checked = append(r.checked, addr)
+	return r.acked[addr], nil
+}
+
+// newTestEngineStartGate mounts the proxy with the start gate's dependencies
+// (redis for reservations, balance and ack checkers) and one wallet admitted
+// as an app admin through the AppAdmin lookup — the attestor's stable app
+// signer, as cmd/billing wires it.
+func newTestEngineStartGate(dtona *daytona.Client, bh BillingHooks, bal BalanceChecker, ack AckChecker, wallet, adminWallet string, rdb *redis.Client) *gin.Engine {
+	r := gin.New()
+	api := r.Group("/api", func(c *gin.Context) {
+		c.Set("wallet_address", wallet)
+		c.Next()
+	})
+	h := NewHandler(dtona, bh, bal, ack, nil, nil, nil, nil, big.NewInt(5), "", nil, "", rdb, zap.NewNop(), "", nil, nil, 60)
+	h.AppAdmin = func(_ context.Context, w string) (bool, error) {
+		return strings.EqualFold(w, adminWallet), nil
+	}
+	h.Register(api)
+	return r
+}
+
+func adminStartFixture(t *testing.T, ownerBal *big.Int) (*gin.Engine, *recordingAckChecker, *mockBilling) {
+	t.Helper()
+	sb := daytona.Sandbox{
+		ID:     "sb-stopped",
+		Labels: map[string]string{ownerLabel: "0xOWNER"},
+		CPU:    1,
+		Memory: 1,
+	}
+	srv, _ := mockDaytona(t, []daytona.Sandbox{sb})
+	dtona := daytona.NewClient(srv.URL, "key")
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	ack := &recordingAckChecker{acked: map[common.Address]bool{
+		common.HexToAddress("0xOWNER"): true,
+	}}
+	bal := perAddressBalChecker{bal: map[common.Address]*big.Int{
+		common.HexToAddress("0xOWNER"):    ownerBal,
+		common.HexToAddress("0xATTESTOR"): big.NewInt(1_000_000),
+	}}
+	bh := &mockBilling{}
+	r := newTestEngineStartGate(dtona, bh, bal, ack, "0xATTESTOR", "0xATTESTOR", rdb)
+	return r, ack, bh
+}
+
+func TestHandleStart_AdminAppSigner_Pass(t *testing.T) {
+	r, ack, bh := adminStartFixture(t, big.NewInt(1000))
+	req := httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-stopped/start", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(ack.checked) != 1 || ack.checked[0] != common.HexToAddress("0xOWNER") {
+		t.Fatalf("ack check must run against the sandbox owner 0xOWNER, got %v", ack.checked)
+	}
+	if len(bh.startWallets) != 1 || bh.startWallets[0] != "0xOWNER" {
+		t.Fatalf("billing session must open for the sandbox owner 0xOWNER, got %v", bh.startWallets)
+	}
+}
+
+func TestHandleStart_AdminBillsSandboxOwnerBalance(t *testing.T) {
+	r, _, _ := adminStartFixture(t, big.NewInt(0))
+	req := httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-stopped/start", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusPaymentRequired {
+		t.Fatalf("owner balance is short: expected 402, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "insufficient balance") {
+		t.Fatalf("expected insufficient balance error, got %s", w.Body.String())
+	}
+}
+
+func TestHandleStart_Stranger_Forbidden(t *testing.T) {
+	sb := daytona.Sandbox{
+		ID:     "sb-others",
+		Labels: map[string]string{ownerLabel: "0xRIGHTFULOWNER"},
+	}
+	srv, _ := mockDaytona(t, []daytona.Sandbox{sb})
+	dtona := daytona.NewClient(srv.URL, "key")
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	r := newTestEngineStartGate(dtona, &mockBilling{}, nil, nil, "0xSTRANGER", "0xATTESTOR", rdb)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-others/start", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusForbidden {
+		t.Errorf("expected 403, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleStart_OwnerCheck_Pass(t *testing.T) {
+	sb := daytona.Sandbox{
+		ID:     "sb-mine",
+		Labels: map[string]string{ownerLabel: "0xOWNER"},
+	}
+	srv, _ := mockDaytona(t, []daytona.Sandbox{sb})
+	dtona := daytona.NewClient(srv.URL, "key")
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	r := newTestEngineStartGate(dtona, &mockBilling{}, nil, nil, "0xOWNER", "0xATTESTOR", rdb)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-mine/start", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+}
 
 func TestHandleStop_OwnerCheck_Pass(t *testing.T) {
 	sb := daytona.Sandbox{
