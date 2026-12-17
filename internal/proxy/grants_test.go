@@ -7,7 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -464,7 +464,7 @@ func mockDaytonaAdmin(t *testing.T, ownerAddr string) *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/sandbox/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":%q,"state":"started","labels":{"daytona-owner":"%s"}}`, sandboxID, ownerAddr)
+		json.NewEncoder(w).Encode(daytona.Sandbox{ID: sandboxID, State: "started", Labels: map[string]string{ownerLabel: ownerAddr}}) //nolint:errcheck
 	})
 	mux.HandleFunc("/api/sandbox/", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
