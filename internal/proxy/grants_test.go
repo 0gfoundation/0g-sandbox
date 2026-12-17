@@ -2,12 +2,12 @@ package proxy
 
 import (
 	"context"
-	crand "crypto/rand"
 	"crypto/ecdsa"
+	crand "crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -48,10 +48,10 @@ func (r *recordingBal) GetBalance(_ context.Context, user, _ common.Address) (*b
 }
 
 type grantsEnv struct {
-	r        *gin.Engine
-	rdb      *redis.Client
-	store    *grants.Store
-	clock    *time.Time
+	r         *gin.Engine
+	rdb       *redis.Client
+	store     *grants.Store
+	clock     *time.Time
 	sandboxes *[]daytona.Sandbox
 	owner     *ecdsa.PrivateKey
 	grantee   *ecdsa.PrivateKey
@@ -88,22 +88,19 @@ func newGrantsEnv(t *testing.T, extraSandboxes ...daytona.Sandbox) *grantsEnv {
 		Memory: 2,
 		Labels: map[string]string{ownerLabel: addrOf(ownerKey)},
 	})
-	for i := range sbs {
-		_ = sbs[i]
-	}
 	srv, _ := mockDaytona(t, sbs)
 	dtona := daytona.NewClient(srv.URL, "key")
 
 	env := &grantsEnv{
-		rdb:      rdb,
-		store:    store,
-		clock:    clock,
+		rdb:       rdb,
+		store:     store,
+		clock:     clock,
 		sandboxes: &sbs,
-		owner:    ownerKey,
-		grantee:  genKey(t),
-		stranger: genKey(t),
-		ack:      &recordingAck{},
-		bal:      &recordingBal{bal: big.NewInt(1_000_000)},
+		owner:     ownerKey,
+		grantee:   genKey(t),
+		stranger:  genKey(t),
+		ack:       &recordingAck{},
+		bal:       &recordingBal{bal: big.NewInt(1_000_000)},
 	}
 
 	r := gin.New()
@@ -119,19 +116,18 @@ func newGrantsEnv(t *testing.T, extraSandboxes ...daytona.Sandbox) *grantsEnv {
 	return env
 }
 
-func signAs(t *testing.T, key *ecdsa.PrivateKey, action, resourceID string, payload json.RawMessage, provider string) (msg, sig, addr string) {
+// signAs signs sr as key, with a fresh nonce and expiry, and returns the
+// three auth header values.
+func signAs(t *testing.T, key *ecdsa.PrivateKey, sr auth.SignedRequest) (msg, sig, addr string) {
 	t.Helper()
 	nonce := make([]byte, 16)
 	if _, err := crand.Read(nonce); err != nil {
 		t.Fatal(err)
 	}
-	sr := auth.SignedRequest{
-		Action:     action,
-		ExpiresAt:  time.Now().Add(3 * time.Minute).Unix(),
-		Nonce:      hex.EncodeToString(nonce),
-		Payload:    payload,
-		Provider:   provider,
-		ResourceID: resourceID,
+	sr.ExpiresAt = time.Now().Add(3 * time.Minute).Unix()
+	sr.Nonce = hex.EncodeToString(nonce)
+	if sr.Payload == nil {
+		sr.Payload = json.RawMessage(`{}`)
 	}
 	msgBytes, err := json.Marshal(sr)
 	if err != nil {
@@ -148,16 +144,18 @@ func signAs(t *testing.T, key *ecdsa.PrivateKey, action, resourceID string, payl
 		crypto.PubkeyToAddress(key.PublicKey).Hex()
 }
 
-func (e *grantsEnv) do(t *testing.T, method, path string, key *ecdsa.PrivateKey, action, resourceID string, payload json.RawMessage, body string, provider string) *httptest.ResponseRecorder {
+// bound returns the fields that bind a message to one request, as every
+// first-party client signs them: action METHOD:path and body_sha256.
+func bound(method, path, body string) auth.SignedRequest {
+	sum := sha256.Sum256([]byte(body))
+	return auth.SignedRequest{Action: method + ":" + path, BodySHA256: "0x" + hex.EncodeToString(sum[:])}
+}
+
+// send sends method path with body, authenticated by sr signed as key.
+func (e *grantsEnv) send(t *testing.T, method, path, body string, key *ecdsa.PrivateKey, sr auth.SignedRequest) *httptest.ResponseRecorder {
 	t.Helper()
-	msg, sig, addr := signAs(t, key, action, resourceID, payload, provider)
-	var reader *strings.Reader
-	if body == "" {
-		reader = strings.NewReader("")
-	} else {
-		reader = strings.NewReader(body)
-	}
-	req := httptest.NewRequest(method, path, reader)
+	msg, sig, addr := signAs(t, key, sr)
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("X-Wallet-Address", addr)
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
@@ -166,10 +164,23 @@ func (e *grantsEnv) do(t *testing.T, method, path string, key *ecdsa.PrivateKey,
 	return w
 }
 
+// do sends a request-bound request, the way the CLI, SDK and web clients do.
+func (e *grantsEnv) do(t *testing.T, method, path string, key *ecdsa.PrivateKey, resourceID, body, provider string) *httptest.ResponseRecorder {
+	t.Helper()
+	sr := bound(method, path, body)
+	sr.ResourceID = resourceID
+	sr.Provider = provider
+	return e.send(t, method, path, body, key, sr)
+}
+
+func grantBody(actions []string, validUntil int64) string {
+	b, _ := json.Marshal(map[string]any{"actions": actions, "valid_until": validUntil})
+	return string(b)
+}
+
 func (e *grantsEnv) createGrant(t *testing.T, key *ecdsa.PrivateKey, grantee string, actions []string, validUntil int64) *httptest.ResponseRecorder {
 	t.Helper()
-	payload, _ := json.Marshal(map[string]any{"actions": actions, "valid_until": validUntil})
-	return e.do(t, http.MethodPost, "/api/grants", key, "grant", grantee, payload, string(payload), testProvider)
+	return e.do(t, http.MethodPost, "/api/grants", key, grantee, grantBody(actions, validUntil), testProvider)
 }
 
 func (e *grantsEnv) lookup(t *testing.T, owner, grantee string) *httptest.ResponseRecorder {
@@ -182,17 +193,17 @@ func (e *grantsEnv) lookup(t *testing.T, owner, grantee string) *httptest.Respon
 
 func (e *grantsEnv) startAs(t *testing.T, key *ecdsa.PrivateKey, id string) *httptest.ResponseRecorder {
 	t.Helper()
-	return e.do(t, http.MethodPost, "/api/sandbox/"+id+"/start", key, "start", id, json.RawMessage(`{}`), "", testProvider)
+	return e.do(t, http.MethodPost, "/api/sandbox/"+id+"/start", key, id, "", testProvider)
 }
 
 func (e *grantsEnv) stopAs(t *testing.T, key *ecdsa.PrivateKey, id string) *httptest.ResponseRecorder {
 	t.Helper()
-	return e.do(t, http.MethodPost, "/api/sandbox/"+id+"/stop", key, "stop", id, json.RawMessage(`{}`), "", testProvider)
+	return e.do(t, http.MethodPost, "/api/sandbox/"+id+"/stop", key, id, "", testProvider)
 }
 
 func (e *grantsEnv) revoke(t *testing.T, key *ecdsa.PrivateKey, grantee, signedResource string) *httptest.ResponseRecorder {
 	t.Helper()
-	return e.do(t, http.MethodDelete, "/api/grants/"+grantee, key, "revoke-grant", signedResource, json.RawMessage(`{}`), "", testProvider)
+	return e.do(t, http.MethodDelete, "/api/grants/"+grantee, key, signedResource, "", testProvider)
 }
 
 func wantStatus(t *testing.T, name string, w *httptest.ResponseRecorder, code int) {
@@ -316,58 +327,56 @@ func TestCreateGrantRefusals(t *testing.T) {
 	owner := addrOf(e.owner)
 	grantee := addrOf(e.grantee)
 
-	payload, _ := json.Marshal(map[string]any{"actions": []string{"start", "stop"}, "valid_until": 0})
+	body := grantBody([]string{"start", "stop"}, 0)
+	post := func(t *testing.T, resourceID, body, provider string) *httptest.ResponseRecorder {
+		t.Helper()
+		return e.do(t, http.MethodPost, "/api/grants", e.owner, resourceID, body, provider)
+	}
 
-	t.Run("wrong signed action", func(t *testing.T) {
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "start", grantee, payload, "", testProvider)
-		wantStatus(t, "wrong action", w, http.StatusUnauthorized)
+	t.Run("legacy message without request binding", func(t *testing.T) {
+		w := e.send(t, http.MethodPost, "/api/grants", body, e.owner, auth.SignedRequest{
+			Action: "grant", Payload: json.RawMessage(body), Provider: testProvider, ResourceID: grantee,
+		})
+		wantStatus(t, "unbound", w, http.StatusUnauthorized)
+	})
+	t.Run("message bound to another request", func(t *testing.T) {
+		sr := bound(http.MethodPost, "/api/sandbox", body)
+		sr.Provider, sr.ResourceID = testProvider, grantee
+		wantStatus(t, "other request", e.send(t, http.MethodPost, "/api/grants", body, e.owner, sr), http.StatusUnauthorized)
 	})
 	t.Run("empty provider", func(t *testing.T) {
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", grantee, payload, "", "")
-		wantStatus(t, "empty provider", w, http.StatusUnauthorized)
+		wantStatus(t, "empty provider", post(t, grantee, body, ""), http.StatusUnauthorized)
 	})
 	t.Run("resource_id not an address", func(t *testing.T) {
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", "not-an-address", payload, "", testProvider)
-		wantStatus(t, "not an address", w, http.StatusBadRequest)
+		wantStatus(t, "not an address", post(t, "not-an-address", body, testProvider), http.StatusBadRequest)
 	})
 	t.Run("grantee is the signer", func(t *testing.T) {
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", owner, payload, "", testProvider)
-		wantStatus(t, "self grant", w, http.StatusBadRequest)
+		wantStatus(t, "self grant", post(t, owner, body, testProvider), http.StatusBadRequest)
 	})
 	t.Run("zero address grantee", func(t *testing.T) {
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", "0x0000000000000000000000000000000000000000", payload, "", testProvider)
-		wantStatus(t, "zero address", w, http.StatusBadRequest)
+		wantStatus(t, "zero address", post(t, "0x0000000000000000000000000000000000000000", body, testProvider), http.StatusBadRequest)
 	})
 	t.Run("action delete", func(t *testing.T) {
-		p, _ := json.Marshal(map[string]any{"actions": []string{"delete"}, "valid_until": 0})
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", grantee, p, string(p), testProvider)
-		wantStatus(t, "delete action", w, http.StatusBadRequest)
+		wantStatus(t, "delete action", post(t, grantee, grantBody([]string{"delete"}, 0), testProvider), http.StatusBadRequest)
 	})
 	t.Run("duplicate actions", func(t *testing.T) {
-		p, _ := json.Marshal(map[string]any{"actions": []string{"start", "start"}, "valid_until": 0})
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", grantee, p, string(p), testProvider)
-		wantStatus(t, "duplicate actions", w, http.StatusBadRequest)
+		wantStatus(t, "duplicate actions", post(t, grantee, grantBody([]string{"start", "start"}, 0), testProvider), http.StatusBadRequest)
 	})
 	t.Run("valid_until in the past", func(t *testing.T) {
-		p, _ := json.Marshal(map[string]any{"actions": []string{"start"}, "valid_until": e.clock.Unix() - 10})
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", grantee, p, string(p), testProvider)
-		wantStatus(t, "past valid_until", w, http.StatusBadRequest)
+		wantStatus(t, "past valid_until", post(t, grantee, grantBody([]string{"start"}, e.clock.Unix()-10), testProvider), http.StatusBadRequest)
 	})
 	t.Run("unknown payload field", func(t *testing.T) {
-		p, _ := json.Marshal(map[string]any{"actions": []string{"start"}, "valid_until": 0, "extra": true})
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", grantee, p, string(p), testProvider)
-		wantStatus(t, "unknown field", w, http.StatusBadRequest)
+		wantStatus(t, "unknown field", post(t, grantee, `{"actions":["start"],"valid_until":0,"extra":true}`, testProvider), http.StatusBadRequest)
 	})
-	t.Run("unsigned http body ignored", func(t *testing.T) {
-		signed, _ := json.Marshal(map[string]any{"actions": []string{"start"}, "valid_until": 0})
-		lying := `{"actions":["stop"],"valid_until":0}`
-		w := e.do(t, http.MethodPost, "/api/grants", e.owner, "grant", grantee, signed, lying, testProvider)
-		wantStatus(t, "lying body", w, http.StatusOK)
-		var g grants.Grant
-		json.Unmarshal(w.Body.Bytes(), &g)
-		if len(g.Actions) != 1 || g.Actions[0] != "start" {
-			t.Errorf("grant must match the signed payload, got %+v", g)
-		}
+	t.Run("data after the grant object", func(t *testing.T) {
+		wantStatus(t, "trailing data", post(t, grantee, body+" trailing", testProvider), http.StatusBadRequest)
+	})
+	t.Run("body other than the signed one", func(t *testing.T) {
+		sr := bound(http.MethodPost, "/api/grants", grantBody([]string{"stop"}, 0))
+		sr.Provider, sr.ResourceID = testProvider, grantee
+		w := e.send(t, http.MethodPost, "/api/grants", body, e.owner, sr)
+		wantStatus(t, "swapped body", w, http.StatusUnauthorized)
+		wantStatus(t, "nothing stored", e.lookup(t, strings.ToLower(owner), strings.ToLower(grantee)), http.StatusNotFound)
 	})
 }
 
@@ -378,8 +387,10 @@ func TestRevokeGrantRefusals(t *testing.T) {
 	w := e.revoke(t, e.owner, grantee, strings.ToLower(addrOf(e.stranger)))
 	wantStatus(t, "resource_id mismatch", w, http.StatusUnauthorized)
 
-	w = e.do(t, http.MethodDelete, "/api/grants/"+grantee, e.owner, "grant", grantee, json.RawMessage(`{}`), "", testProvider)
-	wantStatus(t, "wrong signed action", w, http.StatusUnauthorized)
+	w = e.send(t, http.MethodDelete, "/api/grants/"+grantee, "", e.owner, auth.SignedRequest{
+		Action: "revoke-grant", Provider: testProvider, ResourceID: grantee,
+	})
+	wantStatus(t, "legacy message without request binding", w, http.StatusUnauthorized)
 }
 
 func TestGrantDoesNotReachOtherRoutes(t *testing.T) {
@@ -388,13 +399,13 @@ func TestGrantDoesNotReachOtherRoutes(t *testing.T) {
 		t.Fatalf("create grant: %d %s", w.Code, w.Body.String())
 	}
 
-	w := e.do(t, http.MethodDelete, "/api/sandbox/"+sandboxID, e.grantee, "delete", sandboxID, json.RawMessage(`{}`), "", testProvider)
+	w := e.do(t, http.MethodDelete, "/api/sandbox/"+sandboxID, e.grantee, sandboxID, "", testProvider)
 	wantStatus(t, "delete", w, http.StatusForbidden)
 
-	w = e.do(t, http.MethodPost, "/api/sandbox/"+sandboxID+"/ssh-access", e.grantee, "ssh-access", sandboxID, json.RawMessage(`{}`), "", testProvider)
+	w = e.do(t, http.MethodPost, "/api/sandbox/"+sandboxID+"/ssh-access", e.grantee, sandboxID, "", testProvider)
 	wantStatus(t, "ssh-access", w, http.StatusForbidden)
 
-	w = e.do(t, http.MethodPost, "/api/toolbox/"+sandboxID+"/toolbox/process/execute", e.grantee, "toolbox", sandboxID, json.RawMessage(`{}`), `{"command":"ls"}`, testProvider)
+	w = e.do(t, http.MethodPost, "/api/toolbox/"+sandboxID+"/toolbox/process/execute", e.grantee, sandboxID, `{"command":"ls"}`, testProvider)
 	wantStatus(t, "toolbox", w, http.StatusForbidden)
 }
 
@@ -423,7 +434,7 @@ func TestListGrantsOnlyOwnAndUnexpired(t *testing.T) {
 	}
 	*e.clock = time.Unix(expiring, 0)
 
-	w := e.do(t, http.MethodGet, "/api/grants", e.owner, "list-grants", "", json.RawMessage(`{}`), "", testProvider)
+	w := e.do(t, http.MethodGet, "/api/grants", e.owner, "", "", testProvider)
 	wantStatus(t, "list", w, http.StatusOK)
 	var resp struct {
 		Grants []grants.Grant `json:"grants"`

@@ -525,9 +525,9 @@ fired (e.g., client disconnected before the 2xx response arrived).
 
 #### `POST /api/grants` — Grant another address start/stop rights
 
-**Headers:** auth headers (action = `"grant"`, resource_id = the grantee address, `provider` always required)
+**Headers:** auth headers bound to the request (action = `"POST:/api/grants"`, `body_sha256` of the body, resource_id = the grantee address, `provider` always required). The grant endpoints accept only request-bound messages, whatever `AUTH_REQUIRE_REQUEST_BINDING` says.
 
-**Signed payload:**
+**Body** (covered by the signature through `body_sha256`):
 ```json
 { "actions": ["start", "stop"], "valid_until": 0 }
 ```
@@ -535,21 +535,21 @@ fired (e.g., client disconnected before the 2xx response arrived).
 `valid_until` is unix seconds; `0` means no end. One grant per owner and grantee; creating again replaces it.
 
 **Response `200`:** The stored grant
-**Response `401`:** Signed `action` is not `grant`; `provider` empty
-**Response `400`:** Grantee (the signed `resource_id`) is not an address, is the zero address or the signer itself; `actions` empty, duplicated or outside `start`/`stop`; `valid_until` not `0` and not in the future; unknown payload field
+**Response `401`:** message not bound to this request (no `body_sha256`, another method or path, or another body); `provider` empty
+**Response `400`:** Grantee (the signed `resource_id`) is not an address, is the zero address or the signer itself; `actions` empty, duplicated or outside `start`/`stop`; `valid_until` not `0` and not in the future; unknown body field, or anything after the JSON object
 
 #### `GET /api/grants` — List the caller's grants
 
-**Headers:** auth headers (action = `"list-grants"`, resource_id = `""`, `provider` always required)
+**Headers:** auth headers bound to the request (action = `"GET:/api/grants"`, `body_sha256` of the empty body, resource_id = `""`, `provider` always required)
 
 **Response `200`:** `{"grants":[…]}` — only the signer's own grants; expired ones are left out
 
 #### `DELETE /api/grants/:grantee` — Revoke a grant
 
-**Headers:** auth headers (action = `"revoke-grant"`, resource_id = the grantee address (= `:grantee`), `provider` always required)
+**Headers:** auth headers bound to the request (action = `"DELETE:/api/grants/<grantee>"`, `body_sha256` of the empty body, resource_id = the grantee address (= `:grantee`), `provider` always required)
 
 **Response `200`:** `{"revoked":true|false}` — `false` when there was nothing to revoke
-**Response `401`:** Signed `action` is not `revoke-grant`; `provider` empty; signed `resource_id` differs from `:grantee`
+**Response `401`:** message not bound to this request; `provider` empty; signed `resource_id` differs from `:grantee`
 
 #### `GET /api/grants/:owner/:grantee` — Look up one grant (public, no signature)
 

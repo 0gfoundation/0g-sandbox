@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -158,10 +159,11 @@ func ParsePayload(raw []byte, now int64) ([]string, int64, error) {
 	return p.Actions, p.ValidUntil, nil
 }
 
+// ensureTrailingJSON refuses anything after the payload object but
+// whitespace: a second JSON value and invalid bytes alike.
 func ensureTrailingJSON(dec *json.Decoder) error {
-	var extra json.RawMessage
-	if err := dec.Decode(&extra); err == nil {
-		return fmt.Errorf("unexpected trailing JSON")
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("unexpected data after the payload object")
 	}
 	return nil
 }

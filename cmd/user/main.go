@@ -1023,7 +1023,7 @@ func runGrant(args []string) {
 	payload, _ := json.Marshal(map[string]any{"actions": allowed, "valid_until": *validUntil})
 
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), "grant", *grantee, payload)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodPost, "/api/grants", *grantee, payload)
 
 	req, err := http.NewRequest(http.MethodPost, *apiURL+"/api/grants", bytes.NewReader(payload))
 	if err != nil {
@@ -1054,7 +1054,7 @@ func runGrants(args []string) {
 	_ = fs.Parse(args)
 
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), "list-grants", "", json.RawMessage(`{}`))
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodGet, "/api/grants", "", nil)
 
 	req, err := http.NewRequest(http.MethodGet, *apiURL+"/api/grants", nil)
 	if err != nil {
@@ -1097,9 +1097,10 @@ func runRevokeGrant(args []string) {
 		fatalf("--grantee is required")
 	}
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), "revoke-grant", *grantee, json.RawMessage(`{}`))
+	path := "/api/grants/" + *grantee
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodDelete, path, *grantee, nil)
 
-	req, err := http.NewRequest(http.MethodDelete, *apiURL+"/api/grants/"+*grantee, nil)
+	req, err := http.NewRequest(http.MethodDelete, *apiURL+path, nil)
 	if err != nil {
 		fatalf("build request: %v", err)
 	}

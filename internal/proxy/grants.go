@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -25,14 +26,25 @@ func signedRequestOf(c *gin.Context) (auth.SignedRequest, string, bool) {
 	return req, wallet, true
 }
 
-func grantSigned(c *gin.Context, action, wantResource string, bindResource bool) (auth.SignedRequest, string, bool) {
+// maxGrantBodyBytes caps a grant create body; a grant is a few dozen bytes.
+const maxGrantBodyBytes = 4 << 10
+
+// grantSigned returns the verified signed request of a grant endpoint. The
+// grant endpoints accept only request-bound messages, whatever
+// AUTH_REQUIRE_REQUEST_BINDING says: they are new, so no legacy client needs
+// them, and the auth middleware has then checked that the signed action is
+// this request's METHOD:path and that body_sha256 is the hash of the body
+// that arrived, so the grant read from the body is the one the owner signed.
+// The message must also name the provider (the middleware has checked it is
+// this one), regardless of AUTH_STRICT.
+func grantSigned(c *gin.Context, wantResource string, bindResource bool) (auth.SignedRequest, string, bool) {
 	req, wallet, ok := signedRequestOf(c)
 	if !ok {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing signed request"})
 		return req, wallet, false
 	}
-	if req.Action != action {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unexpected signed action"})
+	if req.BodySHA256 == "" {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "grant endpoints require a request-bound signature (action METHOD:path and body_sha256)"})
 		return req, wallet, false
 	}
 	if req.Provider == "" {
@@ -47,7 +59,7 @@ func grantSigned(c *gin.Context, action, wantResource string, bindResource bool)
 }
 
 func (h *Handler) handleGrantCreate(c *gin.Context) {
-	req, wallet, ok := grantSigned(c, "grant", "", false)
+	req, wallet, ok := grantSigned(c, "", false)
 	if !ok {
 		return
 	}
@@ -65,7 +77,16 @@ func (h *Handler) handleGrantCreate(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "grantee must not be the signer"})
 		return
 	}
-	actions, validUntil, err := grants.ParsePayload(req.Payload, h.Grants.CurrentTime().Unix())
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxGrantBodyBytes+1))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "read request body"})
+		return
+	}
+	if len(body) > maxGrantBodyBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "grant body too large"})
+		return
+	}
+	actions, validUntil, err := grants.ParsePayload(body, h.Grants.CurrentTime().Unix())
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -87,7 +108,7 @@ func (h *Handler) handleGrantCreate(c *gin.Context) {
 
 func (h *Handler) handleGrantRevoke(c *gin.Context) {
 	grantee := c.Param("grantee")
-	_, _, ok := grantSigned(c, "revoke-grant", grantee, true)
+	_, _, ok := grantSigned(c, grantee, true)
 	if !ok {
 		return
 	}
@@ -105,7 +126,7 @@ func (h *Handler) handleGrantRevoke(c *gin.Context) {
 }
 
 func (h *Handler) handleGrantList(c *gin.Context) {
-	if _, _, ok := grantSigned(c, "list-grants", "", true); !ok {
+	if _, _, ok := grantSigned(c, "", true); !ok {
 		return
 	}
 	list, err := h.Grants.List(c.Request.Context(), c.GetString("wallet_address"))

@@ -253,6 +253,11 @@ func TestParsePayload_Valid(t *testing.T) {
 	if len(actions) != 1 || actions[0] != "stop" || validUntil != 2000 {
 		t.Errorf("got %v %d", actions, validUntil)
 	}
+
+	// Trailing whitespace, such as json.Encoder's newline, is not data.
+	if _, _, err := ParsePayload([]byte("{\"actions\":[\"start\"],\"valid_until\":0}\n"), 1000); err != nil {
+		t.Errorf("trailing newline: %v", err)
+	}
 }
 
 func TestParsePayload_Rejections(t *testing.T) {
@@ -271,6 +276,9 @@ func TestParsePayload_Rejections(t *testing.T) {
 		{"negative valid_until", `{"actions":["start"],"valid_until":-5}`},
 		{"missing actions", `{"valid_until":0}`},
 		{"malformed json", `{"actions":`},
+		{"a second object after it", `{"actions":["start"],"valid_until":0}{"actions":["stop"]}`},
+		{"invalid bytes after it", `{"actions":["start"],"valid_until":0} trailing`},
+		{"empty body", ``},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

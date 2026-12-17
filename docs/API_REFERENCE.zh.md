@@ -500,9 +500,9 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 
 #### `POST /api/grants` — 授权另一个地址 start/stop
 
-**Headers:** 认证头(action = `"grant"`,resource_id = grantee 地址,`provider` 必填)
+**Headers:** 绑定本次请求的认证头(action = `"POST:/api/grants"`,带请求体的 `body_sha256`,resource_id = grantee 地址,`provider` 必填)。无论 `AUTH_REQUIRE_REQUEST_BINDING` 是否开启,grant 接口都只接受绑定了请求的签名。
 
-**签名 payload:**
+**请求体**(通过 `body_sha256` 纳入签名):
 ```json
 { "actions": ["start", "stop"], "valid_until": 0 }
 ```
@@ -510,21 +510,21 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 `valid_until` 为 unix 秒;`0` 表示永不结束。每个 owner 和 grantee 只有一条 grant,重复创建会替换。
 
 **响应 `200`:** 存储的 grant
-**响应 `401`:** 签名的 `action` 不是 `grant`;`provider` 为空
-**响应 `400`:** grantee(即签名的 `resource_id`)不是地址、是零地址或 signer 自己;`actions` 为空、有重复或超出 `start`/`stop`;`valid_until` 非 `0` 且不在未来;payload 含未知字段
+**响应 `401`:** 签名没有绑定本次请求(没有 `body_sha256`、方法或路径不同、请求体不同);`provider` 为空
+**响应 `400`:** grantee(即签名的 `resource_id`)不是地址、是零地址或 signer 自己;`actions` 为空、有重复或超出 `start`/`stop`;`valid_until` 非 `0` 且不在未来;请求体含未知字段,或 JSON 对象之后还有其他内容
 
 #### `GET /api/grants` — 列出调用者的 grant
 
-**Headers:** 认证头(action = `"list-grants"`,resource_id = `""`,`provider` 必填)
+**Headers:** 绑定本次请求的认证头(action = `"GET:/api/grants"`,空请求体的 `body_sha256`,resource_id = `""`,`provider` 必填)
 
 **响应 `200`:** `{"grants":[…]}` — 仅 signer 自己的 grant,已过期的不返回
 
 #### `DELETE /api/grants/:grantee` — 撤销 grant
 
-**Headers:** 认证头(action = `"revoke-grant"`,resource_id = grantee 地址(= `:grantee`),`provider` 必填)
+**Headers:** 绑定本次请求的认证头(action = `"DELETE:/api/grants/<grantee>"`,空请求体的 `body_sha256`,resource_id = grantee 地址(= `:grantee`),`provider` 必填)
 
 **响应 `200`:** `{"revoked":true|false}` — 无可撤销时为 `false`
-**响应 `401`:** 签名的 `action` 不是 `revoke-grant`;`provider` 为空;签名的 `resource_id` 与 `:grantee` 不同
+**响应 `401`:** 签名没有绑定本次请求;`provider` 为空;签名的 `resource_id` 与 `:grantee` 不同
 
 #### `GET /api/grants/:owner/:grantee` — 查询单条 grant(公开,无需签名)
 
