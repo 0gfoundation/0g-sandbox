@@ -28,6 +28,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/events"
+	"github.com/0gfoundation/0g-sandbox/internal/grants"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
 	"github.com/0gfoundation/0g-sandbox/internal/usage"
 	"github.com/0gfoundation/0g-sandbox/internal/voucher"
@@ -114,6 +115,7 @@ type Handler struct {
 	sshGatewayHost      string   // if set, replaces localhost in SSH commands
 	computePricePerSec  *big.Int
 	rdb                 *redis.Client
+	Grants              *grants.Store
 	sealKey             *ecdsa.PrivateKey // stable KMS app signer; nil = sealed containers disabled
 	broker              *brokerClient     // nil = broker integration disabled
 	log                 *zap.Logger
@@ -296,6 +298,10 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	// mount (authorization binds to :id while the raw path is forwarded as
 	// admin — see PathTraversalGuard).
 	rg.Use(PathTraversalGuard())
+	rg.POST("/grants", h.handleGrantCreate)
+	rg.GET("/grants", h.handleGrantList)
+	rg.DELETE("/grants/:grantee", h.handleGrantRevoke)
+
 	// ── Create sandbox ─────────────────────────────────────────────────────
 	rg.POST("/sandbox", h.handleCreate)
 
@@ -345,6 +351,7 @@ func (h *Handler) RegisterPublic(rg *gin.RouterGroup) {
 	// On-chain VoucherSettled events. Anyone can derive the same data from
 	// the public RPC + contract address; no value in gating it.
 	rg.GET("/events", h.handleEvents)
+	rg.GET("/grants/:owner/:grantee", h.handleGrantLookup)
 }
 
 // ── Create ─────────────────────────────────────────────────────────────────
@@ -1490,8 +1497,8 @@ type sandboxAction struct {
 // same table decides which spellings are refused as aliases (isManagedAlias),
 // so an action added here is covered by both.
 var sandboxActions = map[string]sandboxAction{
-	"/start":          {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwner(h.handleStart) }},
-	"/stop":           {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleStop) }},
+	"/start":          {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withGrant("start", h.withOwner(h.handleStart)) }},
+	"/stop":           {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withGrant("stop", h.withOwnerOrAdmin(h.handleStop)) }},
 	"/archive":        {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleArchive) }},
 	"/ensure-billing": {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwnerOrAdmin(h.handleEnsureBilling) }},
 	"/ssh-access":     {http.MethodPost, func(h *Handler) gin.HandlerFunc { return h.withOwner(h.handleSSHAccess) }},

@@ -410,6 +410,8 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 
 **Headers:** 认证头(action = `"POST:/api/sandbox/:id/stop"`,resource_id = `":id"`)
 
+持有生效 grant 且包含 `stop` 的 grantee 可以像 owner 一样操作,费用计入 owner。
+
 **响应 `200`:** 来自 Daytona 的响应
 **计费:** 为上次 voucher 以来的时长出一张最终 compute voucher。
 
@@ -427,6 +429,8 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 #### `POST /api/sandbox/:id/start` — 启动已停止的沙箱
 
 **Headers:** 认证头(action = `"POST:/api/sandbox/:id/start"`,resource_id = `":id"`)
+
+持有生效 grant 且包含 `start` 的 grantee 可以像 owner 一样操作,费用计入 owner。
 
 **响应 `200`:** 来自 Daytona 的响应
 **响应 `402`:** 未 acknowledge TEE signer
@@ -489,6 +493,45 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 > `GET /api/sandbox/:id/ports/:port/preview-url` 和
 > `DELETE /api/sandbox/:id/ssh-access` 会转发给 Daytona(仅限 owner;
 > 封闭沙箱返回 `403`)。其他任何 `/api/sandbox/:id/<action>` 都会被拒绝,通常是 `403 Forbidden`。
+
+---
+
+### Owner Grant(需认证)
+
+#### `POST /api/grants` — 授权另一个地址 start/stop
+
+**Headers:** 绑定本次请求的认证头(action = `"POST:/api/grants"`,带请求体的 `body_sha256`,resource_id = grantee 地址,`provider` 必填)。无论 `AUTH_REQUIRE_REQUEST_BINDING` 是否开启,grant 接口都只接受绑定了请求的签名。
+
+**请求体**(通过 `body_sha256` 纳入签名):
+```json
+{ "actions": ["start", "stop"], "valid_until": 0 }
+```
+
+`valid_until` 为 unix 秒;`0` 表示永不结束。每个 owner 和 grantee 只有一条 grant,重复创建会替换。
+
+**响应 `200`:** 存储的 grant
+**响应 `401`:** 签名没有绑定本次请求(没有 `body_sha256`、方法或路径不同、请求体不同);`provider` 为空
+**响应 `400`:** grantee(即签名的 `resource_id`)不是地址、是零地址或 signer 自己;`actions` 为空、有重复或超出 `start`/`stop`;`valid_until` 非 `0` 且不在未来;请求体含未知字段,或 JSON 对象之后还有其他内容
+
+#### `GET /api/grants` — 列出调用者的 grant
+
+**Headers:** 绑定本次请求的认证头(action = `"GET:/api/grants"`,空请求体的 `body_sha256`,resource_id = `""`,`provider` 必填)
+
+**响应 `200`:** `{"grants":[…]}` — 仅 signer 自己的 grant,已过期的不返回
+
+#### `DELETE /api/grants/:grantee` — 撤销 grant
+
+**Headers:** 绑定本次请求的认证头(action = `"DELETE:/api/grants/<grantee>"`,空请求体的 `body_sha256`,resource_id = grantee 地址(= `:grantee`),`provider` 必填)
+
+**响应 `200`:** `{"revoked":true|false}` — 无可撤销时为 `false`
+**响应 `401`:** 签名没有绑定本次请求;`provider` 为空;签名的 `resource_id` 与 `:grantee` 不同
+
+#### `GET /api/grants/:owner/:grantee` — 查询单条 grant(公开,无需签名)
+
+**响应 `200`:** 该 grant
+**响应 `404`:** `{"error":"no grant"}` — grant 已过期时同样 404
+
+Grant 只让 grantee 通过 `POST /api/sandbox/:id/start` 和 `POST /api/sandbox/:id/stop` 的 owner 检查;其他所有路由(create、delete、archive、ssh-access、toolbox、labels、snapshots)不受影响,grant 也绝不会作用于其他 owner 的沙箱。
 
 ---
 

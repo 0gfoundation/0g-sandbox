@@ -433,6 +433,8 @@ Also available as `GET /api/sandbox/paginated` with the same semantics.
 
 **Headers:** auth headers (action = `"POST:/api/sandbox/:id/stop"`, resource_id = `":id"`)
 
+A grantee with a live grant naming `stop` acts as the owner; billing goes to the owner.
+
 **Response `200`:** Response from Daytona
 **Billing:** Emits a final compute voucher for elapsed time since last voucher.
 
@@ -450,6 +452,8 @@ Also available as `GET /api/sandbox/paginated` with the same semantics.
 #### `POST /api/sandbox/:id/start` — Start a stopped sandbox
 
 **Headers:** auth headers (action = `"POST:/api/sandbox/:id/start"`, resource_id = `":id"`)
+
+A grantee with a live grant naming `start` acts as the owner; billing goes to the owner.
 
 **Response `200`:** Response from Daytona
 **Response `402`:** TEE signer not acknowledged
@@ -514,6 +518,45 @@ fired (e.g., client disconnected before the 2xx response arrived).
 > `DELETE /api/sandbox/:id/ssh-access` are forwarded to Daytona (owner only;
 > `403` on a sealed sandbox). Any other `/api/sandbox/:id/<action>` is refused,
 > usually with `403 Forbidden`.
+
+---
+
+### Owner Grants (auth required)
+
+#### `POST /api/grants` — Grant another address start/stop rights
+
+**Headers:** auth headers bound to the request (action = `"POST:/api/grants"`, `body_sha256` of the body, resource_id = the grantee address, `provider` always required). The grant endpoints accept only request-bound messages, whatever `AUTH_REQUIRE_REQUEST_BINDING` says.
+
+**Body** (covered by the signature through `body_sha256`):
+```json
+{ "actions": ["start", "stop"], "valid_until": 0 }
+```
+
+`valid_until` is unix seconds; `0` means no end. One grant per owner and grantee; creating again replaces it.
+
+**Response `200`:** The stored grant
+**Response `401`:** message not bound to this request (no `body_sha256`, another method or path, or another body); `provider` empty
+**Response `400`:** Grantee (the signed `resource_id`) is not an address, is the zero address or the signer itself; `actions` empty, duplicated or outside `start`/`stop`; `valid_until` not `0` and not in the future; unknown body field, or anything after the JSON object
+
+#### `GET /api/grants` — List the caller's grants
+
+**Headers:** auth headers bound to the request (action = `"GET:/api/grants"`, `body_sha256` of the empty body, resource_id = `""`, `provider` always required)
+
+**Response `200`:** `{"grants":[…]}` — only the signer's own grants; expired ones are left out
+
+#### `DELETE /api/grants/:grantee` — Revoke a grant
+
+**Headers:** auth headers bound to the request (action = `"DELETE:/api/grants/<grantee>"`, `body_sha256` of the empty body, resource_id = the grantee address (= `:grantee`), `provider` always required)
+
+**Response `200`:** `{"revoked":true|false}` — `false` when there was nothing to revoke
+**Response `401`:** message not bound to this request; `provider` empty; signed `resource_id` differs from `:grantee`
+
+#### `GET /api/grants/:owner/:grantee` — Look up one grant (public, no signature)
+
+**Response `200`:** The grant
+**Response `404`:** `{"error":"no grant"}` — also when the grant has expired
+
+A grant only lets its grantee pass the owner gate on `POST /api/sandbox/:id/start` and `POST /api/sandbox/:id/stop`; every other route (create, delete, archive, ssh-access, toolbox, labels, snapshots) is unchanged, and a grant never reaches another owner's sandboxes.
 
 ---
 
