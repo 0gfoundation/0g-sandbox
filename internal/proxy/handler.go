@@ -298,7 +298,6 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	// mount (authorization binds to :id while the raw path is forwarded as
 	// admin — see PathTraversalGuard).
 	rg.Use(PathTraversalGuard())
-	// ── Owner grants ────────────────────────────────────────────────────────
 	rg.POST("/grants", h.handleGrantCreate)
 	rg.GET("/grants", h.handleGrantList)
 	rg.DELETE("/grants/:grantee", h.handleGrantRevoke)

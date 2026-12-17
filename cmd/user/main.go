@@ -1000,8 +1000,6 @@ func runListSnapshots(args []string) {
 	}
 }
 
-// ── grants ───────────────────────────────────────────────────────────────────
-
 func runGrant(args []string) {
 	fs := flag.NewFlagSet("grant", flag.ExitOnError)
 	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
