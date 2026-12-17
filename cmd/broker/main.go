@@ -4,18 +4,17 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/0gfoundation/0g-sandbox/internal/auth"
 	"github.com/0gfoundation/0g-sandbox/internal/broker"
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/config"
@@ -52,14 +51,6 @@ func main() {
 	}
 	cfg.Chain.TEEPrivateKey = appKey.PrivateKeyHex
 
-	if cfg.Chain.ProviderAddress == "" {
-		privKey, err := crypto.HexToECDSA(appKey.PrivateKeyHex)
-		if err != nil {
-			log.Fatal("invalid TEE private key", zap.Error(err))
-		}
-		cfg.Chain.ProviderAddress = crypto.PubkeyToAddress(privKey.PublicKey).Hex()
-	}
-
 	// ── Chain client ──────────────────────────────────────────────────────────
 	onchain, err := chain.NewClient(cfg)
 	if err != nil {
@@ -69,7 +60,7 @@ func main() {
 	// ── Payment layer ─────────────────────────────────────────────────────────
 	var payment broker.PaymentLayer
 	if cfg.Broker.PaymentLayerURL != "" {
-		payment = broker.NewHTTPPaymentLayer(cfg.Broker.PaymentLayerURL, onchain.PrivateKey(), log, rdb, cfg.Broker.DepositPollIntervalSec, cfg.Broker.DepositPollTimeoutSec, cfg.Broker.MonitorIntervalSec)
+		payment = broker.NewHTTPPaymentLayer(cfg.Broker.PaymentLayerURL, onchain.NodeKey(), log, rdb, cfg.Broker.DepositPollIntervalSec, cfg.Broker.DepositPollTimeoutSec, cfg.Broker.MonitorIntervalSec)
 		log.Info("payment layer configured", zap.String("url", cfg.Broker.PaymentLayerURL))
 	} else {
 		payment = broker.NewNoopPaymentLayer(log)
@@ -102,6 +93,8 @@ func main() {
 	r.GET("/api/info", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"contract_address": cfg.Chain.ContractAddress,
+			"tapp_registry":    cfg.Chain.TappRegistry,
+			"app_id":           os.Getenv("BACKEND_APP_NAME"),
 			"chain_id":         cfg.Chain.ChainID,
 			"rpc_url":          cfg.Chain.RPCURL,
 		})
@@ -127,36 +120,36 @@ func main() {
 	})
 
 	if os.Getenv("BROKER_DEBUG") == "true" {
-		r.GET("/api/monitor", func(c *gin.Context) {
-			sessions := mon.GetSessions(c.Request.Context())
-			if sessions == nil {
-				sessions = []broker.SessionEntry{}
-			}
-			c.JSON(http.StatusOK, gin.H{
-				"total_sessions": len(sessions),
-				"sessions":       sessions,
-			})
-		})
-		log.Info("debug route enabled: GET /api/monitor")
+		registerMonitor(r, rdb, cfg.Chain.AdminList(), mon.GetSessions, log)
 	}
 
 	// Provider reverse proxy — eliminates CORS: browser calls /proxy/:addr/* (same origin)
 	// and broker forwards server-side to the actual provider URL.
 	r.Any("/proxy/:providerAddr/*path", func(c *gin.Context) {
+		// Single hop only: a provider URL pointing back at this relay would
+		// otherwise recurse in-process until exhaustion.
+		if c.GetHeader(broker.RelayLoopHeader) != "" {
+			c.JSON(http.StatusLoopDetected, gin.H{"error": "relay loop"})
+			return
+		}
 		providerAddr := strings.ToLower(c.Param("providerAddr"))
 		rec, ok := idx.Get(providerAddr)
 		if !ok {
 			c.JSON(http.StatusNotFound, gin.H{"error": "provider not found"})
 			return
 		}
+		// The URL is verbatim on-chain data any registered app owner controls;
+		// this is an unauthenticated public endpoint. Scheme/host validation
+		// here, destination-IP validation at dial time (post-DNS) in the
+		// guarded transport — cloud metadata, loopback, and the broker's own
+		// network are unreachable through the relay.
 		target, err := url.Parse(rec.URL)
-		if err != nil {
+		if err != nil || broker.ValidateRelayTarget(target) != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "invalid provider URL"})
 			return
 		}
-		proxy := httputil.NewSingleHostReverseProxy(target)
+		proxy := broker.GuardedRelayProxy(target)
 		c.Request.URL.Path = c.Param("path")
-		c.Request.URL.RawQuery = c.Request.URL.RawQuery
 		proxy.ServeHTTP(c.Writer, c.Request)
 	})
 
@@ -184,4 +177,48 @@ func main() {
 	<-quit
 	log.Info("broker shutting down")
 	cancel()
+}
+
+// registerMonitor mounts GET /api/monitor, the live session registry. It
+// names every active sandbox with its owner wallet, provider and pricing, so
+// it is never public: the caller must sign as one of admins, and with no
+// admin configured the route stays off even under BROKER_DEBUG — a debug flag
+// left on in a deployment must not publish the fleet.
+//
+// The signature must bind this request (action "GET:/api/monitor" and
+// body_sha256). The broker checks no provider binding, so a legacy, unbound
+// message an admin signed for any provider would otherwise pass here too, and
+// that provider could replay it to read the registry until it expires.
+func registerMonitor(r *gin.Engine, rdb *redis.Client, admins []string, sessions func(context.Context) []broker.SessionEntry, log *zap.Logger) {
+	if len(admins) == 0 {
+		log.Warn("BROKER_DEBUG is set but ADMIN_ADDRESSES is empty; GET /api/monitor stays disabled")
+		return
+	}
+	bound := auth.MiddlewareWithOptions(rdb, auth.Options{RequireRequestBinding: true})
+	r.GET("/api/monitor", bound, requireAdmin(admins), func(c *gin.Context) {
+		list := sessions(c.Request.Context())
+		if list == nil {
+			list = []broker.SessionEntry{}
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"total_sessions": len(list),
+			"sessions":       list,
+		})
+	})
+	log.Info("debug route enabled: GET /api/monitor (admin-signed)", zap.Strings("admins", admins))
+}
+
+// requireAdmin admits only wallets in admins (lowercased hex, as
+// ChainConfig.AdminList returns them). Runs after auth.Middleware.
+func requireAdmin(admins []string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		wallet := strings.ToLower(c.GetString("wallet_address"))
+		for _, a := range admins {
+			if a == wallet {
+				c.Next()
+				return
+			}
+		}
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "admin only"})
+	}
 }

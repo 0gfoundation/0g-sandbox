@@ -19,7 +19,7 @@
   },
   {
     "type": "function",
-    "name": "acknowledgeTEESigner",
+    "name": "addOrUpdateKmsService",
     "inputs": [
       {
         "name": "provider",
@@ -27,9 +27,34 @@
         "internalType": "address"
       },
       {
-        "name": "acknowledged",
-        "type": "bool",
-        "internalType": "bool"
+        "name": "url",
+        "type": "string",
+        "internalType": "string"
+      },
+      {
+        "name": "appId",
+        "type": "string",
+        "internalType": "string"
+      },
+      {
+        "name": "pricePerCPUPerMin",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "createFee",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "pricePerMemGBPerMin",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "endorsement",
+        "type": "bytes",
+        "internalType": "bytes"
       }
     ],
     "outputs": [],
@@ -40,14 +65,19 @@
     "name": "addOrUpdateService",
     "inputs": [
       {
+        "name": "signer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
         "name": "url",
         "type": "string",
         "internalType": "string"
       },
       {
-        "name": "teeSignerAddress",
-        "type": "address",
-        "internalType": "address"
+        "name": "appId",
+        "type": "string",
+        "internalType": "string"
       },
       {
         "name": "pricePerCPUPerMin",
@@ -66,7 +96,7 @@
       }
     ],
     "outputs": [],
-    "stateMutability": "payable"
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -205,13 +235,32 @@
     "name": "initialize",
     "inputs": [
       {
-        "name": "providerStake_",
-        "type": "uint256",
-        "internalType": "uint256"
+        "name": "tappRegistry_",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "isActiveProvider",
+    "inputs": [
+      {
+        "name": "provider",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -233,6 +282,54 @@
         "name": "",
         "type": "bool",
         "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "kmsBindings",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "epoch",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "appIdHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "kmsProviderDigest",
+    "inputs": [
+      {
+        "name": "provider",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "appId",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
       }
     ],
     "stateMutability": "view"
@@ -322,35 +419,29 @@
   },
   {
     "type": "function",
-    "name": "providerStake",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "providerStakes",
+    "name": "removeService",
     "inputs": [
       {
-        "name": "",
+        "name": "signer",
         "type": "address",
         "internalType": "address"
       }
     ],
-    "outputs": [
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "repinKmsProvider",
+    "inputs": [
       {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
+        "name": "provider",
+        "type": "address",
+        "internalType": "address"
       }
     ],
-    "stateMutability": "view"
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -406,9 +497,9 @@
         "internalType": "string"
       },
       {
-        "name": "teeSignerAddress",
-        "type": "address",
-        "internalType": "address"
+        "name": "appId",
+        "type": "string",
+        "internalType": "string"
       },
       {
         "name": "pricePerCPUPerMin",
@@ -416,17 +507,12 @@
         "internalType": "uint256"
       },
       {
-        "name": "createFee",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "signerVersion",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
         "name": "pricePerMemGBPerMin",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "createFee",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -435,12 +521,12 @@
   },
   {
     "type": "function",
-    "name": "setProviderStake",
+    "name": "setTappRegistry",
     "inputs": [
       {
-        "name": "newStake",
-        "type": "uint256",
-        "internalType": "uint256"
+        "name": "newRegistry",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "outputs": [],
@@ -499,6 +585,19 @@
   },
   {
     "type": "function",
+    "name": "tappRegistry",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract ITappRegistry"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "transferOwnership",
     "inputs": [
       {
@@ -513,7 +612,13 @@
   {
     "type": "function",
     "name": "withdrawEarnings",
-    "inputs": [],
+    "inputs": [
+      {
+        "name": "signer",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
     "outputs": [],
     "stateMutability": "nonpayable"
   },
@@ -572,7 +677,69 @@
         "internalType": "address"
       },
       {
+        "name": "to",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
         "name": "amount",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "KmsProviderBound",
+    "inputs": [
+      {
+        "name": "provider",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "appId",
+        "type": "string",
+        "indexed": false,
+        "internalType": "string"
+      },
+      {
+        "name": "endorsingNode",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "epoch",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "KmsProviderRepinned",
+    "inputs": [
+      {
+        "name": "provider",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "previousEpoch",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "epoch",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
@@ -595,25 +762,6 @@
         "type": "address",
         "indexed": true,
         "internalType": "address"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
-    "name": "ProviderStakeUpdated",
-    "inputs": [
-      {
-        "name": "oldStake",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "newStake",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
       }
     ],
     "anonymous": false
@@ -676,6 +824,25 @@
   },
   {
     "type": "event",
+    "name": "ServiceRemoved",
+    "inputs": [
+      {
+        "name": "provider",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "appOwner",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "ServiceUpdated",
     "inputs": [
       {
@@ -685,47 +852,35 @@
         "internalType": "address"
       },
       {
-        "name": "url",
+        "name": "appId",
         "type": "string",
         "indexed": false,
         "internalType": "string"
       },
       {
-        "name": "teeSignerAddress",
-        "type": "address",
+        "name": "url",
+        "type": "string",
         "indexed": false,
-        "internalType": "address"
-      },
-      {
-        "name": "signerVersion",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
+        "internalType": "string"
       }
     ],
     "anonymous": false
   },
   {
     "type": "event",
-    "name": "TEESignerAcknowledged",
+    "name": "TappRegistryUpdated",
     "inputs": [
       {
-        "name": "user",
+        "name": "previousRegistry",
         "type": "address",
         "indexed": true,
         "internalType": "address"
       },
       {
-        "name": "provider",
+        "name": "newRegistry",
         "type": "address",
         "indexed": true,
         "internalType": "address"
-      },
-      {
-        "name": "acknowledged",
-        "type": "bool",
-        "indexed": false,
-        "internalType": "bool"
       }
     ],
     "anonymous": false

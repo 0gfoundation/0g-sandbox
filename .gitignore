@@ -6,6 +6,8 @@
 /verify
 /setup
 /user
+/provider
+/checkbal
 test/sealed/verify
 
 # Contract build artifacts (reproducible via make build-contracts)
@@ -18,6 +20,7 @@ contracts/lib/
 # Environment secrets — all .env* files may contain real credentials
 .env
 .env.*
+!.env.example
 
 # Private keys and certificates
 *.key

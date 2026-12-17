@@ -23,16 +23,17 @@ const (
 )
 
 // ProviderRecord holds a provider's on-chain service data for the market API.
+// TEE signer identity now lives in TappRegistry under AppId; consumers that
+// need the active signer set call tapp.getNodeList(appId) directly.
 type ProviderRecord struct {
 	Address             string    `json:"address"`
 	URL                 string    `json:"url"`
-	TEESigner           string    `json:"tee_signer"`
+	AppId               string    `json:"app_id"`
 	PricePerCPUPerMin   string    `json:"price_per_cpu_per_min"`
 	PricePerCPUPerSec   string    `json:"price_per_cpu_per_sec"`
 	PricePerMemGBPerMin string    `json:"price_per_mem_gb_per_min"`
 	PricePerMemGBPerSec string    `json:"price_per_mem_gb_per_sec"`
 	CreateFee           string    `json:"create_fee"`
-	SignerVersion       string    `json:"signer_version"`
 	LastBlock           uint64    `json:"last_indexed_block"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }
@@ -41,6 +42,14 @@ type ProviderRecord struct {
 type chainClient interface {
 	GetServiceUpdatedEvents(ctx context.Context, fromBlock uint64) ([]chain.ProviderEvent, uint64, error)
 	GetServiceInfo(ctx context.Context, provider common.Address) (*chain.ServiceInfo, error)
+	// IsActiveProvider reports whether `provider` has a service whose own key
+	// may sign vouchers now (SandboxServing isActiveProvider). Used to drop
+	// stale providers: a node-signer provider is only "live" while its
+	// address is still in the appId's node list, a KMS provider while its
+	// service is bound to the app's current instance. removeService in
+	// SandboxServing also clears entries, but node membership catches the
+	// rotation window before the owner has cleaned up.
+	IsActiveProvider(ctx context.Context, provider common.Address) (bool, error)
 }
 
 // Indexer maintains a live in-memory index of all providers registered on-chain,
@@ -69,6 +78,7 @@ func New(c chainClient, rdb *redis.Client, log *zap.Logger) *Indexer {
 func (idx *Indexer) Run(ctx context.Context) {
 	idx.log.Info("provider indexer started")
 	idx.sync(ctx)
+	idx.revalidate(ctx)
 
 	t := time.NewTicker(pollInterval)
 	defer t.Stop()
@@ -79,6 +89,60 @@ func (idx *Indexer) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			idx.sync(ctx)
+			idx.revalidate(ctx)
+		}
+	}
+}
+
+// isLiveProvider reports whether provider `addr` may still settle by the
+// contract's rule (IsActiveProvider) — the source of truth for
+// (de)registration. The provider address is the node's TEE signer or the
+// app's KMS key, never the app owner, so owner comparison would drop every
+// live provider. Returns true on RPC error (fail-open: a transient lookup
+// failure must not drop a provider; revalidate rechecks next cycle). False
+// when no appId is bound or the provider's key no longer counts
+// (rotated-out node, re-registered app).
+func (idx *Indexer) isLiveProvider(ctx context.Context, addrKey, appId string, provider common.Address) bool {
+	if appId == "" {
+		return false
+	}
+	live, err := idx.chain.IsActiveProvider(ctx, provider)
+	if err != nil {
+		idx.log.Warn("indexer: IsActiveProvider failed; keeping provider this round",
+			zap.String("provider", addrKey), zap.String("app_id", appId), zap.Error(err))
+		return true
+	}
+	return live
+}
+
+// removeProvider drops a provider from the in-memory store and the Redis cache.
+func (idx *Indexer) removeProvider(ctx context.Context, addrKey string) {
+	idx.mu.Lock()
+	_, existed := idx.store[addrKey]
+	delete(idx.store, addrKey)
+	idx.mu.Unlock()
+	idx.rdb.Del(ctx, redisCachePrefix+addrKey) //nolint:errcheck
+	if existed {
+		idx.log.Info("indexer: dropped stale provider (no longer app owner)",
+			zap.String("provider", addrKey))
+	}
+}
+
+// revalidate re-checks every indexed provider against TappRegistry and prunes
+// any that are no longer the live app owner. Deregistration / owner transfer
+// happens in TappRegistry and emits no SandboxServing ServiceUpdated event, so
+// sync() alone would never revisit an already-stored stale provider.
+func (idx *Indexer) revalidate(ctx context.Context) {
+	idx.mu.RLock()
+	appIDByAddr := make(map[string]string, len(idx.store))
+	for k, r := range idx.store {
+		appIDByAddr[k] = r.AppId
+	}
+	idx.mu.RUnlock()
+
+	for addrKey, appId := range appIDByAddr {
+		if !idx.isLiveProvider(ctx, addrKey, appId, common.HexToAddress(addrKey)) {
+			idx.removeProvider(ctx, addrKey)
 		}
 	}
 }
@@ -161,19 +225,27 @@ func (idx *Indexer) sync(ctx context.Context) {
 			continue
 		}
 
+		// Liveness gate: only index a provider while it is still the appId's
+		// owner in TappRegistry. SandboxServing keeps service entries forever,
+		// so a deregistered/superseded provider (e.g. after an owner transfer)
+		// would otherwise linger. On RPC error we skip this round (don't drop).
+		if !idx.isLiveProvider(ctx, addrKey, svcInfo.AppId, ev.Provider) {
+			idx.removeProvider(ctx, addrKey)
+			continue
+		}
+
 		cpuPerSec := new(big.Int).Div(svcInfo.PricePerCPUPerMin, big.NewInt(60))
 		memPerSec := new(big.Int).Div(svcInfo.PricePerMemGBPerMin, big.NewInt(60))
 
 		rec := ProviderRecord{
 			Address:             ev.Provider.Hex(),
 			URL:                 svcInfo.URL,
-			TEESigner:           svcInfo.TEESignerAddress.Hex(),
+			AppId:               svcInfo.AppId,
 			PricePerCPUPerMin:   svcInfo.PricePerCPUPerMin.String(),
 			PricePerCPUPerSec:   cpuPerSec.String(),
 			PricePerMemGBPerMin: svcInfo.PricePerMemGBPerMin.String(),
 			PricePerMemGBPerSec: memPerSec.String(),
 			CreateFee:           svcInfo.CreateFee.String(),
-			SignerVersion:       svcInfo.SignerVersion.String(),
 			LastBlock:           ev.Block,
 			UpdatedAt:           time.Now().UTC(),
 		}

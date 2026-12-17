@@ -17,7 +17,6 @@ services:
       SETTLEMENT_CONTRACT:     ${SETTLEMENT_CONTRACT}
       CHAIN_ID:                ${CHAIN_ID:-16602}
       RPC_URL:                 ${RPC_URL:-https://evmrpc-testnet.0g.ai}
-      PROVIDER_ADDRESS:        ${PROVIDER_ADDRESS:-}
       # Billing parameters (neuron; 1 0G = 10^18 neuron)
       COMPUTE_PRICE_PER_SEC:   ${COMPUTE_PRICE_PER_SEC:-16667}
       CREATE_FEE:              ${CREATE_FEE:-5000000}
@@ -28,9 +27,24 @@ services:
       BACKEND_TAPP_IP:         ${BACKEND_TAPP_IP:-127.0.0.1}
       BACKEND_TAPP_PORT:       ${BACKEND_TAPP_PORT:-50051}
       BACKEND_APP_NAME:        ${BACKEND_APP_NAME:-0g-sandbox}
+      # Provider identity: local = the TEE signer (new on every tapp-server
+      # restart); kms = the app's KMS key, the same on every boot (needs the
+      # node to consume a KMS; tapp-server >= 0.11.0 lists it in the evidence).
+      PROVIDER_KEY_SOURCE:     ${PROVIDER_KEY_SOURCE:-local}
+      # Per-sandbox usage (#148): set RUNNER_API_URL=http://runner:3003 with a
+      # 0g-daytona runner that serves per-sandbox metrics (0g-daytona #17).
+      # Unset = off. DISK_ENFORCE=true stops sandboxes past their disk size.
+      RUNNER_API_URL:          ${RUNNER_API_URL:-}
+      RUNNER_API_KEY:          ${DAYTONA_RUNNER_API_KEY:-secret_api_token}
+      DISK_ENFORCE:            ${DISK_ENFORCE:-false}
+      # Each running sandbox is told what is coming (disk, balance,
+      # maintenance) in its /run/0g/environment.json; needs 0g-daytona #19.
+      SANDBOX_NOTICES:         ${SANDBOX_NOTICES:-true}
+      BALANCE_NOTICE_MIN:      ${BALANCE_NOTICE_MIN:-60}
       # Dev-only mock overrides (leave empty in production)
       MOCK_TEE:                ${MOCK_TEE:-}
       MOCK_APP_PRIVATE_KEY:    ${MOCK_APP_PRIVATE_KEY:-}
+      MOCK_PROVIDER_PRIVATE_KEY: ${MOCK_PROVIDER_PRIVATE_KEY:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

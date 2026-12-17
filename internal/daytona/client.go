@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ type Sandbox struct {
 	Labels   map[string]string `json:"labels"`
 	CPU      int               `json:"cpu"`
 	Memory   int               `json:"memory"` // GB
+	Disk     int               `json:"disk"`   // GiB requested; not enforced on ext4 (#148)
 	Snapshot string            `json:"snapshot,omitempty"`
 }
 
@@ -26,10 +28,25 @@ type Snapshot struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	ImageName string `json:"imageName"`
-	State     string `json:"state"`
-	CPU       int    `json:"cpu"`
-	Mem       int    `json:"mem"`
-	Disk      int    `json:"disk"`
+	// Ref is the copy of ImageName that Daytona pushed to its internal
+	// registry when the snapshot was created; runners start this, not
+	// ImageName. Empty until the snapshot has been pulled.
+	Ref   string `json:"ref,omitempty"`
+	State string `json:"state"`
+	CPU   int    `json:"cpu"`
+	Mem   int    `json:"mem"`
+	Disk  int    `json:"disk"`
+	// Entrypoint is what Daytona starts; it copies the image's own when the
+	// snapshot was created without one. BuildInfo marks a snapshot Daytona
+	// builds from a Dockerfile, so it runs something other than ImageName.
+	Entrypoint []string           `json:"entrypoint,omitempty"`
+	BuildInfo  *SnapshotBuildInfo `json:"buildInfo,omitempty"`
+}
+
+// SnapshotBuildInfo marks a snapshot built from a Dockerfile. Only the build
+// reference is kept.
+type SnapshotBuildInfo struct {
+	SnapshotRef string `json:"snapshotRef,omitempty"`
 }
 
 // Client is an authenticated Daytona REST client.
@@ -68,12 +85,20 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*http.R
 	return c.http.Do(req)
 }
 
+// ErrNotFound reports a definitive 404 from Daytona: the sandbox does not
+// exist (deleted, or never existed). Callers use errors.Is to distinguish
+// "gone for good" from transient lookup failures.
+var ErrNotFound = errors.New("sandbox not found")
+
 func (c *Client) GetSandbox(ctx context.Context, id string) (*Sandbox, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/api/sandbox/"+id, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("daytona GetSandbox %s: %w", id, ErrNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("daytona GetSandbox %s: status %d", id, resp.StatusCode)
 	}
@@ -81,17 +106,50 @@ func (c *Client) GetSandbox(ctx context.Context, id string) (*Sandbox, error) {
 	return &s, json.NewDecoder(resp.Body).Decode(&s)
 }
 
+// ListSandboxes returns every sandbox visible to the admin key. v0.189+
+// paginates the response as {items, nextCursor}; older versions returned a
+// flat array. Handle both shapes and walk the cursor when present.
 func (c *Client) ListSandboxes(ctx context.Context) ([]Sandbox, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/api/sandbox", nil)
-	if err != nil {
-		return nil, err
+	var all []Sandbox
+	cursor := ""
+	for {
+		// v0.189 caps limit at 200; larger values return 400. Pre-v0.189 ignores.
+		path := "/api/sandbox?limit=200"
+		if cursor != "" {
+			path += "&cursor=" + cursor
+		}
+		resp, err := c.do(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("daytona ListSandboxes: status %d", resp.StatusCode)
+		}
+		// v0.189+ envelope.
+		var paged struct {
+			Items      []Sandbox `json:"items"`
+			NextCursor string    `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(body, &paged); err == nil && paged.Items != nil {
+			all = append(all, paged.Items...)
+			if paged.NextCursor == "" {
+				return all, nil
+			}
+			cursor = paged.NextCursor
+			continue
+		}
+		// Legacy flat array.
+		var flat []Sandbox
+		if err := json.Unmarshal(body, &flat); err != nil {
+			return nil, fmt.Errorf("daytona ListSandboxes: decode: %w", err)
+		}
+		return flat, nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("daytona ListSandboxes: status %d", resp.StatusCode)
-	}
-	var list []Sandbox
-	return list, json.NewDecoder(resp.Body).Decode(&list)
 }
 
 func (c *Client) StopSandbox(ctx context.Context, id string) error {
@@ -180,24 +238,38 @@ func (c *Client) GetSnapshot(ctx context.Context, id string) (*Snapshot, error) 
 	return &s, json.NewDecoder(resp.Body).Decode(&s)
 }
 
-// ListSnapshots returns all Daytona snapshots.
+// ListSnapshots returns all Daytona snapshots. v0.189 paginates GET /api/snapshots
+// as {items, total, page, totalPages} with a default page size of 100, so walk every
+// page rather than returning only the first — otherwise the list silently truncates
+// once the registry holds more than one page of snapshots.
 func (c *Client) ListSnapshots(ctx context.Context) ([]Snapshot, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/api/snapshots", nil)
-	if err != nil {
-		return nil, err
+	var all []Snapshot
+	for page := 1; ; page++ {
+		path := fmt.Sprintf("/api/snapshots?limit=100&page=%d", page)
+		resp, err := c.do(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("daytona list snapshots: %s", body)
+		}
+		var paged struct {
+			Items      []Snapshot `json:"items"`
+			TotalPages int        `json:"totalPages"`
+		}
+		if err := json.Unmarshal(body, &paged); err != nil {
+			return nil, fmt.Errorf("decode snapshots: %w", err)
+		}
+		all = append(all, paged.Items...)
+		if len(paged.Items) == 0 || page >= paged.TotalPages {
+			return all, nil
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("daytona list snapshots: %s", b)
-	}
-	var page struct {
-		Items []Snapshot `json:"items"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
-		return nil, fmt.Errorf("decode snapshots: %w", err)
-	}
-	return page.Items, nil
 }
 
 // BaseURL returns the configured base URL (used by reverse proxy).

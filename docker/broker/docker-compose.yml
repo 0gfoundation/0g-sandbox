@@ -2,7 +2,7 @@ services:
 
   # ── Broker ────────────────────────────────────────────────────────────────────
   broker:
-    image: eliza-registry-vpc.ap-southeast-1.cr.aliyuncs.com/eliza/0g-sandbox:broker
+    image: ${BROKER_IMAGE:-eliza-registry-vpc.ap-southeast-1.cr.aliyuncs.com/eliza/0g-sandbox:broker}
     pull_policy: always
     ports:
       - "${BROKER_PORT:-8082}:8081"
@@ -10,7 +10,8 @@ services:
       # Chain
       RPC_URL:              ${RPC_URL:-https://evmrpc-testnet.0g.ai}
       CHAIN_ID:             ${CHAIN_ID:-16602}
-      SETTLEMENT_CONTRACT:  ${SETTLEMENT_CONTRACT}
+      SETTLEMENT_CONTRACT:  ${SETTLEMENT_CONTRACT:?SETTLEMENT_CONTRACT is required}
+      TAPP_REGISTRY:        ${TAPP_REGISTRY:?TAPP_REGISTRY is required}
       # Redis (broker-only instance)
       REDIS_ADDR:           broker-redis:6379
       REDIS_PASSWORD:       ${BROKER_REDIS_PASSWORD:-}
@@ -27,8 +28,10 @@ services:
       BROKER_THRESHOLD_INTERVALS:  ${BROKER_THRESHOLD_INTERVALS:-2}
       # Payment layer — empty = noop (log-only, top-up manually)
       PAYMENT_LAYER_URL:    ${PAYMENT_LAYER_URL:-}
-      # Debug: expose GET /api/monitor
+      # Debug: GET /api/monitor, admin-signed only — stays off unless
+      # ADMIN_ADDRESSES is also set
       BROKER_DEBUG:         ${BROKER_DEBUG:-false}
+      ADMIN_ADDRESSES:      ${ADMIN_ADDRESSES:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -40,7 +43,7 @@ services:
 
   # ── Broker Redis ───────────────────────────────────────────────────────────────
   broker-redis:
-    image: redis@sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065
+    image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/redis@sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065
     volumes:
       - broker_redis_data:/data
     command: >

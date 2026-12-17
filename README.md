@@ -4,6 +4,10 @@ Private, isolated sandboxes for vibe coding — powered by 0G Network.
 
 > 中文版：[README.zh.md](README.zh.md)
 
+AppId-based attestor authorization, stable app signers, attested app TLS, sealed
+container certificates and the attestor TLS statement:
+[application identity setup](docs/APP_IDENTITY.md).
+
 ---
 
 ## Problem
@@ -92,14 +96,15 @@ Then just describe what you want in plain language, for example:
 
 ---
 
-Claude will walk you through the rest. When asked for configuration details, the key piece
-of information you need is:
+Claude will walk you through the rest. When asked for configuration details, the only piece
+of information you need is the hosted testnet broker:
 
 | Item | Value |
 |------|-------|
-| **Testnet contract** | `0xd7e0CD227e602FedBb93c36B1F5bf415398508a4` |
-| **RPC** | `https://evmrpc-testnet.0g.ai` |
-| **Chain ID** | `16602` |
+| **Testnet broker** | `https://private-sandbox-testnet.0g.ai` |
+
+Claude (or the CLI) reads the rest — `contract_address`, `rpc_url` (`https://evmrpc-testnet.0g.ai`),
+and `chain_id` (`16602`) — from the broker's `GET /api/info`, so there's nothing else to copy by hand.
 
 Claude will handle onboarding, wallet setup, deposit, sandbox creation, and OpenClaw
 configuration automatically.
@@ -124,7 +129,7 @@ tapp-cli -s http://<server>:50051 get-app-key --app-id 0g-sandbox
 
 ## Contract Deployment
 
-See [`CONTRACTS.md`](CONTRACTS.md) for architecture, deploy/upgrade/verify instructions, and contract addresses.
+See [`CONTRACTS.md`](contracts/README.md) for architecture, deploy/upgrade/verify instructions, and contract addresses.
 
 ---
 
@@ -147,7 +152,8 @@ go run ./cmd/billing/
 | `SETTLEMENT_CONTRACT` | (required) | BeaconProxy address |
 | `RPC_URL` | (required) | EVM RPC endpoint |
 | `CHAIN_ID` | (required) | Chain ID (e.g. 16602) |
-| `PROVIDER_ADDRESS` | (required) | Provider's Ethereum address |
+| `BACKEND_APP_NAME` | (required) | tapp app-id = TappRegistry appId; the app owner (standing admin) and provider identity are both derived from it at runtime |
+| `PROVIDER_KEY_SOURCE` | `local` | Provider identity. `local`: the node's TEE signer, new on every tapp-server restart, so a reboot moves balances, the service and gas to a new address. `kms`: the stable app signer (`GetAppSigner`, material `provider`), the same on every boot and node; requires KMS with attested admission and tapp-server ≥ 0.12.0 with measured typed identities. Register it with `cmd/provider register --kms` |
 | `REDIS_ADDR` | `redis:6379` | Redis address |
 | `COMPUTE_PRICE_PER_SEC` | `16667` | neuron/sec fallback (used only when per-resource on-chain pricing is not set) |
 | `CREATE_FEE` | `5000000` | neuron flat fee fallback (on-chain value takes priority after provider registration) |
@@ -155,8 +161,12 @@ go run ./cmd/billing/
 | `SSH_GATEWAY_HOST` | — | SSH gateway host rewritten in SSH commands (e.g. `<provider-ip>`); falls back to browser hostname if unset |
 | `PROXY_DOMAIN` | — | Domain template for sandbox service-port URLs: `http://<port>-<id>.<PROXY_DOMAIN>/<path>`. Use `<your-ip>.nip.io:4000` (nip.io) or `sandbox.yourdomain.com` (real domain with nginx). |
 | `PORT` | `8080` | HTTP server port |
+| `TLS_ENABLED` | `false` | `true`: terminate TLS with the attested app certificate from tapp (`GetAppTlsCert`) so callers can pin it |
+| `ATTESTOR_APP_ID` | — | Attestor tapp appId. Its discovered stable app signer becomes an application admin; with `PROVIDER_KEY_SOURCE=kms` its TLS pins are served, signed, at `GET /api/attestor-tls`. Needs `BACKEND_TAPP_SOCKET`. Without `PROVIDER_KEY_SOURCE=kms` the server starts with a warning and that endpoint answers 503; without `TLS_ENABLED=true` it also starts with a warning |
+| `ATTESTOR_INSTANCE` | — | Re-authorizes the attestor app's registration instance after a re-registration or ownership transfer: `<registeredAt>:<0x owner>` from its `getAppInfo`. Replaces the instance stored on first use; a malformed value refuses startup. Read only from the process environment, never from a `.env` file: a compose must forward it, as `docker/sandbox/docker-compose.yml` does. See [docs/APP_IDENTITY.md](docs/APP_IDENTITY.md) |
 | `MOCK_TEE` | — | Set to `true` for local dev (uses `MOCK_APP_PRIVATE_KEY` instead of TDX gRPC) |
 | `MOCK_APP_PRIVATE_KEY` | — | Hex private key used when `MOCK_TEE=true` |
+| `MOCK_PROVIDER_PRIVATE_KEY` | — | Hex private key used as the KMS provider key when `MOCK_TEE=true` and `PROVIDER_KEY_SOURCE=kms` |
 
 ### SSH Gateway Key Generation
 
@@ -208,33 +218,41 @@ tapp-cli -s http://<tapp-server>:50051 get-app-container-status --app-id 0g-sand
 tapp-cli -s http://<tapp-server>:50051 get-app-logs --app-id 0g-sandbox -n 100
 ```
 
-The TEE key is automatically generated and managed by the tapp-daemon. Retrieve the
-Ethereum address for provider registration:
+The TEE key is automatically generated and managed by the tapp-daemon. The provider
+registers an `appId` rather than a raw signer address; TappRegistry stores the active
+TEE node set and the billing proxy reads it on every voucher verification.
 
 ```bash
-tapp-cli -s http://<tapp-server>:50051 get-app-key --app-id 0g-sandbox
-# → Ethereum Address: 0x...  ← use as --tee-signer when registering the provider
+# Inspect the app's current trust root (compose hash, image hashes, TEE nodes)
+tapp-cli -s http://<tapp-server>:50051 get-app-info --app-id 0g-sandbox
 ```
 
-> **Note**: if the app is redeployed and the TEE key changes, re-register the provider
-> with the new signer address (`cmd/provider register --tee-signer <new-addr>`).
-> This increments `signerVersion` — all users must re-acknowledge before vouchers settle.
+> If the TEE key rotates (redeploy, manual `addNode` / `removeNode`), TappRegistry
+> bumps `ackVersion(appId)` and every prior user acknowledgement becomes stale.
+> Users re-acknowledge via `cmd/user acknowledge` before further vouchers settle.
 
 ---
 
 ## User Operations
 
-Users interact with the system via:
-1. **On-chain**: deposit funds and acknowledge the TEE signer
-2. **HTTP API**: create, list, stop, and delete sandboxes (authenticated via EIP-191 signatures)
+Users interact with the system through one of two surfaces, both backed by the
+same on-chain `(deposit + ack appId)` and EIP-191 sandbox API model:
 
-See [`CLI.md`](CLI.md) for the full `cmd/user` reference and onboarding flow.
+- **Broker web frontend** (`GET /` on the broker, served from `web/user.html`) —
+  recommended path. Connect a web3 wallet, the page reads broker's own `appId`
+  from `GET /api/info` and prompts to `tap.acknowledgeApp(brokerAppId)`, then
+  shows the indexed provider marketplace. Picking a provider and clicking
+  `+ new` triggers `tap.acknowledgeApp(providerAppId)` and the sandbox create
+  flow goes through the broker's `/proxy/:provider/*` reverse proxy. See
+  [Broker: User Entry Portal](#broker-user-entry-portal) below.
+- **`cmd/user` CLI** — same operations from the terminal, useful for scripted
+  / CI flows. Documented in [`CLI.md`](CLI.md).
 
 **Minimum balance to create a sandbox:**
 ```
 minBalance = CREATE_FEE + COMPUTE_PRICE_PER_SEC × VOUCHER_INTERVAL_SEC
 ```
-Exact values depend on the provider's on-chain registration. Check `GET /info` for the live
+Exact values depend on the provider's on-chain registration. Check `GET /api/info` for the live
 `create_fee`, `compute_price_per_sec`, and `min_balance` for the provider you're using.
 
 Sandboxes are automatically stopped when the user's balance is exhausted.
@@ -265,8 +283,36 @@ caller. Trust is rooted in the TEE hardware, not in operator configuration.
 ### Provider Marketplace
 
 The Broker indexes registered providers from chain events (via `cmd/broker` → `internal/indexer`)
-and exposes them at `GET /api/providers`. The dashboard UI uses this to let users pick a
-provider without knowing any provider URLs directly.
+and exposes them at `GET /api/providers`. Each entry includes the provider's `app_id`
+(the appId bound to its SandboxServing service) so the user frontend can route an ack
+straight to TappRegistry without an extra chain read.
+
+### Web Frontend (`GET /`)
+
+The broker embeds `web/user.html` and serves it at `/`. This is the production
+entry point for end users — no CLI install required.
+
+The full UX flow:
+
+1. Page loads → `GET /api/info` returns `{contract_address, tapp_registry, app_id, chain_id, rpc_url}`.
+   `app_id` is the broker's own tapp app-id (read from `BACKEND_APP_NAME`);
+   `tapp_registry` is the TappRegistry contract address. Both are needed to
+   call `tap.acknowledgeApp` from the browser.
+2. User clicks **Connect Wallet** → broker prompts with the on-chain trust root
+   (composeHash, image hashes, active TEE nodes + their teeUrl, ackVersion)
+   pulled live from `tap.getAppInfo(brokerAppId)` and asks them to sign
+   `tap.acknowledgeApp(brokerAppId)`. The modal includes a `tapp-cli get-evidence`
+   pointer for users who want to remote-attest the TEE before signing.
+3. `GET /api/providers` populates the marketplace; each provider card shows
+   address, app_id, prices, balance, and the user's sandbox list (fetched
+   through `/proxy/:provider/api/sandbox_list?wallet=`).
+4. **+ new** on a provider card runs the same trust-root prompt for that
+   provider's appId, then opens the create modal. Without ack, the create
+   step aborts cleanly — no sandbox is opened until both acks succeed.
+5. All `signedFetch` calls (create, stop, delete, etc.) go through the broker's
+   `/proxy/:providerAddr/*` reverse proxy back to the sandbox provider, so the
+   browser stays on the broker origin (no CORS to manage) and the broker can
+   observe the request stream for balance monitoring.
 
 ### Balance Monitoring & Automatic Top-up
 
@@ -298,6 +344,8 @@ Derived from **T_react** — time from alert to funds landing on-chain:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SETTLEMENT_CONTRACT` | (required) | BeaconProxy address (same as billing proxy) |
+| `TAPP_REGISTRY` | (required) | TappRegistry contract address — broker verifies session signatures against active TEE nodes per provider's `appId` |
+| `BACKEND_APP_NAME` | (required) | Broker's own tapp app-id — used to fetch its TEE key and surfaced via `GET /api/info` so the user frontend can ack the broker in TappRegistry |
 | `RPC_URL` | `https://evmrpc-testnet.0g.ai` | EVM RPC endpoint |
 | `CHAIN_ID` | `16602` | Chain ID |
 | `BROKER_PORT` | `8082` | HTTP port |
@@ -305,7 +353,8 @@ Derived from **T_react** — time from alert to funds landing on-chain:
 | `BROKER_THRESHOLD_INTERVALS` | `2` | Alert when balance < burn × interval × N |
 | `BROKER_TOPUP_INTERVALS` | `3` | Top-up to burn × interval × N neuron |
 | `PAYMENT_LAYER_URL` | — | Payment Layer HTTP endpoint; empty = log-only (noop) |
-| `BROKER_DEBUG` | `false` | Expose `GET /api/monitor` to inspect live sessions |
+| `BROKER_DEBUG` | `false` | Expose `GET /api/monitor` to inspect live sessions — admin-signed only, and only when `ADMIN_ADDRESSES` is set |
+| `ADMIN_ADDRESSES` | — | Comma-separated wallets allowed to call `GET /api/monitor` (see `docs/router-design.md`) |
 
 ### Tapp Deployment
 
@@ -345,4 +394,4 @@ go test ./...
 make test-contracts
 ```
 
-See [`TESTING.md`](TESTING.md) for unit, integration, and E2E test details.
+See [`TESTING.md`](docs/TESTING.md) for unit, integration, and E2E test details.

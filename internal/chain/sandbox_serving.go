@@ -41,7 +41,7 @@ type SandboxServingSandboxVoucher struct {
 
 // SandboxServingMetaData contains all meta data concerning the SandboxServing contract.
 var SandboxServingMetaData = &bind.MetaData{
-	ABI: "[{\"type\":\"constructor\",\"inputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"LOCK_TIME\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"acknowledgeTEESigner\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"acknowledged\",\"type\":\"bool\",\"internalType\":\"bool\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"addOrUpdateService\",\"inputs\":[{\"name\":\"url\",\"type\":\"string\",\"internalType\":\"string\"},{\"name\":\"teeSignerAddress\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"pricePerCPUPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"createFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"pricePerMemGBPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"outputs\":[],\"stateMutability\":\"payable\"},{\"type\":\"function\",\"name\":\"balanceOfBatch\",\"inputs\":[{\"name\":\"users\",\"type\":\"address[]\",\"internalType\":\"address[]\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"balances\",\"type\":\"uint256[]\",\"internalType\":\"uint256[]\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"deposit\",\"inputs\":[{\"name\":\"recipient\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"payable\"},{\"type\":\"function\",\"name\":\"domainSeparator\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"getBalance\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"balance\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"pendingRefund\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"refundUnlockAt\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"getLastNonce\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"getProviderEarnings\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"initialize\",\"inputs\":[{\"name\":\"providerStake_\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"isTEEAcknowledged\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bool\",\"internalType\":\"bool\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"owner\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"previewSettlementResults\",\"inputs\":[{\"name\":\"vouchers\",\"type\":\"tuple[]\",\"internalType\":\"structSandboxServing.SandboxVoucher[]\",\"components\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"totalFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"usageHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"nonce\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"signature\",\"type\":\"bytes\",\"internalType\":\"bytes\"}]}],\"outputs\":[{\"name\":\"statuses\",\"type\":\"uint8[]\",\"internalType\":\"enumSandboxServing.SettlementStatus[]\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"providerEarnings\",\"inputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"providerStake\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"providerStakes\",\"inputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"requestRefund\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"serviceExists\",\"inputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bool\",\"internalType\":\"bool\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"services\",\"inputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"url\",\"type\":\"string\",\"internalType\":\"string\"},{\"name\":\"teeSignerAddress\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"pricePerCPUPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"createFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"signerVersion\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"pricePerMemGBPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"setProviderStake\",\"inputs\":[{\"name\":\"newStake\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"settleFeesWithTEE\",\"inputs\":[{\"name\":\"vouchers\",\"type\":\"tuple[]\",\"internalType\":\"structSandboxServing.SandboxVoucher[]\",\"components\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"totalFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"usageHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"nonce\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"signature\",\"type\":\"bytes\",\"internalType\":\"bytes\"}]}],\"outputs\":[{\"name\":\"statuses\",\"type\":\"uint8[]\",\"internalType\":\"enumSandboxServing.SettlementStatus[]\"}],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"transferOwnership\",\"inputs\":[{\"name\":\"newOwner\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"withdrawEarnings\",\"inputs\":[],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"withdrawRefund\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"event\",\"name\":\"Deposited\",\"inputs\":[{\"name\":\"recipient\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"sender\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"EarningsWithdrawn\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"OwnershipTransferred\",\"inputs\":[{\"name\":\"previousOwner\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"newOwner\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"ProviderStakeUpdated\",\"inputs\":[{\"name\":\"oldStake\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"},{\"name\":\"newStake\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"RefundRequested\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"},{\"name\":\"unlockAt\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"RefundWithdrawn\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"ServiceUpdated\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"url\",\"type\":\"string\",\"indexed\":false,\"internalType\":\"string\"},{\"name\":\"teeSignerAddress\",\"type\":\"address\",\"indexed\":false,\"internalType\":\"address\"},{\"name\":\"signerVersion\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"TEESignerAcknowledged\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"acknowledged\",\"type\":\"bool\",\"indexed\":false,\"internalType\":\"bool\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"VoucherSettled\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"totalFee\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"},{\"name\":\"usageHash\",\"type\":\"bytes32\",\"indexed\":false,\"internalType\":\"bytes32\"},{\"name\":\"nonce\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"},{\"name\":\"status\",\"type\":\"uint8\",\"indexed\":false,\"internalType\":\"enumSandboxServing.SettlementStatus\"}],\"anonymous\":false}]",
+	ABI: "[{\"type\":\"constructor\",\"inputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"LOCK_TIME\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"addOrUpdateKmsService\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"url\",\"type\":\"string\",\"internalType\":\"string\"},{\"name\":\"appId\",\"type\":\"string\",\"internalType\":\"string\"},{\"name\":\"pricePerCPUPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"createFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"pricePerMemGBPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"endorsement\",\"type\":\"bytes\",\"internalType\":\"bytes\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"addOrUpdateService\",\"inputs\":[{\"name\":\"signer\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"url\",\"type\":\"string\",\"internalType\":\"string\"},{\"name\":\"appId\",\"type\":\"string\",\"internalType\":\"string\"},{\"name\":\"pricePerCPUPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"createFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"pricePerMemGBPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"balanceOfBatch\",\"inputs\":[{\"name\":\"users\",\"type\":\"address[]\",\"internalType\":\"address[]\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"balances\",\"type\":\"uint256[]\",\"internalType\":\"uint256[]\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"deposit\",\"inputs\":[{\"name\":\"recipient\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"payable\"},{\"type\":\"function\",\"name\":\"domainSeparator\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"getBalance\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"balance\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"pendingRefund\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"refundUnlockAt\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"getLastNonce\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"getProviderEarnings\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"initialize\",\"inputs\":[{\"name\":\"tappRegistry_\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"isActiveProvider\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bool\",\"internalType\":\"bool\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"isTEEAcknowledged\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bool\",\"internalType\":\"bool\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"kmsBindings\",\"inputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"epoch\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"appIdHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"kmsProviderDigest\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"appId\",\"type\":\"string\",\"internalType\":\"string\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"owner\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"previewSettlementResults\",\"inputs\":[{\"name\":\"vouchers\",\"type\":\"tuple[]\",\"internalType\":\"structSandboxServing.SandboxVoucher[]\",\"components\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"totalFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"usageHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"nonce\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"signature\",\"type\":\"bytes\",\"internalType\":\"bytes\"}]}],\"outputs\":[{\"name\":\"statuses\",\"type\":\"uint8[]\",\"internalType\":\"enumSandboxServing.SettlementStatus[]\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"providerEarnings\",\"inputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"removeService\",\"inputs\":[{\"name\":\"signer\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"repinKmsProvider\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"requestRefund\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"serviceExists\",\"inputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"\",\"type\":\"bool\",\"internalType\":\"bool\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"services\",\"inputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[{\"name\":\"url\",\"type\":\"string\",\"internalType\":\"string\"},{\"name\":\"appId\",\"type\":\"string\",\"internalType\":\"string\"},{\"name\":\"pricePerCPUPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"pricePerMemGBPerMin\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"createFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"setTappRegistry\",\"inputs\":[{\"name\":\"newRegistry\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"settleFeesWithTEE\",\"inputs\":[{\"name\":\"vouchers\",\"type\":\"tuple[]\",\"internalType\":\"structSandboxServing.SandboxVoucher[]\",\"components\":[{\"name\":\"user\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"},{\"name\":\"totalFee\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"usageHash\",\"type\":\"bytes32\",\"internalType\":\"bytes32\"},{\"name\":\"nonce\",\"type\":\"uint256\",\"internalType\":\"uint256\"},{\"name\":\"signature\",\"type\":\"bytes\",\"internalType\":\"bytes\"}]}],\"outputs\":[{\"name\":\"statuses\",\"type\":\"uint8[]\",\"internalType\":\"enumSandboxServing.SettlementStatus[]\"}],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"tappRegistry\",\"inputs\":[],\"outputs\":[{\"name\":\"\",\"type\":\"address\",\"internalType\":\"contractITappRegistry\"}],\"stateMutability\":\"view\"},{\"type\":\"function\",\"name\":\"transferOwnership\",\"inputs\":[{\"name\":\"newOwner\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"withdrawEarnings\",\"inputs\":[{\"name\":\"signer\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"function\",\"name\":\"withdrawRefund\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"internalType\":\"address\"}],\"outputs\":[],\"stateMutability\":\"nonpayable\"},{\"type\":\"event\",\"name\":\"Deposited\",\"inputs\":[{\"name\":\"recipient\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"sender\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"EarningsWithdrawn\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"to\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"KmsProviderBound\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"appId\",\"type\":\"string\",\"indexed\":false,\"internalType\":\"string\"},{\"name\":\"endorsingNode\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"epoch\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"KmsProviderRepinned\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"previousEpoch\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"},{\"name\":\"epoch\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"OwnershipTransferred\",\"inputs\":[{\"name\":\"previousOwner\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"newOwner\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"RefundRequested\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"},{\"name\":\"unlockAt\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"RefundWithdrawn\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"amount\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"ServiceRemoved\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"appOwner\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"ServiceUpdated\",\"inputs\":[{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"appId\",\"type\":\"string\",\"indexed\":false,\"internalType\":\"string\"},{\"name\":\"url\",\"type\":\"string\",\"indexed\":false,\"internalType\":\"string\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"TappRegistryUpdated\",\"inputs\":[{\"name\":\"previousRegistry\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"newRegistry\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"}],\"anonymous\":false},{\"type\":\"event\",\"name\":\"VoucherSettled\",\"inputs\":[{\"name\":\"user\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"provider\",\"type\":\"address\",\"indexed\":true,\"internalType\":\"address\"},{\"name\":\"totalFee\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"},{\"name\":\"usageHash\",\"type\":\"bytes32\",\"indexed\":false,\"internalType\":\"bytes32\"},{\"name\":\"nonce\",\"type\":\"uint256\",\"indexed\":false,\"internalType\":\"uint256\"},{\"name\":\"status\",\"type\":\"uint8\",\"indexed\":false,\"internalType\":\"enumSandboxServing.SettlementStatus\"}],\"anonymous\":false}]",
 }
 
 // SandboxServingABI is the input ABI used to generate the binding from.
@@ -395,6 +395,37 @@ func (_SandboxServing *SandboxServingCallerSession) GetProviderEarnings(provider
 	return _SandboxServing.Contract.GetProviderEarnings(&_SandboxServing.CallOpts, provider)
 }
 
+// IsActiveProvider is a free data retrieval call binding the contract method 0x9b5e1a3b.
+//
+// Solidity: function isActiveProvider(address provider) view returns(bool)
+func (_SandboxServing *SandboxServingCaller) IsActiveProvider(opts *bind.CallOpts, provider common.Address) (bool, error) {
+	var out []interface{}
+	err := _SandboxServing.contract.Call(opts, &out, "isActiveProvider", provider)
+
+	if err != nil {
+		return *new(bool), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(bool)).(*bool)
+
+	return out0, err
+
+}
+
+// IsActiveProvider is a free data retrieval call binding the contract method 0x9b5e1a3b.
+//
+// Solidity: function isActiveProvider(address provider) view returns(bool)
+func (_SandboxServing *SandboxServingSession) IsActiveProvider(provider common.Address) (bool, error) {
+	return _SandboxServing.Contract.IsActiveProvider(&_SandboxServing.CallOpts, provider)
+}
+
+// IsActiveProvider is a free data retrieval call binding the contract method 0x9b5e1a3b.
+//
+// Solidity: function isActiveProvider(address provider) view returns(bool)
+func (_SandboxServing *SandboxServingCallerSession) IsActiveProvider(provider common.Address) (bool, error) {
+	return _SandboxServing.Contract.IsActiveProvider(&_SandboxServing.CallOpts, provider)
+}
+
 // IsTEEAcknowledged is a free data retrieval call binding the contract method 0xec4e8f2b.
 //
 // Solidity: function isTEEAcknowledged(address user, address provider) view returns(bool)
@@ -424,6 +455,82 @@ func (_SandboxServing *SandboxServingSession) IsTEEAcknowledged(user common.Addr
 // Solidity: function isTEEAcknowledged(address user, address provider) view returns(bool)
 func (_SandboxServing *SandboxServingCallerSession) IsTEEAcknowledged(user common.Address, provider common.Address) (bool, error) {
 	return _SandboxServing.Contract.IsTEEAcknowledged(&_SandboxServing.CallOpts, user, provider)
+}
+
+// KmsBindings is a free data retrieval call binding the contract method 0x66e7e891.
+//
+// Solidity: function kmsBindings(address ) view returns(uint256 epoch, bytes32 appIdHash)
+func (_SandboxServing *SandboxServingCaller) KmsBindings(opts *bind.CallOpts, arg0 common.Address) (struct {
+	Epoch     *big.Int
+	AppIdHash [32]byte
+}, error) {
+	var out []interface{}
+	err := _SandboxServing.contract.Call(opts, &out, "kmsBindings", arg0)
+
+	outstruct := new(struct {
+		Epoch     *big.Int
+		AppIdHash [32]byte
+	})
+	if err != nil {
+		return *outstruct, err
+	}
+
+	outstruct.Epoch = *abi.ConvertType(out[0], new(*big.Int)).(**big.Int)
+	outstruct.AppIdHash = *abi.ConvertType(out[1], new([32]byte)).(*[32]byte)
+
+	return *outstruct, err
+
+}
+
+// KmsBindings is a free data retrieval call binding the contract method 0x66e7e891.
+//
+// Solidity: function kmsBindings(address ) view returns(uint256 epoch, bytes32 appIdHash)
+func (_SandboxServing *SandboxServingSession) KmsBindings(arg0 common.Address) (struct {
+	Epoch     *big.Int
+	AppIdHash [32]byte
+}, error) {
+	return _SandboxServing.Contract.KmsBindings(&_SandboxServing.CallOpts, arg0)
+}
+
+// KmsBindings is a free data retrieval call binding the contract method 0x66e7e891.
+//
+// Solidity: function kmsBindings(address ) view returns(uint256 epoch, bytes32 appIdHash)
+func (_SandboxServing *SandboxServingCallerSession) KmsBindings(arg0 common.Address) (struct {
+	Epoch     *big.Int
+	AppIdHash [32]byte
+}, error) {
+	return _SandboxServing.Contract.KmsBindings(&_SandboxServing.CallOpts, arg0)
+}
+
+// KmsProviderDigest is a free data retrieval call binding the contract method 0x29572b75.
+//
+// Solidity: function kmsProviderDigest(address provider, string appId) view returns(bytes32)
+func (_SandboxServing *SandboxServingCaller) KmsProviderDigest(opts *bind.CallOpts, provider common.Address, appId string) ([32]byte, error) {
+	var out []interface{}
+	err := _SandboxServing.contract.Call(opts, &out, "kmsProviderDigest", provider, appId)
+
+	if err != nil {
+		return *new([32]byte), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+
+	return out0, err
+
+}
+
+// KmsProviderDigest is a free data retrieval call binding the contract method 0x29572b75.
+//
+// Solidity: function kmsProviderDigest(address provider, string appId) view returns(bytes32)
+func (_SandboxServing *SandboxServingSession) KmsProviderDigest(provider common.Address, appId string) ([32]byte, error) {
+	return _SandboxServing.Contract.KmsProviderDigest(&_SandboxServing.CallOpts, provider, appId)
+}
+
+// KmsProviderDigest is a free data retrieval call binding the contract method 0x29572b75.
+//
+// Solidity: function kmsProviderDigest(address provider, string appId) view returns(bytes32)
+func (_SandboxServing *SandboxServingCallerSession) KmsProviderDigest(provider common.Address, appId string) ([32]byte, error) {
+	return _SandboxServing.Contract.KmsProviderDigest(&_SandboxServing.CallOpts, provider, appId)
 }
 
 // Owner is a free data retrieval call binding the contract method 0x8da5cb5b.
@@ -519,68 +626,6 @@ func (_SandboxServing *SandboxServingCallerSession) ProviderEarnings(arg0 common
 	return _SandboxServing.Contract.ProviderEarnings(&_SandboxServing.CallOpts, arg0)
 }
 
-// ProviderStake is a free data retrieval call binding the contract method 0x324f2dce.
-//
-// Solidity: function providerStake() view returns(uint256)
-func (_SandboxServing *SandboxServingCaller) ProviderStake(opts *bind.CallOpts) (*big.Int, error) {
-	var out []interface{}
-	err := _SandboxServing.contract.Call(opts, &out, "providerStake")
-
-	if err != nil {
-		return *new(*big.Int), err
-	}
-
-	out0 := *abi.ConvertType(out[0], new(*big.Int)).(**big.Int)
-
-	return out0, err
-
-}
-
-// ProviderStake is a free data retrieval call binding the contract method 0x324f2dce.
-//
-// Solidity: function providerStake() view returns(uint256)
-func (_SandboxServing *SandboxServingSession) ProviderStake() (*big.Int, error) {
-	return _SandboxServing.Contract.ProviderStake(&_SandboxServing.CallOpts)
-}
-
-// ProviderStake is a free data retrieval call binding the contract method 0x324f2dce.
-//
-// Solidity: function providerStake() view returns(uint256)
-func (_SandboxServing *SandboxServingCallerSession) ProviderStake() (*big.Int, error) {
-	return _SandboxServing.Contract.ProviderStake(&_SandboxServing.CallOpts)
-}
-
-// ProviderStakes is a free data retrieval call binding the contract method 0x0d6b4c9f.
-//
-// Solidity: function providerStakes(address ) view returns(uint256)
-func (_SandboxServing *SandboxServingCaller) ProviderStakes(opts *bind.CallOpts, arg0 common.Address) (*big.Int, error) {
-	var out []interface{}
-	err := _SandboxServing.contract.Call(opts, &out, "providerStakes", arg0)
-
-	if err != nil {
-		return *new(*big.Int), err
-	}
-
-	out0 := *abi.ConvertType(out[0], new(*big.Int)).(**big.Int)
-
-	return out0, err
-
-}
-
-// ProviderStakes is a free data retrieval call binding the contract method 0x0d6b4c9f.
-//
-// Solidity: function providerStakes(address ) view returns(uint256)
-func (_SandboxServing *SandboxServingSession) ProviderStakes(arg0 common.Address) (*big.Int, error) {
-	return _SandboxServing.Contract.ProviderStakes(&_SandboxServing.CallOpts, arg0)
-}
-
-// ProviderStakes is a free data retrieval call binding the contract method 0x0d6b4c9f.
-//
-// Solidity: function providerStakes(address ) view returns(uint256)
-func (_SandboxServing *SandboxServingCallerSession) ProviderStakes(arg0 common.Address) (*big.Int, error) {
-	return _SandboxServing.Contract.ProviderStakes(&_SandboxServing.CallOpts, arg0)
-}
-
 // ServiceExists is a free data retrieval call binding the contract method 0x0a2a8f88.
 //
 // Solidity: function serviceExists(address ) view returns(bool)
@@ -614,36 +659,33 @@ func (_SandboxServing *SandboxServingCallerSession) ServiceExists(arg0 common.Ad
 
 // Services is a free data retrieval call binding the contract method 0x6d966d01.
 //
-// Solidity: function services(address ) view returns(string url, address teeSignerAddress, uint256 pricePerCPUPerMin, uint256 createFee, uint256 signerVersion, uint256 pricePerMemGBPerMin)
+// Solidity: function services(address ) view returns(string url, string appId, uint256 pricePerCPUPerMin, uint256 pricePerMemGBPerMin, uint256 createFee)
 func (_SandboxServing *SandboxServingCaller) Services(opts *bind.CallOpts, arg0 common.Address) (struct {
 	Url                 string
-	TeeSignerAddress    common.Address
+	AppId               string
 	PricePerCPUPerMin   *big.Int
-	CreateFee           *big.Int
-	SignerVersion       *big.Int
 	PricePerMemGBPerMin *big.Int
+	CreateFee           *big.Int
 }, error) {
 	var out []interface{}
 	err := _SandboxServing.contract.Call(opts, &out, "services", arg0)
 
 	outstruct := new(struct {
 		Url                 string
-		TeeSignerAddress    common.Address
+		AppId               string
 		PricePerCPUPerMin   *big.Int
-		CreateFee           *big.Int
-		SignerVersion       *big.Int
 		PricePerMemGBPerMin *big.Int
+		CreateFee           *big.Int
 	})
 	if err != nil {
 		return *outstruct, err
 	}
 
 	outstruct.Url = *abi.ConvertType(out[0], new(string)).(*string)
-	outstruct.TeeSignerAddress = *abi.ConvertType(out[1], new(common.Address)).(*common.Address)
+	outstruct.AppId = *abi.ConvertType(out[1], new(string)).(*string)
 	outstruct.PricePerCPUPerMin = *abi.ConvertType(out[2], new(*big.Int)).(**big.Int)
-	outstruct.CreateFee = *abi.ConvertType(out[3], new(*big.Int)).(**big.Int)
-	outstruct.SignerVersion = *abi.ConvertType(out[4], new(*big.Int)).(**big.Int)
-	outstruct.PricePerMemGBPerMin = *abi.ConvertType(out[5], new(*big.Int)).(**big.Int)
+	outstruct.PricePerMemGBPerMin = *abi.ConvertType(out[3], new(*big.Int)).(**big.Int)
+	outstruct.CreateFee = *abi.ConvertType(out[4], new(*big.Int)).(**big.Int)
 
 	return *outstruct, err
 
@@ -651,72 +693,101 @@ func (_SandboxServing *SandboxServingCaller) Services(opts *bind.CallOpts, arg0 
 
 // Services is a free data retrieval call binding the contract method 0x6d966d01.
 //
-// Solidity: function services(address ) view returns(string url, address teeSignerAddress, uint256 pricePerCPUPerMin, uint256 createFee, uint256 signerVersion, uint256 pricePerMemGBPerMin)
+// Solidity: function services(address ) view returns(string url, string appId, uint256 pricePerCPUPerMin, uint256 pricePerMemGBPerMin, uint256 createFee)
 func (_SandboxServing *SandboxServingSession) Services(arg0 common.Address) (struct {
 	Url                 string
-	TeeSignerAddress    common.Address
+	AppId               string
 	PricePerCPUPerMin   *big.Int
-	CreateFee           *big.Int
-	SignerVersion       *big.Int
 	PricePerMemGBPerMin *big.Int
+	CreateFee           *big.Int
 }, error) {
 	return _SandboxServing.Contract.Services(&_SandboxServing.CallOpts, arg0)
 }
 
 // Services is a free data retrieval call binding the contract method 0x6d966d01.
 //
-// Solidity: function services(address ) view returns(string url, address teeSignerAddress, uint256 pricePerCPUPerMin, uint256 createFee, uint256 signerVersion, uint256 pricePerMemGBPerMin)
+// Solidity: function services(address ) view returns(string url, string appId, uint256 pricePerCPUPerMin, uint256 pricePerMemGBPerMin, uint256 createFee)
 func (_SandboxServing *SandboxServingCallerSession) Services(arg0 common.Address) (struct {
 	Url                 string
-	TeeSignerAddress    common.Address
+	AppId               string
 	PricePerCPUPerMin   *big.Int
-	CreateFee           *big.Int
-	SignerVersion       *big.Int
 	PricePerMemGBPerMin *big.Int
+	CreateFee           *big.Int
 }, error) {
 	return _SandboxServing.Contract.Services(&_SandboxServing.CallOpts, arg0)
 }
 
-// AcknowledgeTEESigner is a paid mutator transaction binding the contract method 0x7ff6fc1c.
+// TappRegistry is a free data retrieval call binding the contract method 0xb76ce577.
 //
-// Solidity: function acknowledgeTEESigner(address provider, bool acknowledged) returns()
-func (_SandboxServing *SandboxServingTransactor) AcknowledgeTEESigner(opts *bind.TransactOpts, provider common.Address, acknowledged bool) (*types.Transaction, error) {
-	return _SandboxServing.contract.Transact(opts, "acknowledgeTEESigner", provider, acknowledged)
+// Solidity: function tappRegistry() view returns(address)
+func (_SandboxServing *SandboxServingCaller) TappRegistry(opts *bind.CallOpts) (common.Address, error) {
+	var out []interface{}
+	err := _SandboxServing.contract.Call(opts, &out, "tappRegistry")
+
+	if err != nil {
+		return *new(common.Address), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(common.Address)).(*common.Address)
+
+	return out0, err
+
 }
 
-// AcknowledgeTEESigner is a paid mutator transaction binding the contract method 0x7ff6fc1c.
+// TappRegistry is a free data retrieval call binding the contract method 0xb76ce577.
 //
-// Solidity: function acknowledgeTEESigner(address provider, bool acknowledged) returns()
-func (_SandboxServing *SandboxServingSession) AcknowledgeTEESigner(provider common.Address, acknowledged bool) (*types.Transaction, error) {
-	return _SandboxServing.Contract.AcknowledgeTEESigner(&_SandboxServing.TransactOpts, provider, acknowledged)
+// Solidity: function tappRegistry() view returns(address)
+func (_SandboxServing *SandboxServingSession) TappRegistry() (common.Address, error) {
+	return _SandboxServing.Contract.TappRegistry(&_SandboxServing.CallOpts)
 }
 
-// AcknowledgeTEESigner is a paid mutator transaction binding the contract method 0x7ff6fc1c.
+// TappRegistry is a free data retrieval call binding the contract method 0xb76ce577.
 //
-// Solidity: function acknowledgeTEESigner(address provider, bool acknowledged) returns()
-func (_SandboxServing *SandboxServingTransactorSession) AcknowledgeTEESigner(provider common.Address, acknowledged bool) (*types.Transaction, error) {
-	return _SandboxServing.Contract.AcknowledgeTEESigner(&_SandboxServing.TransactOpts, provider, acknowledged)
+// Solidity: function tappRegistry() view returns(address)
+func (_SandboxServing *SandboxServingCallerSession) TappRegistry() (common.Address, error) {
+	return _SandboxServing.Contract.TappRegistry(&_SandboxServing.CallOpts)
 }
 
-// AddOrUpdateService is a paid mutator transaction binding the contract method 0x95b67a7b.
+// AddOrUpdateKmsService is a paid mutator transaction binding the contract method 0xc5a32ed0.
 //
-// Solidity: function addOrUpdateService(string url, address teeSignerAddress, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin) payable returns()
-func (_SandboxServing *SandboxServingTransactor) AddOrUpdateService(opts *bind.TransactOpts, url string, teeSignerAddress common.Address, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.contract.Transact(opts, "addOrUpdateService", url, teeSignerAddress, pricePerCPUPerMin, createFee, pricePerMemGBPerMin)
+// Solidity: function addOrUpdateKmsService(address provider, string url, string appId, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin, bytes endorsement) returns()
+func (_SandboxServing *SandboxServingTransactor) AddOrUpdateKmsService(opts *bind.TransactOpts, provider common.Address, url string, appId string, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int, endorsement []byte) (*types.Transaction, error) {
+	return _SandboxServing.contract.Transact(opts, "addOrUpdateKmsService", provider, url, appId, pricePerCPUPerMin, createFee, pricePerMemGBPerMin, endorsement)
 }
 
-// AddOrUpdateService is a paid mutator transaction binding the contract method 0x95b67a7b.
+// AddOrUpdateKmsService is a paid mutator transaction binding the contract method 0xc5a32ed0.
 //
-// Solidity: function addOrUpdateService(string url, address teeSignerAddress, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin) payable returns()
-func (_SandboxServing *SandboxServingSession) AddOrUpdateService(url string, teeSignerAddress common.Address, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.Contract.AddOrUpdateService(&_SandboxServing.TransactOpts, url, teeSignerAddress, pricePerCPUPerMin, createFee, pricePerMemGBPerMin)
+// Solidity: function addOrUpdateKmsService(address provider, string url, string appId, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin, bytes endorsement) returns()
+func (_SandboxServing *SandboxServingSession) AddOrUpdateKmsService(provider common.Address, url string, appId string, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int, endorsement []byte) (*types.Transaction, error) {
+	return _SandboxServing.Contract.AddOrUpdateKmsService(&_SandboxServing.TransactOpts, provider, url, appId, pricePerCPUPerMin, createFee, pricePerMemGBPerMin, endorsement)
 }
 
-// AddOrUpdateService is a paid mutator transaction binding the contract method 0x95b67a7b.
+// AddOrUpdateKmsService is a paid mutator transaction binding the contract method 0xc5a32ed0.
 //
-// Solidity: function addOrUpdateService(string url, address teeSignerAddress, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin) payable returns()
-func (_SandboxServing *SandboxServingTransactorSession) AddOrUpdateService(url string, teeSignerAddress common.Address, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.Contract.AddOrUpdateService(&_SandboxServing.TransactOpts, url, teeSignerAddress, pricePerCPUPerMin, createFee, pricePerMemGBPerMin)
+// Solidity: function addOrUpdateKmsService(address provider, string url, string appId, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin, bytes endorsement) returns()
+func (_SandboxServing *SandboxServingTransactorSession) AddOrUpdateKmsService(provider common.Address, url string, appId string, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int, endorsement []byte) (*types.Transaction, error) {
+	return _SandboxServing.Contract.AddOrUpdateKmsService(&_SandboxServing.TransactOpts, provider, url, appId, pricePerCPUPerMin, createFee, pricePerMemGBPerMin, endorsement)
+}
+
+// AddOrUpdateService is a paid mutator transaction binding the contract method 0x1b5da3c4.
+//
+// Solidity: function addOrUpdateService(address signer, string url, string appId, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin) returns()
+func (_SandboxServing *SandboxServingTransactor) AddOrUpdateService(opts *bind.TransactOpts, signer common.Address, url string, appId string, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int) (*types.Transaction, error) {
+	return _SandboxServing.contract.Transact(opts, "addOrUpdateService", signer, url, appId, pricePerCPUPerMin, createFee, pricePerMemGBPerMin)
+}
+
+// AddOrUpdateService is a paid mutator transaction binding the contract method 0x1b5da3c4.
+//
+// Solidity: function addOrUpdateService(address signer, string url, string appId, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin) returns()
+func (_SandboxServing *SandboxServingSession) AddOrUpdateService(signer common.Address, url string, appId string, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int) (*types.Transaction, error) {
+	return _SandboxServing.Contract.AddOrUpdateService(&_SandboxServing.TransactOpts, signer, url, appId, pricePerCPUPerMin, createFee, pricePerMemGBPerMin)
+}
+
+// AddOrUpdateService is a paid mutator transaction binding the contract method 0x1b5da3c4.
+//
+// Solidity: function addOrUpdateService(address signer, string url, string appId, uint256 pricePerCPUPerMin, uint256 createFee, uint256 pricePerMemGBPerMin) returns()
+func (_SandboxServing *SandboxServingTransactorSession) AddOrUpdateService(signer common.Address, url string, appId string, pricePerCPUPerMin *big.Int, createFee *big.Int, pricePerMemGBPerMin *big.Int) (*types.Transaction, error) {
+	return _SandboxServing.Contract.AddOrUpdateService(&_SandboxServing.TransactOpts, signer, url, appId, pricePerCPUPerMin, createFee, pricePerMemGBPerMin)
 }
 
 // Deposit is a paid mutator transaction binding the contract method 0xf9609f08.
@@ -740,25 +811,67 @@ func (_SandboxServing *SandboxServingTransactorSession) Deposit(recipient common
 	return _SandboxServing.Contract.Deposit(&_SandboxServing.TransactOpts, recipient, provider)
 }
 
-// Initialize is a paid mutator transaction binding the contract method 0xfe4b84df.
+// Initialize is a paid mutator transaction binding the contract method 0xc4d66de8.
 //
-// Solidity: function initialize(uint256 providerStake_) returns()
-func (_SandboxServing *SandboxServingTransactor) Initialize(opts *bind.TransactOpts, providerStake_ *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.contract.Transact(opts, "initialize", providerStake_)
+// Solidity: function initialize(address tappRegistry_) returns()
+func (_SandboxServing *SandboxServingTransactor) Initialize(opts *bind.TransactOpts, tappRegistry_ common.Address) (*types.Transaction, error) {
+	return _SandboxServing.contract.Transact(opts, "initialize", tappRegistry_)
 }
 
-// Initialize is a paid mutator transaction binding the contract method 0xfe4b84df.
+// Initialize is a paid mutator transaction binding the contract method 0xc4d66de8.
 //
-// Solidity: function initialize(uint256 providerStake_) returns()
-func (_SandboxServing *SandboxServingSession) Initialize(providerStake_ *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.Contract.Initialize(&_SandboxServing.TransactOpts, providerStake_)
+// Solidity: function initialize(address tappRegistry_) returns()
+func (_SandboxServing *SandboxServingSession) Initialize(tappRegistry_ common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.Initialize(&_SandboxServing.TransactOpts, tappRegistry_)
 }
 
-// Initialize is a paid mutator transaction binding the contract method 0xfe4b84df.
+// Initialize is a paid mutator transaction binding the contract method 0xc4d66de8.
 //
-// Solidity: function initialize(uint256 providerStake_) returns()
-func (_SandboxServing *SandboxServingTransactorSession) Initialize(providerStake_ *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.Contract.Initialize(&_SandboxServing.TransactOpts, providerStake_)
+// Solidity: function initialize(address tappRegistry_) returns()
+func (_SandboxServing *SandboxServingTransactorSession) Initialize(tappRegistry_ common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.Initialize(&_SandboxServing.TransactOpts, tappRegistry_)
+}
+
+// RemoveService is a paid mutator transaction binding the contract method 0x1b305173.
+//
+// Solidity: function removeService(address signer) returns()
+func (_SandboxServing *SandboxServingTransactor) RemoveService(opts *bind.TransactOpts, signer common.Address) (*types.Transaction, error) {
+	return _SandboxServing.contract.Transact(opts, "removeService", signer)
+}
+
+// RemoveService is a paid mutator transaction binding the contract method 0x1b305173.
+//
+// Solidity: function removeService(address signer) returns()
+func (_SandboxServing *SandboxServingSession) RemoveService(signer common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.RemoveService(&_SandboxServing.TransactOpts, signer)
+}
+
+// RemoveService is a paid mutator transaction binding the contract method 0x1b305173.
+//
+// Solidity: function removeService(address signer) returns()
+func (_SandboxServing *SandboxServingTransactorSession) RemoveService(signer common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.RemoveService(&_SandboxServing.TransactOpts, signer)
+}
+
+// RepinKmsProvider is a paid mutator transaction binding the contract method 0x4a6f88b1.
+//
+// Solidity: function repinKmsProvider(address provider) returns()
+func (_SandboxServing *SandboxServingTransactor) RepinKmsProvider(opts *bind.TransactOpts, provider common.Address) (*types.Transaction, error) {
+	return _SandboxServing.contract.Transact(opts, "repinKmsProvider", provider)
+}
+
+// RepinKmsProvider is a paid mutator transaction binding the contract method 0x4a6f88b1.
+//
+// Solidity: function repinKmsProvider(address provider) returns()
+func (_SandboxServing *SandboxServingSession) RepinKmsProvider(provider common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.RepinKmsProvider(&_SandboxServing.TransactOpts, provider)
+}
+
+// RepinKmsProvider is a paid mutator transaction binding the contract method 0x4a6f88b1.
+//
+// Solidity: function repinKmsProvider(address provider) returns()
+func (_SandboxServing *SandboxServingTransactorSession) RepinKmsProvider(provider common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.RepinKmsProvider(&_SandboxServing.TransactOpts, provider)
 }
 
 // RequestRefund is a paid mutator transaction binding the contract method 0x99652de7.
@@ -782,25 +895,25 @@ func (_SandboxServing *SandboxServingTransactorSession) RequestRefund(provider c
 	return _SandboxServing.Contract.RequestRefund(&_SandboxServing.TransactOpts, provider, amount)
 }
 
-// SetProviderStake is a paid mutator transaction binding the contract method 0x5d5c2422.
+// SetTappRegistry is a paid mutator transaction binding the contract method 0x57f6e4fc.
 //
-// Solidity: function setProviderStake(uint256 newStake) returns()
-func (_SandboxServing *SandboxServingTransactor) SetProviderStake(opts *bind.TransactOpts, newStake *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.contract.Transact(opts, "setProviderStake", newStake)
+// Solidity: function setTappRegistry(address newRegistry) returns()
+func (_SandboxServing *SandboxServingTransactor) SetTappRegistry(opts *bind.TransactOpts, newRegistry common.Address) (*types.Transaction, error) {
+	return _SandboxServing.contract.Transact(opts, "setTappRegistry", newRegistry)
 }
 
-// SetProviderStake is a paid mutator transaction binding the contract method 0x5d5c2422.
+// SetTappRegistry is a paid mutator transaction binding the contract method 0x57f6e4fc.
 //
-// Solidity: function setProviderStake(uint256 newStake) returns()
-func (_SandboxServing *SandboxServingSession) SetProviderStake(newStake *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.Contract.SetProviderStake(&_SandboxServing.TransactOpts, newStake)
+// Solidity: function setTappRegistry(address newRegistry) returns()
+func (_SandboxServing *SandboxServingSession) SetTappRegistry(newRegistry common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.SetTappRegistry(&_SandboxServing.TransactOpts, newRegistry)
 }
 
-// SetProviderStake is a paid mutator transaction binding the contract method 0x5d5c2422.
+// SetTappRegistry is a paid mutator transaction binding the contract method 0x57f6e4fc.
 //
-// Solidity: function setProviderStake(uint256 newStake) returns()
-func (_SandboxServing *SandboxServingTransactorSession) SetProviderStake(newStake *big.Int) (*types.Transaction, error) {
-	return _SandboxServing.Contract.SetProviderStake(&_SandboxServing.TransactOpts, newStake)
+// Solidity: function setTappRegistry(address newRegistry) returns()
+func (_SandboxServing *SandboxServingTransactorSession) SetTappRegistry(newRegistry common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.SetTappRegistry(&_SandboxServing.TransactOpts, newRegistry)
 }
 
 // SettleFeesWithTEE is a paid mutator transaction binding the contract method 0x8be74119.
@@ -845,25 +958,25 @@ func (_SandboxServing *SandboxServingTransactorSession) TransferOwnership(newOwn
 	return _SandboxServing.Contract.TransferOwnership(&_SandboxServing.TransactOpts, newOwner)
 }
 
-// WithdrawEarnings is a paid mutator transaction binding the contract method 0xb73c6ce9.
+// WithdrawEarnings is a paid mutator transaction binding the contract method 0x3d4d8d4f.
 //
-// Solidity: function withdrawEarnings() returns()
-func (_SandboxServing *SandboxServingTransactor) WithdrawEarnings(opts *bind.TransactOpts) (*types.Transaction, error) {
-	return _SandboxServing.contract.Transact(opts, "withdrawEarnings")
+// Solidity: function withdrawEarnings(address signer) returns()
+func (_SandboxServing *SandboxServingTransactor) WithdrawEarnings(opts *bind.TransactOpts, signer common.Address) (*types.Transaction, error) {
+	return _SandboxServing.contract.Transact(opts, "withdrawEarnings", signer)
 }
 
-// WithdrawEarnings is a paid mutator transaction binding the contract method 0xb73c6ce9.
+// WithdrawEarnings is a paid mutator transaction binding the contract method 0x3d4d8d4f.
 //
-// Solidity: function withdrawEarnings() returns()
-func (_SandboxServing *SandboxServingSession) WithdrawEarnings() (*types.Transaction, error) {
-	return _SandboxServing.Contract.WithdrawEarnings(&_SandboxServing.TransactOpts)
+// Solidity: function withdrawEarnings(address signer) returns()
+func (_SandboxServing *SandboxServingSession) WithdrawEarnings(signer common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.WithdrawEarnings(&_SandboxServing.TransactOpts, signer)
 }
 
-// WithdrawEarnings is a paid mutator transaction binding the contract method 0xb73c6ce9.
+// WithdrawEarnings is a paid mutator transaction binding the contract method 0x3d4d8d4f.
 //
-// Solidity: function withdrawEarnings() returns()
-func (_SandboxServing *SandboxServingTransactorSession) WithdrawEarnings() (*types.Transaction, error) {
-	return _SandboxServing.Contract.WithdrawEarnings(&_SandboxServing.TransactOpts)
+// Solidity: function withdrawEarnings(address signer) returns()
+func (_SandboxServing *SandboxServingTransactorSession) WithdrawEarnings(signer common.Address) (*types.Transaction, error) {
+	return _SandboxServing.Contract.WithdrawEarnings(&_SandboxServing.TransactOpts, signer)
 }
 
 // WithdrawRefund is a paid mutator transaction binding the contract method 0xa16c86f7.
@@ -1120,38 +1233,47 @@ func (it *SandboxServingEarningsWithdrawnIterator) Close() error {
 // SandboxServingEarningsWithdrawn represents a EarningsWithdrawn event raised by the SandboxServing contract.
 type SandboxServingEarningsWithdrawn struct {
 	Provider common.Address
+	To       common.Address
 	Amount   *big.Int
 	Raw      types.Log // Blockchain specific contextual infos
 }
 
-// FilterEarningsWithdrawn is a free log retrieval operation binding the contract event 0x48dc35af7b45e2a81fffad55f6e2fafacdb1d3d0d50d24ebdc16324f5ba757f1.
+// FilterEarningsWithdrawn is a free log retrieval operation binding the contract event 0x0c8584df0a37548f26644c41809e5f908b58e8888dd441691e8a2174ec89f305.
 //
-// Solidity: event EarningsWithdrawn(address indexed provider, uint256 amount)
-func (_SandboxServing *SandboxServingFilterer) FilterEarningsWithdrawn(opts *bind.FilterOpts, provider []common.Address) (*SandboxServingEarningsWithdrawnIterator, error) {
+// Solidity: event EarningsWithdrawn(address indexed provider, address indexed to, uint256 amount)
+func (_SandboxServing *SandboxServingFilterer) FilterEarningsWithdrawn(opts *bind.FilterOpts, provider []common.Address, to []common.Address) (*SandboxServingEarningsWithdrawnIterator, error) {
 
 	var providerRule []interface{}
 	for _, providerItem := range provider {
 		providerRule = append(providerRule, providerItem)
 	}
+	var toRule []interface{}
+	for _, toItem := range to {
+		toRule = append(toRule, toItem)
+	}
 
-	logs, sub, err := _SandboxServing.contract.FilterLogs(opts, "EarningsWithdrawn", providerRule)
+	logs, sub, err := _SandboxServing.contract.FilterLogs(opts, "EarningsWithdrawn", providerRule, toRule)
 	if err != nil {
 		return nil, err
 	}
 	return &SandboxServingEarningsWithdrawnIterator{contract: _SandboxServing.contract, event: "EarningsWithdrawn", logs: logs, sub: sub}, nil
 }
 
-// WatchEarningsWithdrawn is a free log subscription operation binding the contract event 0x48dc35af7b45e2a81fffad55f6e2fafacdb1d3d0d50d24ebdc16324f5ba757f1.
+// WatchEarningsWithdrawn is a free log subscription operation binding the contract event 0x0c8584df0a37548f26644c41809e5f908b58e8888dd441691e8a2174ec89f305.
 //
-// Solidity: event EarningsWithdrawn(address indexed provider, uint256 amount)
-func (_SandboxServing *SandboxServingFilterer) WatchEarningsWithdrawn(opts *bind.WatchOpts, sink chan<- *SandboxServingEarningsWithdrawn, provider []common.Address) (event.Subscription, error) {
+// Solidity: event EarningsWithdrawn(address indexed provider, address indexed to, uint256 amount)
+func (_SandboxServing *SandboxServingFilterer) WatchEarningsWithdrawn(opts *bind.WatchOpts, sink chan<- *SandboxServingEarningsWithdrawn, provider []common.Address, to []common.Address) (event.Subscription, error) {
 
 	var providerRule []interface{}
 	for _, providerItem := range provider {
 		providerRule = append(providerRule, providerItem)
 	}
+	var toRule []interface{}
+	for _, toItem := range to {
+		toRule = append(toRule, toItem)
+	}
 
-	logs, sub, err := _SandboxServing.contract.WatchLogs(opts, "EarningsWithdrawn", providerRule)
+	logs, sub, err := _SandboxServing.contract.WatchLogs(opts, "EarningsWithdrawn", providerRule, toRule)
 	if err != nil {
 		return nil, err
 	}
@@ -1183,12 +1305,315 @@ func (_SandboxServing *SandboxServingFilterer) WatchEarningsWithdrawn(opts *bind
 	}), nil
 }
 
-// ParseEarningsWithdrawn is a log parse operation binding the contract event 0x48dc35af7b45e2a81fffad55f6e2fafacdb1d3d0d50d24ebdc16324f5ba757f1.
+// ParseEarningsWithdrawn is a log parse operation binding the contract event 0x0c8584df0a37548f26644c41809e5f908b58e8888dd441691e8a2174ec89f305.
 //
-// Solidity: event EarningsWithdrawn(address indexed provider, uint256 amount)
+// Solidity: event EarningsWithdrawn(address indexed provider, address indexed to, uint256 amount)
 func (_SandboxServing *SandboxServingFilterer) ParseEarningsWithdrawn(log types.Log) (*SandboxServingEarningsWithdrawn, error) {
 	event := new(SandboxServingEarningsWithdrawn)
 	if err := _SandboxServing.contract.UnpackLog(event, "EarningsWithdrawn", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
+// SandboxServingKmsProviderBoundIterator is returned from FilterKmsProviderBound and is used to iterate over the raw logs and unpacked data for KmsProviderBound events raised by the SandboxServing contract.
+type SandboxServingKmsProviderBoundIterator struct {
+	Event *SandboxServingKmsProviderBound // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *SandboxServingKmsProviderBoundIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(SandboxServingKmsProviderBound)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(SandboxServingKmsProviderBound)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *SandboxServingKmsProviderBoundIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *SandboxServingKmsProviderBoundIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// SandboxServingKmsProviderBound represents a KmsProviderBound event raised by the SandboxServing contract.
+type SandboxServingKmsProviderBound struct {
+	Provider      common.Address
+	AppId         string
+	EndorsingNode common.Address
+	Epoch         *big.Int
+	Raw           types.Log // Blockchain specific contextual infos
+}
+
+// FilterKmsProviderBound is a free log retrieval operation binding the contract event 0x6cc3c9c6fa0d7cb191be3a5f47936b876e8a09bd360fe9d036f3ebd7c7f3b61e.
+//
+// Solidity: event KmsProviderBound(address indexed provider, string appId, address indexed endorsingNode, uint256 epoch)
+func (_SandboxServing *SandboxServingFilterer) FilterKmsProviderBound(opts *bind.FilterOpts, provider []common.Address, endorsingNode []common.Address) (*SandboxServingKmsProviderBoundIterator, error) {
+
+	var providerRule []interface{}
+	for _, providerItem := range provider {
+		providerRule = append(providerRule, providerItem)
+	}
+
+	var endorsingNodeRule []interface{}
+	for _, endorsingNodeItem := range endorsingNode {
+		endorsingNodeRule = append(endorsingNodeRule, endorsingNodeItem)
+	}
+
+	logs, sub, err := _SandboxServing.contract.FilterLogs(opts, "KmsProviderBound", providerRule, endorsingNodeRule)
+	if err != nil {
+		return nil, err
+	}
+	return &SandboxServingKmsProviderBoundIterator{contract: _SandboxServing.contract, event: "KmsProviderBound", logs: logs, sub: sub}, nil
+}
+
+// WatchKmsProviderBound is a free log subscription operation binding the contract event 0x6cc3c9c6fa0d7cb191be3a5f47936b876e8a09bd360fe9d036f3ebd7c7f3b61e.
+//
+// Solidity: event KmsProviderBound(address indexed provider, string appId, address indexed endorsingNode, uint256 epoch)
+func (_SandboxServing *SandboxServingFilterer) WatchKmsProviderBound(opts *bind.WatchOpts, sink chan<- *SandboxServingKmsProviderBound, provider []common.Address, endorsingNode []common.Address) (event.Subscription, error) {
+
+	var providerRule []interface{}
+	for _, providerItem := range provider {
+		providerRule = append(providerRule, providerItem)
+	}
+
+	var endorsingNodeRule []interface{}
+	for _, endorsingNodeItem := range endorsingNode {
+		endorsingNodeRule = append(endorsingNodeRule, endorsingNodeItem)
+	}
+
+	logs, sub, err := _SandboxServing.contract.WatchLogs(opts, "KmsProviderBound", providerRule, endorsingNodeRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(SandboxServingKmsProviderBound)
+				if err := _SandboxServing.contract.UnpackLog(event, "KmsProviderBound", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseKmsProviderBound is a log parse operation binding the contract event 0x6cc3c9c6fa0d7cb191be3a5f47936b876e8a09bd360fe9d036f3ebd7c7f3b61e.
+//
+// Solidity: event KmsProviderBound(address indexed provider, string appId, address indexed endorsingNode, uint256 epoch)
+func (_SandboxServing *SandboxServingFilterer) ParseKmsProviderBound(log types.Log) (*SandboxServingKmsProviderBound, error) {
+	event := new(SandboxServingKmsProviderBound)
+	if err := _SandboxServing.contract.UnpackLog(event, "KmsProviderBound", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
+// SandboxServingKmsProviderRepinnedIterator is returned from FilterKmsProviderRepinned and is used to iterate over the raw logs and unpacked data for KmsProviderRepinned events raised by the SandboxServing contract.
+type SandboxServingKmsProviderRepinnedIterator struct {
+	Event *SandboxServingKmsProviderRepinned // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *SandboxServingKmsProviderRepinnedIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(SandboxServingKmsProviderRepinned)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(SandboxServingKmsProviderRepinned)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *SandboxServingKmsProviderRepinnedIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *SandboxServingKmsProviderRepinnedIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// SandboxServingKmsProviderRepinned represents a KmsProviderRepinned event raised by the SandboxServing contract.
+type SandboxServingKmsProviderRepinned struct {
+	Provider      common.Address
+	PreviousEpoch *big.Int
+	Epoch         *big.Int
+	Raw           types.Log // Blockchain specific contextual infos
+}
+
+// FilterKmsProviderRepinned is a free log retrieval operation binding the contract event 0x01a70480252f96cdcddcd58cad8a3d4cfb656608380d92057158ccdcd5ab4701.
+//
+// Solidity: event KmsProviderRepinned(address indexed provider, uint256 previousEpoch, uint256 epoch)
+func (_SandboxServing *SandboxServingFilterer) FilterKmsProviderRepinned(opts *bind.FilterOpts, provider []common.Address) (*SandboxServingKmsProviderRepinnedIterator, error) {
+
+	var providerRule []interface{}
+	for _, providerItem := range provider {
+		providerRule = append(providerRule, providerItem)
+	}
+
+	logs, sub, err := _SandboxServing.contract.FilterLogs(opts, "KmsProviderRepinned", providerRule)
+	if err != nil {
+		return nil, err
+	}
+	return &SandboxServingKmsProviderRepinnedIterator{contract: _SandboxServing.contract, event: "KmsProviderRepinned", logs: logs, sub: sub}, nil
+}
+
+// WatchKmsProviderRepinned is a free log subscription operation binding the contract event 0x01a70480252f96cdcddcd58cad8a3d4cfb656608380d92057158ccdcd5ab4701.
+//
+// Solidity: event KmsProviderRepinned(address indexed provider, uint256 previousEpoch, uint256 epoch)
+func (_SandboxServing *SandboxServingFilterer) WatchKmsProviderRepinned(opts *bind.WatchOpts, sink chan<- *SandboxServingKmsProviderRepinned, provider []common.Address) (event.Subscription, error) {
+
+	var providerRule []interface{}
+	for _, providerItem := range provider {
+		providerRule = append(providerRule, providerItem)
+	}
+
+	logs, sub, err := _SandboxServing.contract.WatchLogs(opts, "KmsProviderRepinned", providerRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(SandboxServingKmsProviderRepinned)
+				if err := _SandboxServing.contract.UnpackLog(event, "KmsProviderRepinned", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseKmsProviderRepinned is a log parse operation binding the contract event 0x01a70480252f96cdcddcd58cad8a3d4cfb656608380d92057158ccdcd5ab4701.
+//
+// Solidity: event KmsProviderRepinned(address indexed provider, uint256 previousEpoch, uint256 epoch)
+func (_SandboxServing *SandboxServingFilterer) ParseKmsProviderRepinned(log types.Log) (*SandboxServingKmsProviderRepinned, error) {
+	event := new(SandboxServingKmsProviderRepinned)
+	if err := _SandboxServing.contract.UnpackLog(event, "KmsProviderRepinned", log); err != nil {
 		return nil, err
 	}
 	event.Raw = log
@@ -1342,141 +1767,6 @@ func (_SandboxServing *SandboxServingFilterer) WatchOwnershipTransferred(opts *b
 func (_SandboxServing *SandboxServingFilterer) ParseOwnershipTransferred(log types.Log) (*SandboxServingOwnershipTransferred, error) {
 	event := new(SandboxServingOwnershipTransferred)
 	if err := _SandboxServing.contract.UnpackLog(event, "OwnershipTransferred", log); err != nil {
-		return nil, err
-	}
-	event.Raw = log
-	return event, nil
-}
-
-// SandboxServingProviderStakeUpdatedIterator is returned from FilterProviderStakeUpdated and is used to iterate over the raw logs and unpacked data for ProviderStakeUpdated events raised by the SandboxServing contract.
-type SandboxServingProviderStakeUpdatedIterator struct {
-	Event *SandboxServingProviderStakeUpdated // Event containing the contract specifics and raw log
-
-	contract *bind.BoundContract // Generic contract to use for unpacking event data
-	event    string              // Event name to use for unpacking event data
-
-	logs chan types.Log        // Log channel receiving the found contract events
-	sub  ethereum.Subscription // Subscription for errors, completion and termination
-	done bool                  // Whether the subscription completed delivering logs
-	fail error                 // Occurred error to stop iteration
-}
-
-// Next advances the iterator to the subsequent event, returning whether there
-// are any more events found. In case of a retrieval or parsing error, false is
-// returned and Error() can be queried for the exact failure.
-func (it *SandboxServingProviderStakeUpdatedIterator) Next() bool {
-	// If the iterator failed, stop iterating
-	if it.fail != nil {
-		return false
-	}
-	// If the iterator completed, deliver directly whatever's available
-	if it.done {
-		select {
-		case log := <-it.logs:
-			it.Event = new(SandboxServingProviderStakeUpdated)
-			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
-				it.fail = err
-				return false
-			}
-			it.Event.Raw = log
-			return true
-
-		default:
-			return false
-		}
-	}
-	// Iterator still in progress, wait for either a data or an error event
-	select {
-	case log := <-it.logs:
-		it.Event = new(SandboxServingProviderStakeUpdated)
-		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
-			it.fail = err
-			return false
-		}
-		it.Event.Raw = log
-		return true
-
-	case err := <-it.sub.Err():
-		it.done = true
-		it.fail = err
-		return it.Next()
-	}
-}
-
-// Error returns any retrieval or parsing error occurred during filtering.
-func (it *SandboxServingProviderStakeUpdatedIterator) Error() error {
-	return it.fail
-}
-
-// Close terminates the iteration process, releasing any pending underlying
-// resources.
-func (it *SandboxServingProviderStakeUpdatedIterator) Close() error {
-	it.sub.Unsubscribe()
-	return nil
-}
-
-// SandboxServingProviderStakeUpdated represents a ProviderStakeUpdated event raised by the SandboxServing contract.
-type SandboxServingProviderStakeUpdated struct {
-	OldStake *big.Int
-	NewStake *big.Int
-	Raw      types.Log // Blockchain specific contextual infos
-}
-
-// FilterProviderStakeUpdated is a free log retrieval operation binding the contract event 0xaf9afb0be8799af0bf3b72da97f9e29db192a7fdd6544074ae08a889796bfc1b.
-//
-// Solidity: event ProviderStakeUpdated(uint256 oldStake, uint256 newStake)
-func (_SandboxServing *SandboxServingFilterer) FilterProviderStakeUpdated(opts *bind.FilterOpts) (*SandboxServingProviderStakeUpdatedIterator, error) {
-
-	logs, sub, err := _SandboxServing.contract.FilterLogs(opts, "ProviderStakeUpdated")
-	if err != nil {
-		return nil, err
-	}
-	return &SandboxServingProviderStakeUpdatedIterator{contract: _SandboxServing.contract, event: "ProviderStakeUpdated", logs: logs, sub: sub}, nil
-}
-
-// WatchProviderStakeUpdated is a free log subscription operation binding the contract event 0xaf9afb0be8799af0bf3b72da97f9e29db192a7fdd6544074ae08a889796bfc1b.
-//
-// Solidity: event ProviderStakeUpdated(uint256 oldStake, uint256 newStake)
-func (_SandboxServing *SandboxServingFilterer) WatchProviderStakeUpdated(opts *bind.WatchOpts, sink chan<- *SandboxServingProviderStakeUpdated) (event.Subscription, error) {
-
-	logs, sub, err := _SandboxServing.contract.WatchLogs(opts, "ProviderStakeUpdated")
-	if err != nil {
-		return nil, err
-	}
-	return event.NewSubscription(func(quit <-chan struct{}) error {
-		defer sub.Unsubscribe()
-		for {
-			select {
-			case log := <-logs:
-				// New log arrived, parse the event and forward to the user
-				event := new(SandboxServingProviderStakeUpdated)
-				if err := _SandboxServing.contract.UnpackLog(event, "ProviderStakeUpdated", log); err != nil {
-					return err
-				}
-				event.Raw = log
-
-				select {
-				case sink <- event:
-				case err := <-sub.Err():
-					return err
-				case <-quit:
-					return nil
-				}
-			case err := <-sub.Err():
-				return err
-			case <-quit:
-				return nil
-			}
-		}
-	}), nil
-}
-
-// ParseProviderStakeUpdated is a log parse operation binding the contract event 0xaf9afb0be8799af0bf3b72da97f9e29db192a7fdd6544074ae08a889796bfc1b.
-//
-// Solidity: event ProviderStakeUpdated(uint256 oldStake, uint256 newStake)
-func (_SandboxServing *SandboxServingFilterer) ParseProviderStakeUpdated(log types.Log) (*SandboxServingProviderStakeUpdated, error) {
-	event := new(SandboxServingProviderStakeUpdated)
-	if err := _SandboxServing.contract.UnpackLog(event, "ProviderStakeUpdated", log); err != nil {
 		return nil, err
 	}
 	event.Raw = log
@@ -1792,6 +2082,159 @@ func (_SandboxServing *SandboxServingFilterer) ParseRefundWithdrawn(log types.Lo
 	return event, nil
 }
 
+// SandboxServingServiceRemovedIterator is returned from FilterServiceRemoved and is used to iterate over the raw logs and unpacked data for ServiceRemoved events raised by the SandboxServing contract.
+type SandboxServingServiceRemovedIterator struct {
+	Event *SandboxServingServiceRemoved // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *SandboxServingServiceRemovedIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(SandboxServingServiceRemoved)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(SandboxServingServiceRemoved)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *SandboxServingServiceRemovedIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *SandboxServingServiceRemovedIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// SandboxServingServiceRemoved represents a ServiceRemoved event raised by the SandboxServing contract.
+type SandboxServingServiceRemoved struct {
+	Provider common.Address
+	AppOwner common.Address
+	Raw      types.Log // Blockchain specific contextual infos
+}
+
+// FilterServiceRemoved is a free log retrieval operation binding the contract event 0xce18ed5f98092048b907492d6519072f293e784afa42ce7ba2cca26f3805a661.
+//
+// Solidity: event ServiceRemoved(address indexed provider, address indexed appOwner)
+func (_SandboxServing *SandboxServingFilterer) FilterServiceRemoved(opts *bind.FilterOpts, provider []common.Address, appOwner []common.Address) (*SandboxServingServiceRemovedIterator, error) {
+
+	var providerRule []interface{}
+	for _, providerItem := range provider {
+		providerRule = append(providerRule, providerItem)
+	}
+	var appOwnerRule []interface{}
+	for _, appOwnerItem := range appOwner {
+		appOwnerRule = append(appOwnerRule, appOwnerItem)
+	}
+
+	logs, sub, err := _SandboxServing.contract.FilterLogs(opts, "ServiceRemoved", providerRule, appOwnerRule)
+	if err != nil {
+		return nil, err
+	}
+	return &SandboxServingServiceRemovedIterator{contract: _SandboxServing.contract, event: "ServiceRemoved", logs: logs, sub: sub}, nil
+}
+
+// WatchServiceRemoved is a free log subscription operation binding the contract event 0xce18ed5f98092048b907492d6519072f293e784afa42ce7ba2cca26f3805a661.
+//
+// Solidity: event ServiceRemoved(address indexed provider, address indexed appOwner)
+func (_SandboxServing *SandboxServingFilterer) WatchServiceRemoved(opts *bind.WatchOpts, sink chan<- *SandboxServingServiceRemoved, provider []common.Address, appOwner []common.Address) (event.Subscription, error) {
+
+	var providerRule []interface{}
+	for _, providerItem := range provider {
+		providerRule = append(providerRule, providerItem)
+	}
+	var appOwnerRule []interface{}
+	for _, appOwnerItem := range appOwner {
+		appOwnerRule = append(appOwnerRule, appOwnerItem)
+	}
+
+	logs, sub, err := _SandboxServing.contract.WatchLogs(opts, "ServiceRemoved", providerRule, appOwnerRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(SandboxServingServiceRemoved)
+				if err := _SandboxServing.contract.UnpackLog(event, "ServiceRemoved", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseServiceRemoved is a log parse operation binding the contract event 0xce18ed5f98092048b907492d6519072f293e784afa42ce7ba2cca26f3805a661.
+//
+// Solidity: event ServiceRemoved(address indexed provider, address indexed appOwner)
+func (_SandboxServing *SandboxServingFilterer) ParseServiceRemoved(log types.Log) (*SandboxServingServiceRemoved, error) {
+	event := new(SandboxServingServiceRemoved)
+	if err := _SandboxServing.contract.UnpackLog(event, "ServiceRemoved", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
 // SandboxServingServiceUpdatedIterator is returned from FilterServiceUpdated and is used to iterate over the raw logs and unpacked data for ServiceUpdated events raised by the SandboxServing contract.
 type SandboxServingServiceUpdatedIterator struct {
 	Event *SandboxServingServiceUpdated // Event containing the contract specifics and raw log
@@ -1861,16 +2304,15 @@ func (it *SandboxServingServiceUpdatedIterator) Close() error {
 
 // SandboxServingServiceUpdated represents a ServiceUpdated event raised by the SandboxServing contract.
 type SandboxServingServiceUpdated struct {
-	Provider         common.Address
-	Url              string
-	TeeSignerAddress common.Address
-	SignerVersion    *big.Int
-	Raw              types.Log // Blockchain specific contextual infos
+	Provider common.Address
+	AppId    string
+	Url      string
+	Raw      types.Log // Blockchain specific contextual infos
 }
 
-// FilterServiceUpdated is a free log retrieval operation binding the contract event 0xe8f0f62d906ac494985f0f34a2c1b08eb0d700b88ac0787b1eed29a3ae2dafe6.
+// FilterServiceUpdated is a free log retrieval operation binding the contract event 0x7d6eceace3992952b428cd9fd13cae804faa1dd5f9ba1d726f95b481956fc1f6.
 //
-// Solidity: event ServiceUpdated(address indexed provider, string url, address teeSignerAddress, uint256 signerVersion)
+// Solidity: event ServiceUpdated(address indexed provider, string appId, string url)
 func (_SandboxServing *SandboxServingFilterer) FilterServiceUpdated(opts *bind.FilterOpts, provider []common.Address) (*SandboxServingServiceUpdatedIterator, error) {
 
 	var providerRule []interface{}
@@ -1885,9 +2327,9 @@ func (_SandboxServing *SandboxServingFilterer) FilterServiceUpdated(opts *bind.F
 	return &SandboxServingServiceUpdatedIterator{contract: _SandboxServing.contract, event: "ServiceUpdated", logs: logs, sub: sub}, nil
 }
 
-// WatchServiceUpdated is a free log subscription operation binding the contract event 0xe8f0f62d906ac494985f0f34a2c1b08eb0d700b88ac0787b1eed29a3ae2dafe6.
+// WatchServiceUpdated is a free log subscription operation binding the contract event 0x7d6eceace3992952b428cd9fd13cae804faa1dd5f9ba1d726f95b481956fc1f6.
 //
-// Solidity: event ServiceUpdated(address indexed provider, string url, address teeSignerAddress, uint256 signerVersion)
+// Solidity: event ServiceUpdated(address indexed provider, string appId, string url)
 func (_SandboxServing *SandboxServingFilterer) WatchServiceUpdated(opts *bind.WatchOpts, sink chan<- *SandboxServingServiceUpdated, provider []common.Address) (event.Subscription, error) {
 
 	var providerRule []interface{}
@@ -1927,9 +2369,9 @@ func (_SandboxServing *SandboxServingFilterer) WatchServiceUpdated(opts *bind.Wa
 	}), nil
 }
 
-// ParseServiceUpdated is a log parse operation binding the contract event 0xe8f0f62d906ac494985f0f34a2c1b08eb0d700b88ac0787b1eed29a3ae2dafe6.
+// ParseServiceUpdated is a log parse operation binding the contract event 0x7d6eceace3992952b428cd9fd13cae804faa1dd5f9ba1d726f95b481956fc1f6.
 //
-// Solidity: event ServiceUpdated(address indexed provider, string url, address teeSignerAddress, uint256 signerVersion)
+// Solidity: event ServiceUpdated(address indexed provider, string appId, string url)
 func (_SandboxServing *SandboxServingFilterer) ParseServiceUpdated(log types.Log) (*SandboxServingServiceUpdated, error) {
 	event := new(SandboxServingServiceUpdated)
 	if err := _SandboxServing.contract.UnpackLog(event, "ServiceUpdated", log); err != nil {
@@ -1939,9 +2381,9 @@ func (_SandboxServing *SandboxServingFilterer) ParseServiceUpdated(log types.Log
 	return event, nil
 }
 
-// SandboxServingTEESignerAcknowledgedIterator is returned from FilterTEESignerAcknowledged and is used to iterate over the raw logs and unpacked data for TEESignerAcknowledged events raised by the SandboxServing contract.
-type SandboxServingTEESignerAcknowledgedIterator struct {
-	Event *SandboxServingTEESignerAcknowledged // Event containing the contract specifics and raw log
+// SandboxServingTappRegistryUpdatedIterator is returned from FilterTappRegistryUpdated and is used to iterate over the raw logs and unpacked data for TappRegistryUpdated events raised by the SandboxServing contract.
+type SandboxServingTappRegistryUpdatedIterator struct {
+	Event *SandboxServingTappRegistryUpdated // Event containing the contract specifics and raw log
 
 	contract *bind.BoundContract // Generic contract to use for unpacking event data
 	event    string              // Event name to use for unpacking event data
@@ -1955,7 +2397,7 @@ type SandboxServingTEESignerAcknowledgedIterator struct {
 // Next advances the iterator to the subsequent event, returning whether there
 // are any more events found. In case of a retrieval or parsing error, false is
 // returned and Error() can be queried for the exact failure.
-func (it *SandboxServingTEESignerAcknowledgedIterator) Next() bool {
+func (it *SandboxServingTappRegistryUpdatedIterator) Next() bool {
 	// If the iterator failed, stop iterating
 	if it.fail != nil {
 		return false
@@ -1964,7 +2406,7 @@ func (it *SandboxServingTEESignerAcknowledgedIterator) Next() bool {
 	if it.done {
 		select {
 		case log := <-it.logs:
-			it.Event = new(SandboxServingTEESignerAcknowledged)
+			it.Event = new(SandboxServingTappRegistryUpdated)
 			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
 				it.fail = err
 				return false
@@ -1979,7 +2421,7 @@ func (it *SandboxServingTEESignerAcknowledgedIterator) Next() bool {
 	// Iterator still in progress, wait for either a data or an error event
 	select {
 	case log := <-it.logs:
-		it.Event = new(SandboxServingTEESignerAcknowledged)
+		it.Event = new(SandboxServingTappRegistryUpdated)
 		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
 			it.fail = err
 			return false
@@ -1995,61 +2437,60 @@ func (it *SandboxServingTEESignerAcknowledgedIterator) Next() bool {
 }
 
 // Error returns any retrieval or parsing error occurred during filtering.
-func (it *SandboxServingTEESignerAcknowledgedIterator) Error() error {
+func (it *SandboxServingTappRegistryUpdatedIterator) Error() error {
 	return it.fail
 }
 
 // Close terminates the iteration process, releasing any pending underlying
 // resources.
-func (it *SandboxServingTEESignerAcknowledgedIterator) Close() error {
+func (it *SandboxServingTappRegistryUpdatedIterator) Close() error {
 	it.sub.Unsubscribe()
 	return nil
 }
 
-// SandboxServingTEESignerAcknowledged represents a TEESignerAcknowledged event raised by the SandboxServing contract.
-type SandboxServingTEESignerAcknowledged struct {
-	User         common.Address
-	Provider     common.Address
-	Acknowledged bool
-	Raw          types.Log // Blockchain specific contextual infos
+// SandboxServingTappRegistryUpdated represents a TappRegistryUpdated event raised by the SandboxServing contract.
+type SandboxServingTappRegistryUpdated struct {
+	PreviousRegistry common.Address
+	NewRegistry      common.Address
+	Raw              types.Log // Blockchain specific contextual infos
 }
 
-// FilterTEESignerAcknowledged is a free log retrieval operation binding the contract event 0x0002df5a9025c3e501b00d10c3bbfc3d8d37dbf5c904d758c9267a5a3880ee6f.
+// FilterTappRegistryUpdated is a free log retrieval operation binding the contract event 0x9744b6dce6059ef0baea905c01bd9bf5cb05a96d9edbc6319c070802f5487489.
 //
-// Solidity: event TEESignerAcknowledged(address indexed user, address indexed provider, bool acknowledged)
-func (_SandboxServing *SandboxServingFilterer) FilterTEESignerAcknowledged(opts *bind.FilterOpts, user []common.Address, provider []common.Address) (*SandboxServingTEESignerAcknowledgedIterator, error) {
+// Solidity: event TappRegistryUpdated(address indexed previousRegistry, address indexed newRegistry)
+func (_SandboxServing *SandboxServingFilterer) FilterTappRegistryUpdated(opts *bind.FilterOpts, previousRegistry []common.Address, newRegistry []common.Address) (*SandboxServingTappRegistryUpdatedIterator, error) {
 
-	var userRule []interface{}
-	for _, userItem := range user {
-		userRule = append(userRule, userItem)
+	var previousRegistryRule []interface{}
+	for _, previousRegistryItem := range previousRegistry {
+		previousRegistryRule = append(previousRegistryRule, previousRegistryItem)
 	}
-	var providerRule []interface{}
-	for _, providerItem := range provider {
-		providerRule = append(providerRule, providerItem)
+	var newRegistryRule []interface{}
+	for _, newRegistryItem := range newRegistry {
+		newRegistryRule = append(newRegistryRule, newRegistryItem)
 	}
 
-	logs, sub, err := _SandboxServing.contract.FilterLogs(opts, "TEESignerAcknowledged", userRule, providerRule)
+	logs, sub, err := _SandboxServing.contract.FilterLogs(opts, "TappRegistryUpdated", previousRegistryRule, newRegistryRule)
 	if err != nil {
 		return nil, err
 	}
-	return &SandboxServingTEESignerAcknowledgedIterator{contract: _SandboxServing.contract, event: "TEESignerAcknowledged", logs: logs, sub: sub}, nil
+	return &SandboxServingTappRegistryUpdatedIterator{contract: _SandboxServing.contract, event: "TappRegistryUpdated", logs: logs, sub: sub}, nil
 }
 
-// WatchTEESignerAcknowledged is a free log subscription operation binding the contract event 0x0002df5a9025c3e501b00d10c3bbfc3d8d37dbf5c904d758c9267a5a3880ee6f.
+// WatchTappRegistryUpdated is a free log subscription operation binding the contract event 0x9744b6dce6059ef0baea905c01bd9bf5cb05a96d9edbc6319c070802f5487489.
 //
-// Solidity: event TEESignerAcknowledged(address indexed user, address indexed provider, bool acknowledged)
-func (_SandboxServing *SandboxServingFilterer) WatchTEESignerAcknowledged(opts *bind.WatchOpts, sink chan<- *SandboxServingTEESignerAcknowledged, user []common.Address, provider []common.Address) (event.Subscription, error) {
+// Solidity: event TappRegistryUpdated(address indexed previousRegistry, address indexed newRegistry)
+func (_SandboxServing *SandboxServingFilterer) WatchTappRegistryUpdated(opts *bind.WatchOpts, sink chan<- *SandboxServingTappRegistryUpdated, previousRegistry []common.Address, newRegistry []common.Address) (event.Subscription, error) {
 
-	var userRule []interface{}
-	for _, userItem := range user {
-		userRule = append(userRule, userItem)
+	var previousRegistryRule []interface{}
+	for _, previousRegistryItem := range previousRegistry {
+		previousRegistryRule = append(previousRegistryRule, previousRegistryItem)
 	}
-	var providerRule []interface{}
-	for _, providerItem := range provider {
-		providerRule = append(providerRule, providerItem)
+	var newRegistryRule []interface{}
+	for _, newRegistryItem := range newRegistry {
+		newRegistryRule = append(newRegistryRule, newRegistryItem)
 	}
 
-	logs, sub, err := _SandboxServing.contract.WatchLogs(opts, "TEESignerAcknowledged", userRule, providerRule)
+	logs, sub, err := _SandboxServing.contract.WatchLogs(opts, "TappRegistryUpdated", previousRegistryRule, newRegistryRule)
 	if err != nil {
 		return nil, err
 	}
@@ -2059,8 +2500,8 @@ func (_SandboxServing *SandboxServingFilterer) WatchTEESignerAcknowledged(opts *
 			select {
 			case log := <-logs:
 				// New log arrived, parse the event and forward to the user
-				event := new(SandboxServingTEESignerAcknowledged)
-				if err := _SandboxServing.contract.UnpackLog(event, "TEESignerAcknowledged", log); err != nil {
+				event := new(SandboxServingTappRegistryUpdated)
+				if err := _SandboxServing.contract.UnpackLog(event, "TappRegistryUpdated", log); err != nil {
 					return err
 				}
 				event.Raw = log
@@ -2081,12 +2522,12 @@ func (_SandboxServing *SandboxServingFilterer) WatchTEESignerAcknowledged(opts *
 	}), nil
 }
 
-// ParseTEESignerAcknowledged is a log parse operation binding the contract event 0x0002df5a9025c3e501b00d10c3bbfc3d8d37dbf5c904d758c9267a5a3880ee6f.
+// ParseTappRegistryUpdated is a log parse operation binding the contract event 0x9744b6dce6059ef0baea905c01bd9bf5cb05a96d9edbc6319c070802f5487489.
 //
-// Solidity: event TEESignerAcknowledged(address indexed user, address indexed provider, bool acknowledged)
-func (_SandboxServing *SandboxServingFilterer) ParseTEESignerAcknowledged(log types.Log) (*SandboxServingTEESignerAcknowledged, error) {
-	event := new(SandboxServingTEESignerAcknowledged)
-	if err := _SandboxServing.contract.UnpackLog(event, "TEESignerAcknowledged", log); err != nil {
+// Solidity: event TappRegistryUpdated(address indexed previousRegistry, address indexed newRegistry)
+func (_SandboxServing *SandboxServingFilterer) ParseTappRegistryUpdated(log types.Log) (*SandboxServingTappRegistryUpdated, error) {
+	event := new(SandboxServingTappRegistryUpdated)
+	if err := _SandboxServing.contract.UnpackLog(event, "TappRegistryUpdated", log); err != nil {
 		return nil, err
 	}
 	event.Raw = log

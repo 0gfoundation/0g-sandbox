@@ -649,6 +649,7 @@ body.v-market .view-market{display:block}
 <div class="modal-bg" id="createModal">
   <div class="modal">
     <div class="modal-title">Create Sandbox</div>
+    <div id="createSealedNote" class="hint" style="display:none;background:rgba(120,60,200,0.10);border:1px solid rgba(180,140,255,0.30);color:#cba8ff;padding:8px 10px;border-radius:6px;margin-bottom:12px"></div>
     <div class="field">
       <label>Name (optional)</label>
       <input id="sandboxName" type="text" placeholder="my-sandbox" maxlength="60">
@@ -658,6 +659,11 @@ body.v-market .view-market{display:block}
       <label>Snapshot (optional)</label>
       <select id="snapshotSelect"><option value="">— Default image —</option></select>
       <div class="hint">Select a pre-built environment.</div>
+    </div>
+    <div class="field">
+      <label>Public ports (optional)</label>
+      <input id="publicPorts" type="text" placeholder="8080, 3000" maxlength="120">
+      <div class="hint">Comma-separated. Only these ports are publicly reachable; all others require auth. Leave blank to keep every port public.</div>
     </div>
     <div id="createErr"></div>
     <div class="modal-btns">
@@ -691,8 +697,8 @@ body.v-market .view-market{display:block}
 </div>
 
 <div class="modal-bg" id="confirmModal">
-  <div class="modal" style="width:340px">
-    <p id="confirmMsg" style="color:var(--text2);font-size:13px;margin-bottom:20px;line-height:1.65;font-family:var(--mono)"></p>
+  <div class="modal" style="width:min(560px, 92vw)">
+    <p id="confirmMsg" style="color:var(--text2);font-size:12px;margin-bottom:20px;line-height:1.6;font-family:var(--mono);white-space:pre-wrap;max-height:60vh;overflow:auto;word-break:break-all"></p>
     <div class="modal-btns">
       <button class="btn btn-ghost" id="confirmCancel">Cancel</button>
       <button class="btn btn-danger" id="confirmOk">Confirm</button>
@@ -704,7 +710,7 @@ body.v-market .view-market{display:block}
 
 <script>
 // ── State ─────────────────────────────────────────────────────────────────────
-let walletAddr = null, signer = null, contract = null, info = null;
+let walletAddr = null, signer = null, contract = null, tap = null, info = null;
 let selectedProvider = null, _providerMap = {};
 const _subscribePending = new Set();
 let _chainCache = {};
@@ -718,11 +724,23 @@ function _onAccountsChanged(a) {
 
 const ABI = [
   "function getBalance(address user, address provider) view returns (uint256 balance, uint256 pendingRefund, uint256 refundUnlockAt)",
-  "function isTEEAcknowledged(address user, address provider) view returns (bool)",
   "function deposit(address recipient, address provider) payable",
-  "function acknowledgeTEESigner(address provider, bool acknowledged)",
   "function requestRefund(address provider, uint256 amount)",
   "function withdrawRefund(address provider)",
+];
+
+// TappRegistry — trust root for both the broker and each sandbox provider.
+// User acknowledges an app's current TEE node set + composeHash here, not on
+// SandboxServing. Provider's appId comes from /api/providers; broker's own
+// appId from /api/info.
+const TAP_ABI = [
+  "function acknowledgeApp(string appId)",
+  "function revokeAcknowledgement(string appId)",
+  "function isAcknowledged(address user, string appId) view returns (bool)",
+  "function getAckVersion(string appId) view returns (uint256)",
+  "function getNodeList(string appId) view returns (address[])",
+  "function getNode(string appId, address signer) view returns (tuple(string teeUrl, uint256 addedAt, uint256 stakeAmount))",
+  "function getAppInfo(string appId) view returns (tuple(bytes composeHash, bytes volumesHash, bytes[] imageHashes, address owner, uint256 registeredAt))",
 ];
 
 window.addEventListener('eip6963:announceProvider', e => eip6963Providers.set(e.detail.info.uuid, e.detail));
@@ -876,6 +894,7 @@ async function initWallet(addr, prov) {
   const provider = new ethers.BrowserProvider(prov);
   signer = await provider.getSigner();
   contract = new ethers.Contract(info.contract_address, ABI, signer);
+  tap = info.tapp_registry ? new ethers.Contract(info.tapp_registry, TAP_ABI, signer) : null;
 
   document.querySelectorAll('.addr-chip,.logout-btn').forEach(el=>el.remove());
   document.getElementById('connectBtn').style.display = 'none';
@@ -893,6 +912,130 @@ async function initWallet(addr, prov) {
   await loadUserData();
   if (_refreshTimer) clearInterval(_refreshTimer);
   _refreshTimer = setInterval(()=>{ if(walletAddr) refreshBalances(); }, 30000);
+
+  // After the wallet is hooked up + initial data loaded, prompt to ack the
+  // broker itself (its TEE handles deposit triggers on the user's behalf).
+  // Provider-level ack happens later, just before sandbox create/start.
+  ensureBrokerAck().catch(e => console.error('broker ack check', e));
+}
+
+// ── TappRegistry ack helpers ──────────────────────────────────────────────────
+// Fetch the on-chain trust root for an app: composeHash, volumesHash, image
+// hashes, owner, the active TEE node set, and current ackVersion. Returns
+// null when the appId isn't registered (getAppInfo reverts).
+async function fetchAppTrustRoot(appId) {
+  if (!tap || !appId) return null;
+  try {
+    const [info, nodes, ackVer] = await Promise.all([
+      tap.getAppInfo(appId),
+      tap.getNodeList(appId).catch(() => []),
+      tap.getAckVersion(appId).catch(() => 0n),
+    ]);
+    // Pull each node's teeUrl so the user can independently fetch attestation
+    // evidence from it. One RPC per node; node sets are typically tiny (1-3).
+    const nodeDetails = await Promise.all(
+      nodes.map(async (signer) => {
+        try {
+          const n = await tap.getNode(appId, signer);
+          return { signer, teeUrl: n.teeUrl, addedAt: n.addedAt };
+        } catch (_) {
+          return { signer, teeUrl: '', addedAt: 0n };
+        }
+      })
+    );
+    return { info, nodes: nodeDetails, ackVer };
+  } catch (_) {
+    return null; // app not registered (getAppInfo reverts on unknown appId)
+  }
+}
+
+function _shortHash(hex) {
+  if (!hex || hex === '0x') return '—';
+  const h = hex.startsWith('0x') ? hex.slice(2) : hex;
+  return h.length > 16 ? `0x${h.slice(0,8)}…${h.slice(-8)}` : `0x${h}`;
+}
+
+function _formatTrustRoot(appId, root) {
+  const ts = root.info.registeredAt > 0n
+    ? new Date(Number(root.info.registeredAt) * 1000).toISOString().replace('T',' ').replace(/\.\d+Z$/,'Z')
+    : '—';
+  const imgs = root.info.imageHashes || [];
+  const nodes = root.nodes || [];
+  const imgList = imgs.length
+    ? imgs.slice(0, 4).map(h => `    · ${_shortHash(h)}`).join('\n') + (imgs.length > 4 ? `\n    · …(${imgs.length - 4} more)` : '')
+    : '    (none)';
+  const nodeList = nodes.length
+    ? nodes.map(n => `    · ${n.signer}\n      teeUrl: ${n.teeUrl || '—'}`).join('\n')
+    : '    (none — app has no active TEE node)';
+  const verifyHint = nodes.length
+    ? [
+        '',
+        'How to verify before acknowledging:',
+        '  Each teeUrl above hosts the tapp-daemon. Fetch its TDX attestation',
+        '  evidence and remote-attest it — the verified quote binds the TEE',
+        '  signer (first 20 bytes of report_data) and lets you replay the',
+        '  app\'s full update history on-chain to confirm the running TEE',
+        '  matches the trust root above:',
+        '',
+        '    tapp-cli -s <teeUrl> get-evidence --app-id ' + appId,
+        '',
+        '  After RA passes you can cross-check ackVersion / composeHash /',
+        '  imageHashes against this on-chain record to confirm the operator',
+        '  has not silently rotated nodes or images.',
+      ].join('\n')
+    : '';
+  return [
+    `appId:        ${appId}`,
+    `owner:        ${root.info.owner}`,
+    `registered:   ${ts}`,
+    `ackVersion:   ${root.ackVer}`,
+    `composeHash:  ${_shortHash(root.info.composeHash)}`,
+    `volumesHash:  ${_shortHash(root.info.volumesHash)}`,
+    `imageHashes (${imgs.length}):`,
+    imgList,
+    `TEE nodes (${nodes.length}):`,
+    nodeList,
+    verifyHint,
+  ].join('\n');
+}
+
+async function ensureAcked(appId, label, description) {
+  if (!tap || !walletAddr || !appId) return true;
+  let acked = false;
+  try { acked = await tap.isAcknowledged(walletAddr, appId); } catch(_) {}
+  if (acked) return true;
+
+  // Pull the on-chain trust root so the user can review what they're signing.
+  const root = await fetchAppTrustRoot(appId);
+  if (!root) {
+    toast(`${label} (appId: ${appId}) is not registered in TappRegistry — cannot acknowledge`, 'error');
+    return false;
+  }
+  const ok = await showConfirm(
+    `Acknowledge ${label}?\n\n${description}\n\n── Trust root (TappRegistry) ──\n${_formatTrustRoot(appId, root)}\n\nSigning records the above configuration as accepted by your wallet. If the operator later changes nodes or images, ackVersion bumps and you'll be asked again.`,
+    'Acknowledge'
+  );
+  if (!ok) return false;
+  let success = false;
+  await sendTx(`Acknowledge ${label}`, () => tap.acknowledgeApp(appId), {
+    onSuccess: () => { success = true; },
+  });
+  // Popup ack (create/start flow) must also refresh the provider cards, or the
+  // top-right acknowledge button/badge stays stale. forceChain bypasses _chainCache.
+  if (success) { try { loadProviders(true); } catch (_) {} }
+  return success;
+}
+
+async function ensureBrokerAck() {
+  if (!info?.app_id) return true; // older broker without app_id in /api/info
+  return ensureAcked(info.app_id, 'broker',
+    "The broker's TEE holds authority to call the Payment Layer and trigger deposits on your behalf.");
+}
+
+async function ensureProviderAck(p) {
+  if (!p?.app_id) return true; // provider not bound to an appId — nothing to ack
+  return ensureAcked(p.app_id, `provider ${shortAddr(p.address)}`,
+    "This provider's TEE signs the billing vouchers that settle against your on-chain balance.");
 }
 
 async function ensureChain(prov) {
@@ -908,7 +1051,7 @@ async function logout() {
     try { _activeProvider.removeListener('accountsChanged',_onAccountsChanged); } catch(_){}
     _activeProvider = null;
   }
-  walletAddr=null; signer=null; contract=null; selectedProvider=null; _chainCache={};
+  walletAddr=null; signer=null; contract=null; tap=null; selectedProvider=null; _chainCache={};
   if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer=null; }
   localStorage.removeItem('walletUUID');
   document.querySelectorAll('.addr-chip,.logout-btn').forEach(el=>el.remove());
@@ -967,15 +1110,32 @@ async function loadProviders(forceChain=false) {
       return;
     }
 
-    // Health check — no auth needed
+    // Health check + per-provider /api/info (for sealed_only) — no auth needed.
+    // We piggyback the info fetch on the health probe so a slow provider
+    // doesn't double the wait.
     const healthByProvider = {};
+    const sealedOnlyByProvider = {};
     await Promise.all(providers.map(async p => {
       const key = p.address.toLowerCase();
-      const res = await Promise.race([
-        fetch(`/proxy/${p.address}/healthz`),
-        new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),3000))
-      ]).catch(()=>null);
-      healthByProvider[key] = res?.ok === true;
+      const [healthRes, infoRes] = await Promise.all([
+        Promise.race([
+          fetch(`/proxy/${p.address}/healthz`),
+          new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),3000))
+        ]).catch(()=>null),
+        Promise.race([
+          fetch(`/proxy/${p.address}/api/info`),
+          new Promise((_,r)=>setTimeout(()=>r(new Error('timeout')),3000))
+        ]).catch(()=>null),
+      ]);
+      healthByProvider[key] = healthRes?.ok === true;
+      sealedOnlyByProvider[key] = false;
+      if (infoRes?.ok) {
+        try {
+          const info = await infoRes.json();
+          sealedOnlyByProvider[key] = !!info?.sealed_only;
+          p.sealed_only = sealedOnlyByProvider[key]; // make it available via _providerMap later
+        } catch(_) {}
+      }
     }));
 
     // On-chain + sandbox data — only if wallet connected
@@ -990,7 +1150,7 @@ async function loadProviders(forceChain=false) {
         balancesArr = cacheKeys.map(k => _chainCache[k].balance);
       } else {
         [ackedArr, balancesArr] = await Promise.all([
-          Promise.all(providers.map(p => contract.isTEEAcknowledged(walletAddr, p.address).catch(()=>false))),
+          Promise.all(providers.map(p => (tap && p.app_id) ? tap.isAcknowledged(walletAddr, p.app_id).catch(()=>false) : false)),
           Promise.all(providers.map(p => contract.getBalance(walletAddr, p.address).catch(()=>[0n,0n,0n]))),
         ]);
         providers.forEach((p, i) => {
@@ -1033,17 +1193,13 @@ async function loadProviders(forceChain=false) {
         bodyHTML = `
           <div class="pv-detail-section">
             <div class="pv-detail-row"><span class="pv-detail-key">address</span><span class="pv-detail-val">${p.address}</span></div>
-            <div class="pv-detail-row"><span class="pv-detail-key">tee_signer</span><span class="pv-detail-val">${p.tee_signer}<span class="tip"><span class="tip-icon">?</span><span class="tip-box">Billing runs inside a TDX hardware enclave. The signing key is physically isolated — the operator cannot forge charges or read your sandbox.</span></span></span></div>
+            <div class="pv-detail-row"><span class="pv-detail-key">app_id</span><span class="pv-detail-val">${esc(p.app_id) || '—'}<span class="tip"><span class="tip-icon">?</span><span class="tip-box">The provider's TEE trust root in TappRegistry — compose hash, image hashes, and the active TEE node set are all keyed by this appId.</span></span></span></div>
           </div>
           <div class="pv-connect-prompt">connect wallet to acknowledge and create sandboxes</div>`;
-      } else if (!isAcked) {
-        bodyHTML = `
-          <div class="pv-detail-section">
-            <div class="pv-detail-row"><span class="pv-detail-key">address</span><span class="pv-detail-val">${p.address}</span></div>
-            <div class="pv-detail-row"><span class="pv-detail-key">tee_signer</span><span class="pv-detail-val">${p.tee_signer}<span class="tip"><span class="tip-icon">?</span><span class="tip-box">Billing runs inside a TDX hardware enclave. The signing key is physically isolated — the operator cannot forge charges or read your sandbox.</span></span></span></div>
-          </div>
-          <div class="pv-connect-prompt">acknowledge this provider's TEE signer to deposit balance and create sandboxes</div>`;
       } else {
+        // Wallet is connected. Show balance + create UI regardless of ack
+        // state — clicking "+ new" or "start" runs ensureProviderAck first
+        // and prompts for ack if needed.
         bodyHTML = `
           <div class="pv-balance-section">
             <div class="pv-balance-label">balance</div>
@@ -1083,6 +1239,7 @@ async function loadProviders(forceChain=false) {
               <span class="pv-addr" title="${p.address}">${shortAddr(p.address)}</span>
               <span class="tag ${isUp ? 'running' : 'error'}"><span class="tag-dot"></span>${isUp ? 'online' : 'offline'}</span>
               ${isAcked ? '<span class="badge green">acknowledged</span>' : ''}
+              ${p.sealed_only ? `<span class="badge" style="background:rgba(120,60,200,0.18);color:#cba8ff;border:1px solid rgba(180,140,255,0.35)">sealed-only<span class="tip"><span class="tip-icon">?</span><span class="tip-box">This provider only runs hardware-sealed sandboxes. Every workload boots inside a TDX enclave whose contents (your code, files, exec output) the provider operator cannot inspect; SSH and the toolbox API are blocked for the sandbox lifetime. The "sealed": true flag is added automatically when you click + new.</span></span></span>` : ''}
             </div>
             <div class="pv-pricing-chips">
               <span class="pv-chip">cpu <span>${fmtNeuron(p.price_per_cpu_per_min)}/min</span></span>
@@ -1119,32 +1276,42 @@ function toggleProvider(key) {
 function setSelectedProvider(p) { selectedProvider = p; }
 
 function sandboxLabel(s) {
+  // name/id come from the provider's API — a malicious provider could put
+  // markup in either; escape before innerHTML.
   const name = s.name && s.name !== s.id ? s.name : null;
   return name
-    ? `<span style="font-weight:500;color:var(--text)">${name}</span> <span class="pv-sandbox-id" style="font-size:11px">${s.id?.slice(0,8)}…</span>`
-    : `<span class="pv-sandbox-id">${s.id?.slice(0,14)||'—'}…</span>`;
+    ? `<span style="font-weight:500;color:var(--text)">${esc(name)}</span> <span class="pv-sandbox-id" style="font-size:11px">${esc(s.id?.slice(0,8))}…</span>`
+    : `<span class="pv-sandbox-id">${esc(s.id?.slice(0,14))||'—'}…</span>`;
 }
 
 function renderSandboxRows(sandboxes, providerAddr) {
   if (!sandboxes?.length) return '<div class="pv-sandbox-empty">no sandboxes · click + new to get started</div>';
   return sandboxes.map(s => {
-    const shortLabel = (s.name&&s.name!==s.id?s.name:s.id?.slice(0,8))||s.id;
+    // Provider-sourced strings go into attribute and inline-JS contexts below:
+    // allow only a safe charset for the id (UUID-shaped) and escape the label —
+    // a hostile provider must not reach script via quotes in either.
+    const sid = /^[A-Za-z0-9._-]+$/.test(s.id||'') ? s.id : '';
+    // providerAddr is chain-derived hex today, but every string entering an
+    // inline-JS context gets its own gate rather than trusting upstream format.
+    const pAddr = /^0x[0-9a-fA-F]{40}$/.test(providerAddr||'') ? providerAddr : '';
+    const shortLabel = esc(((s.name&&s.name!==s.id?s.name:s.id?.slice(0,8))||s.id||'').replace(/['"\\]/g,''));
     const st = (s.state||'').toLowerCase();
     return `
-    <div class="pv-sandbox-row" data-id="${s.id}">
+    <div class="pv-sandbox-row" data-id="${esc(sid)}">
       <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
         ${sandboxLabel(s)}
         <span style="font-size:10px;color:var(--muted);font-family:var(--mono);display:flex;gap:8px">
-          ${s.cpu?`<span>${s.cpu}C / ${s.memory??'?'}GB</span>`:''}
-          ${s.snapshot?`<span title="${s.snapshot}" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.snapshot}</span>`:''}
+          ${s.cpu?`<span>${esc(s.cpu)}C / ${esc(s.memory??'?')}GB</span>`:''}
+          ${s.snapshot?`<span title="${esc(s.snapshot)}" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.snapshot)}</span>`:''}
+          ${Array.isArray(s.publicPorts)&&s.publicPorts.length?`<span title="Only these ports are publicly reachable; all others require auth" style="color:#cba8ff">ports: ${esc(s.publicPorts.join(','))}</span>`:''}
         </span>
       </span>
       ${stateTag(s.state)}
       <div class="pv-sandbox-actions">
-        ${st==='started' ? `<button class="btn btn-sm btn-ghost" onclick="doSSH('${s.id}','${providerAddr}')" style="font-family:var(--mono)">ssh</button>` : ''}
-        ${['started','starting'].includes(st) ? `<button class="btn btn-sm btn-danger" onclick="doStop('${s.id}','${shortLabel}','${providerAddr}')" style="font-family:var(--mono)">stop</button>` : ''}
-        ${['archived','stopped'].includes(st) ? `<button class="btn btn-sm btn-prim" onclick="doStart('${s.id}','${providerAddr}')" style="font-family:var(--mono)">start</button>` : ''}
-        ${['archived','stopped','error'].includes(st) ? `<button class="btn btn-sm btn-ghost" onclick="doDelete('${s.id}','${shortLabel}','${providerAddr}')" style="font-family:var(--mono)">delete</button>` : ''}
+        ${st==='started' ? `<button class="btn btn-sm btn-ghost" onclick="doSSH('${sid}','${pAddr}')" style="font-family:var(--mono)">ssh</button>` : ''}
+        ${['started','starting'].includes(st) ? `<button class="btn btn-sm btn-danger" onclick="doStop('${sid}','${shortLabel}','${pAddr}')" style="font-family:var(--mono)">stop</button>` : ''}
+        ${['archived','stopped'].includes(st) ? `<button class="btn btn-sm btn-prim" onclick="doStart('${sid}','${pAddr}')" style="font-family:var(--mono)">start</button>` : ''}
+        ${['archived','stopped','error'].includes(st) ? `<button class="btn btn-sm btn-ghost" onclick="doDelete('${sid}','${shortLabel}','${pAddr}')" style="font-family:var(--mono)">delete</button>` : ''}
       </div>
     </div>`;
   }).join('');
@@ -1152,8 +1319,10 @@ function renderSandboxRows(sandboxes, providerAddr) {
 
 async function doSubscribe(addr, btn) {
   if (_subscribePending.has(addr)) return;
+  const p = _providerMap[addr.toLowerCase()];
+  if (!tap || !p?.app_id) { toast('this provider has no appId bound on-chain', 'error'); return; }
   _subscribePending.add(addr); btn.disabled=true; btn.textContent='…';
-  await sendTx('Acknowledge', () => contract.acknowledgeTEESigner(addr, true), {
+  await sendTx('Acknowledge', () => tap.acknowledgeApp(p.app_id), {
     onSuccess: () => { _subscribePending.delete(addr); const k=`${walletAddr}:${addr}`; if(_chainCache[k]) _chainCache[k].acked=true; loadProviders(false); },
     onError:   () => { _subscribePending.delete(addr); btn.disabled=false; btn.textContent='acknowledge'; },
   });
@@ -1161,8 +1330,10 @@ async function doSubscribe(addr, btn) {
 
 async function doUnsubscribe(addr, btn) {
   if (_subscribePending.has(addr)) return;
+  const p = _providerMap[addr.toLowerCase()];
+  if (!tap || !p?.app_id) { toast('this provider has no appId bound on-chain', 'error'); return; }
   _subscribePending.add(addr); btn.disabled=true; btn.textContent='…';
-  await sendTx('Revoke', () => contract.acknowledgeTEESigner(addr, false), {
+  await sendTx('Revoke', () => tap.revokeAcknowledgement(p.app_id), {
     onSuccess: () => { _subscribePending.delete(addr); const k=`${walletAddr}:${addr}`; if(_chainCache[k]) _chainCache[k].acked=false; loadProviders(false); },
     onError:   () => { _subscribePending.delete(addr); btn.disabled=false; btn.textContent='revoke'; },
   });
@@ -1238,12 +1409,30 @@ async function fetchSandboxIds() {
 
 async function doCreate() {
   if (!selectedProvider) { setErr('createErr','no provider selected'); return; }
+  // Trust gates: ack the broker first (its TEE represents the user across
+  // providers), then the specific provider. Vouchers won't settle without
+  // both acknowledgements. Cancel or chain failure aborts cleanly with no
+  // side effects on the sandbox state.
+  if (!await ensureBrokerAck()) { setErr('createErr','broker acknowledgement required to create sandboxes'); return; }
+  if (!await ensureProviderAck(selectedProvider)) { setErr('createErr','provider acknowledgement required'); return; }
   const name=document.getElementById('sandboxName').value.trim();
   const snapshot=document.getElementById('snapshotSelect').value;
   setErr('createErr',''); setLoading('createErr','');
   const btn=document.getElementById('createBtn'); btn.disabled=true; btn.textContent='creating… (~60s)';
   const prevIds=await fetchSandboxIds();
+  // sealed-only providers reject any create without "sealed": true with HTTP 400.
+  // The badge in the provider card head + this auto-injection keep that gate
+  // invisible to the user — they just click + new and get the right thing.
   const body={}; if(name) body.name=name; if(snapshot) body.snapshot=snapshot;
+  if (selectedProvider.sealed_only) body.sealed = true;
+  const portsRaw=document.getElementById('publicPorts').value.trim();
+  if (portsRaw) {
+    const ports=portsRaw.split(',').map(s=>s.trim()).filter(Boolean).map(Number);
+    if (ports.some(p=>!Number.isInteger(p)||p<1||p>65535)) { setErr('createErr','public ports must be integers 1-65535'); btn.disabled=false; btn.textContent='Create & Start'; return; }
+    // sealed sandboxes must keep the agent-fronting port reachable
+    if (body.sealed && !ports.includes(8080)) ports.push(8080);
+    body.publicPorts=ports;
+  }
   try {
     const ctrl=new AbortController(); const timer=setTimeout(()=>ctrl.abort(),180000);
     const resp=await signedFetch('POST','/api/sandbox',body,ctrl.signal); clearTimeout(timer);
@@ -1254,15 +1443,15 @@ async function doCreate() {
       setLoading('createErr','checking if sandbox was created…');
       await new Promise(r=>setTimeout(r,3000));
       const created=[...(await fetchSandboxIds())].find(id=>!prevIds.has(id));
-      if (created) { try{await signedFetch('POST',`/api/sandbox/${created}/ensure-billing`);}catch(_){} toast('sandbox created','success'); closeModal('createModal'); document.getElementById('sandboxName').value=''; await reloadProviderSandboxes(selectedProvider?.address); return; }
+      if (created) { try{await signedFetch('POST',`/api/sandbox/${created}/ensure-billing`);}catch(_){} toast('sandbox created','success'); closeModal('createModal'); document.getElementById('sandboxName').value=''; document.getElementById('publicPorts').value=''; await reloadProviderSandboxes(selectedProvider?.address); return; }
       setErr('createErr',data.error||`HTTP ${resp.status}`); return;
     }
-    toast('sandbox created','success'); closeModal('createModal'); document.getElementById('sandboxName').value=''; await reloadProviderSandboxes(selectedProvider?.address);
+    toast('sandbox created','success'); closeModal('createModal'); document.getElementById('sandboxName').value=''; document.getElementById('publicPorts').value=''; await reloadProviderSandboxes(selectedProvider?.address);
   } catch(e) {
     if (e.name==='AbortError') {
       setLoading('createErr','checking if sandbox was created…'); await new Promise(r=>setTimeout(r,3000));
       const created=[...(await fetchSandboxIds())].find(id=>!prevIds.has(id));
-      if (created) { try{await signedFetch('POST',`/api/sandbox/${created}/ensure-billing`);}catch(_){} toast('sandbox created','success'); closeModal('createModal'); document.getElementById('sandboxName').value=''; await reloadProviderSandboxes(selectedProvider?.address); return; }
+      if (created) { try{await signedFetch('POST',`/api/sandbox/${created}/ensure-billing`);}catch(_){} toast('sandbox created','success'); closeModal('createModal'); document.getElementById('sandboxName').value=''; document.getElementById('publicPorts').value=''; await reloadProviderSandboxes(selectedProvider?.address); return; }
       setErr('createErr','request timed out');
     } else { setErr('createErr',e.message); }
   } finally { btn.disabled=false; btn.textContent='Create & Start'; }
@@ -1282,6 +1471,8 @@ async function doStop(id, label, providerAddr) {
 
 async function doStart(id, providerAddr) {
   selectedProvider = _providerMap[providerAddr.toLowerCase()];
+  if (!await ensureBrokerAck()) { toast('broker acknowledgement required','error'); return; }
+  if (!await ensureProviderAck(selectedProvider)) return;
   const card = document.getElementById('pv-' + providerAddr.toLowerCase());
   const row = card?.querySelector(`.pv-sandbox-row[data-id="${id}"]`);
   if (row) { row.querySelector('.tag').outerHTML=stateTag('starting'); row.querySelectorAll('button').forEach(b=>b.disabled=true); }
@@ -1345,13 +1536,37 @@ function genUUID() {
 function providerProxyBase() { return selectedProvider ? `/proxy/${selectedProvider.address}` : ''; }
 async function signedFetch(method, path, body=null, signal=null) {
   const baseURL = providerProxyBase();
-  const msg={action:method+':'+path,expires_at:Math.floor(Date.now()/1000)+300,nonce:genUUID(),payload:body||{},resource_id:''};
+  // Bind the signature to the destination provider (anti cross-provider replay),
+  // to the addressed sandbox where the path names one, and to this exact request
+  // (action + body_sha256, checked by the provider against what arrives — the
+  // relay in between cannot rewrite either).
+  const boundProvider = selectedProvider && selectedProvider.address ? selectedProvider.address : '';
+  const ridMatch = path.match(/^\/api\/(?:sandbox|toolbox|snapshots|sessions)\/([^\/]+)/);
+  const resourceId = ridMatch && ridMatch[1] !== 'paginated' ? ridMatch[1] : '';
+  const bodyStr = body ? JSON.stringify(body) : '';
+  const msg={action:method+':'+path,body_sha256:ethers.sha256(ethers.toUtf8Bytes(bodyStr)),expires_at:Math.floor(Date.now()/1000)+300,nonce:genUUID(),payload:body||{},...(boundProvider?{provider:boundProvider}:{}),resource_id:resourceId};
   const msgStr=JSON.stringify(msg), sig=await signer.signMessage(msgStr);
-  return fetch(baseURL+path,{method,headers:{'Content-Type':'application/json','X-Wallet-Address':walletAddr,'X-Signed-Message':btoa(msgStr),'X-Wallet-Signature':sig},body:body?JSON.stringify(body):undefined,signal});
+  return fetch(baseURL+path,{method,headers:{'Content-Type':'application/json','X-Wallet-Address':walletAddr,'X-Signed-Message':btoa(msgStr),'X-Wallet-Signature':sig},body:body?bodyStr:undefined,signal});
 }
 
 // ── Modals ────────────────────────────────────────────────────────────────────
-function openModal(id)  { document.getElementById(id).classList.add('open'); if(id==='createModal') loadSnapshots(); }
+function openModal(id)  {
+  document.getElementById(id).classList.add('open');
+  if (id==='createModal') {
+    loadSnapshots();
+    // Reflect the picked provider's sealed_only into the modal so users know
+    // upfront that this sandbox will be hardware-sealed (no SSH/toolbox).
+    const note = document.getElementById('createSealedNote');
+    if (note) {
+      if (selectedProvider?.sealed_only) {
+        note.textContent = 'This provider is sealed-only — the sandbox boots inside a TDX enclave. SSH and the toolbox API are blocked for its lifetime; only the agent-fronting proxy port is reachable. The "sealed": true flag is set automatically.';
+        note.style.display = 'block';
+      } else {
+        note.style.display = 'none';
+      }
+    }
+  }
+}
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 document.querySelectorAll('.modal-bg').forEach(m=>m.addEventListener('click',e=>{ if(e.target===m) m.classList.remove('open'); }));
 
@@ -1396,6 +1611,18 @@ async function sendTx(label,txFn,{onSuccess,onError,errEl}={}) {
 function toast(msg,type='info') { const el=pushToast(msg,type); setTimeout(()=>el.remove(),4000); }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+// HTML-escape for CHAIN- or PROVIDER-sourced strings interpolated into
+// innerHTML. app_id is an arbitrary string any permissionlessly-registered
+// provider chose on-chain; snapshot/sandbox fields come from the provider's
+// API. Unescaped, a malicious provider gets stored XSS on the market page —
+// same-origin script that can steer acknowledge/deposit/create to itself or
+// exfiltrate the SSH token shown after ssh-access. Escapes &<>"' (covers text
+// and quoted-attribute contexts).
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, ch => (
+    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]
+  ));
+}
 function fmtNeuron(s) {
   if(!s||s==='0') return '0 0G';
   const n=BigInt(s); if(n===0n) return '0 0G';
@@ -1404,9 +1631,11 @@ function fmtNeuron(s) {
 }
 function shortAddr(a) { if(!a||a.length<12) return a||'—'; return a.slice(0,8)+'…'+a.slice(-6); }
 function stateTag(state) {
+  // state comes from the provider's API on the sandbox render path — escape it
+  // like every other provider-sourced string (cls values are fixed literals).
   const s=(state||'').toLowerCase();
   const cls=s==='started'?'running':s==='archived'?'archived':s==='stopped'?'stopped':s==='error'?'error':'starting';
-  return `<span class="tag ${cls}"><span class="tag-dot"></span>${state||'—'}</span>`;
+  return `<span class="tag ${cls}"><span class="tag-dot"></span>${esc(state)||'—'}</span>`;
 }
 function setErr(id,msg){ const el=document.getElementById(id); if(!el) return; el.textContent=msg; el.className=msg?'err':''; }
 function setLoading(id,msg){ const el=document.getElementById(id); if(!el) return; el.textContent=msg; el.className=msg?'loading':''; }

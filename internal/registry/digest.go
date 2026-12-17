@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
 // ErrTagSharesManifest signals that a DeleteTag candidate cannot be removed
@@ -17,6 +20,19 @@ import (
 // pointing at them with it). Callers should treat this as a soft skip, not a
 // failure.
 var ErrTagSharesManifest = errors.New("tag shares manifest with another tag")
+
+// PinRef rewrites imageRef to its digest-pinned form "repo@<digest>" —
+// content-addressed, so the reference cannot be re-pointed after attestation.
+// The tag (mutable) is dropped; a ref that is already digest-pinned rewrites
+// to the same value. Sealed creates forward THIS form to Daytona so the image
+// the runner pulls is byte-identical to the one the TEE attested.
+func PinRef(imageRef, digest string) (string, error) {
+	ref, err := name.ParseReference(imageRef, name.Insecure)
+	if err != nil {
+		return "", fmt.Errorf("parse image ref %q: %w", imageRef, err)
+	}
+	return ref.Context().Name() + "@" + digest, nil
+}
 
 // GetDigest fetches the content digest (e.g. "sha256:abc...") for imageRef.
 //
@@ -27,6 +43,49 @@ var ErrTagSharesManifest = errors.New("tag shares manifest with another tag")
 // For sealed containers this must succeed before sandbox creation proceeds;
 // callers should treat an error as a hard failure.
 func GetDigest(ctx context.Context, imageRef string) (string, error) {
+	opts, err := craneOptions(ctx, imageRef)
+	if err != nil {
+		return "", err
+	}
+	digest, err := crane.Digest(imageRef, opts...)
+	if err != nil {
+		return "", fmt.Errorf("get digest for %q: %w", imageRef, err)
+	}
+	return digest, nil
+}
+
+// ImageConfig is the identity of the image a runner starts from a reference.
+type ImageConfig struct {
+	// Digest is the sha256 of the image config (Docker's image ID). The config
+	// lists the uncompressed layer digests, which Docker checks on pull, so two
+	// references with one config digest start the same filesystem and process.
+	// Unlike the manifest digest it survives a runner's pull and re-push.
+	Digest     string
+	Entrypoint []string
+}
+
+// runnerPlatform is the platform Daytona runners pull.
+var runnerPlatform = &v1.Platform{OS: "linux", Architecture: "amd64"}
+
+// GetConfig reads the config of the image a runner pulls for imageRef: for an
+// index, the linux/amd64 image.
+func GetConfig(ctx context.Context, imageRef string) (ImageConfig, error) {
+	opts, err := craneOptions(ctx, imageRef)
+	if err != nil {
+		return ImageConfig{}, err
+	}
+	raw, err := crane.Config(imageRef, append(opts, crane.WithPlatform(runnerPlatform))...)
+	if err != nil {
+		return ImageConfig{}, fmt.Errorf("get config for %q: %w", imageRef, err)
+	}
+	var cfg v1.ConfigFile
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return ImageConfig{}, fmt.Errorf("parse config for %q: %w", imageRef, err)
+	}
+	return ImageConfig{Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), Entrypoint: cfg.Config.Entrypoint}, nil
+}
+
+func craneOptions(ctx context.Context, imageRef string) ([]crane.Option, error) {
 	opts := []crane.Option{
 		crane.WithContext(ctx),
 		crane.WithAuth(authn.Anonymous),
@@ -36,18 +95,13 @@ func GetDigest(ctx context.Context, imageRef string) (string, error) {
 	// does not have a TLD (e.g. "registry:6000/...").
 	ref, err := name.ParseReference(imageRef, name.Insecure)
 	if err != nil {
-		return "", fmt.Errorf("parse image ref %q: %w", imageRef, err)
+		return nil, fmt.Errorf("parse image ref %q: %w", imageRef, err)
 	}
 
 	if isInternalRegistry(ref.Context().RegistryStr()) {
 		opts = append(opts, crane.Insecure)
 	}
-
-	digest, err := crane.Digest(imageRef, opts...)
-	if err != nil {
-		return "", fmt.Errorf("get digest for %q: %w", imageRef, err)
-	}
-	return digest, nil
+	return opts, nil
 }
 
 // TagByDigest resolves imageRef to its content digest and creates a derived
