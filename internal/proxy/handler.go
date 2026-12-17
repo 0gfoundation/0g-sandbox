@@ -28,6 +28,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/events"
+	"github.com/0gfoundation/0g-sandbox/internal/grants"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
 	"github.com/0gfoundation/0g-sandbox/internal/usage"
 	"github.com/0gfoundation/0g-sandbox/internal/voucher"
@@ -114,6 +115,7 @@ type Handler struct {
 	sshGatewayHost      string   // if set, replaces localhost in SSH commands
 	computePricePerSec  *big.Int
 	rdb                 *redis.Client
+	Grants              *grants.Store
 	sealKey             *ecdsa.PrivateKey // stable KMS app signer; nil = sealed containers disabled
 	broker              *brokerClient     // nil = broker integration disabled
 	log                 *zap.Logger

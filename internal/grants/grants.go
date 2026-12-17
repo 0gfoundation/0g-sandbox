@@ -40,6 +40,8 @@ func (s *Store) now() time.Time {
 	return time.Now()
 }
 
+func (s *Store) CurrentTime() time.Time { return s.now() }
+
 func (s *Store) Put(ctx context.Context, g Grant) error {
 	raw, err := json.Marshal(g)
 	if err != nil {
