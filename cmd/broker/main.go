@@ -184,12 +184,18 @@ func main() {
 // it is never public: the caller must sign as one of admins, and with no
 // admin configured the route stays off even under BROKER_DEBUG — a debug flag
 // left on in a deployment must not publish the fleet.
+//
+// The signature must bind this request (action "GET:/api/monitor" and
+// body_sha256). The broker checks no provider binding, so a legacy, unbound
+// message an admin signed for any provider would otherwise pass here too, and
+// that provider could replay it to read the registry until it expires.
 func registerMonitor(r *gin.Engine, rdb *redis.Client, admins []string, sessions func(context.Context) []broker.SessionEntry, log *zap.Logger) {
 	if len(admins) == 0 {
 		log.Warn("BROKER_DEBUG is set but ADMIN_ADDRESSES is empty; GET /api/monitor stays disabled")
 		return
 	}
-	r.GET("/api/monitor", auth.Middleware(rdb), requireAdmin(admins), func(c *gin.Context) {
+	bound := auth.MiddlewareWithOptions(rdb, auth.Options{RequireRequestBinding: true})
+	r.GET("/api/monitor", bound, requireAdmin(admins), func(c *gin.Context) {
 		list := sessions(c.Request.Context())
 		if list == nil {
 			list = []broker.SessionEntry{}

@@ -252,7 +252,7 @@ keccak256(sandbox_id | provider_addr | user_addr | cpu | mem_gb | start_time | v
 
 ### `GET /api/monitor`（运维只读）
 
-只在 `BROKER_DEBUG=true` **且** `ADMIN_ADDRESSES` 非空时注册；请求必须带 `ADMIN_ADDRESSES` 中某个钱包的签名（与 billing 相同的三个认证头），否则 `401`/`403`。没有配置管理员时，即使开了 `BROKER_DEBUG` 也不注册（返回 `404`）——它列出所有 sandbox、钱包和价格，不能因为一个调试开关对外公开。
+只在 `BROKER_DEBUG=true` **且** `ADMIN_ADDRESSES` 非空时注册；请求必须带 `ADMIN_ADDRESSES` 中某个钱包的签名（与 billing 相同的三个认证头），并且签名必须绑定本次请求（`action` 为 `GET:/api/monitor`，带 `body_sha256`），否则 `401`/`403`。broker 不检查 provider 绑定，所以不接受不绑定请求的旧式签名：管理员发给某个 provider 的旧式签名，那个 provider 不能拿来这里重放。没有配置管理员时，即使开了 `BROKER_DEBUG` 也不注册（返回 `404`）——它列出所有 sandbox、钱包和价格，不能因为一个调试开关对外公开。
 
 用 Foundry `cast` 调用：
 
