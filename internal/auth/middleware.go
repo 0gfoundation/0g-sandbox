@@ -151,6 +151,7 @@ func MiddlewareWithOptions(rdb *redis.Client, opts Options) gin.HandlerFunc {
 		}
 
 		c.Set("wallet_address", walletAddr)
+		c.Set("signed_request", req)
 		c.Next()
 	}
 }
