@@ -55,7 +55,9 @@ internal/
   config/     env-var config loading (viper)
   daytona/    Daytona HTTP client (create/stop/list sandboxes)
   events/     event log (audit trail for billing actions)
+  grants/     owner grants: redis-backed store + payload validation
   proxy/      gin handler: proxies Daytona, enforces sandbox ownership
+    grants.go            owner grant endpoints + start/stop grantee gate
     seal.go             InjectSeal, stripSealKey — sealed container certificate (v3)
     attestortls.go      GET /api/attestor-tls — provider-signed attestor TLS pins
     sealdebug_off.go    production: sealed → blocks SSH/toolbox
@@ -185,6 +187,8 @@ Signed by the TEE key. Nonce is per `(user, provider)` pair; must be strictly in
 | `usage:disk_stop:<sandboxID>` | A stop of a sandbox past its disk size: why, and its phase, `queued` → `stopped` → `grace`, each set by the event itself (JSON, 30-day TTL) |
 | `auth:nonce:<nonce>` | Seen request nonces (replay protection, TTL-based) |
 | `identity:attestor:<chain>:<registry>:<appId>:instance` | Authorized attestor registration instance (`registeredAt:owner`); `ATTESTOR_INSTANCE` replaces it |
+| `grant:<owner>:<grantee>` | One owner→grantee grant (JSON: actions, valid_until, created_at); TTL ends at `valid_until` when set |
+| `grants:<owner>` | Set of the owner's grantee addresses |
 
 ### Sealed Containers (`sealed: true`)
 

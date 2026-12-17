@@ -695,6 +695,52 @@ go run ./cmd/user/ snapshots \
 
 ---
 
+#### `grant`
+
+Grant another wallet address the right to start and stop your sandboxes. The grant replaces any existing grant for the same grantee.
+
+```bash
+go run ./cmd/user/ grant \
+  --api         <0g-sandbox-url> \
+  --grantee     <wallet-address> \
+  [--actions    start,stop] \
+  [--valid-until <unix-seconds>] \
+  [--key <hex>]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--grantee` | — (required) | The wallet address being granted rights |
+| `--actions` | `start,stop` | Comma-separated subset of `start`, `stop` |
+| `--valid-until` | `0` | Grant end as unix seconds; `0` means no end |
+
+---
+
+#### `grants`
+
+List your own grants (expired ones are left out).
+
+```bash
+go run ./cmd/user/ grants \
+  --api  <0g-sandbox-url> \
+  [--key <hex>]
+```
+
+---
+
+#### `revoke-grant`
+
+Revoke a grantee's rights. Revoke again reports `{"revoked":false}`.
+
+```bash
+go run ./cmd/user/ revoke-grant \
+  --api     <0g-sandbox-url> \
+  --grantee <wallet-address> \
+  [--key <hex>]
+```
+
+---
+
 > **Note on `providers`:** This subcommand reads directly from the chain (not the billing proxy),
 > so it takes `--rpc` / `--contract` / `--chain-id` instead of `--api`.
 
