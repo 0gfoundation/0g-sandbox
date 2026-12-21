@@ -64,10 +64,17 @@ func TestPendingStopRecovery_StillRunsAtStartup(t *testing.T) {
 
 	prev := pendingStopRetryInterval
 	pendingStopRetryInterval = time.Hour // only the startup pass can deliver
-	defer func() { pendingStopRetryInterval = prev }()
-
+	done := make(chan struct{})
 	stopCh := make(chan settler.StopSignal, 8)
-	go runPendingStopRecovery(ctx, rdb, stopCh, zap.NewNop())
+	defer func() {
+		cancel()
+		<-done
+		pendingStopRetryInterval = prev
+	}()
+	go func() {
+		defer close(done)
+		runPendingStopRecovery(ctx, rdb, stopCh, zap.NewNop())
+	}()
 
 	select {
 	case sig := <-stopCh:
