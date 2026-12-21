@@ -1,0 +1,143 @@
+package acctbroker
+
+import (
+	"context"
+
+	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
+)
+
+type ListingState string
+
+const (
+	ListingPending   ListingState = "pending"
+	ListingListed    ListingState = "listed"
+	ListingSuspended ListingState = "suspended"
+	ListingRemoved   ListingState = "removed"
+)
+
+type OrderState string
+
+const (
+	OrderPlacing   OrderState = "placing"
+	OrderOpen      OrderState = "open"
+	OrderClosed    OrderState = "closed"
+	OrderAbandoned OrderState = "abandoned"
+)
+
+type Listing struct {
+	AppID         string
+	URL           string
+	Registry      string
+	Payout        string
+	ChainID       int64
+	Owner         string
+	Nonce         string
+	ExpiresAt     int64
+	State         ListingState
+	Rate          appauth.Rate
+	SealedOnly    bool
+	BrokerAppID   string
+	FirstListedAt int64
+	CreatedAt     int64
+	UpdatedAt     int64
+}
+
+type Order struct {
+	ID            string
+	ProviderAppID string
+	SandboxID     string
+	AccountID     string
+	PrincipalID   string
+	KeyID         string
+	CPU           int64
+	MemGB         int64
+	DiskGB        int64
+	Rate          appauth.Rate
+	State         OrderState
+	CreatedAt     int64
+	UpdatedAt     int64
+	OpenedAt      int64
+	ClosedAt      int64
+}
+
+type UsageItem struct {
+	SandboxID string `json:"sandbox_id"`
+	OrderID   string `json:"order_id"`
+	AccountID string `json:"account_id"`
+	CPU       int64  `json:"cpu"`
+	MemGB     int64  `json:"mem_gb"`
+	DiskGB    int64  `json:"disk_gb"`
+	RunSecs   int64  `json:"run_secs"`
+	Present   bool   `json:"present"`
+	Closed    bool   `json:"closed"`
+}
+
+type UsageReport struct {
+	WindowStart int64       `json:"window_start"`
+	WindowEnd   int64       `json:"window_end"`
+	Items       []UsageItem `json:"items"`
+}
+
+type ItemAnswer struct {
+	Verdict string `json:"verdict"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type AccountItem struct {
+	EventID        string `json:"event_id"`
+	WindowStart    int64  `json:"window_start"`
+	WindowEnd      int64  `json:"window_end"`
+	AccountID      string `json:"account_id"`
+	PrincipalID    string `json:"principal_id"`
+	KeyID          string `json:"key_id"`
+	SKU            string `json:"sku"`
+	Unit           string `json:"unit"`
+	QuantityMicros int64  `json:"quantity_micros"`
+	RateMicros     int64  `json:"rate_micros"`
+	AmountMicros   int64  `json:"amount_micros"`
+	ProviderMicros int64  `json:"provider_micros"`
+	ProviderID     string `json:"provider_id"`
+	Resource       string `json:"resource"`
+}
+
+type OutboxEntry struct {
+	Seq           int64
+	ProviderAppID string
+	SandboxID     string
+	WindowStart   int64
+	Items         []AccountItem
+	Attempts      int64
+}
+
+var orderStateRank = map[OrderState]int{
+	OrderPlacing: 0, OrderOpen: 1, OrderClosed: 2, OrderAbandoned: 2,
+}
+
+func StateMovesForward(from, to OrderState) bool {
+	return orderStateRank[to] > orderStateRank[from]
+}
+
+type Store interface {
+	Migrate() error
+	UpsertListing(ctx context.Context, l *Listing) error
+	SetListingState(ctx context.Context, appID string, state ListingState) error
+	GetListing(ctx context.Context, appID string) (*Listing, error)
+	ListListings(ctx context.Context) ([]Listing, error)
+	ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error)
+	CreateOrder(ctx context.Context, o *Order) error
+	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate) error
+	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
+	GetOrder(ctx context.Context, id string) (*Order, error)
+	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
+	ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error)
+	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
+	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
+	MarkOutboxSent(ctx context.Context, seqs []int64) error
+	SetAccountStopped(ctx context.Context, accountID string, stopped bool, reason string) error
+	IsAccountStopped(ctx context.Context, accountID string) (bool, string, error)
+}
+
+type QueryCounter interface {
+	QueryCountReset()
+	QueryCount() int64
+}
