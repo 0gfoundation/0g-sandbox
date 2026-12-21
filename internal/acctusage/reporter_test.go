@@ -2,6 +2,7 @@ package acctusage
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -754,5 +755,74 @@ func TestSetAsideWindowExpiryAlertsAndRetires(t *testing.T) {
 	}
 	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
 		t.Error("a closed record whose last window expired as set-aside must be retired")
+	}
+}
+
+type failingLister struct{}
+
+func (failingLister) ListSandboxes(context.Context) ([]daytona.Sandbox, error) {
+	return nil, errors.New("daytona list failed")
+}
+
+func TestReportNotAckedWhenSandboxListFails(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	f.reporter.deps.Lister = failingLister{}
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 60
+
+	if err := f.reporter.ReportOnce(context.Background()); err == nil {
+		t.Fatal("a cycle whose verdicts could not be applied must fail")
+	}
+	if calls := fb.calls(); len(calls) != 0 {
+		t.Fatalf("a report whose verdicts could not be applied must not be sent or acknowledged, saw %d", len(calls))
+	}
+	ws, err := f.ledger.QueuedWindows(context.Background(), 0, anchor)
+	if err != nil || len(ws) != 1 {
+		t.Errorf("the window must stay queued, got %v %+v", err, ws)
+	}
+	if last, _ := f.ledger.LastReportOK(context.Background()); last != 0 {
+		t.Errorf("no report may be acknowledged while the sandbox list fails, got last_ok %d", last)
+	}
+}
+
+func TestReporterReusesOneTransportPerPinSet(t *testing.T) {
+	f := newReporterFixture(t, "https://unused")
+	f.reporter.deps.Mock = false
+	f.reporter.deps.TLSPins = func(context.Context) []string { return []string{"aa", "bb"} }
+	c1, err := f.reporter.httpClient(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := f.reporter.httpClient(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1 != c2 {
+		t.Error("the same pins must reuse one HTTP client and transport")
+	}
+	f.reporter.deps.TLSPins = func(context.Context) []string { return []string{"cc"} }
+	c3, err := f.reporter.httpClient(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c3 == c1 {
+		t.Error("a pin change must rebuild the client")
+	}
+}
+
+func TestReporterFirstStartSurvivesRestart(t *testing.T) {
+	f := newReporterFixture(t, "http://unused")
+	f.clock.t = anchor
+	f.clock.t = anchor + 400
+	restarted := NewReporter(f.reporter.deps)
+	if restarted.Stale(context.Background()) {
+		t.Error("inside the grace window a restart must not be stale")
+	}
+	f.clock.t = anchor + 601
+	if !restarted.Stale(context.Background()) {
+		t.Error("a crash loop with no successful report must go stale at the limit counted from the first start")
 	}
 }
