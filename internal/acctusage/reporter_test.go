@@ -262,6 +262,60 @@ func TestStaleSweepOnlyAccountStartedOncePerEpisode(t *testing.T) {
 	}
 }
 
+func TestReportHeartbeatEveryWindow(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	f.lister.frames = [][]daytona.Sandbox{{}}
+	f.clock.t = anchor + 60
+	for i := 0; i < 15; i++ {
+		if err := f.reporter.ReportOnce(context.Background()); err != nil {
+			t.Fatalf("heartbeat %d: %v", i, err)
+		}
+		if f.reporter.Stale(context.Background()) {
+			t.Fatalf("a reachable broker with no account sandbox must never go stale (minute %d)", i)
+		}
+		f.clock.t += 60
+	}
+	calls := fb.calls()
+	if len(calls) != 15 {
+		t.Fatalf("one heartbeat per minute, got %d", len(calls))
+	}
+	for i, c := range calls {
+		var body map[string]any
+		if err := json.Unmarshal(c.body, &body); err != nil {
+			t.Fatal(err)
+		}
+		if int64(body["window_start"].(float64)) != anchor+int64(i)*60 {
+			t.Errorf("heartbeat %d window_start: %v", i, body["window_start"])
+		}
+		items, ok := body["items"].([]any)
+		if !ok || len(items) != 0 {
+			t.Errorf("heartbeat %d must carry an empty items list, got %v", i, body["items"])
+		}
+	}
+
+	fb.mu.Lock()
+	fb.status = http.StatusInternalServerError
+	fb.mu.Unlock()
+	for i := 0; i < 11; i++ {
+		f.reporter.ReportOnce(context.Background()) //nolint:errcheck
+		f.clock.t += 60
+	}
+	if !f.reporter.Stale(context.Background()) {
+		t.Fatal("an unreachable broker must go stale at the limit")
+	}
+
+	fb.mu.Lock()
+	fb.status = http.StatusOK
+	fb.mu.Unlock()
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.reporter.Stale(context.Background()) {
+		t.Fatal("the first successful report must clear staleness")
+	}
+}
+
 func TestStaleRuleStopsAndClears(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)

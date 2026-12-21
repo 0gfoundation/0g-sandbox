@@ -117,9 +117,15 @@ func (r *Reporter) ReportOnce(ctx context.Context) error {
 	httpClient := r.httpClient(ctx)
 	var sendErr error
 	for _, windows := range groups {
-		if err := r.sendGroup(ctx, httpClient, windows); err != nil {
+		if err := r.sendGroup(ctx, httpClient, windows[0].Start, windows); err != nil {
 			sendErr = err
 			break
+		}
+	}
+	heartbeat := (now - WindowSeconds) - (now-WindowSeconds)%WindowSeconds
+	if sendErr == nil && len(groups) == 0 && heartbeat >= 0 {
+		if err := r.sendGroup(ctx, httpClient, heartbeat, nil); err != nil {
+			sendErr = err
 		}
 	}
 	if r.Stale(ctx) {
@@ -174,8 +180,8 @@ func (r *Reporter) pendingGroups(ctx context.Context, now int64) ([][]Window, er
 	return groups, nil
 }
 
-func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, windows []Window) error {
-	body := reportBody{WindowStart: windows[0].Start, WindowEnd: windows[0].Start + WindowSeconds}
+func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int64, windows []Window) error {
+	body := reportBody{WindowStart: start, WindowEnd: start + WindowSeconds, Items: []ReportItem{}}
 	for _, w := range windows {
 		body.Items = append(body.Items, ReportItem{
 			SandboxID: w.SandboxID, OrderID: w.OrderID, AccountID: w.AccountID,
