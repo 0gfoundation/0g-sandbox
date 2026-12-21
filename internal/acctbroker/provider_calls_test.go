@@ -252,7 +252,7 @@ func TestCreateProvider400GoesBackToUserWithoutSecondCandidate(t *testing.T) {
 	}
 }
 
-func TestDeleteClosesOrderAtOnceAndRetriesWhileProviderDown(t *testing.T) {
+func TestDeleteClosesOrderAtOnceAndLandsViaTheQueue(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
@@ -271,8 +271,32 @@ func TestDeleteClosesOrderAtOnceAndRetriesWhileProviderDown(t *testing.T) {
 	if after.State != OrderClosed {
 		t.Fatalf("order after delete = %s", after.State)
 	}
-	if f.prov1.deletes.Load() < 2 {
-		t.Fatalf("delete not repeated: %d", f.prov1.deletes.Load())
+	before := f.prov1.deletes.Load()
+	if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.prov1.deletes.Load() != before+1 {
+		t.Fatalf("delete not retried by the queue: %d -> %d", before, f.prov1.deletes.Load())
+	}
+	f.prov1.failMode = ""
+	when := f.br.Now().Unix() + 3600
+	due, err := f.store.DueProviderDeletes(context.Background(), when+3600)
+	_ = due
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.prov1.deletes.Load(); got != before+1 {
+		t.Fatalf("the retry ran before the clock allowed it: %d", got)
+	}
+	f.br.Now = func() time.Time { return time.Unix(when, 0) }
+	if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.prov1.deletes.Load(); got != before+2 {
+		t.Fatalf("delete never landed after recovery: %d", got)
 	}
 }
 

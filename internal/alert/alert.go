@@ -40,6 +40,11 @@ const (
 	KindSandboxCPUPinned       Kind = "sandbox_cpu_pinned"
 	KindUsageUnavailable       Kind = "usage_unavailable"
 	KindUsageIncomplete        Kind = "usage_incomplete"
+	KindAccountItemRejected   Kind = "acct_item_rejected"
+	KindAccountItemCollision  Kind = "acct_item_collision"
+	KindProviderIgnoresStop   Kind = "provider_ignores_stop"
+	KindProviderDeleteGaveUp  Kind = "provider_delete_gave_up"
+	KindStuckOrderGiveUp      Kind = "stuck_order_give_up"
 )
 
 // Severity is included in the webhook payload so receivers can route or

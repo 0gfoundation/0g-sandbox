@@ -227,7 +227,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				return statusBody(http.StatusBadGateway), http.StatusBadGateway
 			}
 			if pr.CPU != req.CPU || pr.MemGB != req.MemGB || pr.DiskGB != req.DiskGB {
-				b.ProviderGateway.Forward(ctx, &cand, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
+				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
+				if delErr != nil || (delStatus < 200 || delStatus >= 300) && delStatus != http.StatusNotFound {
+					b.enqueueDelete(ctx, orderID, cand.AppID, pr.ID, payload)
+				}
 				b.Store.DeletePlacingForward(ctx, orderID)
 				b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
 				return writeJSON(http.StatusConflict, map[string]any{
@@ -418,8 +421,8 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
 	if r.Method == http.MethodDelete {
 		b.Store.SetOrderForward(r.Context(), order.ID, OrderClosed, b.Now().Unix())
-		for attempt := 0; attempt < 3 && (err != nil || status != http.StatusOK); attempt++ {
-			status, respBody, err = b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
+		if err != nil || (status < 200 || status >= 300) && status != http.StatusNotFound {
+			b.enqueueDelete(r.Context(), order.ID, order.ProviderAppID, id, payloadJSON)
 		}
 	}
 	if err != nil {

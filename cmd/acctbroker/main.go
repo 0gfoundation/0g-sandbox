@@ -154,6 +154,9 @@ func accountLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
 			if err := b.DrainOutbox(ctx, 100); err != nil {
 				log.Warn("outbox drain failed", zap.Error(err))
 			}
+			if err := b.ProcessProviderDeletes(ctx); err != nil {
+				log.Warn("provider delete queue failed", zap.Error(err))
+			}
 		}
 	}
 }

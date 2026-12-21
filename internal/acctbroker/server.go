@@ -2,6 +2,8 @@ package acctbroker
 
 import (
 	"bytes"
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
+
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
@@ -129,6 +131,7 @@ type Broker struct {
 	OwnerReader      OwnerReader
 	InfoClient       InfoClient
 	Accounts         AccountClient
+	Alerter          alert.Alerter
 	MaxItemAge       int64
 	Now              func() time.Time
 	Key              *ecdsa.PrivateKey
@@ -148,6 +151,10 @@ type Broker struct {
 	ownerCache    map[string]ownerEntry
 	ownerCacheTTL time.Duration
 	resolverLease time.Duration
+}
+
+func (b *Broker) SetAlerter(a alert.Alerter) {
+	b.Alerter = a
 }
 
 func NewBroker(store Store, appID string, chainID int64, registry string, resolver appauth.Resolver, owners OwnerReader, info InfoClient, accounts AccountClient, now func() time.Time) *Broker {

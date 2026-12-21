@@ -164,6 +164,19 @@ var migrations = []string{
 		order_id TEXT PRIMARY KEY,
 		held_until INTEGER NOT NULL
 	)`,
+	`CREATE TABLE IF NOT EXISTS provider_deletes (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		order_id TEXT NOT NULL,
+		provider_app_id TEXT NOT NULL,
+		sandbox_id TEXT NOT NULL DEFAULT '',
+		payload BLOB NOT NULL,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL,
+		next_try_at INTEGER NOT NULL,
+		done INTEGER NOT NULL DEFAULT 0,
+		alerted INTEGER NOT NULL DEFAULT 0,
+		UNIQUE (order_id, provider_app_id, sandbox_id)
+	)`,
 }
 
 func (s *SQLiteStore) Migrate() error {
@@ -606,6 +619,67 @@ func (s *SQLiteStore) ClaimOrderWork(ctx context.Context, orderID string, heldUn
 func (s *SQLiteStore) ReleaseOrderWork(ctx context.Context, orderID string) error {
 	_, err := s.exec(ctx, `DELETE FROM order_work_claims WHERE order_id=?`, orderID)
 	return err
+}
+
+func (s *SQLiteStore) EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	_, err := s.exec(ctx, `INSERT INTO provider_deletes
+		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
+		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
+		(SELECT 1 FROM provider_deletes WHERE order_id=? AND provider_app_id=? AND sandbox_id=? AND done=0)`,
+		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
+		orderID, providerAppID, sandboxID)
+	return err
+}
+
+func (s *SQLiteStore) DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error) {
+	rows, err := s.query(ctx, `SELECT id,order_id,provider_app_id,sandbox_id,attempts,created_at,next_try_at,done
+		FROM provider_deletes WHERE (done=1 OR (done=0 AND alerted=0 AND next_try_at<=?)) ORDER BY next_try_at`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProviderDelete{}
+	for rows.Next() {
+		var pd ProviderDelete
+		var done int64
+		if err := rows.Scan(&pd.ID, &pd.OrderID, &pd.ProviderAppID, &pd.SandboxID, &pd.Attempts, &pd.CreatedAt, &pd.NextTryAt, &done); err != nil {
+			return nil, err
+		}
+		pd.Done = done != 0
+		out = append(out, pd)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error {
+	_, err := s.exec(ctx, `UPDATE provider_deletes SET attempts=?, next_try_at=? WHERE id=?`, attempts, nextTryAt, id)
+	return err
+}
+
+func (s *SQLiteStore) FinishProviderDelete(ctx context.Context, id int64) error {
+	_, err := s.exec(ctx, `UPDATE provider_deletes SET done=1, attempts=attempts+1 WHERE id=?`, id)
+	return err
+}
+
+func (s *SQLiteStore) NotifyProviderDeleteAlerted(ctx context.Context, id int64) error {
+	_, err := s.exec(ctx, `UPDATE provider_deletes SET alerted=1 WHERE id=?`, id)
+	return err
+}
+
+func (s *SQLiteStore) ProviderDeletePayload(ctx context.Context, id int64) ([]byte, error) {
+	rows, err := s.query(ctx, `SELECT payload FROM provider_deletes WHERE id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, ErrNotFound
+	}
+	var payload []byte
+	if err := rows.Scan(&payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 func (s *SQLiteStore) ListPlacingForwards(ctx context.Context) ([]PlacingForward, error) {

@@ -100,6 +100,17 @@ type AccountItem struct {
 	Resource       string `json:"resource"`
 }
 
+type ProviderDelete struct {
+	ID            int64
+	OrderID       string
+	ProviderAppID string
+	SandboxID     string
+	Attempts      int64
+	CreatedAt     int64
+	NextTryAt     int64
+	Done          bool
+}
+
 type PlacingForward struct {
 	OrderID       string
 	ProviderAppID string
@@ -174,6 +185,12 @@ type Store interface {
 	DeletePlacingForward(ctx context.Context, orderID string) error
 	ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error)
 	ReleaseOrderWork(ctx context.Context, orderID string) error
+	EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
+	DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error)
+	SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error
+	FinishProviderDelete(ctx context.Context, id int64) error
+	NotifyProviderDeleteAlerted(ctx context.Context, id int64) error
+	ProviderDeletePayload(ctx context.Context, id int64) ([]byte, error)
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
 	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error
