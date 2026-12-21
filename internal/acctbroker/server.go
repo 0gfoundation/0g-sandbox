@@ -153,6 +153,8 @@ type Broker struct {
 	feedApplied      map[string]bool
 	heldAlertsMu     sync.Mutex
 	heldAlerts       map[string]int64
+	deleteInflightMu sync.Mutex
+	deleteInflight   map[int64]bool
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp
