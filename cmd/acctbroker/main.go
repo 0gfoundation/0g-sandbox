@@ -1,0 +1,148 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/tee"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+)
+
+func env(key, dflt string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return dflt
+}
+
+func main() {
+	log := zap.Must(zap.NewProduction())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	appID := env("BROKER_APP_ID", "")
+	if appID == "" {
+		log.Fatal("BROKER_APP_ID is required")
+	}
+	port := env("PORT", "8080")
+	dbPath := env("DB_PATH", "./acctbroker.db")
+	mockTee := env("MOCK_TEE", "") == "true"
+
+	appKey, err := tee.Get(ctx)
+	if err != nil {
+		log.Fatal("failed to retrieve app signing key", zap.Error(err))
+	}
+	key, err := crypto.HexToECDSA(appKey.PrivateKeyHex)
+	if err != nil {
+		log.Fatal("bad app private key", zap.Error(err))
+	}
+	signerAddress := crypto.PubkeyToAddress(key.PublicKey)
+
+	chainID, err := strconv.ParseInt(env("CHAIN_ID", "16602"), 10, 64)
+	if err != nil {
+		log.Fatal("bad CHAIN_ID", zap.Error(err))
+	}
+	registry := env("TAPP_REGISTRY", "")
+	rpcURL := env("RPC_URL", "")
+
+	store, err := acctbroker.OpenSQLite(dbPath)
+	if err != nil {
+		log.Fatal("open store", zap.Error(err))
+	}
+	if err := store.Migrate(); err != nil {
+		log.Fatal("migrate store", zap.Error(err))
+	}
+
+	var resolver appauth.Resolver
+	if mockTee {
+		resolver, err = appauth.NewStaticResolver(env("APP_SIGNERS", ""))
+		if err != nil {
+			log.Fatal("bad APP_SIGNERS", zap.Error(err))
+		}
+	} else {
+		resolver = acctbroker.NewTeeResolver(chainID, registry)
+	}
+
+	var owners acctbroker.OwnerReader
+	if rpcURL != "" && registry != "" {
+		owners, err = acctbroker.NewChainOwnerReader(rpcURL, registry)
+		if err != nil {
+			log.Fatal("chain owner reader", zap.Error(err))
+		}
+	} else if !mockTee {
+		log.Fatal("RPC_URL and TAPP_REGISTRY are required in production")
+	}
+
+	fakePath := env("ACCOUNT_FAKE_FILE", "")
+	if fakePath == "" {
+		log.Fatal("ACCOUNT_FAKE_FILE is required this round")
+	}
+	accounts, err := accountfake.Load(fakePath)
+	if err != nil {
+		log.Fatal("load account fake", zap.Error(err))
+	}
+
+	broker := acctbroker.NewBroker(
+		store, appID, chainID, registry,
+		resolver, owners,
+		&acctbroker.HTTPInfoClient{Pinned: !mockTee},
+		accounts,
+		time.Now,
+	)
+	broker.SetKeys(key, signerAddress)
+	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
+	broker.SetOrderIDs(uuid.NewString)
+	broker.SetGateway(acctbroker.NewGateway(key, appID, !mockTee))
+
+	go refreshLoop(ctx, broker, log)
+	go accountLoop(ctx, broker, log)
+
+	srv := &http.Server{Addr: ":" + port, Handler: broker.Handler()}
+	log.Info("acctbroker listening",
+		zap.String("port", port), zap.String("app_id", appID),
+		zap.String("signer", signerAddress.Hex()))
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatal("listen", zap.Error(err))
+	}
+}
+
+func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := b.RefreshListings(ctx); err != nil {
+				log.Warn("listing refresh failed", zap.Error(err))
+			}
+		}
+	}
+}
+
+func accountLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := b.PollFeed(ctx); err != nil {
+				log.Warn("account feed failed", zap.Error(err))
+			}
+			if err := b.DrainOutbox(ctx, 100); err != nil {
+				log.Warn("outbox drain failed", zap.Error(err))
+			}
+		}
+	}
+}

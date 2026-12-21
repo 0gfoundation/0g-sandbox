@@ -154,6 +154,7 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 	if err := b.Store.UpsertListing(ctx, l); err != nil {
 		return statusBody(http.StatusInternalServerError)
 	}
+	b.SetTrustedApp(sub.AppID)
 	return statusBody(http.StatusOK)
 }
 
@@ -225,6 +226,11 @@ func (b *Broker) RefreshListings(ctx context.Context) error {
 			if err := b.Store.SetListingState(ctx, l.AppID, target); err != nil {
 				return err
 			}
+		}
+		if target == ListingListed {
+			b.SetTrustedApp(l.AppID)
+		} else {
+			b.UnsetTrustedApp(l.AppID)
 		}
 	}
 	return nil

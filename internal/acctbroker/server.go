@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -160,3 +161,42 @@ func strictDecode(raw []byte, v any) error {
 type BadRequestJSON struct{}
 
 func (BadRequestJSON) Error() string { return "bad json" }
+
+func NewTeeResolver(chainID int64, registry string) appauth.Resolver {
+	return &teeResolver{chainID: chainID, registry: registry}
+}
+
+type teeResolver struct {
+	chainID  int64
+	registry string
+}
+
+func (t *teeResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
+	id, err := tee.ResolveAppIdentity(ctx, uint64(t.chainID), t.registry, appID)
+	if err != nil {
+		return common.Address{}, nil, time.Time{}, err
+	}
+	return id.Signer, id.TLSPins, time.Unix(int64(id.RegisteredAt), 0).Add(10 * time.Minute), nil
+}
+
+func (b *Broker) SetKeys(key *ecdsa.PrivateKey, signer common.Address) {
+	b.Key = key
+	b.SignerAddress = signer
+}
+
+func (b *Broker) SetNonces(appNs, userNs appauth.NonceStore) {
+	b.appNonces = appNs
+	b.userNonces = userNs
+}
+
+func (b *Broker) SetOrderIDs(fn func() string) {
+	b.orderIDs = fn
+}
+
+func (b *Broker) SetGateway(gw ProviderGateway) {
+	b.ProviderGateway = gw
+}
+
+func NewUserNonceStore(store *SQLiteStore) appauth.NonceStore {
+	return NewAppNonceStore(store)
+}
