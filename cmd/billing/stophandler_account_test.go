@@ -11,7 +11,7 @@ import (
 )
 
 func productionStopHooks() stopHooks {
-	return stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}}
+	return stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}, accountRoute: true}
 }
 
 func TestRunStopHandler_AccountSandboxStopOnlyEveryReason(t *testing.T) {
@@ -176,7 +176,7 @@ func TestRunStopHandler_NoBrokerAppIDArchivesAccountLabelledSandbox(t *testing.T
 	if err := rdb.Set(bg, "stop:sandbox:sb-acct", "insufficient_balance", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
-	hooks := stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}}
+	hooks := stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}, accountRoute: false}
 	ctx, cancel := context.WithCancel(bg)
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 4)

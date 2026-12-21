@@ -614,7 +614,10 @@ func main() {
 	}
 	// A sandbox past its disk size is only stopped: archiving would copy its
 	// filesystem into the registry and MinIO, which share the runner's volume.
-	hooks := stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}}
+	hooks := stopHooks{
+		keep:         map[string]bool{usage.ReasonDiskOverSize: true},
+		accountRoute: cfg.Account.BrokerAppID != "",
+	}
 	if cfg.Usage.RunnerAPIURL != "" {
 		runnerClient := usage.NewRunnerClient(cfg.Usage.RunnerAPIURL, cfg.Usage.RunnerAPIKey)
 		usageMonitor := usage.NewMonitor(usage.Config{
@@ -1101,6 +1104,10 @@ type stopHooks struct {
 	keep map[string]bool
 	// onStopped run after every completed stop, whatever its reason.
 	onStopped []func(ctx context.Context, sandboxID string)
+	// accountRoute marks the account route as on (BROKER_APP_ID set). When
+	// false no label lookup is made and every sandbox is handled as a chain
+	// one.
+	accountRoute bool
 }
 
 func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
@@ -1155,7 +1162,7 @@ func runStopHandler(ctx context.Context, stopCh <-chan settler.StopSignal, dtona
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue
 			}
-			acct, acctErr := isAccountRouteSandbox(ctx, dtona, sig.SandboxID)
+			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, sig.SandboxID)
 			if acctErr != nil {
 				log.Error("stop handler: could not decide account vs chain; marker kept to retry the decision",
 					zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
@@ -1254,6 +1261,28 @@ const (
 // Transient lookup errors classify as active so the preserve-on-failure path
 // keeps the retry state. State comparison is case-insensitive to match the
 // shutdown path and proxy.
+func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client, id string) (bool, error) {
+	if !accountRoute {
+		return false, nil
+	}
+	var acct bool
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-time.After(50 * time.Millisecond):
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		acct, err = isAccountRouteSandbox(ctx, dtona, id)
+		if err == nil {
+			return acct, nil
+		}
+	}
+	return false, err
+}
+
 func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, id string) (bool, error) {
 	sb, err := dtona.GetSandbox(ctx, id)
 	if err != nil {
