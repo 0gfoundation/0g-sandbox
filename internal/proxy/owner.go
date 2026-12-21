@@ -13,7 +13,34 @@ const (
 	ownerLabel  = "daytona-owner"
 	sealedLabel = "0g-sealed" // immutable once set; blocks SSH and toolbox access
 	imageLabel  = "0g-image"  // records image ref for TEE attestation
+
+	billingLabel   = "0g-billing"
+	principalLabel = "0g-principal"
+	keyLabel       = "0g-key"
+	orderLabel     = "0g-order"
+	rateLabel      = "0g-rate"
 )
+
+// protectedLabelKeys are owned by the provider: caller-supplied variants are
+// stripped on create, and the live values are re-injected on label replace.
+var protectedLabelKeys = []string{
+	ownerLabel,
+	sealedLabel,
+	billingLabel,
+	principalLabel,
+	keyLabel,
+	orderLabel,
+	rateLabel,
+}
+
+func isAccountProtectedLabel(k string) bool {
+	for _, p := range []string{billingLabel, principalLabel, keyLabel, orderLabel, rateLabel} {
+		if strings.EqualFold(k, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // CheckOwner fetches sandbox metadata and verifies the owner label matches walletAddr.
 func CheckOwner(ctx context.Context, dtona *daytona.Client, sandboxID, walletAddr string) error {
@@ -54,6 +81,11 @@ func InjectOwner(body []byte, walletAddr string) ([]byte, error) {
 	labels, _ := m["labels"].(map[string]any)
 	if labels == nil {
 		labels = make(map[string]any)
+	}
+	for k := range labels {
+		if isAccountProtectedLabel(k) {
+			delete(labels, k)
+		}
 	}
 	labels[ownerLabel] = walletAddr
 
@@ -185,7 +217,12 @@ func MergeProtectedLabels(body []byte, current map[string]string) ([]byte, error
 		return nil, err
 	}
 	protected := func(k string) bool {
-		return strings.EqualFold(k, ownerLabel) || strings.EqualFold(k, sealedLabel)
+		for _, p := range protectedLabelKeys {
+			if strings.EqualFold(k, p) {
+				return true
+			}
+		}
+		return false
 	}
 	for k := range m {
 		if protected(k) {
@@ -202,11 +239,10 @@ func MergeProtectedLabels(body []byte, current map[string]string) ([]byte, error
 		}
 	}
 	// Re-inject the live values so the upstream replace cannot drop them.
-	if v, ok := current[ownerLabel]; ok {
-		labels[ownerLabel] = v
-	}
-	if v, ok := current[sealedLabel]; ok {
-		labels[sealedLabel] = v
+	for _, p := range protectedLabelKeys {
+		if v, ok := current[p]; ok {
+			labels[p] = v
+		}
 	}
 	m["labels"] = labels
 	return json.Marshal(m)
