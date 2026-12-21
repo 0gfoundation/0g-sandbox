@@ -818,6 +818,10 @@ func accountLabeled(sb daytona.Sandbox) bool {
 	return sb.Labels["0g-billing"] == "account" || strings.HasPrefix(sb.Labels["daytona-owner"], "acct:")
 }
 
+func (s *Sampler) OrdersPaged(ctx context.Context) ([]OrderView, bool, error) {
+	return nil, false, nil
+}
+
 func (s *Sampler) Orders(ctx context.Context) ([]OrderView, error) {
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {

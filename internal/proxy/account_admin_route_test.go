@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/auth"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/events"
@@ -129,6 +130,35 @@ func nonceFor(t *testing.T) string {
 }
 
 func (f *adminFixture) walletDo(t *testing.T, key *ecdsa.PrivateKey, method, path string, body []byte, bind bool, resourceID string) *httptest.ResponseRecorder {
+	t.Helper()
+	sr := auth.SignedRequest{
+		Action: method + ":" + path, ExpiresAt: time.Now().Add(2 * time.Minute).Unix(),
+		Nonce: nonceFor(t), Payload: json.RawMessage("{}"), ResourceID: resourceID,
+	}
+	if bind {
+		sum := sha256.Sum256(body)
+		sr.BodySHA256 = hex.EncodeToString(sum[:])
+	}
+	msg, err := json.Marshal(sr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := auth.HashMessage(msg)
+	sig, err := crypto.Sign(hash, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig[64] += 27
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Header.Set("X-Wallet-Address", crypto.PubkeyToAddress(key.PublicKey).Hex())
+	req.Header.Set("X-Signed-Message", base64.StdEncoding.EncodeToString(msg))
+	req.Header.Set("X-Wallet-Signature", "0x"+hex.EncodeToString(sig))
+	f.r.ServeHTTP(w, req)
+	return w
+}
+
+func (f *adminFixture) walletDoWithoutProvider(t *testing.T, key *ecdsa.PrivateKey, method, path string, body []byte, bind bool, resourceID string) *httptest.ResponseRecorder {
 	t.Helper()
 	sr := auth.SignedRequest{
 		Action: method + ":" + path, ExpiresAt: time.Now().Add(2 * time.Minute).Unix(),
@@ -437,5 +467,85 @@ func TestAdminRetireFailingToCloseAnswers500AndWritesNoAuditEntry(t *testing.T) 
 	rec, err = f.ledger.Get(context.Background(), "sb-fail")
 	if err != nil || !rec.Closed {
 		t.Fatalf("the retry must close the record, got %+v %v", rec, err)
+	}
+}
+
+func TestAdminRetireRequiresTheProviderInTheSignedMessage(t *testing.T) {
+	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
+	seedAccountRecord(t, f, "o-prov", "sb-prov")
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.sampler.Lookup = stubSandboxGetter{}
+	body, _ := json.Marshal(map[string]string{"reason": "no"})
+	w := f.walletDoWithoutProvider(t, f.adminKey, http.MethodPost, "/api/account/orders/o-prov/retire", body, true, "o-prov")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("retire without the provider in the signed message must answer 401, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminRetireAnswers404WhenTheSamplerIsMissing(t *testing.T) {
+	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
+	seedAccountRecord(t, f, "o-x", "sb-x")
+	f.h.Account.Retire = nil
+	body, _ := json.Marshal(map[string]string{"reason": "no"})
+	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-x/retire", body, true, "o-x")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("retire on a provider without the sampler must answer 404, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminRetireRefusesAnAppSignedRequest(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	srv, _ := mockDaytona(t, nil)
+	adminKey, _ := crypto.GenerateKey()
+	keys := newStaticKey(t)
+	resolver, _ := appauth.NewStaticResolver("broker=" + crypto.PubkeyToAddress(keys.PublicKey).Hex())
+	ledger := acctusage.NewLedger(rdb)
+	h := NewHandler(daytona.NewClient(srv.URL, "key"), &mockBilling{}, nil, nil, nil, nil, nil, nil, nil, "", []string{crypto.PubkeyToAddress(adminKey.PublicKey).Hex()}, "", rdb, zap.NewNop(), "", nil, nil, 0)
+	h.Account = &AccountRoute{Ledger: ledger, Rate: accountTestRate}
+	r := gin.New()
+	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
+	h.Register(group)
+	body := []byte(`{"reason":"no"}`)
+	hdr, err := appauth.Sign(keys, "broker", "provider-app", http.MethodPost, "/api/account/orders/o-app/retire", body, []byte(`{}`), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/account/orders/o-app/retire", bytes.NewReader(body))
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("an app-signed retire must answer 403, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminRetireRefusesASignedResourceForAnotherOrder(t *testing.T) {
+	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
+	seedAccountRecord(t, f, "o-res", "sb-res")
+	body, _ := json.Marshal(map[string]string{"reason": "no"})
+	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-res/retire", body, true, "o-other")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("a signed resource id that is not the order must answer 401, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminOrdersIncludeTheTruncatedFlag(t *testing.T) {
+	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
+	seedAccountRecord(t, f, "o-stuck", "sb-stuck")
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w := f.walletDo(t, f.adminKey, http.MethodGet, "/api/account/orders", nil, false, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("the admin order list must answer, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"truncated":false`) {
+		t.Fatalf("the order list must carry an explicit truncated flag, got %s", w.Body.String())
 	}
 }
