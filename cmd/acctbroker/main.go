@@ -115,7 +115,10 @@ func main() {
 	}
 
 	go refreshLoop(ctx, broker, log)
-	go accountLoop(ctx, broker, log)
+	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) })
+	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) })
+	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) })
+	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) })
 	stopWarn := startMockWarnLoop(ctx, log, mockTee, time.Minute)
 	defer stopWarn()
 
@@ -143,26 +146,19 @@ func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
 	}
 }
 
-func accountLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
-	t := time.NewTicker(time.Minute)
+func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := b.PollFeed(ctx); err != nil {
-				log.Warn("account feed failed", zap.Error(err))
+			c, cancel := context.WithTimeout(ctx, 50*time.Second)
+			if err := pass(c); err != nil {
+				log.Warn("account pass failed", zap.String("pass", name), zap.Error(err))
 			}
-			if err := b.ReapPlacingOrders(ctx); err != nil {
-				log.Warn("placing-order reaper failed", zap.Error(err))
-			}
-			if err := b.DrainOutbox(ctx, 100); err != nil {
-				log.Warn("outbox drain failed", zap.Error(err))
-			}
-			if err := b.ProcessProviderDeletes(ctx); err != nil {
-				log.Warn("provider delete queue failed", zap.Error(err))
-			}
+			cancel()
 		}
 	}
 }

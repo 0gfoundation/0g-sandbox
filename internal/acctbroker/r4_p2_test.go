@@ -70,6 +70,7 @@ func (g *r4BlockingGateway) Forward(ctx context.Context, listing *Listing, metho
 
 func TestR4HangingDeleteDoesNotHoldThePassOrOtherLoops(t *testing.T) {
 	f, cl := r4P2Fixture(t)
+	f.br.PassDeadline = 300 * time.Millisecond
 	gate := &r4BlockingGateway{release: make(chan struct{})}
 	f.br.ProviderGateway = gate
 	defer close(gate.release)

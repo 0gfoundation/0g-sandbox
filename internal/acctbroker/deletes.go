@@ -93,7 +93,22 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 			b.tryProviderDelete(ctx, listing, &row, payload)
 		}()
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	deadline := b.PassDeadline
+	if deadline <= 0 {
+		deadline = 50 * time.Second
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(deadline):
+		zap.L().Warn("provider delete pass hit its deadline; stragglers continue in the background")
+	}
 	return nil
 }
 

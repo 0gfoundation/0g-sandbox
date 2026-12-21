@@ -78,8 +78,15 @@ func TestK6MismatchDeleteIsRetriedUntilItLands(t *testing.T) {
 	if got := f.prov1.deletes.Load(); got < 2 {
 		t.Fatalf("mismatch delete not retried: %d attempts", got)
 	}
-	if rows := k6DeleteRows(t, f.br); len(rows) != 1 || !rows[0].Done {
-		t.Fatalf("queue after recovery = %+v", rows)
+	if rows := k6DeleteRows(t, f.br); len(rows) != 0 {
+		t.Fatalf("a finished delete stayed due: %+v", rows)
+	}
+	var doneFlag int64
+	if err := f.store.db.QueryRow(`SELECT done FROM provider_deletes`).Scan(&doneFlag); err != nil {
+		t.Fatal(err)
+	}
+	if doneFlag != 1 {
+		t.Fatalf("the finished delete row is not done=1")
 	}
 }
 

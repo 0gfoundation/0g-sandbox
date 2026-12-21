@@ -132,6 +132,7 @@ type Broker struct {
 	InfoClient       InfoClient
 	Accounts         AccountClient
 	Alerter          alert.Alerter
+	PassDeadline     time.Duration
 	MaxItemAge       int64
 	Now              func() time.Time
 	Key              *ecdsa.PrivateKey

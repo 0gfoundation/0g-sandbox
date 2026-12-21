@@ -626,15 +626,15 @@ func (s *SQLiteStore) EnqueueProviderDelete(ctx context.Context, orderID, provid
 	_, err := s.exec(ctx, `INSERT INTO provider_deletes
 		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
-		(SELECT 1 FROM provider_deletes WHERE order_id=? AND provider_app_id=? AND sandbox_id=? AND done=0)`,
+		(SELECT 1 FROM provider_deletes WHERE order_id=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
-		orderID, providerAppID, sandboxID)
+		orderID)
 	return err
 }
 
 func (s *SQLiteStore) DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error) {
 	rows, err := s.query(ctx, `SELECT id,order_id,provider_app_id,sandbox_id,attempts,created_at,next_try_at,done
-		FROM provider_deletes WHERE (done=1 OR (done=0 AND alerted=0 AND next_try_at<=?)) ORDER BY next_try_at`, now)
+		FROM provider_deletes WHERE done=0 AND alerted=0 AND next_try_at<=? ORDER BY next_try_at`, now)
 	if err != nil {
 		return nil, err
 	}
