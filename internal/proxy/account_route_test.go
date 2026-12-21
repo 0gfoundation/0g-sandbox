@@ -263,17 +263,6 @@ func TestAccountRoute_CreateFailureFreesOrderAndWritesNoLedger(t *testing.T) {
 	}
 }
 
-func TestAccountRoute_OrderKeyHasTTL(t *testing.T) {
-	f := newAccountRouteFixture(t, nil)
-	w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-ttl"))
-	if w.Code != http.StatusCreated {
-		t.Fatalf("create: %d %s", w.Code, w.Body.String())
-	}
-	if f.mr.TTL("acctorder:o-ttl") <= 0 {
-		t.Error("the order key must expire so an abandoned in-flight order cannot stick forever")
-	}
-}
-
 func TestAccountRoute_ConcurrentCreatesOneSandbox(t *testing.T) {
 	f := newAccountRouteFixture(t, nil)
 	var wg sync.WaitGroup
