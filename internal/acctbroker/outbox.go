@@ -7,53 +7,72 @@ import (
 )
 
 func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
-	pending, err := b.Store.PendingOutbox(ctx, limit)
-	if err != nil {
-		return err
+	if limit <= 0 {
+		limit = 100
 	}
-	if len(pending) == 0 {
-		return nil
-	}
+	blocked := map[string]bool{}
 	var firstErr error
-	var sent []int64
-	for i := range pending {
-		entry := pending[i]
-		items := make([]UsageItemReport, 0, len(entry.Items))
-		for j := range entry.Items {
-			it := entry.Items[j]
-			items = append(items, UsageItemReport{
-				EventID:        it.EventID,
-				WindowStart:    it.WindowStart,
-				WindowEnd:      it.WindowEnd,
-				AccountID:      it.AccountID,
-				PrincipalID:    it.PrincipalID,
-				KeyID:          it.KeyID,
-				SKU:            it.SKU,
-				Unit:           it.Unit,
-				QuantityMicros: it.QuantityMicros,
-				RateMicros:     it.RateMicros,
-				AmountMicros:   it.AmountMicros,
-				ProviderMicros: it.ProviderMicros,
-				ProviderID:     it.ProviderID,
-				Resource:       it.Resource,
-			})
-		}
-		if err := b.Accounts.ReportUsage(ctx, items); err != nil {
-			zap.L().Warn("account report failed; window kept for retry",
-				zap.String("provider", entry.ProviderAppID),
-				zap.String("sandbox", entry.SandboxID),
-				zap.Int64("window_start", entry.WindowStart),
-				zap.Error(err))
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		sent = append(sent, entry.Seq)
-	}
-	if len(sent) > 0 {
-		if err := b.Store.MarkOutboxSent(ctx, sent); err != nil {
+	for {
+		pending, err := b.Store.PendingOutbox(ctx, limit)
+		if err != nil {
 			return err
+		}
+		if len(pending) == 0 {
+			break
+		}
+		sent := []int64{}
+		progress := false
+		for i := range pending {
+			entry := pending[i]
+			if len(entry.Items) == 0 {
+				sent = append(sent, entry.Seq)
+				continue
+			}
+			if blocked[entry.Items[0].AccountID] {
+				continue
+			}
+			items := make([]UsageItemReport, 0, len(entry.Items))
+			for j := range entry.Items {
+				it := entry.Items[j]
+				items = append(items, UsageItemReport{
+					EventID:        it.EventID,
+					WindowStart:    it.WindowStart,
+					WindowEnd:      it.WindowEnd,
+					AccountID:      it.AccountID,
+					PrincipalID:    it.PrincipalID,
+					KeyID:          it.KeyID,
+					SKU:            it.SKU,
+					Unit:           it.Unit,
+					QuantityMicros: it.QuantityMicros,
+					RateMicros:     it.RateMicros,
+					AmountMicros:   it.AmountMicros,
+					ProviderMicros: it.ProviderMicros,
+					ProviderID:     it.ProviderID,
+					Resource:       it.Resource,
+				})
+			}
+			if err := b.Accounts.ReportUsage(ctx, items); err != nil {
+				zap.L().Warn("account report failed; window kept for retry",
+					zap.String("provider", entry.ProviderAppID),
+					zap.String("sandbox", entry.SandboxID),
+					zap.Int64("window_start", entry.WindowStart),
+					zap.Error(err))
+				blocked[entry.Items[0].AccountID] = true
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			sent = append(sent, entry.Seq)
+			progress = true
+		}
+		if len(sent) > 0 {
+			if err := b.Store.MarkOutboxSent(ctx, sent); err != nil {
+				return err
+			}
+		}
+		if !progress {
+			break
 		}
 	}
 	return firstErr

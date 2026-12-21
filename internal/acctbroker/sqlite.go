@@ -654,14 +654,19 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 	oValues := make([]string, 0, len(rowsIn))
 	oArgs := make([]any, 0, len(rowsIn)*4)
 	for _, r := range rowsIn {
+		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" {
+			continue
+		}
 		oValues = append(oValues, "(?,?,?,?,strftime('%s','now'))")
 		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountItems)
 	}
-	stmtO := `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,items_json,created_at)
-		VALUES ` + strings.Join(oValues, ",")
-	s.queries.Add(1)
-	if _, err := tx.ExecContext(ctx, stmtO, oArgs...); err != nil {
-		return wrapUnique(err)
+	if len(oValues) > 0 {
+		stmtO := `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,items_json,created_at)
+			VALUES ` + strings.Join(oValues, ",")
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, stmtO, oArgs...); err != nil {
+			return wrapUnique(err)
+		}
 	}
 	return tx.Commit()
 }
