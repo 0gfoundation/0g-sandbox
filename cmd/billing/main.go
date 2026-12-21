@@ -562,28 +562,7 @@ func main() {
 
 	// Public sandbox list — no signing required, filters by ?wallet= query param.
 	// Sandbox ownership is public (on-chain labels), so this exposes no sensitive data.
-	r.GET("/api/sandbox_list", func(c *gin.Context) {
-		wallet := c.Query("wallet")
-		if wallet == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "wallet required"})
-			return
-		}
-		sandboxes, err := dtona.ListSandboxes(c.Request.Context())
-		if err != nil {
-			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
-			return
-		}
-		var filtered []daytona.Sandbox
-		for _, s := range sandboxes {
-			if strings.EqualFold(s.Labels["daytona-owner"], wallet) {
-				filtered = append(filtered, s)
-			}
-		}
-		if filtered == nil {
-			filtered = []daytona.Sandbox{}
-		}
-		c.JSON(http.StatusOK, filtered)
-	})
+	r.GET("/api/sandbox_list", handleSandboxList(dtona))
 
 	// Public read-only API surface — no wallet signature required.
 	// Anything mounted here should be derivable from public chain RPC.
@@ -1281,6 +1260,40 @@ func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, id string
 		return false, err
 	}
 	return billingmode.IsAccount(sb.Labels), nil
+}
+
+func handleSandboxList(dtona *daytona.Client) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		wallet := c.Query("wallet")
+		if wallet == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "wallet required"})
+			return
+		}
+		sandboxes, err := dtona.ListSandboxes(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
+			return
+		}
+		var filtered []daytona.Sandbox
+		for _, s := range sandboxes {
+			if !strings.EqualFold(s.Labels["daytona-owner"], wallet) {
+				continue
+			}
+			trimmed := s
+			trimmed.Labels = map[string]string{}
+			for k, v := range s.Labels {
+				trimmed.Labels[k] = v
+			}
+			delete(trimmed.Labels, "0g-principal")
+			delete(trimmed.Labels, "0g-key")
+			delete(trimmed.Labels, "0g-order")
+			filtered = append(filtered, trimmed)
+		}
+		if filtered == nil {
+			filtered = []daytona.Sandbox{}
+		}
+		c.JSON(http.StatusOK, filtered)
+	}
 }
 
 func classifySandbox(ctx context.Context, dtona *daytona.Client, id string) sandboxDisposition {
