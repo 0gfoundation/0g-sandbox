@@ -367,9 +367,12 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 		owner := sb.Labels["daytona-owner"]
 		accountID := strings.TrimPrefix(owner, "acct:")
 		if orderID == "" || !strings.HasPrefix(owner, "acct:") || accountID == "" || !validRateLabel(sb.Labels[rateLabel]) {
-			s.log.Error("acctusage: adoption failed: sandbox with broken labels", zap.String("sandbox", id))
-			s.alerter.Notify(ctx, alert.Kind("acctusage_adoption_failed"), alert.SeverityCritical,
-				"acctusage: account sandbox without a ledger record could not be adopted", map[string]any{"sandbox": id})
+			if last, ok := s.adoptionAlerts[id]; !ok || now-last >= 3600 {
+				s.adoptionAlerts[id] = now
+				s.log.Error("acctusage: adoption failed: sandbox with broken labels", zap.String("sandbox", id))
+				s.alerter.Notify(ctx, alert.Kind("acctusage_adoption_failed"), alert.SeverityCritical,
+					"acctusage: account sandbox without a ledger record could not be adopted", map[string]any{"sandbox": id})
+			}
 			continue
 		}
 		if order, ok := s.ledger.GetOrderState(ctx, orderID); ok {
