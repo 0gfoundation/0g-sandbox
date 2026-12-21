@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"net/http"
 	"testing"
 )
 
@@ -101,5 +102,19 @@ func TestUsageWindowEndingAtOrderOpenedIsAccepted(t *testing.T) {
 	}
 	if len(items) == 0 {
 		t.Fatal("opened boundary window not billed")
+	}
+}
+
+func TestUsageDuplicateSandboxIDIs400(t *testing.T) {
+	f := newUsageFixture(t)
+	_, _, code, _ := f.report(t, func(body map[string]any) {
+		it := map[string]any{"sandbox_id": "sbx-1", "order_id": "ord-1", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
+			"run_secs": 45, "present": true, "closed": false}
+		body["items"] = []map[string]any{it,
+			{"sandbox_id": "sbx-1", "order_id": "ord-1", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
+				"run_secs": 60, "present": true, "closed": false}}
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("duplicate sandbox_id: code %d", code)
 	}
 }

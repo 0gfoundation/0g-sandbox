@@ -60,6 +60,15 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 	if report.WindowEnd > now+5 {
 		return http.StatusBadRequest, statusBody(http.StatusBadRequest), nil, nil, nil
 	}
+	seen := map[string]bool{}
+	for i := range report.Items {
+		if report.Items[i].SandboxID != "" {
+			if seen[report.Items[i].SandboxID] {
+				return http.StatusBadRequest, statusBody(http.StatusBadRequest), nil, nil, nil
+			}
+			seen[report.Items[i].SandboxID] = true
+		}
+	}
 	_ = providerAppID
 	maxAge := b.MaxItemAge
 	if maxAge == 0 {
@@ -95,6 +104,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		}
 		order := findOrder(snap, providerAppID, &item)
 		answer := ItemAnswer{Verdict: "continue"}
+		billable := false
 		switch {
 		case order == nil || order.SandboxID == "" || item.SandboxID == "" || order.OpenedAt > report.WindowEnd:
 			answer = ItemAnswer{Verdict: "stop", Reason: "unknown_order"}
@@ -105,12 +115,13 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		case item.RunSecs < 0 || item.RunSecs > 60:
 			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
 		default:
+			billable = true
 			if reason, stopped := snap.stopped[order.AccountID]; stopped {
 				answer = ItemAnswer{Verdict: "stop", Reason: reason}
 			}
 		}
 		var items []AccountItem
-		if answer.Verdict == "continue" && order != nil {
+		if billable && order != nil {
 			items = b.accountItems(providerAppID, order, &item, report.WindowStart, report.WindowEnd)
 			billed = append(billed, items...)
 		}

@@ -174,10 +174,27 @@ func TestStoppedAccountAnswersStopForItsSandboxesOnly(t *testing.T) {
 	if answers["sbx-3"].Verdict != "continue" {
 		t.Fatalf("sbx-3 = %+v", answers["sbx-3"])
 	}
+	billedStopped := 0
 	for _, it := range items {
 		if it.AccountID == "acc-1" {
-			t.Fatalf("stopped account billed: %+v", it)
+			billedStopped++
 		}
+	}
+	if billedStopped == 0 {
+		t.Fatal("usage for the stopped account was not billed")
+	}
+	pending, err := store.PendingOutbox(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range pending {
+		if e.SandboxID == "sbx-1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("stopped account items missing from the outbox: %+v", pending)
 	}
 }
 
