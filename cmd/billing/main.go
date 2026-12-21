@@ -23,6 +23,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/auth"
 	"github.com/0gfoundation/0g-sandbox/internal/billing"
@@ -457,6 +458,9 @@ func main() {
 			"signer":                signer,
 			"settler":               settler,
 		}
+		if acctInfo := accountInfoObject(cfg.Account); acctInfo != nil {
+			info["account"] = acctInfo
+		}
 		if onchain.KmsProvider() {
 			// The node's endorsement for addOrUpdateKmsService, and whether
 			// tapp-server lists the provider key in this node's evidence
@@ -649,6 +653,10 @@ func main() {
 	api.DELETE("/maintenance", notice.HandleClearMaintenance(rdb, proxyHandler.IsAdmin))
 	go runStopHandler(ctx, stopCh, dtona, rdb, alerter, log, proxyHandler.BrokerDeregister, hooks)
 	go billing.RunGenerator(ctx, rdb, billingHandler, daytonaBillable{dtona}, proxyHandler.BrokerDeregister, log)
+	if cfg.Account.BrokerAppID != "" {
+		go acctusage.NewSampler(acctusage.NewLedger(rdb), dtona, wallClock{}, log.Named("acctusage"), alerter).Run(ctx)
+		log.Info("account usage sampler on", zap.String("broker_app_id", cfg.Account.BrokerAppID))
+	}
 
 	// Admin-only: pull an image from an external registry into the internal registry.
 	// The import runs synchronously (crane.Copy) — may take minutes for large images.
@@ -1255,6 +1263,24 @@ func (d daytonaBillable) BillableSandboxIDs(ctx context.Context) (map[string]boo
 // and an unreachable Daytona can never authorise it.
 func (d daytonaBillable) ConfirmGone(ctx context.Context, sandboxID string) bool {
 	return classifySandbox(ctx, d.c, sandboxID) == dispositionGone
+}
+
+type wallClock struct{}
+
+func (wallClock) Now() time.Time { return time.Now() }
+
+func accountInfoObject(a config.AccountConfig) gin.H {
+	if a.BrokerAppID == "" {
+		return nil
+	}
+	return gin.H{
+		"broker_app_id": a.BrokerAppID,
+		"rate": map[string]int64{
+			"cpu_ksec_micros":     a.PriceCPUKSecMicros,
+			"mem_gb_ksec_micros":  a.PriceMemGBKSecMicros,
+			"disk_gb_kmin_micros": a.PriceDiskGBKMinMicros,
+		},
+	}
 }
 
 // appOwnerReader is the slice of the chain client the owner resolver needs.
