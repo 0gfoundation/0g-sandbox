@@ -13,6 +13,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"go.uber.org/zap/zaptest"
 )
 
@@ -323,36 +324,6 @@ func TestSamplerAdoptsLabelledSandboxWithNoRecord(t *testing.T) {
 	}
 }
 
-func TestSamplerAdoptionSetsInFlightOrderCreated(t *testing.T) {
-	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	f := &fixture{ledger: NewLedger(rdb), lister: &scriptedLister{}, clock: &fakeClock{}}
-	f.sampler = NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil)
-	inflight := `{"order_id":"o-ad","state":"inflight"}`
-	if err := rdb.Set(context.Background(), "acctorder:o-ad", inflight, 0).Err(); err != nil {
-		t.Fatal(err)
-	}
-	sb := labelledAdoptable("sb-ad", map[string]string{
-		"daytona-owner": "acct:acc-9", "0g-billing": "account",
-		"0g-order": "o-ad", "0g-principal": "p1", "0g-key": "0xk", "0g-rate": "1000:2000:3000",
-	}, false)
-	f.lister.frames = [][]daytona.Sandbox{{sb}}
-	f.clock.t = anchor
-	if err := f.sampler.Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	v, err := rdb.Get(context.Background(), "acctorder:o-ad").Result()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(v, `"state":"created"`) || !strings.Contains(v, `"sandbox_id":"sb-ad"`) {
-		t.Errorf("adoption must set the in-flight order to created, got %s", v)
-	}
-	if mr.TTL("acctorder:o-ad") != 0 {
-		t.Error("an adopted order key is created and must live until the sandbox is deleted")
-	}
-}
-
 func TestSamplerAdoptionMalformedLabelsAlertsAndContinues(t *testing.T) {
 	f := newFixture(t)
 	alerter := &recordingAlerter{}
@@ -609,3 +580,120 @@ func TestSamplerAlertsWhenAClosedOrdersSandboxIsStillListed(t *testing.T) {
 }
 
 func fmtInt(v int64) string { return strconv.FormatInt(v, 10) }
+
+func TestSamplerAdoptionRejectsBrokenLabels(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels map[string]string
+	}{
+		{"empty account id", map[string]string{
+			"daytona-owner": "acct:", "0g-billing": "account", "0g-order": "o-x", "0g-rate": "1:2:3"}},
+		{"wallet owner", map[string]string{
+			"daytona-owner": "0xW", "0g-billing": "account", "0g-order": "o-x", "0g-rate": "1:2:3"}},
+		{"missing rate", map[string]string{
+			"daytona-owner": "acct:acc-9", "0g-billing": "account", "0g-order": "o-x"}},
+		{"rate not three integers", map[string]string{
+			"daytona-owner": "acct:acc-9", "0g-billing": "account", "0g-order": "o-x", "0g-rate": "1:2"}},
+		{"rate not numeric", map[string]string{
+			"daytona-owner": "acct:acc-9", "0g-billing": "account", "0g-order": "o-x", "0g-rate": "1:x:3"}},
+		{"negative rate", map[string]string{
+			"daytona-owner": "acct:acc-9", "0g-billing": "account", "0g-order": "o-x", "0g-rate": "1:-2:3"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			alerter := &recordingAlerter{}
+			f.sampler = NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
+			f.lister.frames = [][]daytona.Sandbox{{labelledAdoptable("sb-bad", tc.labels, false)}}
+			f.clock.t = anchor
+			if err := f.sampler.Tick(context.Background()); err != nil {
+				t.Fatalf("a broken label must not fail the tick: %v", err)
+			}
+			if _, err := f.ledger.Get(context.Background(), "sb-bad"); err == nil {
+				t.Error("a sandbox with broken labels must not get a record")
+			}
+			if _, err := f.ledger.Window(context.Background(), "sb-bad", anchor); err == nil {
+				t.Error("nothing may be reported for a sandbox with broken labels")
+			}
+			if got := alerter.snapshot(); len(got) == 0 {
+				t.Error("a broken label must alert")
+			}
+		})
+	}
+}
+
+func TestSamplerDoesNotAdoptAnInFlightOrder(t *testing.T) {
+	f := newFixture(t)
+	alerter := &recordingAlerter{}
+	observed, logs := observerLogs()
+	f.sampler = NewSampler(f.ledger, f.lister, f.clock, observed, alerter)
+	if err := f.ledger.rdb.Set(context.Background(), orderKeyPrefix+"o-mid",
+		`{"order_id":"o-mid","state":"inflight"}`, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	sb := labelledAdoptable("sb-mid", map[string]string{
+		"daytona-owner": "acct:acc-9", "0g-billing": "account",
+		"0g-order": "o-mid", "0g-principal": "p1", "0g-key": "0xk", "0g-rate": "1000:2000:3000",
+	}, false)
+	f.lister.frames = [][]daytona.Sandbox{{sb}}
+	f.clock.t = anchor
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ledger.Get(context.Background(), "sb-mid"); err == nil {
+		t.Error("a tick in the middle of a create must not adopt the sandbox")
+	}
+	for _, e := range logs() {
+		if strings.Contains(e, "adopted") {
+			t.Errorf("a mid-create tick must log no adoption error, saw %q", e)
+		}
+	}
+	if got := alerter.snapshot(); len(got) != 0 {
+		t.Errorf("a mid-create tick must not alert, got %v", got)
+	}
+	if err := f.ledger.CreateWithRetry(context.Background(), Record{
+		SandboxID: "sb-mid", OrderID: "o-mid", AccountID: "acc-9", Rate: "1000:2000:3000", CPU: 2, MemGB: 4, DiskGB: 10,
+	}, 3, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := f.ledger.Records(context.Background())
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("one record after the handler's write, got %v %+v", err, recs)
+	}
+}
+
+func TestLedgerCreateKeepsExistingWindowBookkeeping(t *testing.T) {
+	f := newFixture(t)
+	if err := f.ledger.Create(context.Background(), seeded("sb-keep")); err != nil {
+		t.Fatal(err)
+	}
+	runTicks(t, f, []int64{anchor, anchor + 15}, oneState("started", 2))
+	before, err := f.ledger.Get(context.Background(), "sb-keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.Create(context.Background(), seeded("sb-keep")); err != nil {
+		t.Fatal(err)
+	}
+	after, err := f.ledger.Get(context.Background(), "sb-keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastWindow != before.LastWindow || after.LastSampleAt != before.LastSampleAt ||
+		after.LastWindowOpen != before.LastWindowOpen || after.Closed != before.Closed {
+		t.Errorf("the handler's write must not overwrite the record's window bookkeeping: %+v then %+v", before, after)
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb-keep", anchor); err != nil {
+		t.Error("the sampled window must survive the handler's write")
+	}
+}
+
+func observerLogs() (*zap.Logger, func() []string) {
+	core, logs := observer.New(zap.ErrorLevel)
+	return zap.New(core), func() (out []string) {
+		for _, e := range logs.All() {
+			out = append(out, e.Message)
+		}
+		return out
+	}
+}
