@@ -27,15 +27,10 @@ func Amount(quantityMicros, rateMicros int64) int64 {
 }
 
 func WindowQuantities(cpu, memGB, diskGB, runSecs int64, present bool) (cpuQty, memQty, diskQty int64) {
-	if !present {
-		return 0, 0, 0
-	}
 	cpuQty = cpu * runSecs * 1000
 	memQty = memGB * runSecs * 1000
-	diskQty = diskGB * 1000 * 1000
-	if runSecs == 0 {
-		cpuQty = 0
-		memQty = 0
+	if present {
+		diskQty = diskGB * 1000 * 1000
 	}
 	return cpuQty, memQty, diskQty
 }

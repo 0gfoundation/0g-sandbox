@@ -131,6 +131,8 @@ type Store interface {
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
 	ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error)
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
+	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64) (*snapshot, error)
+	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
 	MarkOutboxSent(ctx context.Context, seqs []int64) error
 	SetAccountStopped(ctx context.Context, accountID string, stopped bool, reason string) error

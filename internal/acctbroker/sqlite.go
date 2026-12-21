@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
 
@@ -110,7 +111,7 @@ var migrations = []string{
 		sandbox_id TEXT NOT NULL,
 		window_start INTEGER NOT NULL,
 		item_json BLOB NOT NULL,
-		amounts_json BLOB NOT NULL,
+		amounts_json BLOB,
 		answer_json BLOB NOT NULL,
 		account_items BLOB NOT NULL DEFAULT '[]',
 		sent_at INTEGER NOT NULL DEFAULT 0,
@@ -128,6 +129,10 @@ var migrations = []string{
 		sent_at INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL,
 		UNIQUE (provider_app_id, sandbox_id, window_start)
+	)`,
+	`CREATE TABLE IF NOT EXISTS app_nonces (
+		nonce TEXT PRIMARY KEY,
+		expires_at INTEGER NOT NULL
 	)`,
 	`CREATE TABLE IF NOT EXISTS account_states (
 		account_id TEXT PRIMARY KEY,
@@ -470,4 +475,166 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 		return wrapUnique(err)
 	}
 	return tx.Commit()
+}
+
+type windowRow struct {
+	SandboxID    string
+	WindowStart  int64
+	ItemJSON     []byte
+	AnswerJSON   []byte
+	AccountItems []byte
+}
+
+func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64) (*snapshot, error) {
+	s.queries.Add(1)
+	rows, err := s.db.QueryContext(ctx, `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at FROM orders WHERE provider_app_id=?
+UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM usage_windows WHERE provider_app_id=? AND window_start=?
+UNION ALL SELECT 3, account_id, stopped, reason, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM account_states WHERE stopped=1
+UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM listings WHERE app_id=?`, providerAppID, providerAppID, windowStart, providerAppID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	snap := &snapshot{windows: map[string]StoredWindow{}, stopped: map[string]string{}}
+	for rows.Next() {
+		var tag int64
+		var pad [18]any
+		var cols [18]any
+		cols[0] = &tag
+		for i := 1; i < 18; i++ {
+			cols[i] = &pad[i-1]
+		}
+		if err := rows.Scan(cols[:]...); err != nil {
+			return nil, err
+		}
+		switch tag {
+		case 1:
+			o := Order{}
+			o.ID = anyToString(pad[0])
+			o.ProviderAppID = anyToString(pad[1])
+			o.SandboxID = anyToString(pad[2])
+			o.AccountID = anyToString(pad[3])
+			o.PrincipalID = anyToString(pad[4])
+			o.KeyID = anyToString(pad[5])
+			o.CPU = anyToInt(pad[6])
+			o.MemGB = anyToInt(pad[7])
+			o.DiskGB = anyToInt(pad[8])
+			o.Rate.CPUKSecMicros = anyToInt(pad[9])
+			o.Rate.MemGBKSecMicros = anyToInt(pad[10])
+			o.Rate.DiskGBKMinMicros = anyToInt(pad[11])
+			o.State = OrderState(anyToString(pad[12]))
+			o.CreatedAt = anyToInt(pad[13])
+			o.UpdatedAt = anyToInt(pad[14])
+			o.OpenedAt = anyToInt(pad[15])
+			o.ClosedAt = anyToInt(pad[16])
+			snap.orders = append(snap.orders, o)
+		case 2:
+			w := StoredWindow{SandboxID: anyToString(pad[0]), WindowStart: anyToInt(pad[1])}
+			w.ItemJSON = []byte(anyToString(pad[2]))
+			w.AnswerJSON = []byte(anyToString(pad[3]))
+			w.AccountItems = []byte(anyToString(pad[4]))
+			snap.windows[w.SandboxID] = w
+		case 3:
+			if anyToInt(pad[1]) == 1 {
+				snap.stopped[anyToString(pad[0])] = anyToString(pad[2])
+			}
+		case 4:
+			first := anyToInt(pad[1])
+			snap.firstListedAt = &first
+		}
+	}
+	return snap, rows.Err()
+}
+
+func anyToString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case []byte:
+		return string(t)
+	case nil:
+		return ""
+	default:
+		return ""
+	}
+}
+
+func anyToInt(v any) int64 {
+	switch t := v.(type) {
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case []byte:
+		n := int64(0)
+		for _, d := range string(t) {
+			if d >= '0' && d <= '9' {
+				n = n*10 + int64(d-'0')
+			}
+		}
+		return n
+	case nil:
+		return 0
+	default:
+		return 0
+	}
+}
+
+func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error {
+	if len(rowsIn) == 0 {
+		return nil
+	}
+	values := make([]string, 0, len(rowsIn))
+	args := make([]any, 0, len(rowsIn)*6)
+	for _, r := range rowsIn {
+		values = append(values, "(?,?,?,?,?,?,strftime('%s','now'))")
+		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmtW := `INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at)
+		VALUES ` + strings.Join(values, ",")
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, stmtW, args...); err != nil {
+		return wrapUnique(err)
+	}
+	oValues := make([]string, 0, len(rowsIn))
+	oArgs := make([]any, 0, len(rowsIn)*4)
+	for _, r := range rowsIn {
+		oValues = append(oValues, "(?,?,?,?,strftime('%s','now'))")
+		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountItems)
+	}
+	stmtO := `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,items_json,created_at)
+		VALUES ` + strings.Join(oValues, ",")
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, stmtO, oArgs...); err != nil {
+		return wrapUnique(err)
+	}
+	return tx.Commit()
+}
+
+type appNonceStore struct {
+	store *SQLiteStore
+}
+
+func NewAppNonceStore(store *SQLiteStore) appauth.NonceStore {
+	return &appNonceStore{store: store}
+}
+
+func (n *appNonceStore) Use(ctx context.Context, nonce string, until time.Time) (bool, error) {
+	n.store.queries.Add(1)
+	_, err := n.store.db.ExecContext(ctx, `INSERT INTO app_nonces(nonce, expires_at) VALUES (?,?)`, nonce, until.Unix())
+	if err != nil && strings.Contains(err.Error(), "constraint") {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	n.store.queries.Add(1)
+	n.store.db.ExecContext(ctx, `DELETE FROM app_nonces WHERE expires_at < strftime('%s','now')`)
+	return true, nil
 }

@@ -28,8 +28,56 @@ type OwnerReader interface {
 	AppOwner(ctx context.Context, appID string) (common.Address, error)
 }
 
+func (b *Broker) SetTrustedApp(appID string) {
+	b.trustMu.Lock()
+	defer b.trustMu.Unlock()
+	if b.trusted == nil {
+		b.trusted = map[string]bool{}
+	}
+	b.trusted[appID] = true
+}
+
+func (b *Broker) UnsetTrustedApp(appID string) {
+	b.trustMu.Lock()
+	defer b.trustMu.Unlock()
+	delete(b.trusted, appID)
+}
+
+func (b *Broker) trustsApp(appID string) bool {
+	b.trustMu.Lock()
+	defer b.trustMu.Unlock()
+	return b.trusted[appID]
+}
+
 func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusNotImplemented)
+	body, err := readAll(r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if b.appNonces == nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	ownAppID := b.AppID
+	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, b.trustsApp, b.Resolver, b.appNonces, b.Now())
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	code, resp, _, _, err := b.HandleUsage(r.Context(), providerAppID, body)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(code)
+	w.Write(resp)
+}
+
+func cloneRequest(r *http.Request, body []byte) *http.Request {
+	cr := r.Clone(r.Context())
+	cr.Body = io.NopCloser(bytes.NewReader(body))
+	return cr
 }
 
 type resolvedApp struct {
@@ -58,7 +106,10 @@ type Broker struct {
 	SignerAddress   common.Address
 	ProviderGateway ProviderGateway
 	userNonces      appauth.NonceStore
+	appNonces       appauth.NonceStore
 	orderIDs        func() string
+	trustMu         sync.Mutex
+	trusted         map[string]bool
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp
