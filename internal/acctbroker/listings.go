@@ -60,6 +60,10 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 	return &rc, nil
 }
 
+func (b *Broker) SetInsecureListings(allow bool) {
+	b.insecureListings = allow
+}
+
 func (b *Broker) PinsFor(ctx context.Context, appID string) ([]string, error) {
 	resolved, err := b.resolveApp(ctx, appID)
 	if err != nil {
@@ -113,8 +117,10 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 	if sub.ChainID != b.ChainID || !strings.EqualFold(sub.Registry, b.Registry) {
 		return statusBody(http.StatusBadRequest)
 	}
-	if err := validateProviderURL(sub.URL); err != nil {
-		return statusBody(http.StatusBadRequest)
+	if !b.insecureListings {
+		if err := validateProviderURL(sub.URL); err != nil {
+			return statusBody(http.StatusBadRequest)
+		}
 	}
 	if sub.ExpiresAt <= now.Unix() || sub.ExpiresAt > now.Add(listingMaxWindow).Unix() {
 		return statusBody(http.StatusBadRequest)

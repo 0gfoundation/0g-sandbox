@@ -121,25 +121,26 @@ type ownerEntry struct {
 }
 
 type Broker struct {
-	Store           Store
-	AppID           string
-	ChainID         int64
-	Registry        string
-	Resolver        appauth.Resolver
-	OwnerReader     OwnerReader
-	InfoClient      InfoClient
-	Accounts        AccountClient
-	MaxItemAge      int64
-	Now             func() time.Time
-	Key             *ecdsa.PrivateKey
-	SignerAddress   common.Address
-	ProviderGateway ProviderGateway
-	userNonces      appauth.NonceStore
-	appNonces       appauth.NonceStore
-	orderIDs        func() string
-	trustMu         sync.Mutex
-	trusted         map[string]bool
-	feedCursor      string
+	Store            Store
+	AppID            string
+	ChainID          int64
+	Registry         string
+	Resolver         appauth.Resolver
+	OwnerReader      OwnerReader
+	InfoClient       InfoClient
+	Accounts         AccountClient
+	MaxItemAge       int64
+	Now              func() time.Time
+	Key              *ecdsa.PrivateKey
+	SignerAddress    common.Address
+	ProviderGateway  ProviderGateway
+	userNonces       appauth.NonceStore
+	appNonces        appauth.NonceStore
+	orderIDs         func() string
+	trustMu          sync.Mutex
+	trusted          map[string]bool
+	feedCursor       string
+	insecureListings bool
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

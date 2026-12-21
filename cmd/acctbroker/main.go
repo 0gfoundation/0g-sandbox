@@ -100,6 +100,9 @@ func main() {
 	broker.SetKeys(key, signerAddress)
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
 	broker.SetOrderIDs(uuid.NewString)
+	if mockTee {
+		broker.SetInsecureListings(true)
+	}
 	gateway := acctbroker.NewGateway(key, appID, !mockTee)
 	gateway.SetPinSource(broker.PinsFor)
 	broker.SetGateway(gateway)

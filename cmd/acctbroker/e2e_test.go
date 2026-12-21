@@ -201,11 +201,13 @@ func TestEndToEndWithFake(t *testing.T) {
 	info := stubInfo(func(ctx context.Context, url string, pins []string) (*acctbroker.ProviderInfo, error) {
 		return &acctbroker.ProviderInfo{BrokerAppID: "broker-1", Rate: rate}, nil
 	})
+	clockNow := time.Now()
 	br := acctbroker.NewBroker(store, "broker-1", 16602, "0x1234567890123456789012345678901234567890",
-		resolver, owners, info, accounts, time.Now)
+		resolver, owners, info, accounts, func() time.Time { return clockNow })
 	br.SetKeys(brokerKey, crypto.PubkeyToAddress(brokerKey.PublicKey))
 	br.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
 	br.SetOrderIDs(uuid.NewString)
+	br.SetInsecureListings(true)
 	br.SetGateway(acctbroker.NewGateway(brokerKey, "broker-1", false))
 
 	srv := httptest.NewServer(br.Handler())
@@ -273,9 +275,10 @@ func TestEndToEndWithFake(t *testing.T) {
 	}
 
 	total := int64(0)
+	clockNow = clockNow.Add(4 * time.Minute)
+	openedMinute := clockNow.Unix()/60*60 - 240
 	for w := int64(0); w < 3; w++ {
-		windowStart := time.Now().Unix()/60*60 - 180 + w*60
-		_ = windowStart
+		windowStart := openedMinute + w*60
 		report := map[string]any{
 			"window_start": windowStart,
 			"window_end":   windowStart + 60,
