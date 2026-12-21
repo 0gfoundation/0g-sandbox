@@ -21,6 +21,8 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"go.uber.org/zap"
+
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -79,6 +81,42 @@ func Stale(lastOK, startedAt, maxStaleSecs, now int64) bool {
 	return now-lastOK > maxStaleSecs
 }
 
+type StaleState int
+
+const (
+	StaleFresh StaleState = iota
+	StalePast
+	StaleUnknown
+)
+
+func (l *Ledger) StaleState(ctx context.Context, maxStaleSecs, now int64) (StaleState, error) {
+	if maxStaleSecs <= 0 {
+		return StaleFresh, nil
+	}
+	lastOK, err := l.LastReportOK(ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return StaleUnknown, err
+	}
+	startedAt, err := l.FirstReporterStart(ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return StaleUnknown, err
+	}
+	if Stale(lastOK, startedAt, maxStaleSecs, now) {
+		return StalePast, nil
+	}
+	return StaleFresh, nil
+}
+
+func (l *Ledger) FirstReporterStart(ctx context.Context) (int64, error) {
+	v, err := l.rdb.Get(ctx, firstReporterStartKey).Result()
+	if err != nil {
+		return 0, err
+	}
+	var ts int64
+	fmt.Sscanf(v, "%d", &ts) //nolint:errcheck
+	return ts, nil
+}
+
 type Reporter struct {
 	deps        ReporterDeps
 	client      *http.Client
@@ -128,13 +166,18 @@ func (r *Reporter) Run(ctx context.Context) {
 }
 
 func (r *Reporter) Stale(ctx context.Context) bool {
-	last, _ := r.deps.Ledger.LastReportOK(ctx)
-	return Stale(last, r.startedAt, r.deps.MaxStaleSecs, r.deps.Now().Unix())
+	state, _ := r.deps.Ledger.StaleState(ctx, r.deps.MaxStaleSecs, r.deps.Now().Unix())
+	return state == StalePast
 }
 
 func (r *Reporter) ReportOnce(ctx context.Context) error {
 	err := r.report(ctx)
-	if r.Stale(ctx) {
+	state, serr := r.deps.Ledger.StaleState(ctx, r.deps.MaxStaleSecs, r.deps.Now().Unix())
+	if serr != nil {
+		r.deps.Log.Error("acctusage: staleness could not be read from the store; nothing is swept this cycle", zap.Error(serr))
+		return err
+	}
+	if state == StalePast {
 		r.staleSweep(ctx)
 	} else {
 		r.staleQueued = map[string]bool{}

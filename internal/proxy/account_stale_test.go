@@ -12,7 +12,6 @@ import (
 func TestAccountRoute_RestartCountsStalenessFromThePersistedFirstStart(t *testing.T) {
 	f := newAccountRouteFixture(t, []daytona.Sandbox{labelledAccountSandbox("sb-a", "o-stale")})
 	f.h.Account.MaxStaleSecs = 600
-	f.h.Account.StartedAt = time.Now().Unix()
 	if err := f.rdb.Set(context.Background(), "acct:report:started_at",
 		time.Now().Add(-601*time.Second).Unix(), 0).Err(); err != nil {
 		t.Fatal(err)
@@ -31,7 +30,6 @@ func TestAccountRoute_RestartCountsStalenessFromThePersistedFirstStart(t *testin
 func TestAccountRoute_FreshPersistedStartAnswersCreateAndStart(t *testing.T) {
 	f := newAccountRouteFixture(t, []daytona.Sandbox{labelledAccountSandbox("sb-a", "o-fresh")})
 	f.h.Account.MaxStaleSecs = 600
-	f.h.Account.StartedAt = time.Now().Add(-2 * time.Hour).Unix()
 	if err := f.rdb.Set(context.Background(), "acct:report:last_ok", time.Now().Unix(), 0).Err(); err != nil {
 		t.Fatal(err)
 	}

@@ -37,15 +37,18 @@ type AccountRoute struct {
 	Ledger       *acctusage.Ledger
 	Rate         AccountRate
 	MaxStaleSecs int64
-	StartedAt    int64
 }
 
 func (h *Handler) accountStale(ctx context.Context) bool {
 	if h.Account == nil {
 		return false
 	}
-	last, _ := h.Account.Ledger.LastReportOK(ctx)
-	return acctusage.Stale(last, h.Account.StartedAt, h.Account.MaxStaleSecs, time.Now().Unix())
+	state, err := h.Account.Ledger.StaleState(ctx, h.Account.MaxStaleSecs, time.Now().Unix())
+	if err != nil {
+		h.log.Error("acctusage: staleness could not be read from the store; refusing creates and starts", zap.Error(err))
+		return true
+	}
+	return state == acctusage.StalePast
 }
 
 func (r AccountRate) String() string {

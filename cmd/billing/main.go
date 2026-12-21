@@ -46,7 +46,6 @@ import (
 )
 
 func main() {
-	processStart := time.Now()
 	if len(os.Args) > 1 && os.Args[1] == "cancel-pending-settlement" {
 		if err := runCancelPendingSettlement(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -596,7 +595,6 @@ func main() {
 			Ledger:       acctusage.NewLedger(rdb),
 			Rate:         proxy.AccountRate{CPUKSecMicros: cfg.Account.PriceCPUKSecMicros, MemGBKSecMicros: cfg.Account.PriceMemGBKSecMicros, DiskGBKMinMicros: cfg.Account.PriceDiskGBKMinMicros},
 			MaxStaleSecs: cfg.Account.MaxStaleSecs,
-			StartedAt:    processStart.Unix(),
 		}
 	}
 	proxyHandler.Grants = &grants.Store{RDB: rdb}

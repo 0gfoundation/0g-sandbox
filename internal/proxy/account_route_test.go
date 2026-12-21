@@ -483,16 +483,20 @@ func TestAccountRoute_StaleGate(t *testing.T) {
 func TestAccountRoute_StaleGateMissingLastOK(t *testing.T) {
 	f := newAccountRouteFixture(t, nil)
 	f.h.Account.MaxStaleSecs = 600
-	f.h.Account.StartedAt = time.Now().Add(-700 * time.Second).Unix()
+	if err := f.rdb.Set(context.Background(), "acct:report:started_at", time.Now().Add(-700*time.Second).Unix(), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
 	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-missing")); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("a missing last_ok past the grace window must be stale: got %d %s", w.Code, w.Body.String())
 	}
 
 	f2 := newAccountRouteFixture(t, nil)
 	f2.h.Account.MaxStaleSecs = 600
-	f2.h.Account.StartedAt = time.Now().Unix()
+	if err := f2.rdb.Set(context.Background(), "acct:report:started_at", time.Now().Unix(), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
 	if w := f2.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-fresh")); w.Code != http.StatusCreated {
-		t.Errorf("a fresh process inside the grace window must accept creates: got %d %s", w.Code, w.Body.String())
+		t.Errorf("a fresh first start inside the grace window must accept creates: got %d %s", w.Code, w.Body.String())
 	}
 }
 
