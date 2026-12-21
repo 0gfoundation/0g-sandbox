@@ -1,0 +1,1050 @@
+package acctbroker
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
+
+	_ "modernc.org/sqlite"
+)
+
+var (
+	ErrUniqueViolation = errors.New("acctbroker: unique constraint violation")
+	ErrBackwardState   = errors.New("acctbroker: order state moves only forward")
+	ErrNotFound        = errors.New("acctbroker: not found")
+)
+
+type SQLiteStore struct {
+	db      *sql.DB
+	queries atomic.Int64
+}
+
+func OpenSQLite(path string) (*SQLiteStore, error) {
+	if dir := filepath.Dir(path); dir != "." && dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	return &SQLiteStore{db: db}, nil
+}
+
+func (s *SQLiteStore) Close() error { return s.db.Close() }
+
+func (s *SQLiteStore) QueryCountReset()  { s.queries.Store(0) }
+func (s *SQLiteStore) QueryCount() int64 { return s.queries.Load() }
+
+func (s *SQLiteStore) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	s.queries.Add(1)
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil && strings.Contains(err.Error(), "constraint") {
+		return res, fmt.Errorf("%w: %v", ErrUniqueViolation, err)
+	}
+	return res, err
+}
+
+func (s *SQLiteStore) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	s.queries.Add(1)
+	return s.db.QueryContext(ctx, query, args...)
+}
+
+var migrations = []string{
+	`CREATE TABLE IF NOT EXISTS listings (
+		app_id TEXT PRIMARY KEY,
+		url TEXT NOT NULL,
+		registry TEXT NOT NULL,
+		payout TEXT NOT NULL DEFAULT '',
+		chain_id INTEGER NOT NULL,
+		owner TEXT NOT NULL,
+		nonce TEXT NOT NULL,
+		expires_at INTEGER NOT NULL,
+		state TEXT NOT NULL,
+		cpu_ksec_micros INTEGER NOT NULL DEFAULT 0,
+		mem_gb_ksec_micros INTEGER NOT NULL DEFAULT 0,
+		disk_gb_kmin_micros INTEGER NOT NULL DEFAULT 0,
+		sealed_only INTEGER NOT NULL DEFAULT 0,
+		broker_app_id TEXT NOT NULL DEFAULT '',
+		first_listed_at INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS listing_nonces (
+		nonce TEXT PRIMARY KEY,
+		expires_at INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS orders (
+		id TEXT PRIMARY KEY,
+		provider_app_id TEXT NOT NULL,
+		sandbox_id TEXT NOT NULL DEFAULT '',
+		account_id TEXT NOT NULL,
+		principal_id TEXT NOT NULL,
+		key_id TEXT NOT NULL DEFAULT '',
+		cpu INTEGER NOT NULL DEFAULT 0,
+		mem_gb INTEGER NOT NULL DEFAULT 0,
+		disk_gb INTEGER NOT NULL DEFAULT 0,
+		cpu_ksec_micros INTEGER NOT NULL DEFAULT 0,
+		mem_gb_ksec_micros INTEGER NOT NULL DEFAULT 0,
+		disk_gb_kmin_micros INTEGER NOT NULL DEFAULT 0,
+		state TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		opened_at INTEGER NOT NULL DEFAULT 0,
+		closed_at INTEGER NOT NULL DEFAULT 0,
+		stop_count INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS orders_provider_sandbox ON orders(provider_app_id, sandbox_id) WHERE sandbox_id != ''`,
+	`CREATE TABLE IF NOT EXISTS usage_windows (
+		provider_app_id TEXT NOT NULL,
+		sandbox_id TEXT NOT NULL,
+		window_start INTEGER NOT NULL,
+		item_json BLOB NOT NULL,
+		amounts_json BLOB,
+		answer_json BLOB NOT NULL,
+		account_items BLOB NOT NULL DEFAULT '[]',
+		sent_at INTEGER NOT NULL DEFAULT 0,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		received_at INTEGER NOT NULL,
+		answered_stop INTEGER NOT NULL DEFAULT 0,
+		run_secs INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (provider_app_id, sandbox_id, window_start)
+	)`,
+	`ALTER TABLE usage_windows ADD COLUMN answered_stop INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
+	`CREATE TABLE IF NOT EXISTS feed_state (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		cursor TEXT NOT NULL DEFAULT ''
+	)`,
+	`CREATE TABLE IF NOT EXISTS account_outbox (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT,
+		provider_app_id TEXT NOT NULL,
+		sandbox_id TEXT NOT NULL,
+		window_start INTEGER NOT NULL,
+		account_id TEXT NOT NULL DEFAULT '',
+		items_json BLOB NOT NULL,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		sent_at INTEGER NOT NULL DEFAULT 0,
+		never_resend INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL,
+		UNIQUE (provider_app_id, sandbox_id, window_start)
+	)`,
+	`CREATE TABLE IF NOT EXISTS user_nonces (
+		nonce TEXT PRIMARY KEY,
+		expires_at INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS app_nonces (
+		nonce TEXT PRIMARY KEY,
+		expires_at INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS placing_forwards (
+		order_id TEXT PRIMARY KEY,
+		provider_app_id TEXT NOT NULL,
+		forward_body BLOB NOT NULL,
+		payload BLOB NOT NULL,
+		updated_at INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS triple_verdicts (
+		account_id TEXT NOT NULL,
+		principal_id TEXT NOT NULL,
+		key_id TEXT NOT NULL,
+		serve INTEGER NOT NULL,
+		reason TEXT NOT NULL DEFAULT '',
+		refreshed_at INTEGER NOT NULL,
+		PRIMARY KEY (account_id, principal_id, key_id)
+	)`,
+	`CREATE TABLE IF NOT EXISTS key_states (
+		key_id TEXT PRIMARY KEY,
+		usable INTEGER NOT NULL,
+		refreshed_at INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS order_work_claims (
+		order_id TEXT PRIMARY KEY,
+		held_until INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS provider_deletes (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		order_id TEXT NOT NULL,
+		provider_app_id TEXT NOT NULL,
+		sandbox_id TEXT NOT NULL DEFAULT '',
+		payload BLOB NOT NULL,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL,
+		next_try_at INTEGER NOT NULL,
+		done INTEGER NOT NULL DEFAULT 0,
+		alerted INTEGER NOT NULL DEFAULT 0,
+		UNIQUE (order_id, provider_app_id, sandbox_id)
+	)`,
+}
+
+func (s *SQLiteStore) Migrate() error {
+	for _, m := range migrations {
+		if _, err := s.db.Exec(m); err != nil {
+			if strings.Contains(err.Error(), "duplicate column name") {
+				continue
+			}
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	s.QueryCountReset()
+	return nil
+}
+
+func (s *SQLiteStore) UpsertListing(ctx context.Context, l *Listing) error {
+	_, err := s.exec(ctx, `INSERT INTO listings
+		(app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(app_id) DO UPDATE SET
+		url=excluded.url, registry=excluded.registry, payout=excluded.payout,
+		chain_id=excluded.chain_id, owner=excluded.owner, nonce=excluded.nonce,
+		expires_at=excluded.expires_at, state=excluded.state,
+		cpu_ksec_micros=excluded.cpu_ksec_micros,
+		mem_gb_ksec_micros=excluded.mem_gb_ksec_micros,
+		disk_gb_kmin_micros=excluded.disk_gb_kmin_micros,
+		sealed_only=excluded.sealed_only, broker_app_id=excluded.broker_app_id,
+		first_listed_at=excluded.first_listed_at,
+		updated_at=excluded.updated_at`,
+		l.AppID, l.URL, l.Registry, l.Payout, l.ChainID, l.Owner, l.Nonce, l.ExpiresAt, string(l.State),
+		l.Rate.CPUKSecMicros, l.Rate.MemGBKSecMicros, l.Rate.DiskGBKMinMicros,
+		boolInt(l.SealedOnly), l.BrokerAppID, l.FirstListedAt, l.CreatedAt, l.UpdatedAt)
+	return err
+}
+
+func (s *SQLiteStore) SetListingState(ctx context.Context, appID string, state ListingState) error {
+	_, err := s.exec(ctx, `UPDATE listings SET state=?, updated_at=strftime('%s','now') WHERE app_id=?`, string(state), appID)
+	return err
+}
+
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing, error) {
+	l := &Listing{}
+	var sealed int64
+	err := row.Scan(&l.AppID, &l.URL, &l.Registry, &l.Payout, &l.ChainID, &l.Owner, &l.Nonce, &l.ExpiresAt, &l.State,
+		&l.Rate.CPUKSecMicros, &l.Rate.MemGBKSecMicros, &l.Rate.DiskGBKMinMicros,
+		&sealed, &l.BrokerAppID, &l.FirstListedAt, &l.CreatedAt, &l.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	l.SealedOnly = sealed != 0
+	return l, nil
+}
+
+const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at`
+
+func (s *SQLiteStore) GetListing(ctx context.Context, appID string) (*Listing, error) {
+	rows, err := s.query(ctx, `SELECT `+listingCols+` FROM listings WHERE app_id=?`, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, ErrNotFound
+	}
+	return s.scanListing(rows)
+}
+
+func (s *SQLiteStore) ListListings(ctx context.Context) ([]Listing, error) {
+	rows, err := s.query(ctx, `SELECT `+listingCols+` FROM listings ORDER BY app_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Listing
+	for rows.Next() {
+		l, err := s.scanListing(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *l)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error) {
+	_, err := s.exec(ctx, `INSERT INTO listing_nonces(nonce, expires_at) VALUES (?,?)`, nonce, expiresAt)
+	if errors.Is(err, ErrUniqueViolation) {
+		return false, nil
+	}
+	if _, err := s.exec(ctx, `DELETE FROM listing_nonces WHERE expires_at < strftime('%s','now')`); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count`
+
+func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
+	o := &Order{}
+	err := row.Scan(&o.ID, &o.ProviderAppID, &o.SandboxID, &o.AccountID, &o.PrincipalID, &o.KeyID,
+		&o.CPU, &o.MemGB, &o.DiskGB,
+		&o.Rate.CPUKSecMicros, &o.Rate.MemGBKSecMicros, &o.Rate.DiskGBKMinMicros,
+		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return o, nil
+}
+
+func (s *SQLiteStore) CreateOrder(ctx context.Context, o *Order) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
+		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		o.ID, o.ProviderAppID, o.SandboxID, o.AccountID, o.PrincipalID, o.KeyID, o.CPU, o.MemGB, o.DiskGB,
+		o.Rate.CPUKSecMicros, o.Rate.MemGBKSecMicros, o.Rate.DiskGBKMinMicros,
+		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt); err != nil {
+		return wrapUnique(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func wrapUnique(err error) error {
+	if err != nil && strings.Contains(err.Error(), "constraint") {
+		return fmt.Errorf("%w: %v", ErrUniqueViolation, err)
+	}
+	return err
+}
+
+func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	updated, err := func() (bool, error) {
+		res, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, sandbox_id=?, cpu=?, mem_gb=?, disk_gb=?,
+			cpu_ksec_micros=?, mem_gb_ksec_micros=?, disk_gb_kmin_micros=?,
+			opened_at=strftime('%s','now'), updated_at=strftime('%s','now')
+			WHERE id=? AND state=?`,
+			string(OrderOpen), sandboxID, cpu, memGB, diskGB,
+			rate.CPUKSecMicros, rate.MemGBKSecMicros, rate.DiskGBKMinMicros, id, string(OrderPlacing))
+		if err != nil {
+			return false, wrapUnique(err)
+		}
+		n, err := res.RowsAffected()
+		return n == 1, err
+	}()
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return ErrBackwardState
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) GetOrder(ctx context.Context, id string) (*Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, ErrNotFound
+	}
+	return scanOrder(rows)
+}
+
+func (s *SQLiteStore) FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE provider_app_id=? AND sandbox_id=?`, providerAppID, sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, ErrNotFound
+	}
+	return scanOrder(rows)
+}
+
+func (s *SQLiteStore) ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE account_id=? ORDER BY created_at`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Order
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *o)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error {
+	itemsJSON, err := json.Marshal(accountItems)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,amounts_json,answer_json,account_items,received_at)
+		VALUES (?,?,?,?,?,?,?,strftime('%s','now'))`,
+		providerAppID, sandboxID, windowStart, itemBytes, amountsBytes, answer, itemsJSON); err != nil {
+		return wrapUnique(err)
+	}
+	accountID := ""
+	if len(accountItems) > 0 {
+		accountID = accountItems[0].AccountID
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO account_outbox
+		(provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
+		VALUES (?,?,?,?,?,strftime('%s','now'))`,
+		providerAppID, sandboxID, windowStart, accountID, itemsJSON); err != nil {
+		return wrapUnique(err)
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) scanPendingOutbox(rows *sql.Rows) ([]OutboxEntry, error) {
+	defer rows.Close()
+	var out []OutboxEntry
+	for rows.Next() {
+		e := OutboxEntry{}
+		var itemsJSON []byte
+		var accountID string
+		if err := rows.Scan(&e.Seq, &e.ProviderAppID, &e.SandboxID, &e.WindowStart, &accountID, &itemsJSON, &e.Attempts); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(itemsJSON, &e.Items); err != nil {
+			return nil, err
+		}
+		if accountID == "" && len(e.Items) > 0 {
+			accountID = e.Items[0].AccountID
+		}
+		e.AccountID = accountID
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error) {
+	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,account_id,items_json,attempts
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 ORDER BY seq LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.scanPendingOutbox(rows)
+}
+
+func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context) ([]string, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT account_id FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var accountID string
+		if err := rows.Scan(&accountID); err != nil {
+			return nil, err
+		}
+		out = append(out, accountID)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID string, limit int) ([]OutboxEntry, error) {
+	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,account_id,items_json,attempts
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id=? ORDER BY seq LIMIT ?`, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.scanPendingOutbox(rows)
+}
+
+func (s *SQLiteStore) MarkOutboxSent(ctx context.Context, seqs []int64) error {
+	return s.markOutbox(ctx, seqs, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq`)
+}
+
+func (s *SQLiteStore) markOutbox(ctx context.Context, seqs []int64, prefix string) error {
+	if len(seqs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ph := make([]string, len(seqs))
+	args := make([]any, len(seqs))
+	for i, v := range seqs {
+		ph[i] = "?"
+		args[i] = v
+	}
+	if _, err := tx.ExecContext(ctx, prefix+` IN (`+strings.Join(ph, ",")+`)`, args...); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) MarkOutboxPoisoned(ctx context.Context, seqs []int64) error {
+	return s.markOutbox(ctx, seqs, `UPDATE account_outbox SET never_resend=1 WHERE seq`)
+}
+
+func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) error {
+	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
+		VALUES (?,?,?,?,?,?)
+		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
+		serve=excluded.serve, reason=excluded.reason, refreshed_at=excluded.refreshed_at`,
+		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.RefreshedAt)
+	return err
+}
+
+func scanTripleVerdicts(rows *sql.Rows) ([]TripleVerdict, error) {
+	defer rows.Close()
+	var out []TripleVerdict
+	for rows.Next() {
+		tv := TripleVerdict{}
+		var serve int64
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &serve, &tv.Reason, &tv.RefreshedAt); err != nil {
+			return nil, err
+		}
+		tv.Serve = serve != 0
+		out = append(out, tv)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) TripleVerdicts(ctx context.Context) ([]TripleVerdict, error) {
+	rows, err := s.query(ctx, `SELECT account_id,principal_id,key_id,serve,reason,refreshed_at FROM triple_verdicts`)
+	if err != nil {
+		return nil, err
+	}
+	return scanTripleVerdicts(rows)
+}
+
+func (s *SQLiteStore) OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT account_id,principal_id,key_id FROM orders WHERE state=? AND (?='' OR account_id=?)`,
+		string(OrderOpen), accountID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TripleVerdict
+	for rows.Next() {
+		tv := TripleVerdict{}
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
+			return nil, err
+		}
+		out = append(out, tv)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current string
+	err = tx.QueryRowContext(ctx, `SELECT state FROM orders WHERE id=?`, orderID).Scan(&current)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if !StateMovesForward(OrderState(current), OrderAbandoned) {
+		return ErrBackwardState
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
+		string(OrderAbandoned), now, now, orderID, current); err != nil {
+		return wrapUnique(err)
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID); err != nil {
+		return err
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM order_work_claims WHERE order_id=?`, orderID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT tv.account_id, tv.principal_id, tv.key_id
+		FROM orders o
+		JOIN triple_verdicts tv
+		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
+		WHERE o.state=? AND o.opened_at<=?`, string(OrderOpen), openedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TripleVerdict
+	for rows.Next() {
+		tv := TripleVerdict{}
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
+			return nil, err
+		}
+		out = append(out, tv)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) FeedCursor(ctx context.Context) (string, error) {
+	rows, err := s.query(ctx, `SELECT cursor FROM feed_state WHERE id=1`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return "", nil
+	}
+	var cursor string
+	if err := rows.Scan(&cursor); err != nil {
+		return "", err
+	}
+	return cursor, rows.Err()
+}
+
+func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
+	_, err := s.exec(ctx, `INSERT INTO feed_state(id,cursor) VALUES (1,?)
+		ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor`, cursor)
+	return err
+}
+
+func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool) error {
+	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,refreshed_at)
+		VALUES (?,?,strftime('%s','now'))
+		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at`,
+		keyID, boolInt(usable))
+	return err
+}
+
+func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current string
+	err = tx.QueryRowContext(ctx, `SELECT state FROM orders WHERE id=?`, id).Scan(&current)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if !StateMovesForward(OrderState(current), state) {
+		return ErrBackwardState
+	}
+	q := `UPDATE orders SET state=?, updated_at=?`
+	args := []any{string(state), now}
+	if state == OrderClosed || state == OrderAbandoned {
+		q += `, closed_at=?`
+		args = append(args, now)
+	}
+	q += ` WHERE id=? AND state=?`
+	args = append(args, id, current)
+	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+		return wrapUnique(err)
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error {
+	_, err := s.exec(ctx, `INSERT INTO placing_forwards(order_id,provider_app_id,forward_body,payload,updated_at)
+		VALUES (?,?,?,?,?)
+		ON CONFLICT(order_id) DO UPDATE SET provider_app_id=excluded.provider_app_id,
+		forward_body=excluded.forward_body, payload=excluded.payload, updated_at=excluded.updated_at`,
+		orderID, providerAppID, forwardBody, payload, sentAt)
+	return err
+}
+
+func (s *SQLiteStore) ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error) {
+	s.queries.Add(1)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO order_work_claims(order_id,held_until) VALUES (?,?)
+		ON CONFLICT(order_id) DO UPDATE SET held_until=excluded.held_until WHERE order_work_claims.held_until <= ?`,
+		orderID, heldUntil, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *SQLiteStore) ReleaseOrderWork(ctx context.Context, orderID string) error {
+	_, err := s.exec(ctx, `DELETE FROM order_work_claims WHERE order_id=?`, orderID)
+	return err
+}
+
+func (s *SQLiteStore) EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	_, err := s.exec(ctx, `INSERT INTO provider_deletes
+		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
+		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
+		(SELECT 1 FROM provider_deletes WHERE order_id=?)`,
+		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
+		orderID)
+	return err
+}
+
+func (s *SQLiteStore) DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error) {
+	rows, err := s.query(ctx, `SELECT id,order_id,provider_app_id,sandbox_id,attempts,created_at,next_try_at,done
+		FROM provider_deletes WHERE done=0 AND alerted=0 AND next_try_at<=? ORDER BY next_try_at`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProviderDelete{}
+	for rows.Next() {
+		var pd ProviderDelete
+		var done int64
+		if err := rows.Scan(&pd.ID, &pd.OrderID, &pd.ProviderAppID, &pd.SandboxID, &pd.Attempts, &pd.CreatedAt, &pd.NextTryAt, &done); err != nil {
+			return nil, err
+		}
+		pd.Done = done != 0
+		out = append(out, pd)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error {
+	_, err := s.exec(ctx, `UPDATE provider_deletes SET attempts=?, next_try_at=? WHERE id=?`, attempts, nextTryAt, id)
+	return err
+}
+
+func (s *SQLiteStore) FinishProviderDelete(ctx context.Context, id int64) error {
+	_, err := s.exec(ctx, `UPDATE provider_deletes SET done=1, attempts=attempts+1 WHERE id=?`, id)
+	return err
+}
+
+func (s *SQLiteStore) NotifyProviderDeleteAlerted(ctx context.Context, id int64) error {
+	_, err := s.exec(ctx, `UPDATE provider_deletes SET alerted=1 WHERE id=?`, id)
+	return err
+}
+
+func (s *SQLiteStore) ProviderDeletePayload(ctx context.Context, id int64) ([]byte, error) {
+	rows, err := s.query(ctx, `SELECT payload FROM provider_deletes WHERE id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, ErrNotFound
+	}
+	var payload []byte
+	if err := rows.Scan(&payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+func (s *SQLiteStore) ListPlacingForwards(ctx context.Context) ([]PlacingForward, error) {
+	rows, err := s.query(ctx, `SELECT f.order_id, f.provider_app_id, f.forward_body, f.payload, f.updated_at
+		FROM placing_forwards f JOIN orders o ON o.id = f.order_id
+		WHERE o.state = ? ORDER BY f.updated_at`, string(OrderPlacing))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PlacingForward
+	for rows.Next() {
+		var pf PlacingForward
+		if err := rows.Scan(&pf.OrderID, &pf.ProviderAppID, &pf.ForwardBody, &pf.Payload, &pf.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, pf)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) DeletePlacingForward(ctx context.Context, orderID string) error {
+	_, err := s.exec(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID)
+	return err
+}
+
+func (s *SQLiteStore) ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error) {
+	rows, err := s.query(ctx, `SELECT 1 FROM orders WHERE provider_app_id=? AND state=? LIMIT 1`, providerAppID, string(OrderOpen))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	return rows.Next(), rows.Err()
+}
+
+type windowRow struct {
+	AccountID     string
+	SandboxID     string
+	WindowStart   int64
+	ItemJSON      []byte
+	AnswerJSON    []byte
+	AccountItems  []byte
+	CloseOrderID  string
+	CloseAt       int64
+	StopOrderID   string
+	RunSecs       int64
+	AnsweredStop  bool
+	CappedRunSecs bool
+	AlertStopCap  bool
+}
+
+func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error) {
+	s.queries.Add(1)
+	placeholders := " AND 0"
+	args := []any{providerAppID}
+	if len(orderIDs) > 0 {
+		ph := make([]string, len(orderIDs))
+		for i, id := range orderIDs {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		placeholders = " AND id IN (" + strings.Join(ph, ",") + ")"
+	}
+	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count FROM orders WHERE provider_app_id=?` + placeholders + `
+UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=? AND window_start=?
+UNION ALL SELECT 3, account_id, principal_id, key_id, serve, reason, refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts
+UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM listings WHERE app_id=?
+UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0`
+	args = append(args, providerAppID, windowStart, providerAppID)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	snap := &snapshot{windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{}, keyUnusable: map[string]bool{}}
+	for rows.Next() {
+		var tag int64
+		var pad [18]any
+		var stopCount int64
+		var cols [19]any
+		cols[0] = &tag
+		for i := 1; i < 18; i++ {
+			cols[i] = &pad[i-1]
+		}
+		cols[18] = &stopCount
+		if err := rows.Scan(cols[:]...); err != nil {
+			return nil, err
+		}
+		switch tag {
+		case 1:
+			o := Order{}
+			o.ID = anyToString(pad[0])
+			o.ProviderAppID = anyToString(pad[1])
+			o.SandboxID = anyToString(pad[2])
+			o.AccountID = anyToString(pad[3])
+			o.PrincipalID = anyToString(pad[4])
+			o.KeyID = anyToString(pad[5])
+			o.CPU = anyToInt(pad[6])
+			o.MemGB = anyToInt(pad[7])
+			o.DiskGB = anyToInt(pad[8])
+			o.Rate.CPUKSecMicros = anyToInt(pad[9])
+			o.Rate.MemGBKSecMicros = anyToInt(pad[10])
+			o.Rate.DiskGBKMinMicros = anyToInt(pad[11])
+			o.State = OrderState(anyToString(pad[12]))
+			o.CreatedAt = anyToInt(pad[13])
+			o.UpdatedAt = anyToInt(pad[14])
+			o.OpenedAt = anyToInt(pad[15])
+			o.ClosedAt = anyToInt(pad[16])
+			o.StopCount = stopCount
+			snap.orders = append(snap.orders, o)
+		case 2:
+			w := StoredWindow{SandboxID: anyToString(pad[0]), WindowStart: anyToInt(pad[1])}
+			w.ItemJSON = []byte(anyToString(pad[2]))
+			w.AnswerJSON = []byte(anyToString(pad[3]))
+			w.AccountItems = []byte(anyToString(pad[4]))
+			snap.windows[w.SandboxID] = w
+		case 3:
+			key := [3]string{anyToString(pad[0]), anyToString(pad[1]), anyToString(pad[2])}
+			snap.triples[key] = storedTriple{
+				serve:       anyToInt(pad[3]) != 0,
+				reason:      anyToString(pad[4]),
+				refreshedAt: anyToInt(pad[5]),
+			}
+		case 4:
+			first := anyToInt(pad[1])
+			snap.firstListedAt = &first
+		case 5:
+			snap.keyUnusable[anyToString(pad[0])] = true
+		}
+	}
+	return snap, rows.Err()
+}
+
+func anyToString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case []byte:
+		return string(t)
+	case nil:
+		return ""
+	default:
+		return ""
+	}
+}
+
+func anyToInt(v any) int64 {
+	switch t := v.(type) {
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case []byte:
+		n := int64(0)
+		for _, d := range string(t) {
+			if d >= '0' && d <= '9' {
+				n = n*10 + int64(d-'0')
+			}
+		}
+		return n
+	case nil:
+		return 0
+	default:
+		return 0
+	}
+}
+
+const stopRunCap = 5
+
+func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error) {
+	if len(rowsIn) == 0 {
+		return rowsIn, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, r := range rowsIn {
+		if r.CloseOrderID == "" {
+			continue
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, closed_at=?, updated_at=? WHERE id=? AND state=?`,
+			string(OrderClosed), r.CloseAt, r.CloseAt, r.CloseOrderID, string(OrderOpen)); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.capStopRunWindows(ctx, tx, providerAppID, rowsIn); err != nil {
+		return nil, err
+	}
+	values := make([]string, 0, len(rowsIn))
+	args := make([]any, 0, len(rowsIn)*8)
+	for _, r := range rowsIn {
+		values = append(values, "(?,?,?,?,?,?,?,?,strftime('%s','now'))")
+		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems,
+			boolInt(r.AnsweredStop), r.RunSecs)
+	}
+	stmtW := `INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,received_at)
+		VALUES ` + strings.Join(values, ",")
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, stmtW, args...); err != nil {
+		return nil, wrapUnique(err)
+	}
+	oValues := make([]string, 0, len(rowsIn))
+	oArgs := make([]any, 0, len(rowsIn)*5)
+	for _, r := range rowsIn {
+		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" || string(r.AccountItems) == "null" {
+			continue
+		}
+		oValues = append(oValues, "(?,?,?,?,?,strftime('%s','now'))")
+		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountID, r.AccountItems)
+	}
+	if len(oValues) > 0 {
+		stmtO := `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
+			VALUES ` + strings.Join(oValues, ",")
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, stmtO, oArgs...); err != nil {
+			return nil, wrapUnique(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return rowsIn, nil
+}
+
+func (s *SQLiteStore) stopRunCount(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string, windowStart int64) (int64, error) {
+	s.queries.Add(1)
+	var count int64
+	err := tx.QueryRowContext(ctx, `SELECT CASE
+		WHEN EXISTS (SELECT 1 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3 AND answered_stop=0)
+		THEN (?3 - (SELECT window_start + 60 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3 AND answered_stop=0 ORDER BY window_start DESC LIMIT 1)) / 60
+		WHEN EXISTS (SELECT 1 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3)
+		THEN (?3 - (SELECT MIN(window_start) FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3)) / 60
+		ELSE 0 END`, providerAppID, sandboxID, windowStart).Scan(&count)
+	if count < 0 {
+		count = 0
+	}
+	return count, err
+}
+
+func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, providerAppID string, rowsIn []windowRow) error {
+	for i := range rowsIn {
+		r := &rowsIn[i]
+		if r.StopOrderID == "" || !r.AnsweredStop || r.RunSecs <= 0 {
+			continue
+		}
+		count, err := s.stopRunCount(ctx, tx, providerAppID, r.SandboxID, r.WindowStart)
+		if err != nil {
+			return err
+		}
+		if count < stopRunCap {
+			continue
+		}
+		var items []AccountItem
+		if len(r.AccountItems) > 0 {
+			if err := json.Unmarshal(r.AccountItems, &items); err != nil {
+				return err
+			}
+		}
+		kept := items[:0]
+		for _, it := range items {
+			if it.SKU == "sandbox.cpu" || it.SKU == "sandbox.mem" {
+				continue
+			}
+			kept = append(kept, it)
+		}
+		keptJSON, err := json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+		r.AccountItems = keptJSON
+		r.CappedRunSecs = true
+		r.AlertStopCap = count == stopRunCap
+	}
+	return nil
+}

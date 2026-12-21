@@ -1,0 +1,303 @@
+package acctbroker
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/ethereum/go-ethereum/common"
+)
+
+const (
+	ListingTypeV1    = "0g-sandbox-listing-v1"
+	DelistingTypeV1  = "0g-sandbox-delisting-v1"
+	listingMaxWindow = 24 * time.Hour
+)
+
+type listingBody struct {
+	AppID     string `json:"app_id"`
+	ChainID   int64  `json:"chain_id"`
+	ExpiresAt int64  `json:"expires_at"`
+	Nonce     string `json:"nonce"`
+	Payout    string `json:"payout"`
+	Registry  string `json:"registry"`
+	Type      string `json:"type"`
+	URL       string `json:"url"`
+}
+
+func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, error) {
+	b.resolverMu.Lock()
+	if b.resolverCache == nil {
+		b.resolverCache = map[string]resolvedApp{}
+	}
+	cached, ok := b.resolverCache[appID]
+	lease := b.resolverLease
+	b.resolverMu.Unlock()
+	now := b.Now()
+	if ok && cached.expiresAt.After(now) {
+		rc := cached
+		return &rc, nil
+	}
+	if b.Resolver == nil {
+		return nil, errors.New("acctbroker: no resolver configured")
+	}
+	signer, pins, expiresAt, err := b.Resolver.Resolve(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	entry := resolvedApp{signer: signer, tlsPins: pins, expiresAt: expiresAt}
+	if lease > 0 && expiresAt.After(now.Add(lease)) {
+		entry.expiresAt = now.Add(lease)
+	}
+	b.resolverMu.Lock()
+	b.resolverCache[appID] = entry
+	b.resolverMu.Unlock()
+	rc := entry
+	return &rc, nil
+}
+
+func (b *Broker) SetInsecureListings(allow bool) {
+	b.insecureListings = allow
+}
+
+func (b *Broker) PinsFor(ctx context.Context, appID string) ([]string, error) {
+	resolved, err := b.resolveApp(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	return resolved.tlsPins, nil
+}
+
+func (b *Broker) currentOwner(ctx context.Context, appID string) (common.Address, error) {
+	now := b.Now()
+	if b.ownerCacheTTL == 0 {
+		b.ownerCacheTTL = 10 * time.Minute
+	}
+	b.ownerMu.Lock()
+	if b.ownerCache == nil {
+		b.ownerCache = map[string]ownerEntry{}
+	}
+	cached, ok := b.ownerCache[appID]
+	ttl := b.ownerCacheTTL
+	b.ownerMu.Unlock()
+	if ok && now.Sub(cached.at) < ttl {
+		return cached.owner, nil
+	}
+	owner, err := b.OwnerReader.AppOwner(ctx, appID)
+	if err != nil {
+		return common.Address{}, err
+	}
+	b.ownerMu.Lock()
+	b.ownerCache[appID] = ownerEntry{owner: owner, at: now}
+	b.ownerMu.Unlock()
+	return owner, nil
+}
+
+const maxRateMicros = 1_000_000_000
+
+func rateInRange(r *appauth.Rate) bool {
+	return r.CPUKSecMicros >= 0 && r.CPUKSecMicros <= maxRateMicros &&
+		r.MemGBKSecMicros >= 0 && r.MemGBKSecMicros <= maxRateMicros &&
+		r.DiskGBKMinMicros >= 0 && r.DiskGBKMinMicros <= maxRateMicros
+}
+
+func recoverOwner(body []byte, sigHex string) (common.Address, error) {
+	sig, err := hex.DecodeString(strings.TrimPrefix(sigHex, "0x"))
+	if err != nil || len(sig) != 65 {
+		return common.Address{}, errors.New("acctbroker: bad owner signature")
+	}
+	return appauth.Recover(body, sig)
+}
+
+func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig string) []byte {
+	now := b.Now()
+	var sub listingBody
+	if err := strictDecode(body, &sub); err != nil {
+		return statusBody(http.StatusBadRequest)
+	}
+	if sub.Type != ListingTypeV1 {
+		return statusBody(http.StatusBadRequest)
+	}
+	if sub.ChainID != b.ChainID || !strings.EqualFold(sub.Registry, b.Registry) {
+		return statusBody(http.StatusBadRequest)
+	}
+	if !b.insecureListings {
+		if err := validateProviderURL(sub.URL); err != nil {
+			return statusBody(http.StatusBadRequest)
+		}
+	}
+	if sub.ExpiresAt <= now.Unix() || sub.ExpiresAt > now.Add(listingMaxWindow).Unix() {
+		return statusBody(http.StatusBadRequest)
+	}
+	owner, err := b.OwnerReader.AppOwner(ctx, sub.AppID)
+	if err != nil {
+		return statusBody(http.StatusBadGateway)
+	}
+	signer, err := recoverOwner(body, ownerSig)
+	if err != nil || signer != owner {
+		return statusBody(http.StatusUnauthorized)
+	}
+	resolved, err := b.resolveApp(ctx, sub.AppID)
+	if err != nil {
+		return statusBody(http.StatusBadGateway)
+	}
+	info, err := b.InfoClient.FetchInfo(ctx, sub.URL, resolved.tlsPins)
+	if err != nil {
+		return statusBody(http.StatusBadGateway)
+	}
+	fresh, err := b.Store.ConsumeListingNonce(ctx, sub.Nonce, sub.ExpiresAt)
+	if err != nil {
+		return statusBody(http.StatusInternalServerError)
+	}
+	if !fresh {
+		return statusBody(http.StatusBadRequest)
+	}
+	prev, err := b.Store.GetListing(ctx, sub.AppID)
+	firstListed := int64(0)
+	if err == nil && prev.FirstListedAt > 0 {
+		firstListed = prev.FirstListedAt
+	} else if err != nil && !errors.Is(err, ErrNotFound) {
+		return statusBody(http.StatusInternalServerError)
+	}
+	if firstListed == 0 {
+		firstListed = now.Unix()
+	}
+	state := ListingListed
+	if info.BrokerAppID != b.AppID || !rateInRange(&info.Rate) {
+		state = ListingSuspended
+	}
+	l := &Listing{
+		AppID: sub.AppID, URL: sub.URL, Registry: sub.Registry, Payout: sub.Payout,
+		ChainID: sub.ChainID, Owner: strings.ToLower(owner.Hex()), Nonce: sub.Nonce,
+		ExpiresAt: sub.ExpiresAt, State: state, Rate: info.Rate,
+		SealedOnly: info.SealedOnly, BrokerAppID: info.BrokerAppID,
+		FirstListedAt: firstListed, CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
+	}
+	if err := b.Store.UpsertListing(ctx, l); err != nil {
+		return statusBody(http.StatusInternalServerError)
+	}
+	if state == ListingListed {
+		b.SetTrustedApp(sub.AppID)
+		return statusBody(http.StatusOK)
+	}
+	b.UnsetTrustedApp(sub.AppID)
+	if info.BrokerAppID != b.AppID {
+		return statusBody(http.StatusForbidden)
+	}
+	return statusBody(http.StatusOK)
+}
+
+func (b *Broker) HandleDelisting(ctx context.Context, appID string, body []byte, ownerSig string) ([]byte, error) {
+	now := b.Now()
+	var sub listingBody
+	if err := strictDecode(body, &sub); err != nil {
+		return statusBody(http.StatusBadRequest), nil
+	}
+	if sub.Type != DelistingTypeV1 || sub.AppID != appID || sub.ChainID != b.ChainID || !strings.EqualFold(sub.Registry, b.Registry) {
+		return statusBody(http.StatusBadRequest), nil
+	}
+	if sub.ExpiresAt <= now.Unix() || sub.ExpiresAt > now.Add(listingMaxWindow).Unix() {
+		return statusBody(http.StatusBadRequest), nil
+	}
+	owner, err := b.OwnerReader.AppOwner(ctx, appID)
+	if err != nil {
+		return statusBody(http.StatusBadGateway), nil
+	}
+	signer, err := recoverOwner(body, ownerSig)
+	if err != nil || signer != owner {
+		return statusBody(http.StatusUnauthorized), nil
+	}
+	fresh, err := b.Store.ConsumeListingNonce(ctx, sub.Nonce, sub.ExpiresAt)
+	if err != nil {
+		return statusBody(http.StatusInternalServerError), err
+	}
+	if !fresh {
+		return statusBody(http.StatusBadRequest), nil
+	}
+	if err := b.Store.SetListingState(ctx, appID, ListingRemoved); err != nil {
+		return statusBody(http.StatusInternalServerError), err
+	}
+	b.UnsetTrustedApp(appID)
+	return statusBody(http.StatusOK), nil
+}
+
+func (b *Broker) RefreshListings(ctx context.Context) error {
+	listings, err := b.Store.ListListings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, l := range listings {
+		if l.State == ListingRemoved {
+			continue
+		}
+		ok := true
+		if _, err := b.resolveApp(ctx, l.AppID); err != nil {
+			ok = false
+		}
+		if ok {
+			owner, err := b.currentOwner(ctx, l.AppID)
+			if err != nil || strings.ToLower(owner.Hex()) != l.Owner {
+				ok = false
+			}
+		}
+		if ok {
+			resolved, err := b.resolveApp(ctx, l.AppID)
+			if err != nil {
+				ok = false
+			} else if info, err := b.InfoClient.FetchInfo(ctx, l.URL, resolved.tlsPins); err != nil {
+				ok = false
+			} else {
+				l.Rate = info.Rate
+				l.SealedOnly = info.SealedOnly
+				l.BrokerAppID = info.BrokerAppID
+				l.UpdatedAt = b.Now().Unix()
+				if err := b.Store.UpsertListing(ctx, &l); err != nil {
+					return err
+				}
+				if info.BrokerAppID != b.AppID || !rateInRange(&info.Rate) {
+					ok = false
+				}
+			}
+		}
+		target := ListingListed
+		if !ok {
+			target = ListingSuspended
+		}
+		if l.State != target {
+			if err := b.Store.SetListingState(ctx, l.AppID, target); err != nil {
+				return err
+			}
+		}
+		if target == ListingListed {
+			b.SetTrustedApp(l.AppID)
+		} else {
+			b.UnsetTrustedApp(l.AppID)
+		}
+	}
+	return nil
+}
+
+func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
+	listings, err := b.Store.ListListings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	type publicListing struct {
+		AppID      string       `json:"app_id"`
+		URL        string       `json:"url"`
+		State      string       `json:"state"`
+		Rate       appauth.Rate `json:"rate"`
+		SealedOnly bool         `json:"sealed_only"`
+	}
+	out := []publicListing{}
+	for _, l := range listings {
+		if l.State == ListingListed {
+			out = append(out, publicListing{AppID: l.AppID, URL: l.URL, State: string(l.State), Rate: l.Rate, SealedOnly: l.SealedOnly})
+		}
+	}
+	return writeJSON(http.StatusOK, map[string]any{"listings": out}), nil
+}

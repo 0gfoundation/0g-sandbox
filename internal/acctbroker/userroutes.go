@@ -1,0 +1,492 @@
+package acctbroker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"go.uber.org/zap"
+)
+
+func (b *Broker) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/listings", b.serveListingSubmit)
+	mux.HandleFunc("DELETE /v1/listings/{app_id}", b.serveDelisting)
+	mux.HandleFunc("GET /v1/listings", b.serveListingList)
+	mux.HandleFunc("POST /v1/usage", b.serveUsageReport)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`ok`))
+	})
+	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(writeJSON(http.StatusOK, map[string]any{"app_id": b.AppID, "signer": strings.ToLower(b.SignerAddress.Hex())}))
+	})
+	mux.HandleFunc("POST /api/sandbox", b.serveCreate)
+	mux.HandleFunc("GET /api/sandbox", b.serveListSandboxes)
+	mux.HandleFunc("GET /api/sandbox/{id}", b.serveSandboxAction)
+	mux.HandleFunc("POST /api/sandbox/{id}/start", b.serveSandboxAction)
+	mux.HandleFunc("POST /api/sandbox/{id}/stop", b.serveSandboxAction)
+	mux.HandleFunc("POST /api/sandbox/{id}/archive", b.serveSandboxAction)
+	mux.HandleFunc("DELETE /api/sandbox/{id}", b.serveSandboxAction)
+	return withForbiddenDefault(mux)
+}
+
+func withForbiddenDefault(next *http.ServeMux) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := next.Handler(r)
+		if pattern == "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}
+}
+
+func (b *Broker) serveListingSubmit(w http.ResponseWriter, r *http.Request) {
+	body, err := readAll(r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	resp := b.HandleListingSubmit(r.Context(), body, r.Header.Get("X-Owner-Signature"))
+	var m map[string]any
+	json.Unmarshal(resp, &m)
+	status, _ := m["status"].(float64)
+	w.WriteHeader(int(status))
+	w.Write(resp)
+}
+
+func (b *Broker) serveDelisting(w http.ResponseWriter, r *http.Request) {
+	body, err := readAll(r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	resp, err2 := b.HandleDelisting(r.Context(), r.PathValue("app_id"), body, r.Header.Get("X-Owner-Signature"))
+	if err2 != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	var m map[string]any
+	json.Unmarshal(resp, &m)
+	status, _ := m["status"].(float64)
+	w.WriteHeader(int(status))
+}
+
+func (b *Broker) serveListingList(w http.ResponseWriter, r *http.Request) {
+	resp, err := b.ListPublicListings(r.Context())
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Write(resp)
+}
+
+type userContext struct {
+	address string
+	key     Key
+	verdict Verdict
+}
+
+func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request) (*userContext, []byte, bool) {
+	body, err := readAll(r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return nil, nil, false
+	}
+	addr, _, err := b.AuthenticateUser(r, body)
+	if errors.Is(err, appauth.ErrMixedAuth) {
+		w.WriteHeader(http.StatusBadRequest)
+		return nil, nil, false
+	}
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return nil, nil, false
+	}
+	address := strings.ToLower(addr.Hex())
+	key, err := b.Accounts.LookupKey(r.Context(), address)
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return nil, nil, false
+	}
+	if err := b.Store.SetKeyUsable(r.Context(), key.KeyID, keyUsableNow(key, b.Now().Unix())); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return nil, nil, false
+	}
+	hasSandbox := false
+	for _, p := range key.Products {
+		if p == "sandbox" {
+			hasSandbox = true
+		}
+	}
+	if !hasSandbox || key.Suspended || (key.ExpiresAt > 0 && key.ExpiresAt <= b.Now().Unix()) {
+		w.WriteHeader(http.StatusForbidden)
+		return nil, nil, false
+	}
+	return &userContext{address: address, key: key}, body, true
+}
+
+func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
+	uc, body, ok := b.authenticate(w, r)
+	if !ok {
+		return
+	}
+	resp, status := b.handleCreate(r.Context(), uc, body)
+	w.WriteHeader(status)
+	w.Write(resp)
+}
+
+func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte) ([]byte, int) {
+	var req createRequest
+	if err := strictDecode(body, &req); err != nil {
+		return statusBody(http.StatusBadRequest), http.StatusBadRequest
+	}
+	if !validSize(req.CPU, req.MemGB, req.DiskGB) {
+		return statusBody(http.StatusBadRequest), http.StatusBadRequest
+	}
+	verdict, err := b.Accounts.Verdict(ctx, uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
+	if err != nil {
+		return statusBody(http.StatusServiceUnavailable), http.StatusServiceUnavailable
+	}
+	b.seedTripleVerdict(ctx, uc.key, verdict)
+	if !verdict.Serve {
+		return writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}), http.StatusForbidden
+	}
+	now := b.Now().Unix()
+	cands, counts := b.candidates(ctx, req)
+	if len(cands) == 0 {
+		return writeJSON(http.StatusConflict, map[string]any{"error": "no_provider", "excluded": counts}), http.StatusConflict
+	}
+	if req.ProviderAppID != "" {
+		cands = cands[:1]
+	} else if len(cands) > 3 {
+		cands = cands[:3]
+	}
+	type providerResp struct {
+		ID     string `json:"id"`
+		CPU    int64  `json:"cpu"`
+		MemGB  int64  `json:"mem_gb"`
+		DiskGB int64  `json:"disk_gb"`
+	}
+	var lastStatus int
+	for i, cand := range cands {
+		cost, ok := checkedPrecheckCost(req.CPU, req.MemGB, req.DiskGB, &cand.Rate)
+		covered := ok
+		if covered {
+			for _, sc := range verdict.Scopes {
+				if sc.LeftMicros != nil && *sc.LeftMicros < cost {
+					covered = false
+				}
+			}
+		}
+		if !covered {
+			return writeJSON(http.StatusForbidden, map[string]any{"error": "insufficient_balance"}), http.StatusForbidden
+		}
+		orderID := b.orderIDs()
+		order := &Order{
+			ID: orderID, ProviderAppID: cand.AppID, AccountID: uc.key.AccountID,
+			PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID,
+			CPU: req.CPU, MemGB: req.MemGB, DiskGB: req.DiskGB,
+			Rate: cand.Rate, State: OrderPlacing,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if err := b.Store.CreateOrder(ctx, order); err != nil {
+			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		}
+		sentAt := b.Now().Unix()
+		held, err := b.Store.ClaimOrderWork(ctx, orderID, sentAt+90, sentAt)
+		if err != nil || !held {
+			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		}
+		forwardBody, err := userBodyMinusBrokerFields(body)
+		if err != nil {
+			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"account_id":   uc.key.AccountID,
+			"principal_id": uc.key.PrincipalID,
+			"key_id":       uc.key.KeyID,
+			"order_id":     orderID,
+			"rate":         cand.Rate,
+		})
+		if err := b.Store.SavePlacingForward(ctx, orderID, cand.AppID, forwardBody, payload, sentAt); err != nil {
+			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		}
+		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand, http.MethodPost, "/api/sandbox", forwardBody, payload)
+		lastStatus = status
+		if err != nil {
+			status = 0
+			b.Store.ReleaseOrderWork(ctx, orderID)
+			continue
+		}
+		if status == http.StatusOK {
+			var pr providerResp
+			if err := json.Unmarshal(respBody, &pr); err != nil || pr.ID == "" {
+				return statusBody(http.StatusBadGateway), http.StatusBadGateway
+			}
+			if pr.CPU != req.CPU || pr.MemGB != req.MemGB || pr.DiskGB != req.DiskGB {
+				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
+				if delErr != nil || (delStatus < 200 || delStatus >= 300) && delStatus != http.StatusNotFound {
+					b.enqueueDelete(ctx, orderID, cand.AppID, pr.ID, payload)
+				}
+				b.Store.DeletePlacingForward(ctx, orderID)
+				b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
+				return writeJSON(http.StatusConflict, map[string]any{
+					"error": "size_mismatch", "cpu": pr.CPU, "mem_gb": pr.MemGB, "disk_gb": pr.DiskGB,
+				}), http.StatusConflict
+			}
+			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, pr.CPU, pr.MemGB, pr.DiskGB, cand.Rate); err != nil {
+				return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+			}
+			b.Store.DeletePlacingForward(ctx, orderID)
+			b.Store.ReleaseOrderWork(ctx, orderID)
+			out, ok := parsedJSONBody(respBody)
+			if !ok {
+				return statusBody(http.StatusBadGateway), http.StatusBadGateway
+			}
+			merged := map[string]any{}
+			json.Unmarshal(out, &merged)
+			merged["provider_app_id"] = cand.AppID
+			merged["rate"] = cand.Rate
+			return writeJSON(http.StatusOK, merged), http.StatusOK
+		}
+		if status == http.StatusConflict {
+			var conflict struct {
+				Error string        `json:"error"`
+				Rate  *appauth.Rate `json:"rate"`
+			}
+			json.Unmarshal(respBody, &conflict)
+			if conflict.Error == "rate_mismatch" {
+				if resolved, err := b.resolveApp(ctx, cand.AppID); err == nil {
+					if info, err := b.InfoClient.FetchInfo(ctx, cand.URL, resolved.tlsPins); err == nil && info.BrokerAppID == b.AppID {
+						cands[i].Rate = info.Rate
+					}
+				}
+			}
+		}
+		b.Store.DeletePlacingForward(ctx, orderID)
+		b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
+		b.Store.ReleaseOrderWork(ctx, orderID)
+		if status == http.StatusServiceUnavailable || (status == http.StatusConflict && isRateMismatch(respBody)) {
+			continue
+		}
+		if out, ok := parsedJSONBody(respBody); ok {
+			return out, status
+		}
+		return statusBody(http.StatusBadGateway), http.StatusBadGateway
+	}
+	if lastStatus == http.StatusServiceUnavailable {
+		return statusBody(http.StatusServiceUnavailable), http.StatusServiceUnavailable
+	}
+	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed"}), http.StatusServiceUnavailable
+}
+
+func (b *Broker) seedTripleVerdict(ctx context.Context, key Key, verdict Verdict) {
+	tv := TripleVerdict{
+		AccountID: key.AccountID, PrincipalID: key.PrincipalID, KeyID: key.KeyID,
+		Serve: verdict.Serve, Reason: verdict.Reason, RefreshedAt: b.Now().Unix(),
+	}
+	if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
+		zap.L().Error("could not cache the create verdict", zap.Error(err))
+	}
+}
+
+func userBodyMinusBrokerFields(body []byte) ([]byte, error) {
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, err
+	}
+	delete(m, "provider_app_id")
+	delete(m, "providers")
+	delete(m, "max_rate")
+	return json.Marshal(m)
+}
+
+type providerSandboxBody struct {
+	ID          string         `json:"id"`
+	State       string         `json:"state"`
+	CPU         int64          `json:"cpu"`
+	Memory      int64          `json:"memory"`
+	Disk        int64          `json:"disk"`
+	Labels      map[string]any `json:"labels"`
+	Snapshot    map[string]any `json:"snapshot"`
+	Timestamps  map[string]any `json:"timestamps"`
+	PreviewURLs map[string]any `json:"preview_urls"`
+}
+
+func parsedJSONBody(body []byte) ([]byte, bool) {
+	var probe struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &probe); err == nil && probe.Error != "" {
+		errMsg := probe.Error
+		if len(errMsg) > 300 {
+			errMsg = errMsg[:300]
+		}
+		return writeJSON(0, map[string]any{"error": errMsg}), true
+	}
+	var v providerSandboxBody
+	if err := json.Unmarshal(body, &v); err != nil {
+		return nil, false
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func brokerOrderView(order *Order) []byte {
+	return writeJSON(0, map[string]any{
+		"id": order.SandboxID, "provider_app_id": order.ProviderAppID, "state": string(order.State),
+		"cpu": order.CPU, "mem_gb": order.MemGB, "disk_gb": order.DiskGB, "rate": order.Rate,
+	})
+}
+
+func isRateMismatch(respBody []byte) bool {
+	var conflict struct {
+		Error string `json:"error"`
+	}
+	json.Unmarshal(respBody, &conflict)
+	return conflict.Error == "rate_mismatch"
+}
+
+func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
+	uc, _, ok := b.authenticate(w, r)
+	if !ok {
+		return
+	}
+	orders, err := b.Store.ListOrdersByAccount(r.Context(), uc.key.AccountID)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	type sbx struct {
+		ID            string       `json:"id"`
+		ProviderAppID string       `json:"provider_app_id"`
+		State         string       `json:"state"`
+		CPU           int64        `json:"cpu"`
+		MemGB         int64        `json:"mem_gb"`
+		DiskGB        int64        `json:"disk_gb"`
+		Rate          appauth.Rate `json:"rate"`
+	}
+	out := []sbx{}
+	for _, o := range orders {
+		if o.SandboxID == "" {
+			continue
+		}
+		out = append(out, sbx{ID: o.SandboxID, ProviderAppID: o.ProviderAppID, State: string(o.State),
+			CPU: o.CPU, MemGB: o.MemGB, DiskGB: o.DiskGB, Rate: o.Rate})
+	}
+	w.Write(writeJSON(http.StatusOK, map[string]any{"sandboxes": out}))
+}
+
+func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
+	uc, body, ok := b.authenticate(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
+	if err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	var payload map[string]any
+	var forwardPath string
+	switch {
+	case r.Method == http.MethodGet:
+		forwardPath = "/api/sandbox/" + id
+	case r.Method == http.MethodDelete:
+		forwardPath = "/api/sandbox/" + id
+	default:
+		forwardPath = "/api/sandbox/" + id + "/" + strings.TrimPrefix(r.URL.Path, "/api/sandbox/"+id+"/")
+	}
+	payload = map[string]any{
+		"account_id":   uc.key.AccountID,
+		"principal_id": uc.key.PrincipalID,
+		"key_id":       uc.key.KeyID,
+	}
+	if strings.HasSuffix(forwardPath, "/start") {
+		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		b.seedTripleVerdict(r.Context(), uc.key, verdict)
+		if !verdict.Serve {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}))
+			return
+		}
+		cost, costOK := checkedPrecheckCost(order.CPU, order.MemGB, order.DiskGB, &order.Rate)
+		covered := costOK
+		if covered {
+			for _, sc := range verdict.Scopes {
+				if sc.LeftMicros != nil && *sc.LeftMicros < cost {
+					covered = false
+				}
+			}
+		}
+		if !covered {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "insufficient_balance"}))
+			return
+		}
+		payload["rate"] = order.Rate
+	}
+	payloadJSON, _ := json.Marshal(payload)
+	fwdBody := body
+	if fwdBody == nil {
+		fwdBody = []byte{}
+	}
+	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
+	if r.Method == http.MethodDelete {
+		b.Store.SetOrderForward(r.Context(), order.ID, OrderClosed, b.Now().Unix())
+		if err != nil || (status < 200 || status >= 300) && status != http.StatusNotFound {
+			b.enqueueDelete(r.Context(), order.ID, order.ProviderAppID, id, payloadJSON)
+		}
+	}
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	out, ok := parsedJSONBody(respBody)
+	if !ok {
+		if r.Method != http.MethodGet && status >= 200 && status < 300 {
+			fresh, ferr := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
+			if ferr != nil {
+				fresh, ferr = b.Store.GetOrder(r.Context(), order.ID)
+			}
+			if ferr == nil && fresh.SandboxID != "" {
+				w.WriteHeader(http.StatusOK)
+				w.Write(brokerOrderView(fresh))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(status)
+	w.Write(out)
+}
+
+func (b *Broker) findOrderForAccount(ctx context.Context, accountID, sandboxID string) (*Order, error) {
+	orders, err := b.Store.ListOrdersByAccount(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range orders {
+		if orders[i].SandboxID == sandboxID && orders[i].State == OrderOpen {
+			return &orders[i], nil
+		}
+	}
+	return nil, ErrNotFound
+}

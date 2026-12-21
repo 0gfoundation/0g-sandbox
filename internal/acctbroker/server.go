@@ -1,0 +1,284 @@
+package acctbroker
+
+import (
+	"bytes"
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
+
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/tee"
+	"github.com/ethereum/go-ethereum/common"
+)
+
+type ProviderInfo struct {
+	BrokerAppID string
+	Rate        appauth.Rate
+	SealedOnly  bool
+}
+
+type InfoClient interface {
+	FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error)
+}
+
+type OwnerReader interface {
+	AppOwner(ctx context.Context, appID string) (common.Address, error)
+}
+
+func (b *Broker) SetTrustedApp(appID string) {
+	b.trustMu.Lock()
+	defer b.trustMu.Unlock()
+	if b.trusted == nil {
+		b.trusted = map[string]bool{}
+	}
+	b.trusted[appID] = true
+}
+
+func (b *Broker) UnsetTrustedApp(appID string) {
+	b.trustMu.Lock()
+	defer b.trustMu.Unlock()
+	delete(b.trusted, appID)
+}
+
+func (b *Broker) trustsApp(appID string) bool {
+	b.trustMu.Lock()
+	defer b.trustMu.Unlock()
+	return b.trusted[appID]
+}
+
+func (b *Broker) RebuildTrust(ctx context.Context) error {
+	listings, err := b.Store.ListListings(ctx)
+	if err != nil {
+		return err
+	}
+	b.trustMu.Lock()
+	b.trusted = map[string]bool{}
+	for _, l := range listings {
+		if l.State == ListingListed {
+			b.trusted[l.AppID] = true
+		}
+	}
+	b.trustMu.Unlock()
+	return nil
+}
+
+func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
+	body, err := readAll(r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if r.Header.Get(appauth.AppIDHeader) != "" && r.Header.Get("X-Wallet-Address") != "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if b.appNonces == nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	ownAppID := b.AppID
+	trustWithOpenOrders := func(appID string) bool {
+		if b.trustsApp(appID) {
+			return true
+		}
+		open, err := b.Store.ProviderHasOpenOrders(r.Context(), appID)
+		return err == nil && open
+	}
+	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, trustWithOpenOrders, b.Resolver, b.appNonces, b.Now())
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	code, resp, _, _, err := b.HandleUsage(r.Context(), providerAppID, body)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(code)
+	w.Write(resp)
+}
+
+func cloneRequest(r *http.Request, body []byte) *http.Request {
+	cr := r.Clone(r.Context())
+	cr.Body = io.NopCloser(bytes.NewReader(body))
+	return cr
+}
+
+type resolvedApp struct {
+	signer    common.Address
+	tlsPins   []string
+	expiresAt time.Time
+}
+
+type ownerEntry struct {
+	owner common.Address
+	at    time.Time
+}
+
+type Broker struct {
+	Store            Store
+	AppID            string
+	ChainID          int64
+	Registry         string
+	Resolver         appauth.Resolver
+	OwnerReader      OwnerReader
+	InfoClient       InfoClient
+	Accounts         AccountClient
+	Alerter          alert.Alerter
+	PassDeadline     time.Duration
+	MaxItemAge       int64
+	Now              func() time.Time
+	Key              *ecdsa.PrivateKey
+	SignerAddress    common.Address
+	ProviderGateway  ProviderGateway
+	userNonces       appauth.NonceStore
+	appNonces        appauth.NonceStore
+	orderIDs         func() string
+	trustMu          sync.Mutex
+	trusted          map[string]bool
+	feedCursor       string
+	insecureListings bool
+	refreshBackoff   refreshBackoff
+	reportLocks      sync.Map
+	feedStuckMu      sync.Mutex
+	feedStuckSince   map[string]time.Time
+	feedStuckAlerted map[string]bool
+	heldAlertsMu     sync.Mutex
+	heldAlerts       map[string]int64
+
+	resolverMu    sync.Mutex
+	resolverCache map[string]resolvedApp
+	ownerMu       sync.Mutex
+	ownerCache    map[string]ownerEntry
+	ownerCacheTTL time.Duration
+	resolverLease time.Duration
+}
+
+func (b *Broker) SetAlerter(a alert.Alerter) {
+	b.Alerter = a
+}
+
+func NewBroker(store Store, appID string, chainID int64, registry string, resolver appauth.Resolver, owners OwnerReader, info InfoClient, accounts AccountClient, now func() time.Time) *Broker {
+	return &Broker{
+		Store: store, AppID: appID, ChainID: chainID, Registry: registry,
+		Resolver:      resolver,
+		OwnerReader:   owners,
+		InfoClient:    info,
+		Accounts:      accounts,
+		MaxItemAge:    3600,
+		Now:           now,
+		resolverCache: map[string]resolvedApp{},
+		ownerCache:    map[string]ownerEntry{},
+		ownerCacheTTL: 10 * time.Minute,
+		resolverLease: 10 * time.Minute,
+	}
+}
+
+func writeJSON(status int, v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func statusBody(status int) []byte {
+	return writeJSON(status, map[string]any{"status": status})
+}
+
+func strictDecode(raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return BadRequestJSON{}
+	}
+	return nil
+}
+
+type BadRequestJSON struct{}
+
+func (BadRequestJSON) Error() string { return "bad json" }
+
+func NewTeeResolver(chainID int64, registry string) *teeResolver {
+	return &teeResolver{chainID: chainID, registry: registry, resolve: tee.ResolveAppIdentity}
+}
+
+var _ appauth.Resolver = (*teeResolver)(nil)
+
+type teeResolver struct {
+	chainID  int64
+	registry string
+	resolve  func(ctx context.Context, chainID uint64, registry, appID string) (*tee.AppIdentity, error)
+}
+
+func (t *teeResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
+	id, err := t.resolve(ctx, uint64(t.chainID), t.registry, appID)
+	if err != nil {
+		return common.Address{}, nil, time.Time{}, err
+	}
+	return id.Signer, id.TLSPins, id.ExpiresAt, nil
+}
+
+func (b *Broker) SetKeys(key *ecdsa.PrivateKey, signer common.Address) {
+	b.Key = key
+	b.SignerAddress = signer
+}
+
+func (b *Broker) SetNonces(appNs, userNs appauth.NonceStore) {
+	b.appNonces = appNs
+	b.userNonces = userNs
+}
+
+func (b *Broker) SetOrderIDs(fn func() string) {
+	b.orderIDs = fn
+}
+
+func (b *Broker) SetGateway(gw ProviderGateway) {
+	b.ProviderGateway = gw
+}
+
+func NewUserNonceStore(store *SQLiteStore) appauth.NonceStore {
+	return &userNonceStore{store: store}
+}
+
+type userNonceStore struct {
+	store *SQLiteStore
+}
+
+func (n *userNonceStore) Use(ctx context.Context, nonce string, until time.Time) (bool, error) {
+	return sqliteNonceUse(n.store, `INSERT INTO user_nonces(nonce, expires_at) VALUES (?,?)`, ctx, nonce, until)
+}
+
+type appNonceStore struct {
+	store *SQLiteStore
+}
+
+func NewAppNonceStore(store *SQLiteStore) appauth.NonceStore {
+	return &appNonceStore{store: store}
+}
+
+func (n *appNonceStore) Use(ctx context.Context, nonce string, until time.Time) (bool, error) {
+	return sqliteNonceUse(n.store, `INSERT INTO app_nonces(nonce, expires_at) VALUES (?,?)`, ctx, nonce, until)
+}
+
+func sqliteNonceUse(store *SQLiteStore, insertQuery string, ctx context.Context, nonce string, until time.Time) (bool, error) {
+	store.queries.Add(1)
+	_, err := store.db.ExecContext(ctx, insertQuery, nonce, until.Unix())
+	if err != nil && strings.Contains(err.Error(), "constraint") {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	store.queries.Add(1)
+	store.db.ExecContext(ctx, `DELETE FROM user_nonces WHERE expires_at < strftime('%s','now')`)
+	store.db.ExecContext(ctx, `DELETE FROM app_nonces WHERE expires_at < strftime('%s','now')`)
+	return true, nil
+}

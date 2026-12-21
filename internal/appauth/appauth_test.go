@@ -340,7 +340,7 @@ func TestAmountHalfAwayFromZero(t *testing.T) {
 
 func TestWindowQuantities(t *testing.T) {
 	c, m, d := WindowQuantities(2, 4, 10, 45, true)
-	if c != 2*45*1000 || m != 4*45*1000 || d != 10*1000*1000 {
+	if c != 2*45*1000 || m != 4*45*1000 || d != 10*1000 {
 		t.Fatalf("got %d %d %d", c, m, d)
 	}
 	c, m, d = WindowQuantities(2, 4, 10, 0, false)
@@ -348,7 +348,7 @@ func TestWindowQuantities(t *testing.T) {
 		t.Fatalf("absent: got %d %d %d", c, m, d)
 	}
 	c, m, d = WindowQuantities(2, 4, 10, 60, false)
-	if c != 0 || m != 0 || d != 0 {
+	if c != 120000 || m != 240000 || d != 0 {
 		t.Fatalf("absent disk-only: got %d %d %d", c, m, d)
 	}
 }

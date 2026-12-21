@@ -1,0 +1,319 @@
+package main_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/google/uuid"
+)
+
+func buildBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "acctbroker")
+	cmd := exec.Command("go", "build", "-o", bin, ".")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func TestBinaryStartsWithFakeAndAnswersHealthz(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	port := fmt.Sprintf("%d", 18000+time.Now().UnixNano()%2000)
+	devKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyHex := crypto.FromECDSA(devKey)
+	keyHexStr := hex.EncodeToString(keyHex)
+	accountJSON, err := json.Marshal(accountfake.File{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "account.json"), accountJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin)
+	cmd.Env = append(os.Environ(),
+		"BROKER_APP_ID=broker-1",
+		"PORT="+port,
+		"DB_PATH="+filepath.Join(dir, "db.sqlite"),
+		"MOCK_TEE=true",
+		"MOCK_APP_PRIVATE_KEY="+keyHexStr,
+		"APP_SIGNERS=prov-1=0x0000000000000000000000000000000000000001",
+		"ACCOUNT_FAKE_FILE="+filepath.Join(dir, "account.json"),
+	)
+	cmd.Stderr = io.Discard
+	cmd.Stdout = io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+	deadline := time.Now().Add(60 * time.Second)
+	ok := false
+	for time.Now().Before(deadline) {
+		resp, err := http.Get("http://127.0.0.1:" + port + "/healthz")
+		if err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == 200 && strings.HasPrefix(string(body), "ok") {
+				ok = true
+				break
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !ok {
+		t.Fatal("binary did not answer /healthz")
+	}
+}
+
+type stubOwner func(ctx context.Context, appID string) (common.Address, error)
+
+func (s stubOwner) AppOwner(ctx context.Context, appID string) (common.Address, error) {
+	return s(ctx, appID)
+}
+
+type stubInfo func(ctx context.Context, url string, pins []string) (*acctbroker.ProviderInfo, error)
+
+func (s stubInfo) FetchInfo(ctx context.Context, url string, pins []string) (*acctbroker.ProviderInfo, error) {
+	return s(ctx, url, pins)
+}
+
+func signUser(t *testing.T, key *ecdsa.PrivateKey, method, path string, body []byte, provider common.Address) map[string]string {
+	t.Helper()
+	msg := map[string]any{
+		"action":      method + ":" + path,
+		"body_sha256": appauth.BodySum(body),
+		"expires_at":  time.Now().Add(2 * time.Minute).Unix(),
+		"nonce":       uuid.NewString(),
+		"payload":     map[string]any{},
+		"provider":    strings.ToLower(provider.Hex()),
+	}
+	rawMsg, _ := json.Marshal(msg)
+	sig, err := crypto.Sign(appauth.HashMessage(rawMsg), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig[64] < 27 {
+		sig[64] += 27
+	}
+	return map[string]string{
+		"X-Wallet-Address":   strings.ToLower(crypto.PubkeyToAddress(key.PublicKey).Hex()),
+		"X-Signed-Message":   base64.StdEncoding.EncodeToString(rawMsg),
+		"X-Wallet-Signature": hex.EncodeToString(sig),
+	}
+}
+
+func TestEndToEndWithFake(t *testing.T) {
+	dir := t.TempDir()
+	store, err := acctbroker.OpenSQLite(filepath.Join(dir, "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	brokerKey, _ := crypto.GenerateKey()
+	ownerKey, _ := crypto.GenerateKey()
+	provKey, _ := crypto.GenerateKey()
+	userKey, _ := crypto.GenerateKey()
+	provApp := "prov-1"
+	userAddr := strings.ToLower(crypto.PubkeyToAddress(userKey.PublicKey).Hex())
+	ownerAddr := strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex())
+	provSigner := crypto.PubkeyToAddress(provKey.PublicKey).Hex()
+
+	resolver, err := appauth.NewStaticResolver(provApp + "=" + provSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rate := appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
+
+	var orderID atomic.Value
+	orderID.Store("")
+	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			w.Write([]byte(`{"sealed_only":false,"account":{"broker_app_id":"broker-1","rate":{"cpu_ksec_micros":1000,"mem_gb_ksec_micros":2000,"disk_gb_kmin_micros":3000}}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/sandbox":
+			var msg struct {
+				Payload struct {
+					OrderID string `json:"order_id"`
+				} `json:"payload"`
+			}
+			rawMsg, _ := base64.StdEncoding.DecodeString(r.Header.Get("X-App-Signed-Message"))
+			json.Unmarshal(rawMsg, &msg)
+			orderID.Store(msg.Payload.OrderID)
+			w.Write([]byte(`{"id":"sbx-e2e","cpu":2,"mem_gb":4,"disk_gb":10,"state":"started"}`))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	}))
+	defer prov.Close()
+
+	fakePath := filepath.Join(dir, "account.json")
+	rawFile, err := json.Marshal(accountfake.File{
+		Keys: map[string]accountfake.KeyEntry{
+			userAddr: {AccountID: "acc-1", PrincipalID: "pr-1", Products: []string{"sandbox"}},
+		},
+		Balances: map[string]int64{"acc-1": 1000000000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakePath, rawFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := accountfake.Load(fakePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	owners := stubOwner(func(ctx context.Context, appID string) (common.Address, error) {
+		return common.HexToAddress(ownerAddr), nil
+	})
+	info := stubInfo(func(ctx context.Context, url string, pins []string) (*acctbroker.ProviderInfo, error) {
+		return &acctbroker.ProviderInfo{BrokerAppID: "broker-1", Rate: rate}, nil
+	})
+	clockNow := time.Now()
+	br := acctbroker.NewBroker(store, "broker-1", 16602, "0x1234567890123456789012345678901234567890",
+		resolver, owners, info, accounts, func() time.Time { return clockNow })
+	br.SetKeys(brokerKey, crypto.PubkeyToAddress(brokerKey.PublicKey))
+	br.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
+	br.SetOrderIDs(uuid.NewString)
+	br.SetInsecureListings(true)
+	br.SetGateway(acctbroker.NewGateway(brokerKey, "broker-1", false))
+
+	srv := httptest.NewServer(br.Handler())
+	defer srv.Close()
+
+	seed := &acctbroker.Listing{AppID: provApp, URL: prov.URL, Registry: "0x1234567890123456789012345678901234567890",
+		ChainID: 16602, Owner: ownerAddr, Nonce: strings.Repeat("0", 32), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		State: acctbroker.ListingSuspended, BrokerAppID: "broker-1", FirstListedAt: time.Now().Unix() - 3600,
+		CreatedAt: time.Now().Unix() - 3600, UpdatedAt: time.Now().Unix() - 3600, Rate: rate}
+	if err := store.UpsertListing(context.Background(), seed); err != nil {
+		t.Fatal(err)
+	}
+	listing := map[string]any{
+		"app_id":     provApp,
+		"chain_id":   int64(16602),
+		"expires_at": time.Now().Add(2 * time.Minute).Unix(),
+		"nonce":      strings.Repeat("1", 32),
+		"payout":     "",
+		"registry":   "0x1234567890123456789012345678901234567890",
+		"type":       "0g-sandbox-listing-v1",
+		"url":        prov.URL,
+	}
+	listingRaw, _ := json.Marshal(listing)
+	sig, err := crypto.Sign(appauth.HashMessage(listingRaw), ownerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig[64] < 27 {
+		sig[64] += 27
+	}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/listings", bytes.NewReader(listingRaw))
+	req.Header.Set("X-Owner-Signature", hex.EncodeToString(sig))
+	listResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listBody, _ := io.ReadAll(listResp.Body)
+	listResp.Body.Close()
+	if listResp.StatusCode != 200 {
+		t.Fatalf("list: %d %s", listResp.StatusCode, listBody)
+	}
+
+	create := map[string]any{"cpu": 2, "mem_gb": 4, "disk_gb": 10, "image": "ubuntu"}
+	createRaw, _ := json.Marshal(create)
+	userDo := func(method, path string, in []byte) (int, []byte) {
+		r, _ := http.NewRequest(method, srv.URL+path, bytes.NewReader(in))
+		for k, v := range signUser(t, userKey, method, path, in, crypto.PubkeyToAddress(brokerKey.PublicKey)) {
+			r.Header.Set(k, v)
+		}
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	code, createResp := userDo(http.MethodPost, "/api/sandbox", createRaw)
+	if code != 200 {
+		t.Fatalf("create: %d %s", code, createResp)
+	}
+	ord, ok := orderID.Load().(string)
+	if !ok || ord == "" {
+		t.Fatal("provider did not see the order id")
+	}
+
+	total := int64(0)
+	clockNow = clockNow.Add(4 * time.Minute)
+	openedMinute := clockNow.Unix()/60*60 - 240
+	for w := int64(0); w < 3; w++ {
+		windowStart := openedMinute + w*60
+		report := map[string]any{
+			"window_start": windowStart,
+			"window_end":   windowStart + 60,
+			"items": []map[string]any{
+				{"sandbox_id": "sbx-e2e", "order_id": ord, "account_id": "acc-1",
+					"cpu": 2, "mem_gb": 4, "disk_gb": 10, "run_secs": 45, "present": true, "closed": false},
+			},
+		}
+		reportRaw, _ := json.Marshal(report)
+		headers, err := appauth.Sign(provKey, provApp, "broker-1", http.MethodPost, "/v1/usage", reportRaw, nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/usage", bytes.NewReader(reportRaw))
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		respBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("usage %d: %s", resp.StatusCode, respBody)
+		}
+		total += appauth.Amount(2*45*1000, rate.CPUKSecMicros) +
+			appauth.Amount(4*45*1000, rate.MemGBKSecMicros) +
+			appauth.Amount(10*1000, rate.DiskGBKMinMicros)
+	}
+
+	if err := br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	if bal := accounts.Balance("acc-1"); bal != 1000000000-total {
+		t.Fatalf("balance = %d, want %d (charged %d)", bal, 1000000000-total, total)
+	}
+}

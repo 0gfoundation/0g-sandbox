@@ -24,22 +24,29 @@ import (
 type Kind string
 
 const (
-	KindSettlerTxFailure       Kind = "settler_tx_failure"
-	KindSettlerLowBalance      Kind = "settler_low_balance"
-	KindSettlerNoBalance       Kind = "settler_no_balance"
-	KindSettlerSignerMismatch  Kind = "settler_signer_mismatch"
-	KindVoucherRejected        Kind = "voucher_rejected"
-	KindVoucherInvalidNonce    Kind = "voucher_invalid_nonce"
-	KindQueueBacklog           Kind = "queue_backlog"
-	KindStopPersistFailure     Kind = "stop_persist_failure"
-	KindArchiveFailure         Kind = "archive_failure"
+	KindSettlerTxFailure      Kind = "settler_tx_failure"
+	KindSettlerLowBalance     Kind = "settler_low_balance"
+	KindSettlerNoBalance      Kind = "settler_no_balance"
+	KindSettlerSignerMismatch Kind = "settler_signer_mismatch"
+	KindVoucherRejected       Kind = "voucher_rejected"
+	KindVoucherInvalidNonce   Kind = "voucher_invalid_nonce"
+	KindQueueBacklog          Kind = "queue_backlog"
+	KindStopPersistFailure    Kind = "stop_persist_failure"
+	KindArchiveFailure        Kind = "archive_failure"
 	// Per-sandbox usage (internal/usage, #148).
-	KindDiskVolumeHigh         Kind = "disk_volume_high"
-	KindSandboxDiskOverSize    Kind = "sandbox_disk_over_size"
-	KindSandboxOOMKills        Kind = "sandbox_oom_kills"
-	KindSandboxCPUPinned       Kind = "sandbox_cpu_pinned"
-	KindUsageUnavailable       Kind = "usage_unavailable"
-	KindUsageIncomplete        Kind = "usage_incomplete"
+	KindDiskVolumeHigh       Kind = "disk_volume_high"
+	KindSandboxDiskOverSize  Kind = "sandbox_disk_over_size"
+	KindSandboxOOMKills      Kind = "sandbox_oom_kills"
+	KindSandboxCPUPinned     Kind = "sandbox_cpu_pinned"
+	KindUsageUnavailable     Kind = "usage_unavailable"
+	KindUsageIncomplete      Kind = "usage_incomplete"
+	KindAccountItemRejected  Kind = "acct_item_rejected"
+	KindAccountItemCollision Kind = "acct_item_collision"
+	KindProviderIgnoresStop  Kind = "provider_ignores_stop"
+	KindProviderDeleteGaveUp Kind = "provider_delete_gave_up"
+	KindStuckOrderGiveUp     Kind = "stuck_order_give_up"
+	KindFeedEventStuck       Kind = "feed_event_stuck"
+	KindAccountItemHeld      Kind = "acct_item_held"
 )
 
 // Severity is included in the webhook payload so receivers can route or
@@ -83,12 +90,12 @@ func (Nop) Notify(context.Context, Kind, Severity, string, map[string]any) {}
 // key with TTL = dedupWindow. Repeats for the same subject within the window
 // are suppressed; a different subject is a different alert.
 type Webhook struct {
-	webhookURL   string
-	provider     string // address surfaced in payload for multi-provider routing
-	rdb          *redis.Client
-	dedupWindow  time.Duration
-	httpClient   *http.Client
-	log          *zap.Logger
+	webhookURL  string
+	provider    string // address surfaced in payload for multi-provider routing
+	rdb         *redis.Client
+	dedupWindow time.Duration
+	httpClient  *http.Client
+	log         *zap.Logger
 }
 
 // NewWebhook returns a Webhook alerter. dedupWindow is the per-(kind,
@@ -167,6 +174,9 @@ func (w *Webhook) Notify(ctx context.Context, kind Kind, sev Severity, message s
 // persist appends to the Redis-backed alert history (LPUSH + LTRIM). Best-
 // effort: failures are logged but never propagate.
 func (w *Webhook) persist(ctx context.Context, e Entry) {
+	if w.rdb == nil {
+		return
+	}
 	raw, err := json.Marshal(e)
 	if err != nil {
 		w.log.Error("alert persist marshal", zap.Error(err))
@@ -276,6 +286,9 @@ func subject(details map[string]any) string {
 // backlog) carry no subject, so they keep the bare key and the
 // one-per-window behaviour the dedup was built for.
 func (w *Webhook) claimDedup(ctx context.Context, kind Kind, details map[string]any) bool {
+	if w.rdb == nil {
+		return true
+	}
 	key := "alert:dedup:" + string(kind) + subject(details)
 	ok, err := w.rdb.SetNX(ctx, key, "1", w.dedupWindow).Result()
 	if err != nil {
