@@ -193,3 +193,27 @@ func k8Listing(t *testing.T, f *userFixture, appID, url string, rate appauth.Rat
 		t.Fatal(err)
 	}
 }
+
+func TestK8PinnedClientReusedUntilPinsChange(t *testing.T) {
+	gw := NewGateway(mustECDSA(t), "broker-1", true)
+	pinsA := []string{"aaaa"}
+	c1 := gw.pinnedClient("prov-1", pinsA)
+	c2 := gw.pinnedClient("prov-1", pinsA)
+	if c1 != c2 {
+		t.Fatal("the same pin set did not reuse the pinned client")
+	}
+	tr := c1.Transport.(*http.Transport)
+	if tr.IdleConnTimeout != 90*time.Second {
+		t.Fatalf("pinned transport idle timeout = %s, want 90s", tr.IdleConnTimeout)
+	}
+	c3 := gw.pinnedClient("prov-1", []string{"bbbb"})
+	if c3 == c1 {
+		t.Fatal("changing the pins did not replace the pinned client")
+	}
+	gw.mu.Lock()
+	n := len(gw.pinnedClients)
+	gw.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the provider kept %d cached transports, want 1", n)
+	}
+}
