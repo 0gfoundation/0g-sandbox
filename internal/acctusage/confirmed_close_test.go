@@ -8,6 +8,18 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 )
 
+type switchableGetter struct {
+	inner SandboxGetter
+}
+
+func (g *switchableGetter) GetSandbox(ctx context.Context, id string) (*daytona.Sandbox, error) {
+	return g.inner.GetSandbox(ctx, id)
+}
+
+func (g *switchableGetter) set(inner SandboxGetter) {
+	g.inner = inner
+}
+
 type blockingGetter struct{}
 
 func (g *blockingGetter) GetSandbox(ctx context.Context, _ string) (*daytona.Sandbox, error) {
@@ -144,4 +156,12 @@ func TestDeleteIntentMissingFromListClosesWithoutLookup(t *testing.T) {
 	if n := alerter.countKind("acctusage_missing_unconfirmed"); n != 0 {
 		t.Fatalf("a delete the provider forwarded is a confirmed close, not an alert, got %d", n)
 	}
+}
+
+func activeList(n int) []daytona.Sandbox {
+	out := make([]daytona.Sandbox, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, acct(fmt.Sprintf("sb-%02d", i), "started"))
+	}
+	return out
 }

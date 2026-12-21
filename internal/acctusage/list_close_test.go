@@ -74,7 +74,8 @@ func TestMissingSandboxClosesOnlyWhenConfirmedGone(t *testing.T) {
 	})
 	t.Run("get errors", func(t *testing.T) {
 		f := newFixture(t)
-		f.sampler = samplerWithLookup(t, f, &recordingAlerter{}, brokenGetter)
+		alerter := &recordingAlerter{}
+		f.sampler = samplerWithLookup(t, f, alerter, brokenGetter)
 		if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
 			t.Fatal(err)
 		}
@@ -82,60 +83,17 @@ func TestMissingSandboxClosesOnlyWhenConfirmedGone(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			runTicks(t, f, []int64{anchor + int64(i)*15}, [][]daytona.Sandbox{{}})
 			if rec, err := f.ledger.Get(context.Background(), "sb"); err != nil || rec.Closed {
-				t.Fatalf("three counted misses with an erroring lookup must not close, got %+v %v", rec, err)
+				t.Fatalf("a missing sandbox with an erroring lookup must not close, got %+v %v", rec, err)
 			}
 		}
-		runTicks(t, f, []int64{anchor + 60}, [][]daytona.Sandbox{{}})
+		runTicks(t, f, []int64{anchor + 615}, [][]daytona.Sandbox{{}})
 		rec, err := f.ledger.Get(context.Background(), "sb")
-		if err != nil || !rec.Closed {
-			t.Fatalf("four consecutive missed lists must close the record: %+v %v", rec, err)
+		if err != nil || rec.Closed {
+			t.Fatalf("a missing sandbox with an erroring lookup must never close on misses alone: %+v %v", rec, err)
 		}
-		if w, werr := f.ledger.Window(context.Background(), "sb", anchor+60); werr != nil || !w.Closed {
-			t.Fatalf("the fourth missed list must close its window: %+v %v", w, werr)
+		if n := alerter.countKind("acctusage_missing_unconfirmed"); n != 1 {
+			t.Fatalf("ten minutes missing and unconfirmed must alert once, got %d", n)
 		}
 	})
 }
 
-func TestListBelowHalfFailsTheTickWithoutClosing(t *testing.T) {
-	f := newFixture(t)
-	alerter := &recordingAlerter{}
-	f.sampler = samplerWithLookup(t, f, alerter, goneGetter)
-	ids := make([]daytona.Sandbox, 0, 10)
-	for i := 0; i < 10; i++ {
-		id := fmt.Sprintf("sb-%02d", i)
-		if err := f.ledger.Create(context.Background(), seeded(id)); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, acct(id, "started"))
-	}
-	f.lister.frames = [][]daytona.Sandbox{ids, ids[:4], ids[:1]}
-	f.clock.t = anchor
-	if err := f.sampler.Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	f.clock.t = anchor + 15
-	if err := f.sampler.Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	f.clock.t = anchor + 30
-	if err := f.sampler.Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if alerter.countKind("acctusage_list_shrank") != 1 {
-		t.Fatalf("the shrunken list must alert exactly once, got %v", alerter.snapshot())
-	}
-	for i := 0; i < 10; i++ {
-		id := fmt.Sprintf("sb-%02d", i)
-		rec, err := f.ledger.Get(context.Background(), id)
-		if err != nil || rec.Closed {
-			t.Fatalf("a failed tick must close nothing, %s: %+v %v", id, rec, err)
-		}
-		if order, ok := f.ledger.GetOrderState(context.Background(), "o-"+id); ok && order.State == "closed" {
-			t.Fatalf("a failed tick must not close any order, %s", id)
-		}
-	}
-	w, werr := f.ledger.Window(context.Background(), "sb-00", anchor)
-	if werr != nil || w.RunSecs != TickIntervalSeconds {
-		t.Fatalf("a failed tick must not sample, got %+v %v", w, werr)
-	}
-}

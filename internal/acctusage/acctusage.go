@@ -42,10 +42,9 @@ const (
 
 	closedOrderStopRetickSecs int64 = 300
 
-	shrinkGuardMin = 4
-
 	confirmationLookupBudget = 10
-	missingCloseThreshold    = 4
+
+	missingConfirmAlertSecs int64 = 600
 )
 
 var confirmationLookupTimeout = 3 * time.Second
@@ -298,11 +297,9 @@ type Sampler struct {
 	closedOrderStops  map[string]int64
 	closedOrderAlerts map[string]int64
 	adoptionAlerts    map[string]int64
-	lookupBudget      int
 
-	missing       map[string]int
-	lastPresentN  int
-	shrinkAlerted bool
+	missingSince   map[string]int64
+	missingAlerted map[string]bool
 }
 
 func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logger, alerter alert.Alerter) *Sampler {
@@ -313,7 +310,8 @@ func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logg
 		ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter,
 		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
 		adoptionAlerts: map[string]int64{},
-		missing:        map[string]int{},
+		missingSince:   map[string]int64{},
+		missingAlerted: map[string]bool{},
 	}
 }
 
@@ -336,7 +334,6 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	startAt := s.clock.Now()
 	now := startAt.Unix()
 	win := now - now%WindowSeconds
-	s.lookupBudget = confirmationLookupBudget
 	sbs, err := s.lister.ListSandboxes(ctx)
 	if err != nil {
 		return err
@@ -351,29 +348,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	vanished := 0
-	for _, rec := range recs {
-		if rec.Closed || rec.DeleteIntent || s.ledger.HasDeleteIntent(ctx, rec.SandboxID) {
-			continue
-		}
-		if _, ok := present[rec.SandboxID]; !ok {
-			vanished++
-		}
-	}
-	if s.lastPresentN >= shrinkGuardMin && vanished*2 > s.lastPresentN {
-		if !s.shrinkAlerted {
-			s.shrinkAlerted = true
-			s.log.Error("acctusage: the account list shrank below half of the previous list; skipping the tick",
-				zap.Int("present", len(present)), zap.Int("previous", s.lastPresentN))
-			s.alerter.Notify(ctx, alert.Kind("acctusage_list_shrank"), alert.SeverityCritical,
-				"acctusage: the account sandbox list dropped below half of the previous list; the sample tick was skipped",
-				map[string]any{"present": len(present), "previous": s.lastPresentN})
-		}
-		s.lastPresentN = len(present)
-		return nil
-	}
-	s.shrinkAlerted = false
-	s.lastPresentN = len(present)
+	gone := s.confirmMissing(ctx, recs, present)
 	adopted := s.adoptOrphans(ctx, present, now)
 	for _, rec := range recs {
 		now, win = s.currentWindow(startAt, now, win)
@@ -397,19 +372,21 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 		sb, seen := present[rec.SandboxID]
 		if seen {
-			delete(s.missing, rec.SandboxID)
+			s.noteBack(rec.SandboxID)
 			s.repairOrderKey(ctx, rec)
 			started := strings.EqualFold(sb.State, "started")
 			if rec.LastSampleAt > 0 {
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, rec.LastWindowOpen && started, true)
 			}
 			s.recordSample(ctx, rec, win, started, now)
-		} else if s.confirmedGone(ctx, rec.SandboxID) {
+		} else if gone[rec.SandboxID] {
 			now, win = s.currentWindow(startAt, now, win)
 			if rec.LastSampleAt > 0 {
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, false, false)
 			}
 			s.closeAtWindow(ctx, rec, win, now)
+		} else {
+			s.noteMissing(ctx, rec.SandboxID, now)
 		}
 	}
 	return s.purge(ctx, now-int64(WindowHold.Seconds()))
@@ -513,27 +490,51 @@ func (s *Sampler) currentWindow(startAt time.Time, now, win int64) (int64, int64
 	return now, win
 }
 
-func (s *Sampler) confirmedGone(ctx context.Context, sandboxID string) bool {
-	if s.Lookup != nil {
-		if s.lookupBudget <= 0 {
-			s.missing[sandboxID]++
-			return s.missing[sandboxID] >= missingCloseThreshold
+func (s *Sampler) confirmMissing(ctx context.Context, recs []*Record, present map[string]daytona.Sandbox) map[string]bool {
+	if s.Lookup == nil {
+		return nil
+	}
+	gone := map[string]bool{}
+	budget := confirmationLookupBudget
+	for _, rec := range recs {
+		if rec.Closed || rec.DeleteIntent || s.ledger.HasDeleteIntent(ctx, rec.SandboxID) {
+			continue
 		}
-		s.lookupBudget--
+		if _, ok := present[rec.SandboxID]; ok {
+			continue
+		}
+		if budget <= 0 {
+			continue
+		}
+		budget--
 		lctx, cancel := context.WithTimeout(ctx, confirmationLookupTimeout)
-		_, err := s.Lookup.GetSandbox(lctx, sandboxID)
+		_, err := s.Lookup.GetSandbox(lctx, rec.SandboxID)
 		cancel()
-		if err == nil {
-			delete(s.missing, sandboxID)
-			return false
-		}
-		if errors.Is(err, daytona.ErrNotFound) {
-			delete(s.missing, sandboxID)
-			return true
+		if err != nil && errors.Is(err, daytona.ErrNotFound) {
+			gone[rec.SandboxID] = true
 		}
 	}
-	s.missing[sandboxID]++
-	return s.missing[sandboxID] >= missingCloseThreshold
+	return gone
+}
+
+func (s *Sampler) noteBack(sandboxID string) {
+	delete(s.missingSince, sandboxID)
+	delete(s.missingAlerted, sandboxID)
+}
+
+func (s *Sampler) noteMissing(ctx context.Context, sandboxID string, now int64) {
+	first, ok := s.missingSince[sandboxID]
+	if !ok {
+		first = now
+		s.missingSince[sandboxID] = now
+	}
+	if !s.missingAlerted[sandboxID] && now-first >= missingConfirmAlertSecs {
+		s.missingAlerted[sandboxID] = true
+		s.log.Error("acctusage: an account sandbox is missing from the list and unconfirmed", zap.String("sandbox", sandboxID))
+		s.alerter.Notify(ctx, alert.Kind("acctusage_missing_unconfirmed"), alert.SeverityCritical,
+			"acctusage: an account sandbox has been missing from the list for ten minutes without a confirmed close",
+			map[string]any{"sandbox": sandboxID})
+	}
 }
 
 func validRateLabel(v string) bool {
@@ -583,7 +584,8 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 }
 
 func (s *Sampler) forgetState(sandboxID string) {
-	delete(s.missing, sandboxID)
+	delete(s.missingSince, sandboxID)
+	delete(s.missingAlerted, sandboxID)
 	delete(s.closedOrderStops, sandboxID)
 }
 

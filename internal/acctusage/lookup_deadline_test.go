@@ -68,7 +68,8 @@ func closedWindowPastAck(t *testing.T, f *fixture, id string, acked int64) time.
 func TestTickWithHangingLookupsStaysBounded(t *testing.T) {
 	f := newFixture(t)
 	getter := &hangingGetter{clock: f.clock, advance: 60}
-	f.sampler = samplerWithLookup(t, f, &recordingAlerter{}, getter)
+	alerter := &recordingAlerter{}
+	f.sampler = samplerWithLookup(t, f, alerter, getter)
 
 	for _, id := range thirtyIDs() {
 		rec := seeded(id)
@@ -76,7 +77,6 @@ func TestTickWithHangingLookupsStaysBounded(t *testing.T) {
 		if err := f.ledger.Create(context.Background(), rec); err != nil {
 			t.Fatal(err)
 		}
-		f.sampler.missing[id] = 3
 	}
 	f.lister.frames = [][]daytona.Sandbox{{}}
 	f.clock.t = anchor + 30
@@ -93,16 +93,12 @@ func TestTickWithHangingLookupsStaysBounded(t *testing.T) {
 	}
 	for _, id := range thirtyIDs() {
 		rec, err := f.ledger.Get(context.Background(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !rec.Closed {
-			t.Fatalf("a fourth miss must close %s even when its lookup was skipped: %+v", id, rec)
+		if err != nil || rec.Closed {
+			t.Fatalf("a skipped lookup must leave %s open and unconfirmed: %+v %v", id, rec, err)
 		}
 		if w, werr := f.ledger.Window(context.Background(), id, anchor); werr == nil {
 			t.Fatalf("no write may land in the acknowledged window of %s: %+v", id, w)
 		}
-		closedWindowPastAck(t, f, id, anchor)
 	}
 }
 

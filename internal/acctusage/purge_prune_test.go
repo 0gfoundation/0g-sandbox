@@ -22,7 +22,7 @@ func TestPurgePrunesAckKeyAndInMemoryState(t *testing.T) {
 	if err := f.ledger.MarkWindowAcked(context.Background(), w); err != nil {
 		t.Fatal(err)
 	}
-	f.sampler.missing["sb-old"] = 3
+	f.sampler.missingSince["sb-old"] = anchor
 	f.sampler.closedOrderStops["sb-old"] = anchor
 
 	if err := f.sampler.purge(context.Background(), anchor-int64(WindowHold.Seconds())); err != nil {
@@ -36,8 +36,8 @@ func TestPurgePrunesAckKeyAndInMemoryState(t *testing.T) {
 	if n != 0 {
 		t.Fatal("purging a retired record must delete its acct:ack key")
 	}
-	if _, ok := f.sampler.missing["sb-old"]; ok {
-		t.Fatal("purging a retired record must drop its in-memory miss counter")
+	if _, ok := f.sampler.missingSince["sb-old"]; ok {
+		t.Fatal("purging a retired record must drop its in-memory missing state")
 	}
 	if _, ok := f.sampler.closedOrderStops["sb-old"]; ok {
 		t.Fatal("purging a retired record must drop its in-memory closed-order stop state")
