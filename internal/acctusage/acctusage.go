@@ -137,6 +137,9 @@ func (l *Ledger) Get(ctx context.Context, sandboxID string) (*Record, error) {
 	if err := json.Unmarshal(b, &rec); err != nil {
 		return nil, err
 	}
+	if acked, aerr := l.rdb.Get(ctx, ackedKeyPrefix+sandboxID).Int64(); aerr == nil && acked > rec.AckedWindow {
+		rec.AckedWindow = acked
+	}
 	return &rec, nil
 }
 

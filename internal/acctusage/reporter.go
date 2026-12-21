@@ -28,7 +28,15 @@ import (
 const (
 	lastReportOKKey       = "acct:report:last_ok"
 	firstReporterStartKey = "acct:report:started_at"
+	ackedKeyPrefix        = "acct:ack:"
 )
+
+var ackedRaiseScript = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+if not v or tonumber(v) < tonumber(ARGV[1]) then
+	redis.call('SET', KEYS[1], ARGV[1])
+end
+return redis.call('GET', KEYS[1])`)
 
 type ReportItem struct {
 	SandboxID string `json:"sandbox_id"`
@@ -378,8 +386,12 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 		}
 	}
 	for _, w := range windows {
-		r.deps.Ledger.MarkWindowAcked(ctx, w) //nolint:errcheck
-		r.deps.Ledger.RemoveQueued(ctx, w)    //nolint:errcheck
+		if err := r.deps.Ledger.MarkWindowAcked(ctx, w); err != nil {
+			r.deps.Log.Error("acctusage: could not record the acknowledgement; the window stays queued",
+				zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
+			continue
+		}
+		r.deps.Ledger.RemoveQueued(ctx, w) //nolint:errcheck
 		if w.Closed {
 			r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
 		}
@@ -473,15 +485,7 @@ func (l *Ledger) OldestQueuedStart(ctx context.Context) (int64, bool, error) {
 }
 
 func (l *Ledger) MarkWindowAcked(ctx context.Context, w Window) error {
-	rec, err := l.Get(ctx, w.SandboxID)
-	if err != nil {
-		return err
-	}
-	if w.Start <= rec.AckedWindow {
-		return nil
-	}
-	rec.AckedWindow = w.Start
-	return l.Save(ctx, rec)
+	return ackedRaiseScript.Run(ctx, l.rdb, []string{ackedKeyPrefix + w.SandboxID}, w.Start).Err()
 }
 
 func (l *Ledger) RemoveQueued(ctx context.Context, w Window) error {
@@ -502,6 +506,7 @@ func (l *Ledger) MoveQueuedAside(ctx context.Context, w Window) error {
 func (l *Ledger) RetireRecord(ctx context.Context, sandboxID string) error {
 	pipe := l.rdb.Pipeline()
 	pipe.Del(ctx, ledgerKey(sandboxID))
+	pipe.Del(ctx, ackedKeyPrefix+sandboxID)
 	pipe.ZRem(ctx, ledgerIndexKey, sandboxID)
 	_, err := pipe.Exec(ctx)
 	return err
