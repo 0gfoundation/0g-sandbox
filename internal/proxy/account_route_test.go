@@ -207,6 +207,30 @@ func TestAccountRoute_OrderStates(t *testing.T) {
 	}
 }
 
+func TestAccountRoute_ExistingOrderOnlyForItsOwnAccount(t *testing.T) {
+	sb := daytona.Sandbox{ID: "sb-other", State: "stopped", Labels: map[string]string{
+		ownerLabel: "acct:acc-2", billingLabel: "account", orderLabel: "o-x", rateLabel: "1000:2000:3000"}}
+	f := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+	led, _ := json.Marshal(orderLedger{OrderID: "o-x", AccountID: "acc-2", State: orderStateCreated, SandboxID: "sb-other"})
+	if err := f.rdb.Set(context.Background(), "acctorder:o-x", string(led), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{}`), createPayload("o-x")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "order_closed") {
+		t.Errorf("another account's order must answer 409 order_closed: got %d %s", w.Code, w.Body.String())
+	}
+
+	sbOwn := daytona.Sandbox{ID: "sb-own", State: "stopped", Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-y", rateLabel: "1000:2000:3000"}}
+	f2 := newAccountRouteFixture(t, []daytona.Sandbox{sbOwn})
+	ledOwn, _ := json.Marshal(orderLedger{OrderID: "o-y", AccountID: "acc-1", State: orderStateCreated, SandboxID: "sb-own"})
+	if err := f2.rdb.Set(context.Background(), "acctorder:o-y", string(ledOwn), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if w := f2.do(t, http.MethodPost, "/api/sandbox", []byte(`{}`), createPayload("o-y")); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sb-own") {
+		t.Errorf("the order's own account must get the existing sandbox: got %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestAccountRoute_CreateFailureFreesOrderAndWritesNoLedger(t *testing.T) {
 	srv, captured := newFailingDaytona(t)
 	f := newAccountRouteFixtureRaw(t, srv, captured)

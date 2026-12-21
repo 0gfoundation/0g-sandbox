@@ -119,7 +119,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": "order_in_progress"})
 			return
 		default:
-			h.returnExistingAccountSandbox(c, led.SandboxID)
+			h.returnExistingAccountSandbox(c, led, p)
 			return
 		}
 	}
@@ -334,9 +334,10 @@ type orderLedger struct {
 	State     string `json:"state"`
 }
 
-func (h *Handler) returnExistingAccountSandbox(c *gin.Context, sandboxID string) {
-	sb, err := h.dtona.GetSandbox(c.Request.Context(), sandboxID)
-	if err != nil || !billingmode.IsAccount(sb.Labels) {
+func (h *Handler) returnExistingAccountSandbox(c *gin.Context, led orderLedger, p accountPayload) {
+	sb, err := h.dtona.GetSandbox(c.Request.Context(), led.SandboxID)
+	if err != nil || !billingmode.IsAccount(sb.Labels) ||
+		sb.Labels[ownerLabel] != "acct:"+p.AccountID || sb.Labels[orderLabel] != led.OrderID {
 		c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
 		return
 	}
