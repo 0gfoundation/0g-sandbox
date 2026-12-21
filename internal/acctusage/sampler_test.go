@@ -2,9 +2,12 @@ package acctusage
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -260,6 +263,149 @@ func TestSamplerTable(t *testing.T) {
 			tc.check(t, f)
 		})
 	}
+}
+
+type recordingAlerter struct {
+	mu    sync.Mutex
+	kinds []string
+}
+
+func (a *recordingAlerter) Notify(_ context.Context, kind alert.Kind, _ alert.Severity, _ string, _ map[string]any) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.kinds = append(a.kinds, string(kind))
+}
+
+func (a *recordingAlerter) snapshot() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.kinds...)
+}
+
+func labelledAdoptable(id string, labels map[string]string, sealed bool) daytona.Sandbox {
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	return daytona.Sandbox{ID: id, State: "started", CPU: 2, Memory: 4, Disk: 10, Labels: labels}
+}
+
+func TestSamplerAdoptsLabelledSandboxWithNoRecord(t *testing.T) {
+	f := newFixture(t)
+	alerter := &recordingAlerter{}
+	f.sampler = NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
+	sb := labelledAdoptable("sb-ad", map[string]string{
+		"daytona-owner": "acct:acc-9", "0g-billing": "account",
+		"0g-order": "o-ad", "0g-principal": "p1", "0g-key": "0xk", "0g-rate": "1000:2000:3000",
+	}, false)
+	f.lister.frames = [][]daytona.Sandbox{{sb}}
+	f.clock.t = anchor
+
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := f.ledger.Get(context.Background(), "sb-ad")
+	if err != nil {
+		t.Fatalf("no ledger record was built for the labelled sandbox: %v", err)
+	}
+	if rec.OrderID != "o-ad" || rec.AccountID != "acc-9" || rec.Principal != "p1" || rec.KeyID != "0xk" {
+		t.Errorf("adopted record identity: %+v", rec)
+	}
+	if rec.Rate != "1000:2000:3000" || rec.CPU != 2 || rec.MemGB != 4 || rec.DiskGB != 10 {
+		t.Errorf("adopted record spec: %+v", rec)
+	}
+	w, err := f.ledger.Window(context.Background(), "sb-ad", anchor)
+	if err != nil || w.RunSecs != TickIntervalSeconds || !w.Present {
+		t.Errorf("adopted sandbox must be reported from the next window: %v %v", w, err)
+	}
+	if got := alerter.snapshot(); len(got) != 0 {
+		t.Errorf("a clean adoption must not alert, got %v", got)
+	}
+}
+
+func TestSamplerAdoptionSetsInFlightOrderCreated(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	f := &fixture{ledger: NewLedger(rdb), lister: &scriptedLister{}, clock: &fakeClock{}}
+	f.sampler = NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil)
+	inflight := `{"order_id":"o-ad","state":"inflight"}`
+	if err := rdb.Set(context.Background(), "acctorder:o-ad", inflight, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	sb := labelledAdoptable("sb-ad", map[string]string{
+		"daytona-owner": "acct:acc-9", "0g-billing": "account",
+		"0g-order": "o-ad", "0g-principal": "p1", "0g-key": "0xk", "0g-rate": "1000:2000:3000",
+	}, false)
+	f.lister.frames = [][]daytona.Sandbox{{sb}}
+	f.clock.t = anchor
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	v, err := rdb.Get(context.Background(), "acctorder:o-ad").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(v, `"state":"created"`) || !strings.Contains(v, `"sandbox_id":"sb-ad"`) {
+		t.Errorf("adoption must set the in-flight order to created, got %s", v)
+	}
+	if mr.TTL("acctorder:o-ad") <= 0 {
+		t.Error("the adopted order key must carry a TTL")
+	}
+}
+
+func TestSamplerAdoptionMalformedLabelsAlertsAndContinues(t *testing.T) {
+	f := newFixture(t)
+	alerter := &recordingAlerter{}
+	f.sampler = NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
+	bad := labelledAdoptable("sb-bad", map[string]string{
+		"daytona-owner": "acct:acc-9", "0g-billing": "account", "0g-principal": "p1",
+	}, false)
+	good := labelledAdoptable("sb-good", map[string]string{
+		"daytona-owner": "acct:acc-9", "0g-billing": "account",
+		"0g-order": "o-good", "0g-rate": "1:2:3",
+	}, false)
+	f.lister.frames = [][]daytona.Sandbox{{bad, good}}
+	f.clock.t = anchor
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatalf("a malformed adoption must not fail the tick: %v", err)
+	}
+	if _, err := f.ledger.Get(context.Background(), "sb-bad"); err == nil {
+		t.Error("a sandbox with malformed labels must not get a record")
+	}
+	if got := alerter.snapshot(); len(got) == 0 {
+		t.Error("a malformed adoption must alert")
+	} else if len(got) > 1 {
+		t.Errorf("one alert for the malformed sandbox, got %v", got)
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb-good", anchor); err != nil {
+		t.Errorf("the healthy sandbox must still be sampled: %v", err)
+	}
+}
+
+func TestLedgerCreateWithRetry(t *testing.T) {
+	rec := seeded("sb-r")
+	t.Run("success on the first attempt", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		ledger := NewLedger(rdb)
+		if err := ledger.CreateWithRetry(context.Background(), rec, 3, time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ledger.Get(context.Background(), "sb-r"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("retries while the store fails", func(t *testing.T) {
+		rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+		ledger := NewLedger(rdb)
+		start := time.Now()
+		if err := ledger.CreateWithRetry(context.Background(), rec, 3, 25*time.Millisecond); err == nil {
+			t.Fatal("a persistently failing store must return an error")
+		}
+		elapsed := time.Since(start)
+		if elapsed < 50*time.Millisecond {
+			t.Errorf("Create must be retried with backoff, elapsed %v", elapsed)
+		}
+	})
 }
 
 func TestSamplerOneListCallPerTick(t *testing.T) {

@@ -24,6 +24,14 @@ const (
 	windowIndexKey  = "acct:win:idx"
 	windowQueueKey  = "acct:win:q"
 
+	orderKeyPrefix = "acctorder:"
+	orderKeyTTL    = 10 * time.Minute
+
+	orderLabel     = "0g-order"
+	principalLabel = "0g-principal"
+	keyLabel       = "0g-key"
+	rateLabel      = "0g-rate"
+
 	WindowHold = 6 * time.Hour
 
 	TickInterval = 15 * time.Second
@@ -93,6 +101,23 @@ func (l *Ledger) Create(ctx context.Context, rec Record) error {
 	return err
 }
 
+func (l *Ledger) CreateWithRetry(ctx context.Context, rec Record, attempts int, backoff time.Duration) error {
+	var err error
+	for i := 0; i < attempts; i++ {
+		if i > 0 {
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if err = l.Create(ctx, rec); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
 func (l *Ledger) Get(ctx context.Context, sandboxID string) (*Record, error) {
 	b, err := l.rdb.Get(ctx, ledgerKey(sandboxID)).Bytes()
 	if err != nil {
@@ -127,6 +152,20 @@ func (l *Ledger) Records(ctx context.Context) ([]*Record, error) {
 		recs = append(recs, rec)
 	}
 	return recs, nil
+}
+
+type orderKeyRecord struct {
+	OrderID   string `json:"order_id"`
+	SandboxID string `json:"sandbox_id"`
+	State     string `json:"state"`
+}
+
+func (l *Ledger) SetOrderCreated(ctx context.Context, orderID, sandboxID string) error {
+	b, err := json.Marshal(orderKeyRecord{OrderID: orderID, SandboxID: sandboxID, State: "created"})
+	if err != nil {
+		return err
+	}
+	return l.rdb.Set(ctx, orderKeyPrefix+orderID, b, orderKeyTTL).Err()
 }
 
 func windowKey(sid string, start int64) string {
@@ -224,11 +263,15 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			present[sb.ID] = sb
 		}
 	}
+	adopted := s.adoptOrphans(ctx, present, now)
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {
 		return err
 	}
 	for _, rec := range recs {
+		if _, ok := adopted[rec.SandboxID]; ok {
+			continue
+		}
 		sb, seen := present[rec.SandboxID]
 		if seen {
 			started := strings.EqualFold(sb.State, "started")
@@ -244,6 +287,49 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 	}
 	return s.purge(ctx, now-int64(WindowHold.Seconds()))
+}
+
+func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.Sandbox, now int64) map[string]bool {
+	recs, err := s.ledger.Records(ctx)
+	if err != nil {
+		s.log.Error("acctusage: adoption could not read the ledger", zap.Error(err))
+		return nil
+	}
+	known := make(map[string]bool, len(recs))
+	for _, rec := range recs {
+		known[rec.SandboxID] = true
+	}
+	adopted := map[string]bool{}
+	for id, sb := range present {
+		if known[id] {
+			continue
+		}
+		orderID := sb.Labels[orderLabel]
+		if orderID == "" {
+			s.log.Error("acctusage: adoption failed: sandbox without a ledger record and without 0g-order", zap.String("sandbox", id))
+			s.alerter.Notify(ctx, alert.Kind("acctusage_adoption_failed"), alert.SeverityCritical,
+				"acctusage: account sandbox without a ledger record could not be adopted", map[string]any{"sandbox": id})
+			continue
+		}
+		rec := Record{
+			SandboxID: id, OrderID: orderID,
+			AccountID: strings.TrimPrefix(sb.Labels["daytona-owner"], "acct:"),
+			Principal: sb.Labels[principalLabel], KeyID: sb.Labels[keyLabel], Rate: sb.Labels[rateLabel],
+			CPU: sb.CPU, MemGB: sb.Memory, DiskGB: sb.Disk, CreatedAt: now,
+		}
+		if err := s.ledger.Create(ctx, rec); err != nil {
+			s.log.Error("acctusage: adoption could not write the record", zap.String("sandbox", id), zap.Error(err))
+			continue
+		}
+		s.log.Error("acctusage: adopted account sandbox with no ledger record", zap.String("sandbox", id), zap.String("order", orderID))
+		if err := s.ledger.SetOrderCreated(ctx, orderID, id); err != nil {
+			s.log.Error("acctusage: adoption could not set the order key", zap.String("order", orderID), zap.Error(err))
+		}
+		win := now - now%WindowSeconds
+		s.recordSample(ctx, &rec, win, strings.EqualFold(sb.State, "started"), now)
+		adopted[id] = true
+	}
+	return adopted
 }
 
 func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, started bool, now int64) {

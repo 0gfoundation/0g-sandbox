@@ -21,7 +21,10 @@ import (
 	"go.uber.org/zap"
 )
 
-const acctOrderKeyPrefix = "acctorder:"
+const (
+	acctOrderKeyPrefix = "acctorder:"
+	orderKeyTTL        = 10 * time.Minute
+)
 
 type AccountRate struct {
 	CPUKSecMicros    int64 `json:"cpu_ksec_micros"`
@@ -96,7 +99,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		KeyID: p.KeyID, Rate: h.Account.Rate.String(), CreatedAt: time.Now().Unix(), State: orderStateInFlight,
 	}
 	ledBytes, _ := json.Marshal(led)
-	taken, err := h.rdb.SetNX(c.Request.Context(), orderKey, string(ledBytes), 0).Result()
+	taken, err := h.rdb.SetNX(c.Request.Context(), orderKey, string(ledBytes), orderKeyTTL).Result()
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "order store unavailable"})
 		return
@@ -290,14 +293,14 @@ func (h *Handler) accountCreate(c *gin.Context) {
 			CPU: cpu, MemGB: memGB, DiskGB: extractDiskBytes(upstream.Body.Bytes()),
 			CreatedAt: time.Now().Unix(),
 		}
-		if lerr := h.Account.Ledger.Create(context.WithoutCancel(c.Request.Context()), rec); lerr != nil {
+		if lerr := h.Account.Ledger.CreateWithRetry(context.WithoutCancel(c.Request.Context()), rec, 3, 100*time.Millisecond); lerr != nil {
 			h.log.Error("acctusage: ledger create", zap.String("id", id), zap.Error(lerr))
 		}
 		led.SandboxID = id
 		led.State = orderStateCreated
 		ledBytes, _ := json.Marshal(led)
 		setCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
-		h.rdb.Set(setCtx, orderKey, string(ledBytes), 0) //nolint:errcheck
+		h.rdb.Set(setCtx, orderKey, string(ledBytes), orderKeyTTL) //nolint:errcheck
 		cancel()
 	} else {
 		freeOrder()
