@@ -1103,12 +1103,13 @@ type stopHooks struct {
 	// filesystem stays in place, without an archive.
 	keep map[string]bool
 	// onStopped run after every completed stop, whatever its reason.
-	onStopped    []func(ctx context.Context, sandboxID string)
-	accountRoute bool
+	onStopped       []func(ctx context.Context, sandboxID string)
+	accountRoute    bool
+	labelRetryDelay time.Duration
 }
 
 func productionStopHooks(accountRouteOn bool) stopHooks {
-	return stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}, accountRoute: accountRouteOn}
+	return stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}, accountRoute: accountRouteOn, labelRetryDelay: 30 * time.Second}
 }
 
 func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
@@ -1116,8 +1117,6 @@ func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
 		f(ctx, sandboxID)
 	}
 }
-
-var labelDecisionRetryDelay = 30 * time.Second
 
 const labelDecisionMaxTries = 10
 
@@ -1215,7 +1214,7 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				go func(sig settler.StopSignal) {
 					select {
 					case <-ctx.Done():
-					case <-time.After(labelDecisionRetryDelay):
+					case <-time.After(hooks.labelRetryDelay):
 						select {
 						case stopCh <- sig:
 						case <-ctx.Done():
