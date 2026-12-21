@@ -612,10 +612,7 @@ func main() {
 	}
 	// A sandbox past its disk size is only stopped: archiving would copy its
 	// filesystem into the registry and MinIO, which share the runner's volume.
-	hooks := stopHooks{
-		keep:         map[string]bool{usage.ReasonDiskOverSize: true},
-		accountRoute: cfg.Account.BrokerAppID != "",
-	}
+	hooks := productionStopHooks(cfg.Account.BrokerAppID != "")
 	if cfg.Usage.RunnerAPIURL != "" {
 		runnerClient := usage.NewRunnerClient(cfg.Usage.RunnerAPIURL, cfg.Usage.RunnerAPIKey)
 		usageMonitor := usage.NewMonitor(usage.Config{
@@ -1107,6 +1104,10 @@ type stopHooks struct {
 	// onStopped run after every completed stop, whatever its reason.
 	onStopped []func(ctx context.Context, sandboxID string)
 	accountRoute bool
+}
+
+func productionStopHooks(accountRouteOn bool) stopHooks {
+	return stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}, accountRoute: accountRouteOn}
 }
 
 func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
