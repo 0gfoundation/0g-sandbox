@@ -258,6 +258,9 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	}
 	for _, w := range windows {
 		r.deps.Ledger.RemoveQueued(ctx, w) //nolint:errcheck
+		if w.Closed {
+			r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
+		}
 	}
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
 }
@@ -315,6 +318,14 @@ func (l *Ledger) LastReportOK(ctx context.Context) (int64, error) {
 func (l *Ledger) RemoveQueued(ctx context.Context, w Window) error {
 	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
 	return l.rdb.ZRem(ctx, windowQueueKey, member).Err()
+}
+
+func (l *Ledger) RetireRecord(ctx context.Context, sandboxID string) error {
+	pipe := l.rdb.Pipeline()
+	pipe.Del(ctx, ledgerKey(sandboxID))
+	pipe.ZRem(ctx, ledgerIndexKey, sandboxID)
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 var errNoPin = errors.New("no certificate matching the broker's pinned TLS keys")

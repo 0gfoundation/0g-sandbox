@@ -316,8 +316,8 @@ func TestAccountRoute_StopDeleteArchive(t *testing.T) {
 		t.Errorf("order must be closed after delete, got %q", v)
 	}
 	rec, err := f.h.Account.Ledger.Get(context.Background(), "sb-a")
-	if err != nil || !rec.Closed {
-		t.Errorf("ledger record must be closed at delete: %+v %v", rec, err)
+	if err != nil || !rec.DeleteIntent || rec.Closed {
+		t.Errorf("delete must mark intent and let the sampler emit the final window: %+v %v", rec, err)
 	}
 	for _, b := range *f.captured {
 		if strings.Contains(string(b), "archive") {

@@ -408,6 +408,36 @@ func TestLedgerCreateWithRetry(t *testing.T) {
 	})
 }
 
+func TestSamplerDeleteIntentEmitsFinalClosedWindow(t *testing.T) {
+	f := newFixture(t)
+	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
+		t.Fatal(err)
+	}
+	runTicks(t, f, []int64{anchor, anchor + 15}, oneState("started", 2))
+
+	rec, err := f.ledger.Get(context.Background(), "sb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.DeleteIntent = true
+	if err := f.ledger.Save(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	runTicks(t, f, []int64{anchor + 30, anchor + 45, anchor + 60, anchor + 120},
+		[][]daytona.Sandbox{{}, {}, {}, {}})
+
+	w := mustWindow(t, f, anchor)
+	if w.RunSecs != 30 || !w.Closed {
+		t.Errorf("the delete window must carry the seconds sampled before it and closed, got %+v", w)
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb", anchor+60); err == nil {
+		t.Error("no item may follow the closed window")
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb", anchor+120); err == nil {
+		t.Error("no item may follow the closed window")
+	}
+}
+
 func TestSamplerOneListCallPerTick(t *testing.T) {
 	f := newFixture(t)
 	var frames [][]daytona.Sandbox

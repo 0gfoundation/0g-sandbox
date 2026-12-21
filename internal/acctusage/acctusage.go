@@ -62,6 +62,7 @@ type Record struct {
 	LastSampleAt   int64 `json:"last_sample_at"`
 	LastWindow     int64 `json:"last_window"`
 	LastWindowOpen bool  `json:"last_window_open"`
+	DeleteIntent   bool  `json:"delete_intent"`
 	Closed         bool  `json:"closed"`
 }
 
@@ -272,6 +273,10 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		if _, ok := adopted[rec.SandboxID]; ok {
 			continue
 		}
+		if rec.DeleteIntent && !rec.Closed {
+			s.closeWithIntent(ctx, rec, win)
+			continue
+		}
 		sb, seen := present[rec.SandboxID]
 		if seen {
 			started := strings.EqualFold(sb.State, "started")
@@ -358,6 +363,31 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 	rec.LastWindowOpen = started
 	if err := s.ledger.Save(ctx, rec); err != nil {
 		s.log.Error("acctusage: save record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+	}
+}
+
+func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win int64) {
+	start := win
+	if rec.LastSampleAt > 0 {
+		start = rec.LastWindow
+	}
+	var w *Window
+	if existing, err := s.ledger.Window(ctx, rec.SandboxID, start); err == nil {
+		w = existing
+	} else {
+		w = &Window{
+			SandboxID: rec.SandboxID, OrderID: rec.OrderID, AccountID: rec.AccountID,
+			CPU: rec.CPU, MemGB: rec.MemGB, DiskGB: rec.DiskGB, Start: start,
+		}
+	}
+	w.Closed = true
+	if err := s.ledger.AddWindow(ctx, *w); err != nil {
+		s.log.Error("acctusage: close window", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+		return
+	}
+	rec.Closed = true
+	if err := s.ledger.Save(ctx, rec); err != nil {
+		s.log.Error("acctusage: close record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
 	}
 }
 

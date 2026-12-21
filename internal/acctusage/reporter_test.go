@@ -300,6 +300,25 @@ func TestReportMockModeUsesPlainClient(t *testing.T) {
 	}
 }
 
+func TestReporterRetiresRecordAfterClosedWindowAck(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-gone", anchor, 30, true)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 60
+
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
+		t.Error("a record whose closed window was acknowledged must be retired")
+	}
+}
+
 func TestStaleMissingLastOKCountsProcessStart(t *testing.T) {
 	f := newReporterFixture(t, "http://unused")
 	if f.reporter.startedAt != anchor {

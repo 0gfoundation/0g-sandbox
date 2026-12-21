@@ -476,10 +476,10 @@ func (h *Handler) accountDelete(c *gin.Context) {
 		ctx := context.WithoutCancel(c.Request.Context())
 		if rec, err := h.Account.Ledger.Get(ctx, id); err == nil {
 			w := *rec
-			w.Closed = true
+			w.DeleteIntent = true
 			h.Account.Ledger.Save(ctx, &w) //nolint:errcheck
 			closedLed, _ := json.Marshal(orderLedger{OrderID: w.OrderID, SandboxID: id, State: orderStateClosed})
-			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, string(closedLed), 0) //nolint:errcheck
+			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, string(closedLed), orderKeyTTL) //nolint:errcheck
 		}
 	}
 }
