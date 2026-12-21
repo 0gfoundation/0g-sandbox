@@ -126,15 +126,16 @@ func pinVerifier(pins []string) func([][]byte, [][]*x509.Certificate) error {
 		allowed[strings.ToLower(p)] = true
 	}
 	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-		for _, raw := range rawCerts {
-			cert, err := x509.ParseCertificate(raw)
-			if err != nil {
-				return err
-			}
-			sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-			if allowed[hex.EncodeToString(sum[:])] {
-				return nil
-			}
+		if len(rawCerts) == 0 {
+			return errors.New("acctbroker: tls pin mismatch")
+		}
+		cert, err := x509.ParseCertificate(rawCerts[0])
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+		if allowed[hex.EncodeToString(sum[:])] {
+			return nil
 		}
 		return errors.New("acctbroker: tls pin mismatch")
 	}
