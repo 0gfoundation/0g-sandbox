@@ -69,6 +69,30 @@ Every other route answers 403. Background loops: listings refresh every 10 minut
 
 An account's keys share its sandboxes: any usable key of an account may view, start, stop, archive or delete a sandbox another key of the same account created. The charge always goes to the creating key: the order keeps the `(account, principal, key)` it was placed with, and usage is reported and billed under that triple no matter which key acted.
 
+## Creates: the request and where the size comes from
+
+A provider creates sandboxes from snapshots only (`internal/proxy/createpolicy.go` on the provider), so a create (`POST /api/sandbox`) names a snapshot and the size comes from the provider's advertisement, not from the user:
+
+```json
+{
+  "snapshot": "agentdna-base",
+  "image": "ubuntu"
+}
+```
+
+- `snapshot` (required): the snapshot to create from. Top-level `cpu`, `mem_gb`, `disk_gb`, `memory` and `disk` are refused with 400 and a message pointing at `snapshot` and `size`.
+- `size` (optional) `{"cpu":N,"mem_gb":N,"disk_gb":N}`: when given, only providers advertising that snapshot at exactly this size are candidates; a different advertised size excludes the provider.
+- `provider_app_id` (optional): use this provider only.
+- `providers` (optional) `["app-id",…]`: choose among these providers.
+- `max_rate` (optional): a ceiling per rate field.
+
+At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider is the user's body minus `provider_app_id`, `providers`, `max_rate` and `size`.
+
+Answers to know about:
+
+- `409 no_provider`: no candidate advertises the snapshot (or none at the requested `size`); the body carries how many providers each exclusion rule removed, including the snapshot rule.
+- `409 size_mismatch`: the provider's create response (Daytona's sandbox object; the broker reads `id`, `cpu`, `memory` in GB and `disk` in GB) differs from the order's size. The broker queues that sandbox's delete, abandons the order and answers with both sizes (`sandbox` and `order`).
+
 ## Storage
 
 One SQLite database (`modernc.org/sqlite`, pure Go) behind a single `Store` interface, with tables for listings, orders, usage windows keyed `(provider app id, sandbox id, window_start)`, the account outbox and account states. Every write that carries money or an order runs in a transaction.
