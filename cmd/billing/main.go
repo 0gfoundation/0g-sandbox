@@ -1104,9 +1104,6 @@ type stopHooks struct {
 	keep map[string]bool
 	// onStopped run after every completed stop, whatever its reason.
 	onStopped []func(ctx context.Context, sandboxID string)
-	// accountRoute marks the account route as on (BROKER_APP_ID set). When
-	// false no label lookup is made and every sandbox is handled as a chain
-	// one.
 	accountRoute bool
 }
 
