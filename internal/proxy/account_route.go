@@ -334,6 +334,7 @@ type orderLedger struct {
 	Rate      string `json:"rate"`
 	SandboxID string `json:"sandbox_id"`
 	CreatedAt int64  `json:"created_at"`
+	ClosedAt  int64  `json:"closed_at"`
 	State     string `json:"state"`
 }
 
@@ -482,7 +483,7 @@ func (h *Handler) accountDelete(c *gin.Context) {
 			w := *rec
 			w.DeleteIntent = true
 			h.Account.Ledger.Save(ctx, &w) //nolint:errcheck
-			closedLed, _ := json.Marshal(orderLedger{OrderID: w.OrderID, SandboxID: id, State: orderStateClosed})
+			closedLed, _ := json.Marshal(orderLedger{OrderID: w.OrderID, SandboxID: id, State: orderStateClosed, ClosedAt: time.Now().Unix()})
 			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, string(closedLed), closedOrderTTL) //nolint:errcheck
 		}
 	}

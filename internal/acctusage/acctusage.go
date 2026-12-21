@@ -158,6 +158,19 @@ type orderKeyRecord struct {
 	OrderID   string `json:"order_id"`
 	SandboxID string `json:"sandbox_id"`
 	State     string `json:"state"`
+	ClosedAt  int64  `json:"closed_at"`
+}
+
+func (l *Ledger) GetOrderState(ctx context.Context, orderID string) (orderKeyRecord, bool) {
+	b, err := l.rdb.Get(ctx, orderKeyPrefix+orderID).Bytes()
+	if err != nil {
+		return orderKeyRecord{}, false
+	}
+	var rec orderKeyRecord
+	if json.Unmarshal(b, &rec) != nil {
+		return orderKeyRecord{State: string(b)}, true
+	}
+	return rec, true
 }
 
 func (l *Ledger) SetOrderCreated(ctx context.Context, orderID, sandboxID string) error {
@@ -272,7 +285,10 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		if _, ok := adopted[rec.SandboxID]; ok {
 			continue
 		}
-		if rec.DeleteIntent && !rec.Closed {
+		if rec.Closed {
+			continue
+		}
+		if rec.DeleteIntent {
 			s.closeWithIntent(ctx, rec, win)
 			continue
 		}
@@ -313,6 +329,15 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 			s.log.Error("acctusage: adoption failed: sandbox without a ledger record and without 0g-order", zap.String("sandbox", id))
 			s.alerter.Notify(ctx, alert.Kind("acctusage_adoption_failed"), alert.SeverityCritical,
 				"acctusage: account sandbox without a ledger record could not be adopted", map[string]any{"sandbox": id})
+			continue
+		}
+		if order, ok := s.ledger.GetOrderState(ctx, orderID); ok && order.State == "closed" {
+			closedAt := order.ClosedAt
+			if closedAt == 0 || now-closedAt > 600 {
+				s.log.Error("acctusage: a closed order's sandbox is still listed", zap.String("sandbox", id), zap.String("order", orderID))
+				s.alerter.Notify(ctx, alert.Kind("acctusage_closed_order_listed"), alert.SeverityCritical,
+					"acctusage: a closed order's sandbox is still listed ten minutes after closing", map[string]any{"sandbox": id, "order": orderID})
+			}
 			continue
 		}
 		rec := Record{
