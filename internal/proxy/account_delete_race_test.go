@@ -10,7 +10,6 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"go.uber.org/zap"
-
 )
 
 type wallClockForRace struct{ t int64 }
