@@ -1078,10 +1078,11 @@ func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- s
 			return
 		}
 		for _, key := range keys {
-			reason, _ := rdb.Get(ctx, key).Result()
+			value, _ := rdb.Get(ctx, key).Result()
 			sandboxID := key[len("stop:sandbox:"):]
+			reason, token := settler.ParseStopMarkerValue(value)
 			select {
-			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason}:
+			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token}:
 				log.Info("recovered pending stop", zap.String("sandbox", sandboxID), zap.String("reason", reason))
 			case <-ctx.Done():
 				return
@@ -1119,6 +1120,22 @@ func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
 }
 
 const labelDecisionMaxTries = 10
+
+var stopMarkerDelIfOwned = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+for _, w in ipairs(ARGV) do
+	if v == w then
+		return redis.call('DEL', KEYS[1])
+	end
+end
+return 0`)
+
+func ownedMarkerValues(sig settler.StopSignal) []interface{} {
+	if sig.Token == "" {
+		return []interface{}{sig.Reason}
+	}
+	return []interface{}{sig.Reason + "|" + sig.Token}
+}
 
 type labelFailCounter struct {
 	mu     sync.Mutex
@@ -1202,7 +1219,12 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				if stopLabelFails.add(sig.SandboxID) >= labelDecisionMaxTries {
 					log.Error("stop handler: could not decide account vs chain after every try; giving up and removing the stop marker",
 						zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
-					rdb.Del(ctx, "stop:sandbox:"+sig.SandboxID) //nolint:errcheck
+					if n, err := stopMarkerDelIfOwned.Run(ctx, rdb,
+						[]string{"stop:sandbox:" + sig.SandboxID},
+						ownedMarkerValues(sig)...).Int(); err != nil || n != 1 {
+						log.Error("stop handler: the stop marker belongs to a newer signal; leaving it in place",
+							zap.String("sandbox", sig.SandboxID), zap.Int64("removed", int64(n)), zap.Error(err))
+					}
 					alerter.Notify(ctx, alert.Kind("stop_label_decision_gave_up"), alert.SeverityCritical,
 						"Stop handler: the account decision failed ten times in a row; the stop marker was removed so the next stop signal starts afresh",
 						map[string]any{"sandbox": sig.SandboxID, "reason": sig.Reason})

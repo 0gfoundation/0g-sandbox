@@ -113,10 +113,11 @@ func TestHandleStatuses_InsufficientBalance_PersistsAndSignals(t *testing.T) {
 	HandleStatuses(ctx, rdb, stopCh, testQueueKey, "item0", 0, vs, sts, alert.Nop{}, zap.NewNop())
 
 	// Stop key persisted
-	reason, err := rdb.Get(ctx, stopKey("sb-broke")).Result()
+	marker, err := rdb.Get(ctx, stopKey("sb-broke")).Result()
 	if err != nil {
 		t.Fatalf("stop key not written: %v", err)
 	}
+	reason, _ := ParseStopMarkerValue(marker)
 	if reason != "insufficient_balance" {
 		t.Errorf("stop reason: got %q want %q", reason, "insufficient_balance")
 	}
@@ -145,7 +146,8 @@ func TestHandleStatuses_NotAcknowledged_PersistsAndSignals(t *testing.T) {
 
 	HandleStatuses(ctx, rdb, stopCh, testQueueKey, "item0", 0, vs, sts, alert.Nop{}, zap.NewNop())
 
-	reason, _ := rdb.Get(ctx, stopKey("sb-nack")).Result()
+	marker, _ := rdb.Get(ctx, stopKey("sb-nack")).Result()
+	reason, _ := ParseStopMarkerValue(marker)
 	if reason != "not_acknowledged" {
 		t.Errorf("stop reason: got %q want %q", reason, "not_acknowledged")
 	}
@@ -330,10 +332,11 @@ func TestHandleStatuses_StopChFull_KeyStillPersisted(t *testing.T) {
 	HandleStatuses(ctx, rdb, stopCh, testQueueKey, "item0", 0, vs, sts, alert.Nop{}, zap.NewNop())
 
 	// Stop key still written (crash-safe persistence)
-	reason, err := rdb.Get(ctx, stopKey("sb-full")).Result()
+	marker, err := rdb.Get(ctx, stopKey("sb-full")).Result()
 	if err != nil {
 		t.Fatalf("stop key not persisted when channel full: %v", err)
 	}
+	reason, _ := ParseStopMarkerValue(marker)
 	if reason != "insufficient_balance" {
 		t.Errorf("reason: got %q want %q", reason, "insufficient_balance")
 	}
@@ -351,14 +354,15 @@ func TestPersistStop_WritesKeyAndSignals(t *testing.T) {
 	}
 
 	val, err := rdb.Get(ctx, "stop:sandbox:sb-direct").Result()
-	if err != nil || val != "insufficient_balance" {
+	reason, token := ParseStopMarkerValue(val)
+	if err != nil || reason != "insufficient_balance" || token == "" {
 		t.Errorf("stop key: got %q err=%v", val, err)
 	}
 	if len(stopCh) != 1 {
 		t.Fatalf("expected 1 signal, got %d", len(stopCh))
 	}
 	sig := <-stopCh
-	if sig.SandboxID != "sb-direct" || sig.Reason != "insufficient_balance" {
+	if sig.SandboxID != "sb-direct" || sig.Reason != "insufficient_balance" || sig.Token != token {
 		t.Errorf("signal: got %+v", sig)
 	}
 }

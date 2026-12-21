@@ -158,7 +158,8 @@ func TestOutage_StopsUnpayableSandboxOnSmallQueue(t *testing.T) {
 	}
 	for _, sb := range []string{"poor-sb-1", "poor-sb-2"} {
 		got, err := rdb.Get(context.Background(), "stop:sandbox:"+sb).Result()
-		if err != nil || got != "insufficient_balance" {
+		reason, _ := ParseStopMarkerValue(got)
+		if err != nil || reason != "insufficient_balance" {
 			t.Errorf("stop marker %s: got %q err=%v", sb, got, err)
 		}
 	}

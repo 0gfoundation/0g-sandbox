@@ -14,6 +14,7 @@ import (
 type StopSignal struct {
 	SandboxID string
 	Reason    string // "insufficient_balance" | "not_acknowledged" | "disk_over_size" (usage.ReasonDiskOverSize)
+	Token     string
 }
 
 // ChainClient submits signed vouchers to the settlement contract.

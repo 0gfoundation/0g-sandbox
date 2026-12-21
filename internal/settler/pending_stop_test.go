@@ -91,8 +91,9 @@ func TestPendingSettlementPreservesQueueAndStopsUnpayableSandboxAfterRestart(t *
 	}()
 	select {
 	case got := <-stopCh:
-		if want := (StopSignal{SandboxID: "poor", Reason: "insufficient_balance"}); got != want {
-			t.Fatalf("stop = %+v, want %+v", got, want)
+		marked, _ := rdb.Get(ctx, "stop:sandbox:"+got.SandboxID).Result()
+		if got.Reason != "insufficient_balance" || got.Token == "" || marked != got.Reason+"|"+got.Token {
+			t.Fatalf("stop = %+v, marker = %q", got, marked)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("stop check did not run while waiting for the persisted transaction")

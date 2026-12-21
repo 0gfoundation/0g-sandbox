@@ -2,6 +2,8 @@ package settler
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -220,7 +222,8 @@ func persistStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSigna
 	//    If SetNX fails there is no recovery marker, so we must NOT pretend the
 	//    stop is queued — return the error and let the caller alert.
 	stopKey := "stop:sandbox:" + sandboxID
-	created, err := rdb.SetNX(ctx, stopKey, reason, 0).Result()
+	token := newStopToken()
+	created, err := rdb.SetNX(ctx, stopKey, stopMarkerValue(reason, token), 0).Result()
 	if err != nil {
 		return fmt.Errorf("persist stop marker %s: %w", stopKey, err)
 	}
@@ -231,13 +234,28 @@ func persistStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSigna
 	// 2. Notify stop handler via channel. Safe to drop here: the marker is
 	//    persisted, so recoverPendingStops re-queues it on restart.
 	select {
-	case stopCh <- StopSignal{SandboxID: sandboxID, Reason: reason}:
+	case stopCh <- StopSignal{SandboxID: sandboxID, Reason: reason, Token: token}:
 	default:
 		log.Warn("stopCh full, signal dropped — will recover from Redis on restart",
 			zap.String("sandbox", sandboxID),
 		)
 	}
 	return nil
+}
+
+func newStopToken() string {
+	b := make([]byte, 8)
+	rand.Read(b) //nolint:errcheck
+	return hex.EncodeToString(b)
+}
+
+func stopMarkerValue(reason, token string) string {
+	return reason + "|" + token
+}
+
+func ParseStopMarkerValue(value string) (reason, token string) {
+	reason, token, _ = strings.Cut(value, "|")
+	return reason, token
 }
 
 func extractSandboxID(v voucher.SandboxVoucher) string {
