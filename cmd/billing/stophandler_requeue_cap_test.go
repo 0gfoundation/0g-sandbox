@@ -35,7 +35,6 @@ func TestStopHandlerStopsRequeueingAfterTenTries(t *testing.T) {
 	mock.errIDs["sb-cap"] = true
 	mock.mu.Unlock()
 
-
 	alerts := &listAlerter{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

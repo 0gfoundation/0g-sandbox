@@ -96,4 +96,3 @@ func TestMissingSandboxClosesOnlyWhenConfirmedGone(t *testing.T) {
 		}
 	})
 }
-

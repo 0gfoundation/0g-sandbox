@@ -17,7 +17,6 @@ func TestStopHandlerTerminalSandboxPrunesLabelFails(t *testing.T) {
 	mock.acctIDs["sb-prune"] = true
 	mock.mu.Unlock()
 
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 64)

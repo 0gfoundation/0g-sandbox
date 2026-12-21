@@ -16,7 +16,6 @@ func TestStopHandlerRequeuesUndecidableChainSandbox(t *testing.T) {
 	mock.errNTimes["sb-chain"] = 3
 	mock.mu.Unlock()
 
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 8)
