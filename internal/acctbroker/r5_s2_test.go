@@ -43,7 +43,7 @@ func TestR5StartIsRefusedWithTheOrdersKeyVerdict(t *testing.T) {
 		t.Fatalf("the start cached a serving verdict for the stopped order key: serve=%d", serve)
 	}
 	f.accounts.verdicts["acc-1/pr-1/"+f.addr] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1", LeftMicros: left(1_000_000_000)}}}
-	code, body = f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/start", []byte{}, hdrB)
+	code, body = f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/start", []byte{}, f.signUserReq(f.t, http.MethodPost, "/api/sandbox/"+sbx+"/start", []byte{}, keyB))
 	if code != http.StatusOK {
 		t.Fatalf("a start after the order key serves again: %d %s", code, body)
 	}

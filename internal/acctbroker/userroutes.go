@@ -415,12 +415,13 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"key_id":       uc.key.KeyID,
 	}
 	if strings.HasSuffix(forwardPath, "/start") {
-		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
+		orderKey := Key{AccountID: order.AccountID, PrincipalID: order.PrincipalID, KeyID: order.KeyID}
+		verdict, err := b.Accounts.Verdict(r.Context(), orderKey.AccountID, orderKey.PrincipalID, orderKey.KeyID)
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		b.seedTripleVerdict(r.Context(), uc.key, verdict)
+		b.seedTripleVerdict(r.Context(), orderKey, verdict)
 		if !verdict.Serve {
 			w.WriteHeader(http.StatusForbidden)
 			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}))
