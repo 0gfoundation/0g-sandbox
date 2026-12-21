@@ -150,9 +150,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		itemsJSON, _ := json.Marshal(items)
 		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
 			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON, RunSecs: item.RunSecs}
-		if order != nil && answer.Verdict == "stop" {
+		if answer.Verdict == "stop" {
 			row.AnsweredStop = true
-			if billable {
+			if billable && order != nil {
 				row.StopOrderID = order.ID
 			}
 		}

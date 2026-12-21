@@ -123,6 +123,7 @@ var migrations = []string{
 	)`,
 	`ALTER TABLE usage_windows ADD COLUMN answered_stop INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE usage_windows ADD COLUMN stop_capped INTEGER NOT NULL DEFAULT 0`,
 	`CREATE TABLE IF NOT EXISTS feed_state (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		cursor TEXT NOT NULL DEFAULT ''
@@ -818,6 +819,7 @@ type windowRow struct {
 	AnsweredStop  bool
 	CappedRunSecs bool
 	AlertStopCap  bool
+	StopCapped    bool
 }
 
 func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error) {
@@ -963,12 +965,12 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 	values := make([]string, 0, len(rowsIn))
 	args := make([]any, 0, len(rowsIn)*8)
 	for _, r := range rowsIn {
-		values = append(values, "(?,?,?,?,?,?,?,?,strftime('%s','now'))")
+		values = append(values, "(?,?,?,?,?,?,?,?,?,strftime('%s','now'))")
 		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems,
-			boolInt(r.AnsweredStop), r.RunSecs)
+			boolInt(r.AnsweredStop), r.RunSecs, boolInt(r.StopCapped))
 	}
 	stmtW := `INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,received_at)
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,stop_capped,received_at)
 		VALUES ` + strings.Join(values, ",")
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, stmtW, args...); err != nil {
@@ -997,19 +999,31 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 	return rowsIn, nil
 }
 
-func (s *SQLiteStore) stopRunCount(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string, windowStart int64) (int64, error) {
+func (s *SQLiteStore) stopRunCount(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string) (int64, error) {
 	s.queries.Add(1)
 	var count int64
-	err := tx.QueryRowContext(ctx, `SELECT CASE
-		WHEN EXISTS (SELECT 1 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3 AND answered_stop=0)
-		THEN (?3 - (SELECT window_start + 60 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3 AND answered_stop=0 ORDER BY window_start DESC LIMIT 1)) / 60
-		WHEN EXISTS (SELECT 1 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3)
-		THEN (?3 - (SELECT MIN(window_start) FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3)) / 60
-		ELSE 0 END`, providerAppID, sandboxID, windowStart).Scan(&count)
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_windows w
+		WHERE w.provider_app_id=?1 AND w.sandbox_id=?2
+		AND w.answered_stop=1 AND w.run_secs>0
+		AND w.window_start > COALESCE((SELECT MAX(c.window_start) FROM usage_windows c
+			WHERE c.provider_app_id=?1 AND c.sandbox_id=?2 AND c.answered_stop=0), -1)`,
+		providerAppID, sandboxID).Scan(&count)
 	if count < 0 {
 		count = 0
 	}
 	return count, err
+}
+
+func (s *SQLiteStore) stopCapAlerted(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string) (bool, error) {
+	s.queries.Add(1)
+	row := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM usage_windows w
+		WHERE w.provider_app_id=?1 AND w.sandbox_id=?2 AND w.stop_capped=1
+		AND w.window_start > COALESCE((SELECT MAX(c.window_start) FROM usage_windows c
+			WHERE c.provider_app_id=?1 AND c.sandbox_id=?2 AND c.answered_stop=0), -1))`,
+		providerAppID, sandboxID)
+	var alerted bool
+	err := row.Scan(&alerted)
+	return alerted, err
 }
 
 func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, providerAppID string, rowsIn []windowRow) error {
@@ -1018,12 +1032,20 @@ func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, provide
 		if r.StopOrderID == "" || !r.AnsweredStop || r.RunSecs <= 0 {
 			continue
 		}
-		count, err := s.stopRunCount(ctx, tx, providerAppID, r.SandboxID, r.WindowStart)
+		count, err := s.stopRunCount(ctx, tx, providerAppID, r.SandboxID)
 		if err != nil {
 			return err
 		}
 		if count < stopRunCap {
 			continue
+		}
+		r.StopCapped = true
+		alerted, err := s.stopCapAlerted(ctx, tx, providerAppID, r.SandboxID)
+		if err != nil {
+			return err
+		}
+		if !alerted {
+			r.AlertStopCap = true
 		}
 		var items []AccountItem
 		if len(r.AccountItems) > 0 {
@@ -1043,8 +1065,6 @@ func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, provide
 			return err
 		}
 		r.AccountItems = keptJSON
-		r.CappedRunSecs = true
-		r.AlertStopCap = count == stopRunCap
 	}
 	return nil
 }
