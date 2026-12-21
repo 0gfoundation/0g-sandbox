@@ -90,6 +90,7 @@ type Record struct {
 	AckedWindow    int64 `json:"acked_window"`
 	DeleteIntent   bool  `json:"delete_intent"`
 	Closed         bool  `json:"closed"`
+	MissingSince   int64 `json:"missing_since"`
 }
 
 type Window struct {
