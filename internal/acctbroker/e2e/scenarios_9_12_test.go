@@ -28,7 +28,7 @@ func openOrder(t *testing.T, e *env) string {
 func TestS9LostCreateAnswer(t *testing.T) {
 	e := readyEnv(t)
 	orderID := openOrder(t, e)
-	e.dropCreateResponses = 1
+	e.dropCreateResponses.Store(1)
 	code, raw, _ := e.directCreate(t, orderID)
 	if code == http.StatusOK {
 		t.Fatalf("the first create was supposed to lose its answer, got %d %s", code, raw)

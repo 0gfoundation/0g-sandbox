@@ -53,7 +53,7 @@ func TestS6BrokerUnreachable(t *testing.T) {
 	if err := e.prov.rdb.Set(t.Context(), "acct:report:last_ok", time.Now().Unix()-700, 0).Err(); err != nil {
 		t.Fatal(err)
 	}
-	e.brokDown = true
+	e.brokDown.Store(true)
 	e.runFor(11 * time.Minute)
 	reason, ok := stopReason(e, id)
 	if !ok || reason != "broker_unreachable" {
@@ -65,7 +65,7 @@ func TestS6BrokerUnreachable(t *testing.T) {
 	if code != http.StatusServiceUnavailable {
 		t.Fatalf("DISAGREE: create while the broker is unreachable answered %d %s, want 503", code, raw)
 	}
-	e.brokDown = false
+	e.brokDown.Store(false)
 	e.mu.Lock()
 	reportedBefore := len(e.usageReports)
 	e.mu.Unlock()

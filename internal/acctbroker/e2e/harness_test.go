@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,10 +348,10 @@ type env struct {
 	daytonaS           *httptest.Server
 	prov               *providerSide
 	provS              *httptest.Server
-	provDown           bool
-	dropCreateResponses int
+	provDown           atomic.Bool
+	dropCreateResponses atomic.Int32
 	brok               *brokerSide
-	brokDown           bool
+	brokDown           atomic.Bool
 	brokerKey          *ecdsa.PrivateKey
 	private            struct {
 		ownerKey  *ecdsa.PrivateKey
@@ -398,7 +399,7 @@ func newEnv(t *testing.T, rate appauth.Rate) *env {
 			e.usageReports = append(e.usageReports, string(raw))
 			e.mu.Unlock()
 			r.Body = io.NopCloser(bytes.NewReader(raw))
-			if e.brokDown {
+			if e.brokDown.Load() {
 				panic(http.ErrAbortHandler)
 			}
 			cw := &captureWriter{ResponseWriter: w}
@@ -408,7 +409,7 @@ func newEnv(t *testing.T, rate appauth.Rate) *env {
 			e.mu.Unlock()
 			return
 		}
-		if e.brokDown {
+		if e.brokDown.Load() {
 			panic(http.ErrAbortHandler)
 		}
 		e.brok.hl.ServeHTTP(w, r)
@@ -416,11 +417,11 @@ func newEnv(t *testing.T, rate appauth.Rate) *env {
 	t.Cleanup(e.private.brokFront.Close)
 	e.startProvider()
 	e.private.provFront = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if e.provDown {
+		if e.provDown.Load() {
 			panic(http.ErrAbortHandler)
 		}
-		if e.dropCreateResponses > 0 && r.Method == http.MethodPost && r.URL.Path == "/api/sandbox" {
-			e.dropCreateResponses--
+		if n := e.dropCreateResponses.Load(); n > 0 && r.Method == http.MethodPost && r.URL.Path == "/api/sandbox" {
+			e.dropCreateResponses.Add(-1)
 			hj, ok := w.(http.Hijacker)
 			if ok {
 				conn, _, err := hj.Hijack()
