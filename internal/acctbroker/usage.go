@@ -66,7 +66,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		return http.StatusBadRequest, statusBody(http.StatusBadRequest), nil, nil, nil
 	}
 	if report.WindowEnd > now+5 {
-		return http.StatusBadRequest, statusBody(http.StatusBadRequest), nil, nil, nil
+		return http.StatusTooEarly, statusBody(http.StatusTooEarly), nil, nil, nil
 	}
 	seen := map[string]bool{}
 	for i := range report.Items {
@@ -166,7 +166,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			row.StopOrderID = order.ID
 			row.StopCount = stopUpdate
 		}
-		if item.Closed && order != nil && order.State == OrderOpen {
+		if item.Closed && billable && order != nil && order.State == OrderOpen {
 			row.CloseOrderID = order.ID
 			row.CloseAt = report.WindowEnd
 		}

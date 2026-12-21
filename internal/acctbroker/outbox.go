@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"go.uber.org/zap"
 )
 
@@ -280,6 +281,12 @@ func (b *Broker) reportEntry(ctx context.Context, entry *OutboxEntry) (settled b
 			zap.L().Warn("account held a usage item",
 				zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
 		case "rejected", "event_id_collision":
+			kind := alert.KindAccountItemRejected
+			if oc.Outcome == "event_id_collision" {
+				kind = alert.KindAccountItemCollision
+			}
+			b.alertNow(kind, "account refused a usage item; kept and never re-sent unchanged",
+				map[string]any{"event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
 			zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
 				zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
 			return false, true, nil

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -53,10 +54,54 @@ func (c *ChainOwnerReader) Close() error {
 }
 
 type HTTPInfoClient struct {
-	Pinned       bool
-	Timeout      time.Duration
-	Client       *http.Client
-	dialOverride func(ctx context.Context, network, addr string) (net.Conn, error)
+	Pinned        bool
+	Timeout       time.Duration
+	Client        *http.Client
+	dialOverride  func(ctx context.Context, network, addr string) (net.Conn, error)
+	mu            *sync.Mutex
+	pinnedMap     map[string]string
+	pinnedClients map[string]*http.Client
+}
+
+func (h *HTTPInfoClient) transportClient(url string, pins []string) *http.Client {
+	h.ensureMu()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.pinnedClients == nil {
+		h.pinnedClients = map[string]*http.Client{}
+		h.pinnedMap = map[string]string{}
+	}
+	key := strings.Join(pins, ",")
+	if c, ok := h.pinnedClients[url]; ok && h.pinnedMap[url] == key {
+		return c
+	}
+	if old, ok := h.pinnedClients[url]; ok {
+		if tr, ok := old.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{
+		InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, VerifyPeerCertificate: pinVerifier(pins),
+	}}
+	transport.IdleConnTimeout = 90 * time.Second
+	if h.dialOverride != nil {
+		transport.DialContext = h.dialOverride
+	} else {
+		transport.DialContext = guardedDialer().DialContext
+	}
+	if h.Timeout > 0 {
+		transport.TLSHandshakeTimeout = h.Timeout
+	}
+	c := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+	h.pinnedClients[url] = c
+	h.pinnedMap[url] = key
+	return c
+}
+
+func (h *HTTPInfoClient) ensureMu() {
+	if h.mu == nil {
+		h.mu = &sync.Mutex{}
+	}
 }
 
 type providerInfoBody struct {
@@ -68,33 +113,20 @@ type providerInfoBody struct {
 }
 
 func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error) {
-	client := h.Client
-	if client == nil {
-		var tlsc *tls.Config
-		var dialCtx func(ctx context.Context, network, addr string) (net.Conn, error)
-		if h.Pinned {
-			if err := validateProviderURL(url); err != nil {
-				return nil, err
-			}
-			if len(pins) == 0 {
-				return nil, errNoTLSPins
-			}
-			tlsc = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, VerifyPeerCertificate: pinVerifier(pins)}
-			dialCtx = h.dialOverride
-			if dialCtx == nil {
-				dialCtx = guardedDialer().DialContext
-			}
+	var client *http.Client
+	switch {
+	case h.Client != nil:
+		client = h.Client
+	case h.Pinned:
+		if err := validateProviderURL(url); err != nil {
+			return nil, err
 		}
-		transport := &http.Transport{TLSClientConfig: tlsc, ForceAttemptHTTP2: false}
-		if dialCtx != nil {
-			transport.DialContext = dialCtx
-		} else if h.dialOverride != nil {
-			transport.DialContext = h.dialOverride
+		if len(pins) == 0 {
+			return nil, errNoTLSPins
 		}
-		if h.Timeout > 0 {
-			transport.TLSHandshakeTimeout = h.Timeout
-		}
-		client = &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+		client = h.transportClient(url, pins)
+	default:
+		client = &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/info", nil)
 	if err != nil {

@@ -106,7 +106,7 @@ func TestK8PinnedTransportIsReusedPerPinSet(t *testing.T) {
 
 func TestK8WindowEndFarAheadAnswers425(t *testing.T) {
 	f := newUsageFixture(t)
-	raw := []byte(`{"window_start":1800000000,"window_end":1800000600,"items":[]}`)
+	raw := []byte(`{"window_start":1800000000,"window_end":1800000060,"items":[]}`)
 	code, respBody, _, _, err := f.br.HandleUsage(context.Background(), "prov-1", raw)
 	if err != nil {
 		t.Fatal(err)

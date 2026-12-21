@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -49,6 +50,9 @@ func main() {
 	chainID, err := strconv.ParseInt(env("CHAIN_ID", "16602"), 10, 64)
 	if err != nil {
 		log.Fatal("bad CHAIN_ID", zap.Error(err))
+	}
+	if err := mockModeStartupError(mockTee, chainID); err != nil {
+		log.Fatal("refusing to start", zap.Error(err))
 	}
 	registry := env("TAPP_REGISTRY", "")
 	rpcURL := env("RPC_URL", "")
@@ -112,6 +116,8 @@ func main() {
 
 	go refreshLoop(ctx, broker, log)
 	go accountLoop(ctx, broker, log)
+	stopWarn := startMockWarnLoop(ctx, log, mockTee, time.Minute)
+	defer stopWarn()
 
 	srv := &http.Server{Addr: ":" + port, Handler: broker.Handler()}
 	log.Info("acctbroker listening",
@@ -159,4 +165,32 @@ func accountLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
 			}
 		}
 	}
+}
+
+func mockModeStartupError(mockTee bool, chainID int64) error {
+	if mockTee && chainID == 16661 {
+		return errors.New("mock TEE mode is not allowed on mainnet (CHAIN_ID 16661)")
+	}
+	return nil
+}
+
+func startMockWarnLoop(ctx context.Context, log *zap.Logger, mockTee bool, interval time.Duration) func() {
+	if !mockTee {
+		return func() {}
+	}
+	warnCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		log.Warn("mock TEE mode")
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-warnCtx.Done():
+				return
+			case <-t.C:
+				log.Warn("mock TEE mode")
+			}
+		}
+	}()
+	return cancel
 }

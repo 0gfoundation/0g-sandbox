@@ -304,8 +304,26 @@ func userBodyMinusBrokerFields(body []byte) ([]byte, error) {
 	return json.Marshal(m)
 }
 
+type providerSandboxBody struct {
+	ID          string         `json:"id"`
+	State       string         `json:"state"`
+	CPU         int64          `json:"cpu"`
+	Memory      int64          `json:"memory"`
+	Disk        int64          `json:"disk"`
+	Labels      map[string]any `json:"labels"`
+	Snapshot    map[string]any `json:"snapshot"`
+	Timestamps  map[string]any `json:"timestamps"`
+	PreviewURLs map[string]any `json:"preview_urls"`
+}
+
 func parsedJSONBody(body []byte) ([]byte, bool) {
-	var v any
+	var probe struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &probe); err == nil && probe.Error != "" {
+		return body, true
+	}
+	var v providerSandboxBody
 	if err := json.Unmarshal(body, &v); err != nil {
 		return nil, false
 	}

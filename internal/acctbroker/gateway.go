@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -17,12 +19,15 @@ type ProviderGateway interface {
 }
 
 type GatewayClient struct {
-	key          *ecdsa.PrivateKey
-	appID        string
-	pinned       bool
-	client       *http.Client
-	pinSource    func(ctx context.Context, appID string) ([]string, error)
-	dialOverride func(ctx context.Context, network, addr string) (net.Conn, error)
+	key           *ecdsa.PrivateKey
+	appID         string
+	pinned        bool
+	client        *http.Client
+	pinSource     func(ctx context.Context, appID string) ([]string, error)
+	dialOverride  func(ctx context.Context, network, addr string) (net.Conn, error)
+	mu            sync.Mutex
+	pinnedConns   map[string]string
+	pinnedClients map[string]*http.Client
 }
 
 func NewGateway(key *ecdsa.PrivateKey, appID string, pinned bool) *GatewayClient {
@@ -32,6 +37,31 @@ func NewGateway(key *ecdsa.PrivateKey, appID string, pinned bool) *GatewayClient
 
 func (g *GatewayClient) SetPinSource(fn func(ctx context.Context, appID string) ([]string, error)) {
 	g.pinSource = fn
+}
+
+func (g *GatewayClient) pinnedClient(appID string, pins []string) *http.Client {
+	key := strings.Join(pins, ",")
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pinnedClients == nil {
+		g.pinnedClients = map[string]*http.Client{}
+		g.pinnedConns = map[string]string{}
+	}
+	if c, ok := g.pinnedClients[appID]; ok && g.pinnedConns[appID] == key {
+		return c
+	}
+	if old, ok := g.pinnedClients[appID]; ok {
+		old.Transport.(*http.Transport).CloseIdleConnections()
+	}
+	tr := pinnedTransport(pins)
+	tr.IdleConnTimeout = 90 * time.Second
+	if g.dialOverride != nil {
+		tr.DialContext = g.dialOverride
+	}
+	c := &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: noRedirect}
+	g.pinnedClients[appID] = c
+	g.pinnedConns[appID] = key
+	return c
 }
 
 func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte) (int, []byte, error) {
@@ -50,11 +80,7 @@ func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, p
 		if len(pins) == 0 {
 			return 0, nil, errNoTLSPins
 		}
-		tr := pinnedTransport(pins)
-		if g.dialOverride != nil {
-			tr.DialContext = g.dialOverride
-		}
-		client = &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: noRedirect}
+		client = g.pinnedClient(listing.AppID, pins)
 	}
 	headers, err := appauth.Sign(g.key, g.appID, listing.AppID, method, pathAndQuery, body, payload, time.Now())
 	if err != nil {

@@ -168,7 +168,7 @@ func TestUsageReportChecksWindow(t *testing.T) {
 		body["window_end"] = f.br.Now().Unix() + 180
 	}
 	_, _, code, _ = f.report(t, future)
-	if code != 400 {
+	if code != 425 {
 		t.Fatalf("future window_end code = %d", code)
 	}
 	old := func(body map[string]any) {

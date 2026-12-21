@@ -83,7 +83,11 @@ func newTrustFixture(t *testing.T) *trustFixture {
 		CreatedAt: now, UpdatedAt: now, Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateOrder(context.Background(), openOrder("ord-1", "prov-1", "sbx-1", "acc-1", "pr-1", "key-1")); err != nil {
+	o := openOrder("ord-1", "prov-1", "sbx-1", "acc-1", "pr-1", "key-1")
+	o.OpenedAt = time.Now().Add(-2 * time.Hour).Unix()
+	o.CreatedAt = o.OpenedAt
+	o.UpdatedAt = o.OpenedAt
+	if err := store.CreateOrder(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
 	return f2
