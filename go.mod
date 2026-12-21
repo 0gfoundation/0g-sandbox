@@ -17,6 +17,7 @@ require (
 	golang.org/x/time v0.5.0
 	google.golang.org/grpc v1.79.1
 	google.golang.org/protobuf v1.36.10
+	modernc.org/sqlite v1.64.0
 )
 
 require (
@@ -138,6 +139,5 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.64.0 // indirect
 	rsc.io/tmplfunc v0.0.3 // indirect
 )
