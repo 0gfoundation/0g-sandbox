@@ -91,7 +91,7 @@ func (Nop) Notify(context.Context, Kind, Severity, string, map[string]any) {}
 // are suppressed; a different subject is a different alert.
 type Webhook struct {
 	webhookURL  string
-	provider    string // address surfaced in payload for multi-provider routing
+	provider    string
 	rdb         *redis.Client
 	dedupWindow time.Duration
 	httpClient  *http.Client
