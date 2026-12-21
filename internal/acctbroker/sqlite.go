@@ -117,8 +117,12 @@ var migrations = []string{
 		sent_at INTEGER NOT NULL DEFAULT 0,
 		attempts INTEGER NOT NULL DEFAULT 0,
 		received_at INTEGER NOT NULL,
+		answered_stop INTEGER NOT NULL DEFAULT 0,
+		run_secs INTEGER NOT NULL DEFAULT 0,
 		PRIMARY KEY (provider_app_id, sandbox_id, window_start)
 	)`,
+	`ALTER TABLE usage_windows ADD COLUMN answered_stop INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
 	`CREATE TABLE IF NOT EXISTS account_outbox (
 		seq INTEGER PRIMARY KEY AUTOINCREMENT,
 		provider_app_id TEXT NOT NULL,
@@ -183,6 +187,9 @@ var migrations = []string{
 func (s *SQLiteStore) Migrate() error {
 	for _, m := range migrations {
 		if _, err := s.db.Exec(m); err != nil {
+			if strings.Contains(err.Error(), "duplicate column name") {
+				continue
+			}
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
@@ -738,16 +745,19 @@ func (s *SQLiteStore) ProviderHasOpenOrders(ctx context.Context, providerAppID s
 }
 
 type windowRow struct {
-	AccountID    string
-	SandboxID    string
-	WindowStart  int64
-	ItemJSON     []byte
-	AnswerJSON   []byte
-	AccountItems []byte
-	CloseOrderID string
-	CloseAt      int64
-	StopOrderID  string
-	StopCount    int64
+	AccountID     string
+	SandboxID     string
+	WindowStart   int64
+	ItemJSON      []byte
+	AnswerJSON    []byte
+	AccountItems  []byte
+	CloseOrderID  string
+	CloseAt       int64
+	StopOrderID   string
+	RunSecs       int64
+	AnsweredStop  bool
+	CappedRunSecs bool
+	AlertStopCap  bool
 }
 
 func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error) {
@@ -866,19 +876,15 @@ func anyToInt(v any) int64 {
 	}
 }
 
-func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error {
+const stopRunCap = 5
+
+func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error) {
 	if len(rowsIn) == 0 {
-		return nil
-	}
-	values := make([]string, 0, len(rowsIn))
-	args := make([]any, 0, len(rowsIn)*6)
-	for _, r := range rowsIn {
-		values = append(values, "(?,?,?,?,?,?,strftime('%s','now'))")
-		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems)
+		return rowsIn, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	for _, r := range rowsIn {
@@ -888,34 +894,25 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, closed_at=?, updated_at=? WHERE id=? AND state=?`,
 			string(OrderClosed), r.CloseAt, r.CloseAt, r.CloseOrderID, string(OrderOpen)); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	stopRows := make([]windowRow, 0, len(rowsIn))
+	if err := s.capStopRunWindows(ctx, tx, providerAppID, rowsIn); err != nil {
+		return nil, err
+	}
+	values := make([]string, 0, len(rowsIn))
+	args := make([]any, 0, len(rowsIn)*8)
 	for _, r := range rowsIn {
-		if r.StopOrderID != "" {
-			stopRows = append(stopRows, r)
-		}
-	}
-	if len(stopRows) > 0 {
-		cases := make([]string, 0, len(stopRows))
-		args := make([]any, 0, len(stopRows)*2)
-		for _, r := range stopRows {
-			cases = append(cases, "WHEN ? THEN ?")
-			args = append(args, r.StopOrderID, r.StopCount)
-		}
-		s.queries.Add(1)
-		if _, err := tx.ExecContext(ctx, `UPDATE orders SET stop_count=CASE id `+strings.Join(cases, " ")+
-			` ELSE stop_count END`, args...); err != nil {
-			return err
-		}
+		values = append(values, "(?,?,?,?,?,?,?,?,strftime('%s','now'))")
+		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems,
+			boolInt(r.AnsweredStop), r.RunSecs)
 	}
 	stmtW := `INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at)
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,received_at)
 		VALUES ` + strings.Join(values, ",")
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, stmtW, args...); err != nil {
-		return wrapUnique(err)
+		return nil, wrapUnique(err)
 	}
 	oValues := make([]string, 0, len(rowsIn))
 	oArgs := make([]any, 0, len(rowsIn)*5)
@@ -931,8 +928,63 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 			VALUES ` + strings.Join(oValues, ",")
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, stmtO, oArgs...); err != nil {
-			return wrapUnique(err)
+			return nil, wrapUnique(err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return rowsIn, nil
+}
+
+func (s *SQLiteStore) stopRunCount(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string, windowStart int64) (int64, error) {
+	s.queries.Add(1)
+	var count int64
+	err := tx.QueryRowContext(ctx, `SELECT CASE
+		WHEN EXISTS (SELECT 1 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3 AND answered_stop=0)
+		THEN (?3 - (SELECT window_start + 60 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3 AND answered_stop=0 ORDER BY window_start DESC LIMIT 1)) / 60
+		WHEN EXISTS (SELECT 1 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3)
+		THEN (?3 - (SELECT MIN(window_start) FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3)) / 60
+		ELSE 0 END`, providerAppID, sandboxID, windowStart).Scan(&count)
+	if count < 0 {
+		count = 0
+	}
+	return count, err
+}
+
+func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, providerAppID string, rowsIn []windowRow) error {
+	for i := range rowsIn {
+		r := &rowsIn[i]
+		if r.StopOrderID == "" || !r.AnsweredStop || r.RunSecs <= 0 {
+			continue
+		}
+		count, err := s.stopRunCount(ctx, tx, providerAppID, r.SandboxID, r.WindowStart)
+		if err != nil {
+			return err
+		}
+		if count < stopRunCap {
+			continue
+		}
+		var items []AccountItem
+		if len(r.AccountItems) > 0 {
+			if err := json.Unmarshal(r.AccountItems, &items); err != nil {
+				return err
+			}
+		}
+		kept := items[:0]
+		for _, it := range items {
+			if it.SKU == "sandbox.cpu" || it.SKU == "sandbox.mem" {
+				continue
+			}
+			kept = append(kept, it)
+		}
+		keptJSON, err := json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+		r.AccountItems = keptJSON
+		r.CappedRunSecs = true
+		r.AlertStopCap = count == stopRunCap
+	}
+	return nil
 }

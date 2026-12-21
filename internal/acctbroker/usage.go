@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"strconv"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
@@ -57,6 +58,10 @@ func findOrder(snap *snapshot, providerAppID string, item *UsageItem) *Order {
 }
 
 func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []byte) (int, []byte, map[string]ItemAnswer, []AccountItem, error) {
+	lockAny, _ := b.reportLocks.LoadOrStore(providerAppID, &sync.Mutex{})
+	lock := lockAny.(*sync.Mutex)
+	lock.Lock()
+	defer lock.Unlock()
 	now := b.Now().Unix()
 	var report UsageReport
 	if err := strictDecode(raw, &report); err != nil {
@@ -135,36 +140,21 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		default:
 			billable = true
 		}
-		var stopUpdate int64
-		if billable && order != nil {
-			answer = b.tripleAnswer(snap, order, now)
-			stopUpdate = order.StopCount
-			if answer.Verdict == "continue" {
-				stopUpdate = 0
-			} else if item.RunSecs > 0 {
-				stopUpdate = order.StopCount + 1
-				if stopUpdate == 6 {
-					b.alertWarn(alert.KindProviderIgnoresStop, "a provider keeps reporting run seconds after a stop",
-						map[string]any{"order": order.ID, "provider": providerAppID, "sandbox": item.SandboxID})
-				}
-				if stopUpdate > 5 {
-					item.RunSecs = 0
-				}
-			}
-		}
 		var items []AccountItem
 		if billable && order != nil {
+			answer = b.tripleAnswer(snap, order, now)
 			items = b.accountItems(providerAppID, order, &item, report.WindowStart, report.WindowEnd)
-			billed = append(billed, items...)
 		}
 		answers[item.SandboxID] = answer
 		ansJSON, _ := json.Marshal(answer)
 		itemsJSON, _ := json.Marshal(items)
 		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
-			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON}
-		if billable && order != nil && stopUpdate != order.StopCount {
-			row.StopOrderID = order.ID
-			row.StopCount = stopUpdate
+			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON, RunSecs: item.RunSecs}
+		if order != nil && answer.Verdict == "stop" {
+			row.AnsweredStop = true
+			if billable {
+				row.StopOrderID = order.ID
+			}
 		}
 		if item.Closed && billable && order != nil && order.State == OrderOpen {
 			row.CloseOrderID = order.ID
@@ -172,9 +162,26 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		}
 		newWindows = append(newWindows, row)
 	}
+	stored := newWindows
 	if len(newWindows) > 0 {
-		if err := b.Store.InsertUsageWindowsBatch(ctx, providerAppID, newWindows); err != nil {
+		rowsOut, err := b.Store.InsertUsageWindowsBatch(ctx, providerAppID, newWindows)
+		if err != nil {
 			return http.StatusInternalServerError, nil, nil, nil, err
+		}
+		stored = rowsOut
+	}
+	billed = []AccountItem{}
+	for i := range stored {
+		if stored[i].AlertStopCap {
+			b.alertWarn(alert.KindProviderIgnoresStop, "a provider keeps reporting run seconds after a stop",
+				map[string]any{"order": stored[i].StopOrderID, "provider": providerAppID, "sandbox": stored[i].SandboxID})
+		}
+		if len(stored[i].AccountItems) > 0 {
+			var its []AccountItem
+			if err := json.Unmarshal(stored[i].AccountItems, &its); err != nil {
+				return http.StatusInternalServerError, nil, nil, nil, err
+			}
+			billed = append(billed, its...)
 		}
 	}
 	resp := writeJSON(http.StatusOK, map[string]any{"sandboxes": answers})

@@ -43,7 +43,7 @@ func TestR4SixtyParallelReportsAfterAStopBillFiveRunWindows(t *testing.T) {
 	f := r4P4Fixture(t)
 	p := int64(1800000000)
 	now := f.br.Now().Unix()
-	for _, pre := range []int64{now - 3780, now - 3720} {
+	for _, pre := range []int64{now - 3720, now - 3660} {
 		r4P4BilledRunWindow(t, f.br, pre)
 	}
 	r4P4StopFrom(t, f, f.br.Now().Unix())
@@ -80,7 +80,7 @@ func TestR4OutOfOrderArrivalGivesTheSameTotal(t *testing.T) {
 		f := r4P4Fixture(t)
 		p := int64(1800000000)
 		now := f.br.Now().Unix()
-		for _, pre := range []int64{now - 3780, now - 3720} {
+		for _, pre := range []int64{now - 3720, now - 3660} {
 			r4P4BilledRunWindow(t, f.br, pre)
 		}
 		r4P4StopFrom(t, f, f.br.Now().Unix())
