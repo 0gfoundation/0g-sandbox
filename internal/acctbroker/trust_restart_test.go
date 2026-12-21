@@ -39,12 +39,12 @@ func TestTeeResolverExpiryIsIdentityExpiry(t *testing.T) {
 }
 
 type trustFixture struct {
-	t         *testing.T
-	store     *SQLiteStore
-	br        *Broker
-	provKey   *ecdsa.PrivateKey
-	ownerKey  *ecdsa.PrivateKey
-	nonceSeq  int
+	t        *testing.T
+	store    *SQLiteStore
+	br       *Broker
+	provKey  *ecdsa.PrivateKey
+	ownerKey *ecdsa.PrivateKey
+	nonceSeq int
 }
 
 func newTrustFixture(t *testing.T) *trustFixture {
@@ -67,8 +67,8 @@ func newTrustFixture(t *testing.T) *trustFixture {
 	dummyKey, _ := crypto.GenerateKey()
 	br := &Broker{
 		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
-		Resolver: resolver,
+		Registry:    "0x1234567890123456789012345678901234567890",
+		Resolver:    resolver,
 		Key:         dummyKey,
 		OwnerReader: &fakeRegistry{owners: map[string]common.Address{}},
 		Now:         time.Now,

@@ -322,6 +322,9 @@ func TestOwnerReadCachedTenMinutes(t *testing.T) {
 	body := f.submit("prov-1", nil, nil)
 	assertCode(t, body, http.StatusOK)
 	reg := f.br.OwnerReader.(*fakeRegistry)
+	if err := f.br.RefreshListings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	before := reg.calls.Load()
 	mutateOwnerCache(f.br, f.br.Now().Add(-9*time.Minute))
 	if err := f.br.RefreshListings(context.Background()); err != nil {
@@ -425,19 +428,14 @@ func TestInfoFetchPinsTLS(t *testing.T) {
 	defer server.Close()
 	goodPin := pinOf(t, server.Certificate())
 	client := &HTTPInfoClient{Pinned: true}
-	info, err := client.FetchInfo(context.Background(), server.URL, []string{goodPin})
-	if err != nil {
-		t.Fatalf("pinned fetch: %v", err)
+	if _, err := client.FetchInfo(context.Background(), server.URL, []string{goodPin}); err == nil {
+		t.Fatal("loopback target accepted by pinned info client")
 	}
-	if !info.SealedOnly || info.Rate.CPUKSecMicros != 1 {
-		t.Fatalf("info = %+v", info)
-	}
-	_, err = client.FetchInfo(context.Background(), server.URL, []string{strings.Repeat("ab", 32)})
-	if err == nil {
-		t.Fatal("wrong pin accepted")
+	if _, err := client.FetchInfo(context.Background(), "http://"+strings.TrimPrefix(server.URL, "https://"), []string{goodPin}); err == nil {
+		t.Fatal("http target accepted by pinned info client")
 	}
 	unpinned := &HTTPInfoClient{Pinned: false, Client: &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}}
-	if _, err = unpinned.FetchInfo(context.Background(), server.URL, []string{strings.Repeat("ab", 32)}); err != nil {
+	if _, err := unpinned.FetchInfo(context.Background(), server.URL, []string{strings.Repeat("ab", 32)}); err != nil {
 		t.Fatalf("unpinned fetch: %v", err)
 	}
 }

@@ -60,6 +60,14 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 	return &rc, nil
 }
 
+func (b *Broker) PinsFor(ctx context.Context, appID string) ([]string, error) {
+	resolved, err := b.resolveApp(ctx, appID)
+	if err != nil {
+		return nil, err
+	}
+	return resolved.tlsPins, nil
+}
+
 func (b *Broker) currentOwner(ctx context.Context, appID string) (common.Address, error) {
 	now := b.Now()
 	if b.ownerCacheTTL == 0 {
@@ -102,13 +110,16 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 	if sub.Type != ListingTypeV1 {
 		return statusBody(http.StatusBadRequest)
 	}
-	if sub.ChainID != b.ChainID {
+	if sub.ChainID != b.ChainID || !strings.EqualFold(sub.Registry, b.Registry) {
+		return statusBody(http.StatusBadRequest)
+	}
+	if err := validateProviderURL(sub.URL); err != nil {
 		return statusBody(http.StatusBadRequest)
 	}
 	if sub.ExpiresAt <= now.Unix() || sub.ExpiresAt > now.Add(listingMaxWindow).Unix() {
 		return statusBody(http.StatusBadRequest)
 	}
-	owner, err := b.currentOwner(ctx, sub.AppID)
+	owner, err := b.OwnerReader.AppOwner(ctx, sub.AppID)
 	if err != nil {
 		return statusBody(http.StatusBadGateway)
 	}
@@ -164,13 +175,13 @@ func (b *Broker) HandleDelisting(ctx context.Context, appID string, body []byte,
 	if err := strictDecode(body, &sub); err != nil {
 		return statusBody(http.StatusBadRequest), nil
 	}
-	if sub.Type != DelistingTypeV1 || sub.AppID != appID || sub.ChainID != b.ChainID {
+	if sub.Type != DelistingTypeV1 || sub.AppID != appID || sub.ChainID != b.ChainID || !strings.EqualFold(sub.Registry, b.Registry) {
 		return statusBody(http.StatusBadRequest), nil
 	}
 	if sub.ExpiresAt <= now.Unix() || sub.ExpiresAt > now.Add(listingMaxWindow).Unix() {
 		return statusBody(http.StatusBadRequest), nil
 	}
-	owner, err := b.currentOwner(ctx, appID)
+	owner, err := b.OwnerReader.AppOwner(ctx, appID)
 	if err != nil {
 		return statusBody(http.StatusBadGateway), nil
 	}
@@ -215,8 +226,15 @@ func (b *Broker) RefreshListings(ctx context.Context) error {
 			resolved, err := b.resolveApp(ctx, l.AppID)
 			if err != nil {
 				ok = false
-			} else if _, err := b.InfoClient.FetchInfo(ctx, l.URL, resolved.tlsPins); err != nil {
+			} else if info, err := b.InfoClient.FetchInfo(ctx, l.URL, resolved.tlsPins); err != nil {
 				ok = false
+			} else {
+				l.Rate = info.Rate
+				l.SealedOnly = info.SealedOnly
+				l.UpdatedAt = b.Now().Unix()
+				if err := b.Store.UpsertListing(ctx, &l); err != nil {
+					return err
+				}
 			}
 		}
 		target := ListingListed

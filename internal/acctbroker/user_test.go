@@ -69,6 +69,7 @@ type fakeProviderServer struct {
 	failN          atomic.Int64
 	creates        atomic.Int64
 	deletes        atomic.Int64
+	lastCreateBody atomic.Value
 	answerCpuDelta int64
 	owner          string
 	pins           []string
@@ -90,6 +91,7 @@ func testProviderHandler(p *fakeProviderServer, resolver appauth.Resolver, nonce
 				return
 			}
 			p.creates.Add(1)
+			p.lastCreateBody.Store(string(body))
 			if p.failMode == "rate_mismatch" && p.failN.Add(-1) >= 0 {
 				w.WriteHeader(http.StatusConflict)
 				w.Write([]byte(`{"error":"rate_mismatch","rate":{"cpu_ksec_micros":1,"mem_gb_ksec_micros":2,"disk_gb_kmin_micros":3}}`))
@@ -97,6 +99,16 @@ func testProviderHandler(p *fakeProviderServer, resolver appauth.Resolver, nonce
 			}
 			if p.failMode == "503" {
 				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if p.failMode == "400" {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":"boom"}`))
+				return
+			}
+			if p.failMode == "garbage_create" {
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(`not-json`))
 				return
 			}
 			var req map[string]any
@@ -111,8 +123,17 @@ func testProviderHandler(p *fakeProviderServer, resolver appauth.Resolver, nonce
 		default:
 			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodDelete {
 				p.deletes.Add(1)
+				if p.failMode == "delete_503" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				w.WriteHeader(http.StatusOK)
 				w.Write([]byte(`{}`))
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodGet && p.failMode == "garbage_get" {
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(`not-json`))
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {

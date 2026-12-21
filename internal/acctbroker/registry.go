@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -69,17 +70,25 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 	client := h.Client
 	if client == nil {
 		var tlsc *tls.Config
+		var dialCtx func(ctx context.Context, network, addr string) (net.Conn, error)
 		if h.Pinned {
+			if err := validateProviderURL(url); err != nil {
+				return nil, err
+			}
 			if len(pins) == 0 {
-				return nil, errors.New("acctbroker: no tls pins for provider")
+				return nil, errNoTLSPins
 			}
 			tlsc = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, VerifyPeerCertificate: pinVerifier(pins)}
+			dialCtx = guardedDialer().DialContext
 		}
 		transport := &http.Transport{TLSClientConfig: tlsc, ForceAttemptHTTP2: false}
+		if dialCtx != nil {
+			transport.DialContext = dialCtx
+		}
 		if h.Timeout > 0 {
 			transport.TLSHandshakeTimeout = h.Timeout
 		}
-		client = &http.Client{Transport: transport, Timeout: 10 * time.Second}
+		client = &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/info", nil)
 	if err != nil {

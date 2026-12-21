@@ -100,7 +100,9 @@ func main() {
 	broker.SetKeys(key, signerAddress)
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
 	broker.SetOrderIDs(uuid.NewString)
-	broker.SetGateway(acctbroker.NewGateway(key, appID, !mockTee))
+	gateway := acctbroker.NewGateway(key, appID, !mockTee)
+	gateway.SetPinSource(broker.PinsFor)
+	broker.SetGateway(gateway)
 	if err := broker.RebuildTrust(ctx); err != nil {
 		log.Fatal("rebuild trust set", zap.Error(err))
 	}
@@ -142,6 +144,9 @@ func accountLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
 		case <-t.C:
 			if err := b.PollFeed(ctx); err != nil {
 				log.Warn("account feed failed", zap.Error(err))
+			}
+			if err := b.ReapPlacingOrders(ctx); err != nil {
+				log.Warn("placing-order reaper failed", zap.Error(err))
 			}
 			if err := b.DrainOutbox(ctx, 100); err != nil {
 				log.Warn("outbox drain failed", zap.Error(err))

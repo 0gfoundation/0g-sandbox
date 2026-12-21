@@ -134,6 +134,13 @@ var migrations = []string{
 		nonce TEXT PRIMARY KEY,
 		expires_at INTEGER NOT NULL
 	)`,
+	`CREATE TABLE IF NOT EXISTS placing_forwards (
+		order_id TEXT PRIMARY KEY,
+		provider_app_id TEXT NOT NULL,
+		forward_body BLOB NOT NULL,
+		payload BLOB NOT NULL,
+		updated_at INTEGER NOT NULL
+	)`,
 	`CREATE TABLE IF NOT EXISTS account_states (
 		account_id TEXT PRIMARY KEY,
 		stopped INTEGER NOT NULL DEFAULT 0,
@@ -475,6 +482,39 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 		return wrapUnique(err)
 	}
 	return tx.Commit()
+}
+
+func (s *SQLiteStore) SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte) error {
+	_, err := s.exec(ctx, `INSERT INTO placing_forwards(order_id,provider_app_id,forward_body,payload,updated_at)
+		VALUES (?,?,?,?,strftime('%s','now'))
+		ON CONFLICT(order_id) DO UPDATE SET provider_app_id=excluded.provider_app_id,
+		forward_body=excluded.forward_body, payload=excluded.payload, updated_at=excluded.updated_at`,
+		orderID, providerAppID, forwardBody, payload)
+	return err
+}
+
+func (s *SQLiteStore) ListPlacingForwards(ctx context.Context) ([]PlacingForward, error) {
+	rows, err := s.query(ctx, `SELECT f.order_id, f.provider_app_id, f.forward_body, f.payload, o.updated_at
+		FROM placing_forwards f JOIN orders o ON o.id = f.order_id
+		WHERE o.state = ? ORDER BY o.updated_at`, string(OrderPlacing))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PlacingForward
+	for rows.Next() {
+		var pf PlacingForward
+		if err := rows.Scan(&pf.OrderID, &pf.ProviderAppID, &pf.ForwardBody, &pf.Payload, &pf.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, pf)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) DeletePlacingForward(ctx context.Context, orderID string) error {
+	_, err := s.exec(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID)
+	return err
 }
 
 func (s *SQLiteStore) ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error) {

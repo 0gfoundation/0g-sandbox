@@ -184,10 +184,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		if err := b.Store.CreateOrder(ctx, order); err != nil {
 			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 		}
-		forwardBody, _ := json.Marshal(map[string]any{
-			"cpu": req.CPU, "mem_gb": req.MemGB, "disk_gb": req.DiskGB,
-			"image": req.Image, "sealed": req.Sealed, "registry": req.Registry,
-		})
+		forwardBody, err := userBodyMinusBrokerFields(body)
+		if err != nil {
+			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		}
 		payload, _ := json.Marshal(map[string]any{
 			"account_id":   uc.key.AccountID,
 			"principal_id": uc.key.PrincipalID,
@@ -195,19 +195,23 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			"order_id":     orderID,
 			"rate":         cand.Rate,
 		})
+		if err := b.Store.SavePlacingForward(ctx, orderID, cand.AppID, forwardBody, payload); err != nil {
+			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		}
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand, http.MethodPost, "/api/sandbox", forwardBody, payload)
 		lastStatus = status
 		if err != nil {
 			status = 0
+			continue
 		}
 		if status == http.StatusOK {
 			var pr providerResp
 			if err := json.Unmarshal(respBody, &pr); err != nil || pr.ID == "" {
-				b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
-				continue
+				return statusBody(http.StatusBadGateway), http.StatusBadGateway
 			}
 			if pr.CPU != req.CPU || pr.MemGB != req.MemGB || pr.DiskGB != req.DiskGB {
 				b.ProviderGateway.Forward(ctx, &cand, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
+				b.Store.DeletePlacingForward(ctx, orderID)
 				b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
 				return writeJSON(http.StatusConflict, map[string]any{
 					"error": "size_mismatch", "cpu": pr.CPU, "mem_gb": pr.MemGB, "disk_gb": pr.DiskGB,
@@ -216,14 +220,16 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, pr.CPU, pr.MemGB, pr.DiskGB, cand.Rate); err != nil {
 				return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 			}
-			var out map[string]any
-			json.Unmarshal(respBody, &out)
-			if out == nil {
-				out = map[string]any{}
+			b.Store.DeletePlacingForward(ctx, orderID)
+			out, ok := parsedJSONBody(respBody)
+			if !ok {
+				return statusBody(http.StatusBadGateway), http.StatusBadGateway
 			}
-			out["provider_app_id"] = cand.AppID
-			out["rate"] = cand.Rate
-			return writeJSON(http.StatusOK, out), http.StatusOK
+			merged := map[string]any{}
+			json.Unmarshal(out, &merged)
+			merged["provider_app_id"] = cand.AppID
+			merged["rate"] = cand.Rate
+			return writeJSON(http.StatusOK, merged), http.StatusOK
 		}
 		if status == http.StatusConflict {
 			var conflict struct {
@@ -239,12 +245,51 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				}
 			}
 		}
+		b.Store.DeletePlacingForward(ctx, orderID)
 		b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
+		if status == http.StatusServiceUnavailable || (status == http.StatusConflict && isRateMismatch(respBody)) {
+			continue
+		}
+		if out, ok := parsedJSONBody(respBody); ok {
+			return out, status
+		}
+		return statusBody(http.StatusBadGateway), http.StatusBadGateway
 	}
 	if lastStatus == http.StatusServiceUnavailable {
 		return statusBody(http.StatusServiceUnavailable), http.StatusServiceUnavailable
 	}
 	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed"}), http.StatusServiceUnavailable
+}
+
+func userBodyMinusBrokerFields(body []byte) ([]byte, error) {
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, err
+	}
+	delete(m, "provider_app_id")
+	delete(m, "providers")
+	delete(m, "max_rate")
+	return json.Marshal(m)
+}
+
+func parsedJSONBody(body []byte) ([]byte, bool) {
+	var v any
+	if err := json.Unmarshal(body, &v); err != nil {
+		return nil, false
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func isRateMismatch(respBody []byte) bool {
+	var conflict struct {
+		Error string `json:"error"`
+	}
+	json.Unmarshal(respBody, &conflict)
+	return conflict.Error == "rate_mismatch"
 }
 
 func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
@@ -317,15 +362,23 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		fwdBody = []byte{}
 	}
 	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
+	if r.Method == http.MethodDelete {
+		b.Store.SetOrderForward(r.Context(), order.ID, OrderClosed, b.Now().Unix())
+		for attempt := 0; attempt < 3 && (err != nil || status != http.StatusOK); attempt++ {
+			status, respBody, err = b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
+		}
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
-	if status == http.StatusOK && r.Method == http.MethodDelete {
-		b.Store.SetOrderForward(r.Context(), order.ID, OrderClosed, b.Now().Unix())
+	out, ok := parsedJSONBody(respBody)
+	if !ok {
+		w.WriteHeader(http.StatusBadGateway)
+		return
 	}
 	w.WriteHeader(status)
-	w.Write(respBody)
+	w.Write(out)
 }
 
 func (b *Broker) findOrderForAccount(ctx context.Context, accountID, sandboxID string) (*Order, error) {
