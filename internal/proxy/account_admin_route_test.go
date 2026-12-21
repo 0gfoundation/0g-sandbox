@@ -22,6 +22,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/events"
 	"github.com/alicebob/miniredis/v2"
+	miniredisserver "github.com/alicebob/miniredis/v2/server"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -51,6 +52,7 @@ func (wallClockNow) Now() time.Time { return time.Now() }
 type adminFixture struct {
 	h        *Handler
 	r        *gin.Engine
+	mr       *miniredis.Miniredis
 	rdb      *redis.Client
 	ledger   *acctusage.Ledger
 	sampler  *acctusage.Sampler
@@ -116,7 +118,7 @@ func newAdminFixture(t *testing.T, frames [][]daytona.Sandbox) *adminFixture {
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
 	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, func(string) bool { return false }, time.Now))
 	h.Register(group)
-	return &adminFixture{h: h, r: r, rdb: rdb, ledger: ledger, sampler: sampler, adminKey: adminKey, otherKey: otherKey}
+	return &adminFixture{h: h, r: r, mr: mr, rdb: rdb, ledger: ledger, sampler: sampler, adminKey: adminKey, otherKey: otherKey}
 }
 
 func nonceFor(t *testing.T) string {
@@ -390,5 +392,50 @@ func TestAdminRetireAnswersServiceUnavailableWhenTheSamplerIsBusy(t *testing.T) 
 	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-busy/retire", body, true, "o-busy")
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("retire while the sampler is busy must answer 503, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminRetireFailingToCloseAnswers500AndWritesNoAuditEntry(t *testing.T) {
+	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
+	seedAccountRecord(t, f, "o-fail", "sb-fail")
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.sampler.Lookup = stubSandboxGetter{}
+	fail := true
+	f.mr.Server().SetPreHook(func(c *miniredisserver.Peer, cmd string, args ...string) bool {
+		if fail && len(args) > 0 && strings.HasPrefix(args[0], "acct") &&
+			(strings.EqualFold(cmd, "set") || strings.EqualFold(cmd, "zadd") || strings.EqualFold(cmd, "del")) {
+			c.WriteError("WRITEDOWN the store is down")
+			return true
+		}
+		return false
+	})
+	body, _ := json.Marshal(map[string]string{"reason": "no"})
+	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-fail/retire", body, true, "o-fail")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("a failed close must answer 500, got %d: %s", w.Code, w.Body.String())
+	}
+	list, err := events.List(context.Background(), f.rdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range list {
+		if e.Type == "order_retired" {
+			t.Fatalf("a failed close must write no retired audit entry, got %+v", list)
+		}
+	}
+	rec, err := f.ledger.Get(context.Background(), "sb-fail")
+	if err != nil || rec.Closed {
+		t.Fatalf("a failed close must leave the record open, got %+v %v", rec, err)
+	}
+	fail = false
+	w = f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-fail/retire", body, true, "o-fail")
+	if w.Code != http.StatusOK {
+		t.Fatalf("the retry must succeed once the store is back, got %d: %s", w.Code, w.Body.String())
+	}
+	rec, err = f.ledger.Get(context.Background(), "sb-fail")
+	if err != nil || !rec.Closed {
+		t.Fatalf("the retry must close the record, got %+v %v", rec, err)
 	}
 }
