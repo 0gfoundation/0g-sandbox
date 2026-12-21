@@ -23,7 +23,7 @@ func TestStopHandlerRequeuesUndecidableChainSandbox(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 8)
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks())
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
 	stopCh <- settler.StopSignal{SandboxID: "sb-chain", Reason: "insufficient_balance"}
 
 	deadline := time.Now().Add(5 * time.Second)
