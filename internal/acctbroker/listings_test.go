@@ -74,6 +74,11 @@ func (f *fakeInfo) FetchInfo(ctx context.Context, url string, pins []string) (*P
 	return info, nil
 }
 
+func (f *fakeInfo) FetchSnapshots(ctx context.Context, url string, pins []string) ([]SnapshotSize, error) {
+	f.calls.Add(1)
+	return nil, nil
+}
+
 type listingFixture struct {
 	t        *testing.T
 	store    *SQLiteStore

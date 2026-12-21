@@ -193,7 +193,8 @@ func TestR6CreateExcludesSnapshotsOutsideBounds(t *testing.T) {
 	r6SetSnaps(t, f.prov2, r6SnapList([]fakeSnapshotEntry{
 		{Name: "agentdna-base", State: "active", CPU: 2, Mem: 4, Disk: 10}}))
 	f.addListings()
-	code, parsed, _ := r6Create(t, f, map[string]any{"snapshot": "agentdna-base", "size": map[string]any{"cpu": 128, "mem_gb": 4, "disk_gb": 10}})
+	code, parsed, _ := r6Create(t, f, map[string]any{"snapshot": "agentdna-base", "provider_app_id": "prov-1",
+		"size": map[string]any{"cpu": 128, "mem_gb": 4, "disk_gb": 10}})
 	if code != http.StatusConflict || parsed["error"] != "no_provider" {
 		t.Fatalf("out-of-bounds snapshot: code %d body %v", code, parsed)
 	}

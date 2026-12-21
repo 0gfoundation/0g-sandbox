@@ -105,6 +105,10 @@ func (s stubInfo) FetchInfo(ctx context.Context, url string, pins []string) (*ac
 	return s(ctx, url, pins)
 }
 
+func (stubInfo) FetchSnapshots(ctx context.Context, url string, pins []string) ([]acctbroker.SnapshotSize, error) {
+	return []acctbroker.SnapshotSize{{Name: "agentdna-base", State: "active", CPU: 2, MemGB: 4, DiskGB: 10}}, nil
+}
+
 func signUser(t *testing.T, key *ecdsa.PrivateKey, method, path string, body []byte, provider common.Address) map[string]string {
 	t.Helper()
 	msg := map[string]any{
@@ -170,7 +174,7 @@ func TestEndToEndWithFake(t *testing.T) {
 			rawMsg, _ := base64.StdEncoding.DecodeString(r.Header.Get("X-App-Signed-Message"))
 			json.Unmarshal(rawMsg, &msg)
 			orderID.Store(msg.Payload.OrderID)
-			w.Write([]byte(`{"id":"sbx-e2e","cpu":2,"mem_gb":4,"disk_gb":10,"state":"started"}`))
+			w.Write([]byte(`{"id":"sbx-e2e","cpu":2,"memory":4,"disk":10,"state":"started"}`))
 		default:
 			w.Write([]byte(`{}`))
 		}
@@ -250,7 +254,7 @@ func TestEndToEndWithFake(t *testing.T) {
 		t.Fatalf("list: %d %s", listResp.StatusCode, listBody)
 	}
 
-	create := map[string]any{"cpu": 2, "mem_gb": 4, "disk_gb": 10, "image": "ubuntu"}
+	create := map[string]any{"snapshot": "agentdna-base", "image": "ubuntu"}
 	createRaw, _ := json.Marshal(create)
 	userDo := func(method, path string, in []byte) (int, []byte) {
 		r, _ := http.NewRequest(method, srv.URL+path, bytes.NewReader(in))

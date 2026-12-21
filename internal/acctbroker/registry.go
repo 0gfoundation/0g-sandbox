@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -150,6 +151,61 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 		Rate:        body.Account.Rate,
 		SealedOnly:  body.SealedOnly,
 	}, nil
+}
+
+func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []string) ([]SnapshotSize, error) {
+	var client *http.Client
+	switch {
+	case h.Client != nil:
+		client = h.Client
+	case h.Pinned:
+		if err := validateProviderURL(url); err != nil {
+			return nil, err
+		}
+		if len(pins) == 0 {
+			return nil, errNoTLSPins
+		}
+		client = h.transportClient(url, pins)
+	default:
+		client = &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/snapshots", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("acctbroker: /api/snapshots status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	list := []SnapshotSize{}
+	if err := json.Unmarshal(body, &list); err != nil {
+		var wrapped struct {
+			Items []SnapshotSize `json:"items"`
+		}
+		if err := json.Unmarshal(body, &wrapped); err != nil {
+			return nil, err
+		}
+		list = wrapped.Items
+	}
+	active := []SnapshotSize{}
+	for _, sn := range list {
+		if sn.State != "active" {
+			continue
+		}
+		active = append(active, sn)
+		if len(active) == 500 {
+			break
+		}
+	}
+	return active, nil
 }
 
 func pinVerifier(pins []string) func([][]byte, [][]*x509.Certificate) error {

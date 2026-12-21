@@ -149,6 +149,13 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 	if err != nil {
 		return statusBody(http.StatusBadGateway)
 	}
+	snaps, err := b.InfoClient.FetchSnapshots(ctx, sub.URL, resolved.tlsPins)
+	if err != nil {
+		return statusBody(http.StatusBadGateway)
+	}
+	if err := b.Store.ReplaceProviderSnapshots(ctx, sub.AppID, snaps); err != nil {
+		return statusBody(http.StatusInternalServerError)
+	}
 	fresh, err := b.Store.ConsumeListingNonce(ctx, sub.Nonce, sub.ExpiresAt)
 	if err != nil {
 		return statusBody(http.StatusInternalServerError)
@@ -251,15 +258,23 @@ func (b *Broker) RefreshListings(ctx context.Context) error {
 			} else if info, err := b.InfoClient.FetchInfo(ctx, l.URL, resolved.tlsPins); err != nil {
 				ok = false
 			} else {
-				l.Rate = info.Rate
-				l.SealedOnly = info.SealedOnly
-				l.BrokerAppID = info.BrokerAppID
-				l.UpdatedAt = b.Now().Unix()
-				if err := b.Store.UpsertListing(ctx, &l); err != nil {
+				snaps, err := b.InfoClient.FetchSnapshots(ctx, l.URL, resolved.tlsPins)
+				if err != nil {
+					ok = false
+				} else if err := b.Store.ReplaceProviderSnapshots(ctx, l.AppID, snaps); err != nil {
 					return err
 				}
-				if info.BrokerAppID != b.AppID || !rateInRange(&info.Rate) {
-					ok = false
+				if ok {
+					l.Rate = info.Rate
+					l.SealedOnly = info.SealedOnly
+					l.BrokerAppID = info.BrokerAppID
+					l.UpdatedAt = b.Now().Unix()
+					if err := b.Store.UpsertListing(ctx, &l); err != nil {
+						return err
+					}
+					if info.BrokerAppID != b.AppID || !rateInRange(&info.Rate) {
+						ok = false
+					}
 				}
 			}
 		}

@@ -184,7 +184,7 @@ func TestCreateForwardsUserBodyMinusBrokerFields(t *testing.T) {
 	if _, ok := got["max_rate"]; ok {
 		t.Fatalf("provider body carries max_rate: %s", lastCreateBodyOf(f))
 	}
-	if got["cpu"] != float64(2) || got["mem_gb"] != float64(4) || got["disk_gb"] != float64(10) {
+	if got["snapshot"] != "agentdna-base" {
 		t.Fatalf("provider body = %s", lastCreateBodyOf(f))
 	}
 }
@@ -205,7 +205,7 @@ func TestCreateTimeoutLeavesPlacingAndReaperSettles(t *testing.T) {
 	if len(orders) != 1 || orders[0].State != OrderPlacing {
 		t.Fatalf("timed-out order state = %+v", orders)
 	}
-	sg.resps = append(sg.resps, scriptResp{status: 200, body: `{"id":"sbx-late","cpu":2,"mem_gb":4,"disk_gb":10}`})
+	sg.resps = append(sg.resps, scriptResp{status: 200, body: `{"id":"sbx-late","cpu":2,"memory":4,"disk":10}`})
 	now = now.Add(90 * time.Second)
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)

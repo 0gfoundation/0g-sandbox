@@ -63,7 +63,7 @@ func (g *k5Gateway) Forward(ctx context.Context, l *Listing, method, pathAndQuer
 		r := <-g.release
 		return r.status, []byte(r.body), r.err
 	default:
-		return http.StatusOK, []byte(`{"id":"sbx-reaped","cpu":2,"mem_gb":4,"disk_gb":10}`), nil
+		return http.StatusOK, []byte(`{"id":"sbx-reaped","cpu":2,"memory":4,"disk":10}`), nil
 	}
 }
 
@@ -77,6 +77,10 @@ func k5ThirdListing(t *testing.T, f *userFixture) {
 		State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 900, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, SealedOnly: false, BrokerAppID: "broker-1",
 		FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.ReplaceProviderSnapshots(context.Background(), "prov-3",
+		[]SnapshotSize{{Name: "agentdna-base", State: "active", CPU: 2, MemGB: 4, DiskGB: 10}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -116,7 +120,7 @@ func TestK5ReaperLeavesInFlightCreateAlone(t *testing.T) {
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	g.release <- k5Resp{status: http.StatusOK, body: `{"id":"sbx-good","cpu":2,"mem_gb":4,"disk_gb":10}`}
+	g.release <- k5Resp{status: http.StatusOK, body: `{"id":"sbx-good","cpu":2,"memory":4,"disk":10}`}
 	select {
 	case code := <-done:
 		if code != http.StatusOK {
@@ -158,7 +162,7 @@ func TestK5ReaperClaimBeatsAnOldButHeldForward(t *testing.T) {
 	if g.creates.Load() != 3 {
 		t.Fatalf("the reaper repeated a create whose order the create path still holds: %d creates", g.creates.Load())
 	}
-	g.release <- k5Resp{status: http.StatusOK, body: `{"id":"sbx-good","cpu":2,"mem_gb":4,"disk_gb":10}`}
+	g.release <- k5Resp{status: http.StatusOK, body: `{"id":"sbx-good","cpu":2,"memory":4,"disk":10}`}
 	select {
 	case code := <-done:
 		if code != http.StatusOK {

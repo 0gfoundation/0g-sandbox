@@ -60,8 +60,10 @@ func TestCreateProviderSizeMismatchIs409AndCleansUp(t *testing.T) {
 	if resp["error"] != "size_mismatch" {
 		t.Fatalf("body = %s", body)
 	}
-	if resp["cpu"] != float64(3) {
-		t.Fatalf("provider cpu = %v", resp["cpu"])
+	sandbox, _ := resp["sandbox"].(map[string]any)
+	order, _ := resp["order"].(map[string]any)
+	if sandbox["cpu"] != float64(3) || order["cpu"] != float64(2) {
+		t.Fatalf("mismatch body = %s", body)
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	if len(orders) != 1 || orders[0].State != OrderAbandoned {

@@ -94,7 +94,7 @@ func (g *k6HangGateway) Forward(ctx context.Context, l *Listing, method, pathAnd
 	if method == http.MethodDelete {
 		return http.StatusOK, []byte(`{}`), nil
 	}
-	return http.StatusOK, []byte(`{"id":"sbx-` + l.AppID + `","cpu":2,"mem_gb":4,"disk_gb":10}`), nil
+	return http.StatusOK, []byte(`{"id":"sbx-` + l.AppID + `","cpu":2,"memory":4,"disk":10}`), nil
 }
 
 func TestK6HangingProviderDoesNotStallTheReaperPass(t *testing.T) {

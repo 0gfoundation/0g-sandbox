@@ -222,16 +222,18 @@ func cloneReq(r *http.Request, body []byte) *http.Request {
 }
 
 type userFixture struct {
-	t        *testing.T
-	store    *SQLiteStore
-	br       *Broker
-	key      *ecdsa.PrivateKey
-	addr     string
-	prov1    *fakeProviderServer
-	prov2    *fakeProviderServer
-	srv1     *httptest.Server
-	srv2     *httptest.Server
-	accounts *stubAccount
+	t         *testing.T
+	store     *SQLiteStore
+	br        *Broker
+	key       *ecdsa.PrivateKey
+	addr      string
+	prov1     *fakeProviderServer
+	prov2     *fakeProviderServer
+	srv1      *httptest.Server
+	srv2      *httptest.Server
+	accounts  *stubAccount
+	ownerKey  *ecdsa.PrivateKey
+	ownerAddr common.Address
 }
 
 func newUserFixture(t *testing.T) *userFixture {
@@ -286,7 +288,8 @@ func newUserFixture(t *testing.T) *userFixture {
 		userNonces:    newTestNonceStore(),
 		orderIDs:      func() string { return fmt.Sprintf("ord-%d", orderSeq.Add(1)) },
 	}
-	return &userFixture{t: t, store: store, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts}
+	return &userFixture{t: t, store: store, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts,
+		ownerKey: otherOwnerKey(), ownerAddr: crypto.PubkeyToAddress(otherOwnerKey().PublicKey)}
 }
 
 var orderSeq atomic.Int64
@@ -301,8 +304,9 @@ func (f *userFixture) addListings() {
 	now := f.br.Now()
 	mk := func(appID, url string, rate appauth.Rate, sealed bool) {
 		owner, _ := crypto.GenerateKey()
+		_ = owner
 		l := &Listing{AppID: appID, URL: url, Registry: f.br.Registry, ChainID: f.br.ChainID,
-			Owner: strings.ToLower(crypto.PubkeyToAddress(owner.PublicKey).Hex()), Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(),
+			Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(),
 			State: ListingListed, Rate: rate, SealedOnly: sealed, BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			f.t.Fatal(err)
@@ -324,8 +328,8 @@ func (f *userFixture) refreshProviderViews() {
 	}
 	f.br.Resolver = resolver
 	f.br.OwnerReader = &fakeRegistry{owners: map[string]common.Address{
-		"prov-1": crypto.PubkeyToAddress(provSigner.PublicKey),
-		"prov-2": crypto.PubkeyToAddress(otherSigner.PublicKey),
+		"prov-1": f.ownerAddr,
+		"prov-2": f.ownerAddr,
 	}}
 	if f.br.InfoClient == nil {
 		f.br.InfoClient = &HTTPInfoClient{Client: &http.Client{Timeout: 5 * time.Second}}
@@ -778,4 +782,14 @@ func (s *testNonceStore) Use(ctx context.Context, nonce string, until time.Time)
 	}
 	s.seen[nonce] = true
 	return true, nil
+}
+
+var otherOwnerKeyCache *ecdsa.PrivateKey
+
+func otherOwnerKey() *ecdsa.PrivateKey {
+	if otherOwnerKeyCache == nil {
+		k, _ := crypto.GenerateKey()
+		otherOwnerKeyCache = k
+	}
+	return otherOwnerKeyCache
 }

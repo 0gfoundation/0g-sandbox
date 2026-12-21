@@ -138,12 +138,37 @@ func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
 	w.Write(resp)
 }
 
+const createSizeError = "the create must name a snapshot; size comes from the provider's snapshot and only the optional size selector is accepted"
+
+var refusedCreateFields = map[string]bool{"cpu": true, "mem_gb": true, "disk_gb": true, "memory": true, "disk": true}
+
+func createFieldCheck(body []byte) (string, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return "", false
+	}
+	for name := range fields {
+		if refusedCreateFields[name] {
+			return name, true
+		}
+	}
+	raw, ok := fields["snapshot"]
+	if !ok {
+		return "snapshot", true
+	}
+	var snap string
+	if err := json.Unmarshal(raw, &snap); err != nil || snap == "" {
+		return "snapshot", true
+	}
+	return "", false
+}
+
 func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte) ([]byte, int) {
+	if name, refused := createFieldCheck(body); refused {
+		return writeJSON(http.StatusBadRequest, map[string]any{"error": createSizeError, "field": name}), http.StatusBadRequest
+	}
 	var req createRequest
 	if err := strictDecode(body, &req); err != nil {
-		return statusBody(http.StatusBadRequest), http.StatusBadRequest
-	}
-	if !validSize(req.CPU, req.MemGB, req.DiskGB) {
 		return statusBody(http.StatusBadRequest), http.StatusBadRequest
 	}
 	verdict, err := b.Accounts.Verdict(ctx, uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
@@ -155,7 +180,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		return writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}), http.StatusForbidden
 	}
 	now := b.Now().Unix()
-	cands, counts := b.candidates(ctx, req)
+	snaps, err := b.Store.AllProviderSnapshots(ctx)
+	if err != nil {
+		return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+	}
+	cands, counts := b.candidates(ctx, req, snaps)
 	if len(cands) == 0 {
 		return writeJSON(http.StatusConflict, map[string]any{"error": "no_provider", "excluded": counts}), http.StatusConflict
 	}
@@ -167,12 +196,12 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	type providerResp struct {
 		ID     string `json:"id"`
 		CPU    int64  `json:"cpu"`
-		MemGB  int64  `json:"mem_gb"`
-		DiskGB int64  `json:"disk_gb"`
+		Memory int64  `json:"memory"`
+		Disk   int64  `json:"disk"`
 	}
 	var lastStatus int
 	for i, cand := range cands {
-		cost, ok := checkedPrecheckCost(req.CPU, req.MemGB, req.DiskGB, &cand.Rate)
+		cost, ok := checkedPrecheckCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
 		covered := ok
 		if covered {
 			for _, sc := range verdict.Scopes {
@@ -188,7 +217,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		order := &Order{
 			ID: orderID, ProviderAppID: cand.AppID, AccountID: uc.key.AccountID,
 			PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID,
-			CPU: req.CPU, MemGB: req.MemGB, DiskGB: req.DiskGB,
+			CPU: cand.CPU, MemGB: cand.MemGB, DiskGB: cand.DiskGB,
 			Rate: cand.Rate, State: OrderPlacing,
 			CreatedAt: now, UpdatedAt: now,
 		}
@@ -214,7 +243,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		if err := b.Store.SavePlacingForward(ctx, orderID, cand.AppID, forwardBody, payload, sentAt); err != nil {
 			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 		}
-		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand, http.MethodPost, "/api/sandbox", forwardBody, payload)
+		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodPost, "/api/sandbox", forwardBody, payload)
 		lastStatus = status
 		if err != nil {
 			status = 0
@@ -226,8 +255,8 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			if err := json.Unmarshal(respBody, &pr); err != nil || pr.ID == "" {
 				return statusBody(http.StatusBadGateway), http.StatusBadGateway
 			}
-			if pr.CPU != req.CPU || pr.MemGB != req.MemGB || pr.DiskGB != req.DiskGB {
-				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
+			if pr.CPU != cand.CPU || pr.Memory != cand.MemGB || pr.Disk != cand.DiskGB {
+				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
 				queueSandbox := ""
 				if delErr != nil || (delStatus < 200 || delStatus >= 300) && delStatus != http.StatusNotFound {
 					queueSandbox = pr.ID
@@ -236,10 +265,12 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, queueSandbox, payload)
 				b.Store.ReleaseOrderWork(ctx, orderID)
 				return writeJSON(http.StatusConflict, map[string]any{
-					"error": "size_mismatch", "cpu": pr.CPU, "mem_gb": pr.MemGB, "disk_gb": pr.DiskGB,
+					"error":   "size_mismatch",
+					"sandbox": map[string]any{"cpu": pr.CPU, "mem_gb": pr.Memory, "disk_gb": pr.Disk},
+					"order":   map[string]any{"cpu": cand.CPU, "mem_gb": cand.MemGB, "disk_gb": cand.DiskGB},
 				}), http.StatusConflict
 			}
-			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, pr.CPU, pr.MemGB, pr.DiskGB, cand.Rate); err != nil {
+			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, cand.CPU, cand.MemGB, cand.DiskGB, cand.Rate); err != nil {
 				return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 			}
 			b.Store.DeletePlacingForward(ctx, orderID)
@@ -303,6 +334,7 @@ func userBodyMinusBrokerFields(body []byte) ([]byte, error) {
 	delete(m, "provider_app_id")
 	delete(m, "providers")
 	delete(m, "max_rate")
+	delete(m, "size")
 	return json.Marshal(m)
 }
 

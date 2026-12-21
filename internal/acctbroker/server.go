@@ -26,6 +26,7 @@ type ProviderInfo struct {
 
 type InfoClient interface {
 	FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error)
+	FetchSnapshots(ctx context.Context, url string, pins []string) ([]SnapshotSize, error)
 }
 
 type OwnerReader interface {

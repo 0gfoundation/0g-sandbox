@@ -8,6 +8,14 @@ import (
 
 type ListingState string
 
+type SnapshotSize struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	CPU    int64  `json:"cpu"`
+	MemGB  int64  `json:"mem"`
+	DiskGB int64  `json:"disk"`
+}
+
 const (
 	ListingPending   ListingState = "pending"
 	ListingListed    ListingState = "listed"
@@ -174,6 +182,8 @@ type Store interface {
 	GetListing(ctx context.Context, appID string) (*Listing, error)
 	ListListings(ctx context.Context) ([]Listing, error)
 	ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error)
+	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) error
+	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error
 	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate) error
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error

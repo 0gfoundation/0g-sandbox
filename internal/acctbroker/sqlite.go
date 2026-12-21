@@ -175,6 +175,14 @@ var migrations = []string{
 		order_id TEXT PRIMARY KEY,
 		held_until INTEGER NOT NULL
 	)`,
+	`CREATE TABLE IF NOT EXISTS provider_snapshots (
+		provider_app_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		cpu INTEGER NOT NULL,
+		mem_gb INTEGER NOT NULL,
+		disk_gb INTEGER NOT NULL,
+		PRIMARY KEY (provider_app_id, name)
+	)`,
 	`CREATE TABLE IF NOT EXISTS provider_deletes (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		order_id TEXT NOT NULL,
@@ -308,6 +316,48 @@ func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 		return nil, err
 	}
 	return o, nil
+}
+
+func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) error {
+	if len(snaps) > 500 {
+		snaps = snaps[:500]
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, appID); err != nil {
+		return err
+	}
+	for _, sn := range snaps {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb) VALUES (?,?,?,?,?)`,
+			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT provider_app_id,name,cpu,mem_gb,disk_gb FROM provider_snapshots`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]SnapshotSize{}
+	for rows.Next() {
+		var appID string
+		var sn SnapshotSize
+		if err := rows.Scan(&appID, &sn.Name, &sn.CPU, &sn.MemGB, &sn.DiskGB); err != nil {
+			return nil, err
+		}
+		if out[appID] == nil {
+			out[appID] = map[string]SnapshotSize{}
+		}
+		out[appID][sn.Name] = sn
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLiteStore) CreateOrder(ctx context.Context, o *Order) error {

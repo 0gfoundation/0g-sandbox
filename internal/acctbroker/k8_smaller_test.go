@@ -156,12 +156,16 @@ func TestK8NetguardRefusedRangesAndPorts(t *testing.T) {
 
 func TestK8ParsedSandboxBodyReturnsOnlyDocumentedFields(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"id":"sbx-x","state":"started","cpu":2,"mem_gb":4,"disk_gb":10,"memory":2048,"labels":{"team":"a"},"snapshot":{"id":"s"},"timestamps":{"created":"t"},"preview_urls":{"app":"https://u"},"probe_secret_field":"leak"}`))
+		w.Write([]byte(`{"id":"sbx-x","state":"started","cpu":2,"memory":4,"disk":10,"labels":{"team":"a"},"snapshot":{"id":"s"},"timestamps":{"created":"t"},"preview_urls":{"app":"https://u"},"probe_secret_field":"leak"}`))
 	}))
 	defer srv.Close()
 	f := newUserFixture(t)
 	f.addListings()
 	k8Listing(t, f, "prov-k8", srv.URL, appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100})
+	if err := f.store.ReplaceProviderSnapshots(context.Background(), "prov-k8",
+		[]SnapshotSize{{Name: "agentdna-base", State: "active", CPU: 2, MemGB: 4, DiskGB: 10}}); err != nil {
+		t.Fatal(err)
+	}
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	body := createBody(f, func(b map[string]any) { b["provider_app_id"] = "prov-k8" })
 	code, resp := f.call(t, http.MethodPost, "/api/sandbox", body, nil)

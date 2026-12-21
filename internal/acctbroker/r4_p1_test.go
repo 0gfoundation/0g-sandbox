@@ -77,7 +77,7 @@ func TestR4RoutingHourlyFigureEqualsSixtyBilledWindows(t *testing.T) {
 		cq, mq, dq := appauth.WindowQuantities(2, 4, 10, 60, true)
 		billed += appauth.Amount(cq, rate.CPUKSecMicros) + appauth.Amount(mq, rate.MemGBKSecMicros) + appauth.Amount(dq, rate.DiskGBKMinMicros)
 	}
-	score := hourlyScore(createRequest{CPU: 2, MemGB: 4, DiskGB: 10}, rate)
+	score := hourlyScore(2, 4, 10, rate)
 	if score != billed {
 		t.Fatalf("routing hourly score = %d, want the sum of 60 billed windows = %d", score, billed)
 	}
