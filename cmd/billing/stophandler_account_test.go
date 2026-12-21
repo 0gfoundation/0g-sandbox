@@ -10,8 +10,17 @@ import (
 	"go.uber.org/zap"
 )
 
-func productionStopHooks() stopHooks {
-	return stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}, accountRoute: true}
+func TestProductionStopHooksShape(t *testing.T) {
+	hooks := productionStopHooks(true)
+	if !hooks.keep[usage.ReasonDiskOverSize] {
+		t.Fatal("the production hooks must keep disk-over-size stops stop-only")
+	}
+	if !hooks.accountRoute {
+		t.Fatal("the production hooks must enable the account route")
+	}
+	if productionStopHooks(false).accountRoute {
+		t.Fatal("the production hooks must reflect the account route flag")
+	}
 }
 
 func TestRunStopHandler_AccountSandboxStopOnlyEveryReason(t *testing.T) {
@@ -27,7 +36,7 @@ func TestRunStopHandler_AccountSandboxStopOnlyEveryReason(t *testing.T) {
 			ctx, cancel := context.WithCancel(bg)
 			defer cancel()
 			stopCh := make(chan settler.StopSignal, 4)
-			go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks())
+			go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
 			stopCh <- settler.StopSignal{SandboxID: "sb-acct", Reason: reason}
 			waitKeyGone(t, rdb, "stop:sandbox:sb-acct", 3*time.Second)
 			mock.mu.Lock()
@@ -47,7 +56,7 @@ func TestRunStopHandler_ChainReasonArchives(t *testing.T) {
 	ctx, cancel := context.WithCancel(bg)
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 4)
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks())
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
 	stopCh <- settler.StopSignal{SandboxID: "sb-chain", Reason: "insufficient_balance"}
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -102,7 +111,7 @@ func TestRunStopHandler_AccountDecisionRetriedOnLookupError(t *testing.T) {
 	ctx, cancel := context.WithCancel(bg)
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 4)
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks())
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
 
 	stopCh <- settler.StopSignal{SandboxID: "sb-acct", Reason: "unknown_order"}
 	waitKeyGone(t, rdb, "stop:sandbox:sb-acct", 3*time.Second)
@@ -125,7 +134,7 @@ func TestRunStopHandler_LookupRecoversSameRunArchivesChain(t *testing.T) {
 	ctx, cancel := context.WithCancel(bg)
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 4)
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks())
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
 
 	stopCh <- settler.StopSignal{SandboxID: "sb-chain", Reason: "insufficient_balance"}
 	deadline := time.Now().Add(3 * time.Second)
@@ -156,7 +165,7 @@ func TestRunStopHandler_PersistentLookupErrorKeepsMarkerAndNeverArchives(t *test
 	ctx, cancel := context.WithCancel(bg)
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 4)
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks())
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
 
 	stopCh <- settler.StopSignal{SandboxID: "sb-acct", Reason: "unknown_order"}
 	waitForHandlerSettle(t, mock, "sb-acct")
