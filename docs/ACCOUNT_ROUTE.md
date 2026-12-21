@@ -15,7 +15,7 @@ provider answers every app-signed request with 401 and behaves as before.
 | Variable | Default | Meaning |
 |---|---|---|
 | `BROKER_APP_ID` | empty (off) | The broker's tapp app id. The provider accepts app requests only from this id. |
-| `BROKER_URL` | (none) | Where usage reports are sent (`POST <BROKER_URL>/v1/usage`). Without it nothing is reported and the stale rule below still applies once enough time passes without a successful report. |
+| `ACCOUNT_BROKER_URL` | (none) | Where usage reports are sent (`POST <ACCOUNT_BROKER_URL>/v1/usage`). Without it nothing is reported and the stale rule below still applies once enough time passes without a successful report. |
 | `BROKER_INSTANCE` | empty | `<registeredAt>:<owner>` of the broker app registration this provider authorizes. Empty pins the instance first seen (kept in Redis). A re-registration or ownership transfer stops app requests until it is set. |
 | `PRICE_USD_CPU_KSEC_MICROS` | 0 | Micro-USD per 1000 CPU-seconds. Integer ≥ 0. |
 | `PRICE_USD_MEM_GB_KSEC_MICROS` | 0 | Micro-USD per 1000 GB-seconds of memory. Integer ≥ 0. |
@@ -64,7 +64,7 @@ and records, per account sandbox and per whole minute, the seconds it was in
 state `started`. When the provider was down for part of a window, the window
 gets 60 or 0 seconds depending on whether the sandbox was started before and
 after; a sandbox that vanished closes its record and its window. Windows are
-sent to `POST <BROKER_URL>/v1/usage` oldest first, one request per minute
+sent to `POST <ACCOUNT_BROKER_URL>/v1/usage` oldest first, one request per minute
 window, signed with the provider key; a non-200 leaves the window queued.
 Unsent windows are kept for 6 hours and then dropped with an error log and an
 alert. A `stop` verdict from the broker stops that one sandbox; account-route
