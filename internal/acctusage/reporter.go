@@ -120,6 +120,16 @@ func (r *Reporter) Stale(ctx context.Context) bool {
 }
 
 func (r *Reporter) ReportOnce(ctx context.Context) error {
+	err := r.report(ctx)
+	if r.Stale(ctx) {
+		r.staleSweep(ctx)
+	} else {
+		r.staleQueued = map[string]bool{}
+	}
+	return err
+}
+
+func (r *Reporter) report(ctx context.Context) error {
 	now := r.deps.Now().Unix()
 	groups, err := r.pendingGroups(ctx, now)
 	if err != nil {
@@ -146,11 +156,6 @@ func (r *Reporter) ReportOnce(ctx context.Context) error {
 		if err := r.sendGroup(ctx, httpClient, heartbeat, nil, accountIDs); err != nil {
 			sendErr = err
 		}
-	}
-	if r.Stale(ctx) {
-		r.staleSweep(ctx)
-	} else {
-		r.staleQueued = map[string]bool{}
 	}
 	return sendErr
 }
