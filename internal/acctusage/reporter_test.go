@@ -97,7 +97,7 @@ func newReporterFixture(t *testing.T, brokerURL string) *reporterFixture {
 	f.reporter = NewReporter(ReporterDeps{
 		Ledger: f.ledger, Lister: f.lister, SignKey: key,
 		OwnAppID: "provider-app", BrokerAppID: "the-broker", BrokerURL: brokerURL,
-		MaxStaleSecs: 600, QueueStop: f.stops.queueStop,
+		MaxStaleSecs: 600, QueueStop: f.stops.queueStop, Mock: true,
 		Now: func() time.Time { return time.Unix(f.clock.t, 0) }, Log: zap.NewNop(),
 	})
 	return f
@@ -260,6 +260,43 @@ func TestStaleSweepOnlyAccountStartedOncePerEpisode(t *testing.T) {
 	stops := f.stops.snapshot()
 	if len(stops) != 1 || stops[0] != "sb-acct1|broker_unreachable" {
 		t.Fatalf("one stop per stale episode, only for started account sandboxes, got %v", stops)
+	}
+}
+
+func TestReportRequiresPinsOutsideMockMode(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	f.reporter.deps.Mock = false
+	f.reporter.deps.TLSPins = nil
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 120
+
+	if err := f.reporter.ReportOnce(context.Background()); err == nil {
+		t.Fatal("a report without the broker's pinned TLS keys must not be sent")
+	}
+	if calls := fb.calls(); len(calls) != 0 {
+		t.Fatalf("no request may leave without pins, saw %d", len(calls))
+	}
+	ws, err := f.ledger.QueuedWindows(context.Background(), 0, anchor+60)
+	if err != nil || len(ws) != 1 {
+		t.Errorf("the window must stay queued, got %v %v", err, ws)
+	}
+}
+
+func TestReportMockModeUsesPlainClient(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 120
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatalf("mock mode must allow a plain http client: %v", err)
+	}
+	if calls := fb.calls(); len(calls) != 1 {
+		t.Fatalf("mock mode must send the report, got %d calls", len(calls))
 	}
 }
 

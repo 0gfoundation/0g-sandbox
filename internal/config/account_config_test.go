@@ -131,3 +131,33 @@ func TestAccountBrokerURL(t *testing.T) {
 		}
 	})
 }
+
+func TestAccountBrokerURLScheme(t *testing.T) {
+	t.Run("http refused outside mock mode", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("MOCK_TEE", "")
+		t.Setenv("BROKER_APP_ID", "the-broker")
+		t.Setenv("ACCOUNT_BROKER_URL", "http://broker.example")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "https") {
+			t.Fatalf("an http ACCOUNT_BROKER_URL must be refused outside mock mode, got %v", err)
+		}
+	})
+	t.Run("http allowed in mock mode", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("MOCK_TEE", "true")
+		t.Setenv("BROKER_APP_ID", "the-broker")
+		t.Setenv("ACCOUNT_BROKER_URL", "http://broker.example")
+		if _, err := Load(); err != nil {
+			t.Fatalf("mock mode must allow an http broker URL, got %v", err)
+		}
+	})
+	t.Run("https accepted", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("MOCK_TEE", "")
+		t.Setenv("BROKER_APP_ID", "the-broker")
+		t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
+		if _, err := Load(); err != nil {
+			t.Fatalf("https must be accepted, got %v", err)
+		}
+	})
+}

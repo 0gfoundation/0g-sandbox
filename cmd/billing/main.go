@@ -688,6 +688,7 @@ func main() {
 			Ledger: acctLedger, Lister: dtona, SignKey: onchain.ProviderKey(),
 			OwnAppID: backendAppName, BrokerAppID: cfg.Account.BrokerAppID, BrokerURL: cfg.Account.BrokerURL,
 			MaxStaleSecs: cfg.Account.MaxStaleSecs,
+			Mock:         os.Getenv("MOCK_TEE") == "true",
 			QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
 				return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
 			},

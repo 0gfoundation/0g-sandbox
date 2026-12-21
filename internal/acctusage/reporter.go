@@ -57,6 +57,7 @@ type ReporterDeps struct {
 	BrokerAppID  string
 	BrokerURL    string
 	MaxStaleSecs int64
+	Mock         bool
 	QueueStop    func(ctx context.Context, sandboxID, reason string) error
 	TLSPins      func(ctx context.Context) []string
 	Now          func() time.Time
@@ -119,7 +120,10 @@ func (r *Reporter) ReportOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	httpClient := r.httpClient(ctx)
+	httpClient, err := r.httpClient(ctx)
+	if err != nil {
+		return err
+	}
 	accountIDs, err := r.accountSandboxes(ctx)
 	if err != nil {
 		r.deps.Log.Error("acctusage: could not list sandboxes for verdicts", zap.Error(err))
@@ -258,13 +262,16 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
 }
 
-func (r *Reporter) httpClient(ctx context.Context) *http.Client {
-	if r.deps.TLSPins == nil || !strings.HasPrefix(strings.ToLower(r.deps.BrokerURL), "https://") {
-		return &http.Client{Timeout: 2 * time.Minute}
+func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
+	if r.deps.Mock {
+		return &http.Client{Timeout: 2 * time.Minute}, nil
 	}
-	pins := r.deps.TLSPins(ctx)
+	var pins []string
+	if r.deps.TLSPins != nil {
+		pins = r.deps.TLSPins(ctx)
+	}
 	if len(pins) == 0 {
-		return &http.Client{Timeout: 2 * time.Minute}
+		return nil, errNoPin
 	}
 	allowed := map[string]bool{}
 	for _, p := range pins {
@@ -288,7 +295,7 @@ func (r *Reporter) httpClient(ctx context.Context) *http.Client {
 			},
 		},
 	}
-	return &http.Client{Transport: transport, Timeout: 2 * time.Minute}
+	return &http.Client{Transport: transport, Timeout: 2 * time.Minute}, nil
 }
 
 func (l *Ledger) MarkReportOK(ctx context.Context, ts int64) error {
