@@ -471,6 +471,7 @@ func TestSamplerClosedOrderEmitsNoFurtherWindow(t *testing.T) {
 	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
 		t.Fatal(err)
 	}
+	closedOrderKey(t, f, "o-sb", "sb", anchor)
 	runTicks(t, f, []int64{anchor, anchor + 15}, oneState("started", 2))
 	rec, err := f.ledger.Get(context.Background(), "sb")
 	if err != nil {
@@ -501,6 +502,10 @@ func TestSamplerClosedOrderEmitsNoFurtherWindow(t *testing.T) {
 	rec, err = f.ledger.Get(context.Background(), "sb")
 	if err != nil || !rec.Closed {
 		t.Errorf("the record must stay closed: %+v %v", rec, err)
+	}
+	v, err := f.ledger.rdb.Get(context.Background(), orderKeyPrefix+"o-sb").Result()
+	if err != nil || !strings.Contains(v, `"state":"closed"`) {
+		t.Errorf("the order key must still say closed, got %q %v", v, err)
 	}
 }
 
