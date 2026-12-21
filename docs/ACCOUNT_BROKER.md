@@ -65,6 +65,10 @@ Every other route answers 403. Background loops: listings refresh every 10 minut
 
 5. Providers report usage every 60 s with `POST /v1/usage`, app-signed per §1, named after their `X-App-Id`. The broker answers with per-sandbox verdicts and, once the outbox drains, reduces the fake account's balances.
 
+## Keys, sandboxes and charges
+
+An account's keys share its sandboxes: any usable key of an account may view, start, stop, archive or delete a sandbox another key of the same account created. The charge always goes to the creating key: the order keeps the `(account, principal, key)` it was placed with, and usage is reported and billed under that triple no matter which key acted.
+
 ## Storage
 
 One SQLite database (`modernc.org/sqlite`, pure Go) behind a single `Store` interface, with tables for listings, orders, usage windows keyed `(provider app id, sandbox id, window_start)`, the account outbox and account states. Every write that carries money or an order runs in a transaction.

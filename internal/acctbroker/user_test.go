@@ -143,6 +143,10 @@ func testProviderHandler(p *fakeProviderServer, resolver appauth.Resolver, nonce
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {
+				if p.failMode == "empty_action" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
 				w.WriteHeader(http.StatusOK)
 				w.Write([]byte(`{}`))
 				return

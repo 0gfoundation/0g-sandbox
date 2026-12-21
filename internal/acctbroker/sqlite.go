@@ -551,8 +551,9 @@ func (s *SQLiteStore) TripleVerdicts(ctx context.Context) ([]TripleVerdict, erro
 	return scanTripleVerdicts(rows)
 }
 
-func (s *SQLiteStore) OrderTriples(ctx context.Context) ([]TripleVerdict, error) {
-	rows, err := s.query(ctx, `SELECT DISTINCT account_id,principal_id,key_id FROM orders`)
+func (s *SQLiteStore) OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT account_id,principal_id,key_id FROM orders WHERE state=? AND (?='' OR account_id=?)`,
+		string(OrderOpen), accountID, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -566,6 +567,39 @@ func (s *SQLiteStore) OrderTriples(ctx context.Context) ([]TripleVerdict, error)
 		out = append(out, tv)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current string
+	err = tx.QueryRowContext(ctx, `SELECT state FROM orders WHERE id=?`, orderID).Scan(&current)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if !StateMovesForward(OrderState(current), OrderAbandoned) {
+		return ErrBackwardState
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
+		string(OrderAbandoned), now, now, orderID, current); err != nil {
+		return wrapUnique(err)
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID); err != nil {
+		return err
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM order_work_claims WHERE order_id=?`, orderID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {

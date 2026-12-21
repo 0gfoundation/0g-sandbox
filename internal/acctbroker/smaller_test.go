@@ -27,6 +27,13 @@ func (s *failingForwardStore) SetOrderForward(ctx context.Context, id string, st
 	return s.SQLiteStore.SetOrderForward(ctx, id, state, now)
 }
 
+func (s *failingForwardStore) AbandonPlacing(ctx context.Context, orderID string, now int64) error {
+	if s.forwardErr != nil {
+		return s.forwardErr
+	}
+	return s.SQLiteStore.AbandonPlacing(ctx, orderID, now)
+}
+
 func TestClosedItemClosesOrderInSameTransaction(t *testing.T) {
 	f := newUsageFixture(t)
 	inner := f.store

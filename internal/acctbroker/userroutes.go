@@ -321,7 +321,11 @@ func parsedJSONBody(body []byte) ([]byte, bool) {
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(body, &probe); err == nil && probe.Error != "" {
-		return body, true
+		errMsg := probe.Error
+		if len(errMsg) > 300 {
+			errMsg = errMsg[:300]
+		}
+		return writeJSON(0, map[string]any{"error": errMsg}), true
 	}
 	var v providerSandboxBody
 	if err := json.Unmarshal(body, &v); err != nil {
@@ -332,6 +336,13 @@ func parsedJSONBody(body []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return out, true
+}
+
+func brokerOrderView(order *Order) []byte {
+	return writeJSON(0, map[string]any{
+		"id": order.SandboxID, "provider_app_id": order.ProviderAppID, "state": string(order.State),
+		"cpu": order.CPU, "mem_gb": order.MemGB, "disk_gb": order.DiskGB, "rate": order.Rate,
+	})
 }
 
 func isRateMismatch(respBody []byte) bool {
@@ -449,6 +460,17 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	}
 	out, ok := parsedJSONBody(respBody)
 	if !ok {
+		if r.Method != http.MethodGet && status >= 200 && status < 300 {
+			fresh, ferr := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
+			if ferr != nil {
+				fresh, ferr = b.Store.GetOrder(r.Context(), order.ID)
+			}
+			if ferr == nil && fresh.SandboxID != "" {
+				w.WriteHeader(http.StatusOK)
+				w.Write(brokerOrderView(fresh))
+				return
+			}
+		}
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}

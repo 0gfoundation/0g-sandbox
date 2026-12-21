@@ -10,12 +10,21 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
+
+func dedupWindow() time.Duration {
+	secs, err := strconv.ParseInt(env("ALERT_DEDUP_WINDOW_SECS", "300"), 10, 64)
+	if err != nil || secs < 0 {
+		secs = 300
+	}
+	return time.Duration(secs) * time.Second
+}
 
 func env(key, dflt string) string {
 	if v := os.Getenv(key); v != "" {
@@ -94,6 +103,13 @@ func main() {
 		log.Fatal("load account fake", zap.Error(err))
 	}
 
+	alerter := alert.NewWebhook(env("ALERT_WEBHOOK_URL", ""), appID, nil, dedupWindow(), log)
+	if env("ALERT_WEBHOOK_URL", "") != "" {
+		log.Info("alert webhook configured", zap.Duration("dedup", dedupWindow()))
+	} else {
+		log.Info("alert webhook not configured — alerts go to logs only")
+	}
+
 	broker := acctbroker.NewBroker(
 		store, appID, chainID, registry,
 		resolver, owners,
@@ -102,6 +118,7 @@ func main() {
 		time.Now,
 	)
 	broker.SetKeys(key, signerAddress)
+	broker.SetAlerter(alerter)
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
 	broker.SetOrderIDs(uuid.NewString)
 	if mockTee {

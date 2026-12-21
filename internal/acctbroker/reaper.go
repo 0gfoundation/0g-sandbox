@@ -76,8 +76,12 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 	json.Unmarshal(respBody, &pr)
 	switch {
 	case status == http.StatusOK && pr.ID != "":
+		if err := b.Store.AbandonPlacing(ctx, pf.OrderID, now.Unix()); err != nil {
+			zap.L().Warn("reaper could not abandon order; the delete is not queued", zap.String("order", pf.OrderID), zap.Error(err))
+			b.Store.ReleaseOrderWork(ctx, pf.OrderID)
+			return
+		}
 		b.enqueueDelete(ctx, pf.OrderID, pf.ProviderAppID, pr.ID, pf.Payload)
-		b.abandonPlacing(ctx, pf.OrderID, now)
 	case status == http.StatusNotFound:
 		b.abandonPlacing(ctx, pf.OrderID, now)
 	case status == http.StatusConflict && pr.Error == "order_closed":
@@ -89,11 +93,8 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 }
 
 func (b *Broker) abandonPlacing(ctx context.Context, orderID string, now time.Time) {
-	if err := b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now.Unix()); err != nil {
+	if err := b.Store.AbandonPlacing(ctx, orderID, now.Unix()); err != nil {
 		zap.L().Warn("reaper could not abandon order", zap.String("order", orderID), zap.Error(err))
-	}
-	if err := b.Store.DeletePlacingForward(ctx, orderID); err != nil {
-		zap.L().Warn("reaper could not drop the placing forward", zap.String("order", orderID), zap.Error(err))
 	}
 	b.Store.ReleaseOrderWork(ctx, orderID)
 }

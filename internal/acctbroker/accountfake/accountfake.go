@@ -49,15 +49,15 @@ type Client struct {
 	stopped     map[string]string
 	stoppedKeys map[string]string
 	reclaim     map[string]bool
-	fail       int
-	events     []FeedEvent
-	applied    map[string]bool
-	forced     map[string]string
-	maxItemAge int64
-	maxItemMic int64
-	verdictCal int
-	lookupCal  int
-	reportCal  int
+	fail        int
+	events      []FeedEvent
+	applied     map[string]bool
+	forced      map[string]string
+	maxItemAge  int64
+	maxItemMic  int64
+	verdictCal  int
+	lookupCal   int
+	reportCal   int
 }
 
 func Load(path string) (*Client, error) {
@@ -110,12 +110,12 @@ func NewFromAt(f File, now func() int64) *Client {
 		stopped:     map[string]string{},
 		stoppedKeys: map[string]string{},
 		reclaim:     map[string]bool{},
-		fail:       f.FailReports,
-		events:     f.FeedEvents,
-		applied:    map[string]bool{},
-		forced:     map[string]string{},
-		maxItemAge: f.MaxItemAgeSecs,
-		maxItemMic: f.MaxItemMicros,
+		fail:        f.FailReports,
+		events:      f.FeedEvents,
+		applied:     map[string]bool{},
+		forced:      map[string]string{},
+		maxItemAge:  f.MaxItemAgeSecs,
+		maxItemMic:  f.MaxItemMicros,
 	}
 }
 

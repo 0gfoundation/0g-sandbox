@@ -225,8 +225,8 @@ func TestR4HeldOutcomesAlertOncePerAccountPerHour(t *testing.T) {
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(rec.ofKind(alert.KindAccountItemHeld)); n != 1 {
-		t.Fatalf("held outcomes raised %d alerts, want 1", n)
+	if n := heldAlertsFor(rec, "acc-1"); n != 1 {
+		t.Fatalf("held outcomes raised %d alerts for acc-1, want 1", n)
 	}
 	f.report(t, func(body map[string]any) {
 		body["window_start"] = int64(1800000000 - 180)
@@ -235,22 +235,21 @@ func TestR4HeldOutcomesAlertOncePerAccountPerHour(t *testing.T) {
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(rec.ofKind(alert.KindAccountItemHeld)); n != 1 {
-		t.Fatalf("a second held within the hour raised %d alerts, want still 1", n)
+	if n := heldAlertsFor(rec, "acc-1"); n != 1 {
+		t.Fatalf("a second held within the hour raised %d alerts for acc-1, want still 1", n)
 	}
 	cl.advance(61 * time.Minute)
 	f.report(t, func(body map[string]any) {
-		body["window_start"] = int64(1800000000 - 240)
-		body["window_end"] = int64(1800000000 - 180)
+		body["window_start"] = int64(1800000000 + 3600)
+		body["window_end"] = int64(1800000000 + 3660)
 	})
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(rec.ofKind(alert.KindAccountItemHeld)); n != 2 {
-		t.Fatalf("a held after an hour raised %d alerts, want 2 total", n)
+	if n := heldAlertsFor(rec, "acc-1"); n != 2 {
+		t.Fatalf("a held after an hour raised %d alerts for acc-1, want 2 total", n)
 	}
 }
-
 
 type r4FanoutAccount struct {
 	calls [][3]string
@@ -275,6 +274,16 @@ func (a *r4FanoutAccount) Feed(ctx context.Context, cursor string) ([]AccountEve
 
 func (a *r4FanoutAccount) ReclaimCheck(ctx context.Context, accountID string) (bool, error) {
 	return false, nil
+}
+
+func heldAlertsFor(rec *recordingAlerter, account string) int {
+	n := 0
+	for _, a := range rec.alerts {
+		if a.kind == alert.KindAccountItemHeld && a.details["account"] == account {
+			n++
+		}
+	}
+	return n
 }
 
 func TestR4AccountEventRereadsOnlyThatAccountsOpenOrders(t *testing.T) {

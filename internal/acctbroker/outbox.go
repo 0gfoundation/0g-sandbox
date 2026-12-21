@@ -30,31 +30,17 @@ func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyI
 }
 
 func (b *Broker) namedTriples(ctx context.Context, ev AccountEvent) ([]TripleVerdict, error) {
-	cached, err := b.Store.TripleVerdicts(ctx)
+	orderTriples, err := b.Store.OrderTriples(ctx, ev.AccountID)
 	if err != nil {
 		return nil, err
 	}
 	seen := map[TripleVerdict]bool{}
 	out := []TripleVerdict{}
-	add := func(tv TripleVerdict) {
-		if !seen[tv] {
-			seen[tv] = true
-			out = append(out, tv)
-		}
-	}
-	for _, tv := range cached {
+	for _, tv := range orderTriples {
 		if eventNamesTriple(ev, tv) {
-			add(tv)
-		}
-	}
-	if ev.KeyID == "" {
-		orderTriples, err := b.Store.OrderTriples(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, tv := range orderTriples {
-			if eventNamesTriple(ev, tv) {
-				add(tv)
+			if !seen[tv] {
+				seen[tv] = true
+				out = append(out, tv)
 			}
 		}
 	}
@@ -227,7 +213,10 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	return firstErr
 }
 
+const drainItemsPerAccount = 1000
+
 func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int) error {
+	itemsSent := 0
 	for {
 		pending, err := b.Store.PendingOutboxForAccount(ctx, account, limit)
 		if err != nil {
@@ -240,8 +229,14 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 		var poisoned []int64
 		var accountErr error
 		blockedHere := false
+		capReached := false
 		for i := range pending {
 			entry := pending[i]
+			if len(entry.Items) > 0 && itemsSent > 0 && itemsSent+len(entry.Items) > drainItemsPerAccount {
+				capReached = true
+				break
+			}
+			itemsSent += len(entry.Items)
 			if len(entry.Items) == 0 {
 				sent = append(sent, entry.Seq)
 				continue
@@ -280,6 +275,9 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 		}
 		if blockedHere {
 			return accountErr
+		}
+		if capReached {
+			return nil
 		}
 	}
 }
@@ -334,6 +332,7 @@ func (b *Broker) reportEntry(ctx context.Context, entry *OutboxEntry) (settled b
 		switch oc.Outcome {
 		case "applied", "duplicate":
 		case "held":
+			b.alertHeldOnce(entry.AccountID)
 			zap.L().Warn("account held a usage item",
 				zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
 		case "rejected", "event_id_collision":
@@ -353,6 +352,26 @@ func (b *Broker) reportEntry(ctx context.Context, entry *OutboxEntry) (settled b
 		}
 	}
 	return true, false, nil
+}
+
+const heldAlertEveryAccount = time.Hour
+
+func (b *Broker) alertHeldOnce(account string) {
+	now := b.Now().Unix()
+	b.heldAlertsMu.Lock()
+	if b.heldAlerts == nil {
+		b.heldAlerts = map[string]int64{}
+	}
+	last, seen := b.heldAlerts[account]
+	due := !seen || now-last >= int64(heldAlertEveryAccount/time.Second)
+	if due {
+		b.heldAlerts[account] = now
+	}
+	b.heldAlertsMu.Unlock()
+	if due {
+		b.alertNow(alert.KindAccountItemHeld, "the account service held a usage item",
+			map[string]any{"account": account, "last_alert": last})
+	}
 }
 
 func keysOf(m map[string]bool) []string {

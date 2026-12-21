@@ -150,6 +150,8 @@ type Broker struct {
 	feedStuckMu      sync.Mutex
 	feedStuckSince   map[string]time.Time
 	feedStuckAlerted map[string]bool
+	heldAlertsMu     sync.Mutex
+	heldAlerts       map[string]int64
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp
