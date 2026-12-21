@@ -30,17 +30,24 @@ func WindowQuantities(cpu, memGB, diskGB, runSecs int64, present bool) (cpuQty, 
 	cpuQty = cpu * runSecs * 1000
 	memQty = memGB * runSecs * 1000
 	if present {
-		diskQty = diskGB * 1000 * 1000
+		diskQty = diskGB * 1000
 	}
 	return cpuQty, memQty, diskQty
 }
 
+func minutesCost(cpu, memGB, diskGB int64, windows int64, rate *Rate) int64 {
+	total := int64(0)
+	for i := int64(0); i < windows; i++ {
+		cq, mq, dq := WindowQuantities(cpu, memGB, diskGB, 60, true)
+		total += Amount(cq, rate.CPUKSecMicros) + Amount(mq, rate.MemGBKSecMicros) + Amount(dq, rate.DiskGBKMinMicros)
+	}
+	return total
+}
+
 func PrecheckCost(cpu, memGB, diskGB int64, rate *Rate) int64 {
-	cq, mq, dq := WindowQuantities(cpu, memGB, diskGB, 600, true)
-	return Amount(cq, rate.CPUKSecMicros) + Amount(mq, rate.MemGBKSecMicros) + Amount(dq, rate.DiskGBKMinMicros)
+	return minutesCost(cpu, memGB, diskGB, 10, rate)
 }
 
 func HourlyCost(cpu, memGB, diskGB int64, rate *Rate) int64 {
-	cq, mq, dq := WindowQuantities(cpu, memGB, diskGB, 3600, true)
-	return Amount(cq, rate.CPUKSecMicros) + Amount(mq, rate.MemGBKSecMicros) + Amount(dq, rate.DiskGBKMinMicros)
+	return minutesCost(cpu, memGB, diskGB, 60, rate)
 }

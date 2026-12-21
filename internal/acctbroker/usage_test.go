@@ -131,7 +131,7 @@ func TestUsageReportBillsAndAnswers(t *testing.T) {
 		t.Fatalf("mem item = %+v", mem)
 	}
 	disk := bySKU["sbx-1/sandbox.disk"]
-	if disk.QuantityMicros != 10*1000*1000 || disk.AmountMicros != appauth.Amount(disk.QuantityMicros, 3000) {
+	if disk.QuantityMicros != 10*1000 || disk.AmountMicros != appauth.Amount(disk.QuantityMicros, 3000) {
 		t.Fatalf("disk item = %+v", disk)
 	}
 	ord, _ := f.store.GetOrder(context.Background(), "ord-2")

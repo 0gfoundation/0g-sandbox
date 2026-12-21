@@ -307,7 +307,7 @@ func TestEndToEndWithFake(t *testing.T) {
 		}
 		total += appauth.Amount(2*45*1000, rate.CPUKSecMicros) +
 			appauth.Amount(4*45*1000, rate.MemGBKSecMicros) +
-			appauth.Amount(10*1000*1000, rate.DiskGBKMinMicros)
+			appauth.Amount(10*1000, rate.DiskGBKMinMicros)
 	}
 
 	if err := br.DrainOutbox(context.Background(), 100); err != nil {

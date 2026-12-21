@@ -31,51 +31,35 @@ func checkedAmount(quantityMicros, rateMicros int64) (int64, bool) {
 	return quo.Int64(), true
 }
 
-func checkedPrecheckCost(cpu, memGB, diskGB int64, rate *appauth.Rate) (int64, bool) {
-	cq, mq, dq := appauth.WindowQuantities(cpu, memGB, diskGB, 600, true)
+func checkedMinutesCost(cpu, memGB, diskGB int64, windows int64, rate *appauth.Rate) (int64, bool) {
+	cq, mq, dq := appauth.WindowQuantities(cpu, memGB, diskGB, 60, true)
 	total := int64(0)
 	for _, pair := range [][2]int64{{cq, rate.CPUKSecMicros}, {mq, rate.MemGBKSecMicros}, {dq, rate.DiskGBKMinMicros}} {
 		amount, ok := checkedAmount(pair[0], pair[1])
 		if !ok {
 			return 0, false
 		}
-		sum := total + amount
-		if (amount > 0 && sum < total) || (amount < 0 && sum > total) {
-			return 0, false
+		for i := int64(0); i < windows; i++ {
+			sum := total + amount
+			if (amount > 0 && sum < total) || (amount < 0 && sum > total) {
+				return 0, false
+			}
+			total = sum
 		}
-		total = sum
 	}
 	return total, true
 }
 
+func checkedPrecheckCost(cpu, memGB, diskGB int64, rate *appauth.Rate) (int64, bool) {
+	return checkedMinutesCost(cpu, memGB, diskGB, 10, rate)
+}
+
 func hourlyScore(r createRequest, rate appauth.Rate) int64 {
-	terms := [][2]int64{
-		{r.CPU, rate.CPUKSecMicros},
-		{r.MemGB, rate.MemGBKSecMicros},
-	}
-	total := int64(0)
-	for _, t := range terms {
-		p := new(big.Int).Mul(big.NewInt(t[0]), big.NewInt(t[1]))
-		p.Mul(p, big.NewInt(360))
-		if !p.IsInt64() {
-			return math.MaxInt64
-		}
-		sum := total + p.Int64()
-		if p.Int64() > 0 && sum < total {
-			return math.MaxInt64
-		}
-		total = sum
-	}
-	d := new(big.Int).Mul(big.NewInt(r.DiskGB), big.NewInt(rate.DiskGBKMinMicros))
-	d.Mul(d, big.NewInt(6))
-	if !d.IsInt64() {
+	total, ok := checkedMinutesCost(r.CPU, r.MemGB, r.DiskGB, 60, &rate)
+	if !ok {
 		return math.MaxInt64
 	}
-	sum := total + d.Int64()
-	if d.Int64() > 0 && sum < total {
-		return math.MaxInt64
-	}
-	return sum
+	return total
 }
 
 type createRequest struct {
