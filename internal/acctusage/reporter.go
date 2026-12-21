@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"go.uber.org/zap"
 )
 
@@ -63,8 +64,9 @@ type ReporterDeps struct {
 }
 
 type Reporter struct {
-	deps   ReporterDeps
-	client *http.Client
+	deps        ReporterDeps
+	client      *http.Client
+	staleQueued map[string]bool
 }
 
 func NewReporter(d ReporterDeps) *Reporter {
@@ -73,7 +75,7 @@ func NewReporter(d ReporterDeps) *Reporter {
 		log = zap.NewNop()
 	}
 	d.Log = log
-	return &Reporter{deps: d}
+	return &Reporter{deps: d, staleQueued: map[string]bool{}}
 }
 
 func (r *Reporter) Run(ctx context.Context) {
@@ -122,6 +124,8 @@ func (r *Reporter) ReportOnce(ctx context.Context) error {
 	}
 	if r.Stale(ctx) {
 		r.staleSweep(ctx)
+	} else {
+		r.staleQueued = map[string]bool{}
 	}
 	return sendErr
 }
@@ -133,12 +137,17 @@ func (r *Reporter) staleSweep(ctx context.Context) {
 		return
 	}
 	for _, sb := range sbs {
-		if !strings.EqualFold(sb.State, "started") {
+		if !strings.EqualFold(sb.State, "started") || !billingmode.IsAccount(sb.Labels) {
+			continue
+		}
+		if r.staleQueued[sb.ID] {
 			continue
 		}
 		if err := r.deps.QueueStop(ctx, sb.ID, "broker_unreachable"); err != nil {
 			r.deps.Log.Error("acctusage: stale stop", zap.String("sandbox", sb.ID), zap.Error(err))
+			continue
 		}
+		r.staleQueued[sb.ID] = true
 	}
 }
 

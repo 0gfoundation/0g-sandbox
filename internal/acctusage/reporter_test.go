@@ -232,6 +232,36 @@ func TestStopVerdictStopsOnlyThatSandbox(t *testing.T) {
 	}
 }
 
+func TestStaleSweepOnlyAccountStartedOncePerEpisode(t *testing.T) {
+	fb := newFakeBroker(t)
+	fb.mu.Lock()
+	fb.status = http.StatusInternalServerError
+	fb.mu.Unlock()
+	f := newReporterFixture(t, fb.srv.URL)
+	f.lister.frames = [][]daytona.Sandbox{{
+		acct("sb-acct1", "started"),
+		acct("sb-acct2", "stopped"),
+		{ID: "sb-chain", State: "started", Labels: map[string]string{"daytona-owner": "0xW"}},
+	}}
+	if err := f.ledger.MarkReportOK(context.Background(), anchor); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-acct1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 601
+
+	for i := 0; i < 2; i++ {
+		if err := f.reporter.ReportOnce(context.Background()); err == nil {
+			t.Fatal("a failing broker must fail the report cycle")
+		}
+	}
+	stops := f.stops.snapshot()
+	if len(stops) != 1 || stops[0] != "sb-acct1|broker_unreachable" {
+		t.Fatalf("one stop per stale episode, only for started account sandboxes, got %v", stops)
+	}
+}
+
 func TestStaleRuleStopsAndClears(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)
