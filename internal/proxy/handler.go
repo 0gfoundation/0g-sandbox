@@ -713,8 +713,8 @@ func (h *Handler) handleCreate(c *gin.Context) {
 		if derr == nil && !supported {
 			id := extractID(respBytes)
 			if id != "" {
+				ctx := context.WithoutCancel(c.Request.Context())
 				go func() {
-					ctx := context.WithoutCancel(c.Request.Context())
 					if serr := h.dtona.StopSandbox(ctx, id); serr != nil {
 						h.log.Error("stop sandbox after unsupported publicPorts", zap.String("id", id), zap.Error(serr))
 					}
@@ -756,8 +756,8 @@ func (h *Handler) handleCreate(c *gin.Context) {
 			if rc, rm := extractResources(upstream.Body.Bytes()); rc != 0 || rm != 0 {
 				cpu, memGB = rc, rm
 			}
+			ctx := context.WithoutCancel(c.Request.Context())
 			go func() {
-				ctx := context.WithoutCancel(c.Request.Context())
 				// Register the real sandbox ID with the broker for ongoing
 				// balance monitoring.
 				if h.broker != nil {
@@ -890,8 +890,8 @@ func (h *Handler) handleStart(c *gin.Context) {
 
 	h.rp.ServeHTTP(safeWriter{c.Writer}, c.Request)
 	if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
+		ctx := context.WithoutCancel(c.Request.Context())
 		go func() {
-			ctx := context.WithoutCancel(c.Request.Context())
 			cpu, memGB, sandboxID := 0, 0, id
 			if sb, err := h.dtona.GetSandbox(ctx, id); err == nil {
 				cpu, memGB = sb.CPU, sb.Memory

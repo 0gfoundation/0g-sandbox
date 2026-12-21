@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,12 +16,20 @@ import (
 )
 
 type parityBilling struct {
+	mu      sync.Mutex
 	started []string
 }
 
 func (m *parityBilling) OnCreate(context.Context, string, string, int, int) {}
 func (m *parityBilling) OnStart(_ context.Context, id, _ string, _, _ int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.started = append(m.started, id)
+}
+func (m *parityBilling) startedCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.started)
 }
 func (m *parityBilling) OnStop(context.Context, string)                {}
 func (m *parityBilling) OnDelete(context.Context, string)              {}
@@ -50,7 +59,7 @@ func TestWalletRouteParity_StartOnOwnedSandbox(t *testing.T) {
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(bh.started) == 1 {
+		if bh.startedCount() == 1 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
