@@ -96,19 +96,20 @@ func NewFromAt(f File, now func() int64) *Client {
 	for k, v := range f.StoppedKeys {
 		stoppedKeys[lower(k)] = v
 	}
+	stopped := map[string]string{}
+	for k, v := range f.Stopped {
+		stopped[k] = v
+	}
 	keys := map[string]KeyEntry{}
 	for k, v := range f.Keys {
 		keys[lower(k)] = v
-	}
-	for k, v := range f.StoppedKeys {
-		stoppedKeys[lower(k)] = v
 	}
 	return &Client{
 		now:         now,
 		keys:        keys,
 		balances:    balances,
-		stopped:     map[string]string{},
-		stoppedKeys: map[string]string{},
+		stopped:     stopped,
+		stoppedKeys: stoppedKeys,
 		reclaim:     map[string]bool{},
 		fail:        f.FailReports,
 		events:      f.FeedEvents,
