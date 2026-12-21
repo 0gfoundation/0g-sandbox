@@ -2,6 +2,7 @@ package acctusage
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -493,3 +494,118 @@ func TestSamplerOneBadLedgerRecordAffectsOnlyItself(t *testing.T) {
 		t.Errorf("the healthy sandbox must still be sampled, got %+v", w)
 	}
 }
+
+func TestSamplerClosedOrderEmitsNoFurtherWindow(t *testing.T) {
+	f := newFixture(t)
+	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
+		t.Fatal(err)
+	}
+	runTicks(t, f, []int64{anchor, anchor + 15}, oneState("started", 2))
+	rec, err := f.ledger.Get(context.Background(), "sb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.DeleteIntent = true
+	if err := f.ledger.Save(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	destroying := func(n int) (frames [][]daytona.Sandbox) {
+		for i := 0; i < n; i++ {
+			frames = append(frames, []daytona.Sandbox{acct("sb", "destroying")})
+		}
+		return frames
+	}
+	runTicks(t, f, []int64{anchor + 60, anchor + 75, anchor + 90, anchor + 105, anchor + 120}, destroying(5))
+
+	w := mustWindow(t, f, anchor)
+	if w.RunSecs != 30 || !w.Closed {
+		t.Errorf("one closed item carrying the seconds sampled before the delete, got %+v", w)
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb", anchor+60); err == nil {
+		t.Error("no item may follow the closed window")
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb", anchor+120); err == nil {
+		t.Error("no item may follow the closed window")
+	}
+	rec, err = f.ledger.Get(context.Background(), "sb")
+	if err != nil || !rec.Closed {
+		t.Errorf("the record must stay closed: %+v %v", rec, err)
+	}
+}
+
+func closedOrderKey(t *testing.T, f *fixture, order string, sbID string, closedAt int64) {
+	t.Helper()
+	raw := `{"order_id":"` + order + `","sandbox_id":"` + sbID + `","state":"closed","closed_at":` + fmtInt(closedAt) + `}`
+	if err := f.ledger.rdb.Set(context.Background(), orderKeyPrefix+order, raw, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSamplerDoesNotAdoptAClosedOrderAfterRetire(t *testing.T) {
+	f := newFixture(t)
+	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
+		t.Fatal(err)
+	}
+	closedOrderKey(t, f, "o-sb", "sb", anchor-3600)
+	runTicks(t, f, []int64{anchor, anchor + 15}, oneState("started", 2))
+	rec, err := f.ledger.Get(context.Background(), "sb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.DeleteIntent = true
+	if err := f.ledger.Save(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	runTicks(t, f, []int64{anchor + 30}, [][]daytona.Sandbox{{}})
+	rec, err = f.ledger.Get(context.Background(), "sb")
+	if err != nil || !rec.Closed {
+		t.Fatalf("record must be closed after the intent: %+v %v", rec, err)
+	}
+	if err := f.ledger.RetireRecord(context.Background(), "sb"); err != nil {
+		t.Fatal(err)
+	}
+	destroyingOrder := func() []daytona.Sandbox {
+		sb := labelledAdoptable("sb", map[string]string{
+			"daytona-owner": "acct:acc-1", "0g-billing": "account", "0g-order": "o-sb",
+			"0g-rate": "1000:2000:3000",
+		}, false)
+		sb.State = "destroying"
+		return []daytona.Sandbox{sb}
+	}
+	runTicks(t, f, []int64{anchor + 3600}, [][]daytona.Sandbox{destroyingOrder()})
+	if _, err := f.ledger.Get(context.Background(), "sb"); err == nil {
+		t.Error("a sandbox of a closed order must never be adopted once its record retired")
+	}
+	v, err := f.ledger.rdb.Get(context.Background(), orderKeyPrefix+"o-sb").Result()
+	if err != nil || !strings.Contains(v, `"state":"closed"`) {
+		t.Errorf("the closed order key must stay closed, got %q %v", v, err)
+	}
+}
+
+func TestSamplerAlertsWhenAClosedOrdersSandboxIsStillListed(t *testing.T) {
+	f := newFixture(t)
+	alerter := &recordingAlerter{}
+	f.sampler = NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
+	sb := labelledAdoptable("sb-listed", map[string]string{
+		"daytona-owner": "acct:acc-9", "0g-billing": "account", "0g-order": "o-old",
+		"0g-rate": "1000:2000:3000", "0g-principal": "p1", "0g-key": "0xk",
+	}, false)
+	f.lister.frames = [][]daytona.Sandbox{{sb}}
+	f.clock.t = anchor
+	closedOrderKey(t, f, "o-old", "sb-listed", anchor-15*60)
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := alerter.snapshot()
+	found := false
+	for _, k := range got {
+		if k == "acctusage_closed_order_listed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("a closed order's sandbox listed ten minutes after closing must alert, got %v", got)
+	}
+}
+
+func fmtInt(v int64) string { return strconv.FormatInt(v, 10) }
