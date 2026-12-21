@@ -113,7 +113,7 @@ func (f *adminFixture) walletDo(t *testing.T, key *ecdsa.PrivateKey, method, pat
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
 	req.Header.Set("X-Wallet-Address", crypto.PubkeyToAddress(key.PublicKey).Hex())
 	req.Header.Set("X-Signed-Message", base64.StdEncoding.EncodeToString(msg))
-	req.Header.Set("X-Signed-Signature", "0x"+hex.EncodeToString(sig))
+	req.Header.Set("X-Wallet-Signature", "0x"+hex.EncodeToString(sig))
 	f.r.ServeHTTP(w, req)
 	return w
 }

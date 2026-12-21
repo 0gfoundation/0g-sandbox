@@ -16,6 +16,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+	"github.com/0gfoundation/0g-sandbox/internal/events"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -37,6 +38,8 @@ type AccountRoute struct {
 	Ledger       *acctusage.Ledger
 	Rate         AccountRate
 	MaxStaleSecs int64
+	Retire       func(ctx context.Context, orderID, reason string) (*acctusage.Record, error)
+	Orders       func(ctx context.Context) ([]acctusage.OrderView, error)
 }
 
 func (h *Handler) accountStale(ctx context.Context) bool {
@@ -61,6 +64,102 @@ type accountPayload struct {
 	KeyID     string       `json:"key_id"`
 	OrderID   string       `json:"order_id"`
 	Rate      *AccountRate `json:"rate"`
+}
+
+const maxRetireBodyBytes = 4 << 10
+
+func (h *Handler) accountOrdersList(c *gin.Context) {
+	if h.Account == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "account route not configured"})
+		return
+	}
+	if !h.isAdmin(c.GetString("wallet_address")) {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "admin only"})
+		return
+	}
+	if h.Account.Orders == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
+		return
+	}
+	orders, err := h.Account.Orders(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "order store unavailable"})
+		return
+	}
+	if orders == nil {
+		orders = []acctusage.OrderView{}
+	}
+	c.JSON(http.StatusOK, gin.H{"orders": orders})
+}
+
+func (h *Handler) accountOrderRetire(c *gin.Context) {
+	if h.Account == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "account route not configured"})
+		return
+	}
+	if !h.isAdmin(c.GetString("wallet_address")) {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "admin only"})
+		return
+	}
+	if h.Account.Retire == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
+		return
+	}
+	req, _, ok := signedRequestOf(c)
+	if !ok {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing signed request"})
+		return
+	}
+	orderID := c.Param("order_id")
+	if req.BodySHA256 == "" {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "retire requires a request-bound signature (action METHOD:path and body_sha256)"})
+		return
+	}
+	if req.ResourceID != orderID {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "signed message bound to a different resource"})
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxRetireBodyBytes+1))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "read request body"})
+		return
+	}
+	if len(raw) > maxRetireBodyBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(raw, &body) != nil || body.Reason == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a non-empty reason is required"})
+		return
+	}
+	rec, err := h.Account.Retire(c.Request.Context(), orderID, body.Reason)
+	if err != nil {
+		switch {
+		case errors.Is(err, acctusage.ErrOrderNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
+			return
+		case errors.Is(err, acctusage.ErrOrderClosed):
+			c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
+			return
+		case errors.Is(err, acctusage.ErrSandboxListed):
+			c.JSON(http.StatusConflict, gin.H{"error": "sandbox_listed"})
+			return
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "order store unavailable"})
+			return
+		}
+	}
+	pushErr := events.Push(c.Request.Context(), h.rdb, events.Event{
+		Type: events.TypeOrderRetired, Message: body.Reason,
+		SandboxID: rec.SandboxID, User: c.GetString("wallet_address"), OrderID: orderID,
+	})
+	if pushErr != nil {
+		h.log.Error("account route: the retire reason could not reach the audit log", zap.Error(pushErr))
+	}
+	c.JSON(http.StatusOK, gin.H{"order_id": orderID, "sandbox_id": rec.SandboxID, "state": "retired"})
 }
 
 func isAppRequest(c *gin.Context) bool {
