@@ -118,7 +118,7 @@ func TestR5FeedSkipIsPerEventAndTheAlertNamesIt(t *testing.T) {
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-alerts := rec.ofKind(alert.KindFeedEventStuck)
+	alerts := rec.ofKind(alert.KindFeedEventStuck)
 	if len(alerts) != 1 {
 		t.Fatalf("skip alerts = %d, want 1", len(alerts))
 	}
@@ -140,7 +140,7 @@ func TestR5PrincipalEventRereadsThatPrincipalsTriples(t *testing.T) {
 	now := f.br.Now().Unix()
 	seedOrderTriple(t, f, "ord-r5b-1", "prov-1", "sbx-r5b-1", "acc-1", "pr-1", "key-1", OrderOpen, now)
 	seedOrderTriple(t, f, "ord-r5b-2", "prov-1", "sbx-r5b-2", "acc-2", "pr-2", "key-2", OrderOpen, now)
-	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: false, Reason: "old", RefreshedAt: now - 30 * 60}); err != nil {
+	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: false, Reason: "old", RefreshedAt: now - 30*60}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.br.PollFeed(context.Background()); err != nil {
