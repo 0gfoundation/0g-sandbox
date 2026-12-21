@@ -91,25 +91,34 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		return
 	}
 	orderKey := acctOrderKeyPrefix + p.OrderID
-	taken, err := h.rdb.SetNX(c.Request.Context(), orderKey, "inflight", 0).Result()
+	led := orderLedger{
+		OrderID: p.OrderID, AccountID: p.AccountID, Principal: p.Principal,
+		KeyID: p.KeyID, Rate: h.Account.Rate.String(), CreatedAt: time.Now().Unix(), State: orderStateInFlight,
+	}
+	ledBytes, _ := json.Marshal(led)
+	taken, err := h.rdb.SetNX(c.Request.Context(), orderKey, string(ledBytes), 0).Result()
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "order store unavailable"})
 		return
 	}
 	if !taken {
 		existing, _ := h.rdb.Get(c.Request.Context(), orderKey).Result()
-		switch existing {
-		case "inflight":
+		var led orderLedger
+		if json.Unmarshal([]byte(existing), &led) != nil && existing != "" {
+			led.State = existing
+		}
+		switch led.State {
+		case orderStateInFlight:
 			c.JSON(http.StatusConflict, gin.H{"error": "order_in_progress"})
 			return
-		case "closed":
+		case orderStateClosed:
 			c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
 			return
 		case "":
 			c.JSON(http.StatusConflict, gin.H{"error": "order_in_progress"})
 			return
 		default:
-			h.returnExistingAccountSandbox(c, existing)
+			h.returnExistingAccountSandbox(c, led.SandboxID)
 			return
 		}
 	}
@@ -284,8 +293,11 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		if lerr := h.Account.Ledger.Create(context.WithoutCancel(c.Request.Context()), rec); lerr != nil {
 			h.log.Error("acctusage: ledger create", zap.String("id", id), zap.Error(lerr))
 		}
+		led.SandboxID = id
+		led.State = orderStateCreated
+		ledBytes, _ := json.Marshal(led)
 		setCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
-		h.rdb.Set(setCtx, orderKey, id, 0) //nolint:errcheck
+		h.rdb.Set(setCtx, orderKey, string(ledBytes), 0) //nolint:errcheck
 		cancel()
 	} else {
 		freeOrder()
@@ -302,6 +314,23 @@ func (h *Handler) accountCreate(c *gin.Context) {
 	c.Writer.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
 	c.Writer.WriteHeader(result.StatusCode)
 	c.Writer.Write(respBytes) //nolint:errcheck
+}
+
+const (
+	orderStateInFlight = "inflight"
+	orderStateCreated  = "created"
+	orderStateClosed   = "closed"
+)
+
+type orderLedger struct {
+	OrderID   string `json:"order_id"`
+	AccountID string `json:"account_id"`
+	Principal string `json:"principal_id"`
+	KeyID     string `json:"key_id"`
+	Rate      string `json:"rate"`
+	SandboxID string `json:"sandbox_id"`
+	CreatedAt int64  `json:"created_at"`
+	State     string `json:"state"`
 }
 
 func (h *Handler) returnExistingAccountSandbox(c *gin.Context, sandboxID string) {
@@ -447,8 +476,9 @@ func (h *Handler) accountDelete(c *gin.Context) {
 		if rec, err := h.Account.Ledger.Get(ctx, id); err == nil {
 			w := *rec
 			w.Closed = true
-			h.Account.Ledger.Save(ctx, &w)                            //nolint:errcheck
-			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, "closed", 0) //nolint:errcheck
+			h.Account.Ledger.Save(ctx, &w) //nolint:errcheck
+			closedLed, _ := json.Marshal(orderLedger{OrderID: w.OrderID, SandboxID: id, State: orderStateClosed})
+			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, string(closedLed), 0) //nolint:errcheck
 		}
 	}
 }

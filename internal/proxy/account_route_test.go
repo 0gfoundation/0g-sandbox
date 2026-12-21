@@ -3,6 +3,8 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -134,8 +136,15 @@ func TestAccountRoute_CreateSetsLabelsLedgerAndOrder(t *testing.T) {
 		t.Errorf("rate label: %v", labels[rateLabel])
 	}
 	orderVal, err := f.rdb.Get(context.Background(), "acctorder:o-1").Result()
-	if err != nil || orderVal != "sb-new" {
-		t.Errorf("acctorder after create: %q %v", orderVal, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var led orderLedger
+	if json.Unmarshal([]byte(orderVal), &led) != nil || led.SandboxID != "sb-new" || led.State != "created" {
+		t.Errorf("acctorder after create: %q", orderVal)
+	}
+	if led.Rate != "1000:2000:3000" || led.AccountID != "acc-1" || led.OrderID != "o-1" {
+		t.Errorf("order ledger fields: %+v", led)
 	}
 	rec, err := f.h.Account.Ledger.Get(context.Background(), "sb-new")
 	if err != nil {
@@ -171,16 +180,19 @@ func TestAccountRoute_CreateRateMismatch(t *testing.T) {
 func TestAccountRoute_OrderStates(t *testing.T) {
 	f := newAccountRouteFixture(t, nil)
 	ctx := context.Background()
-	if err := f.rdb.Set(ctx, "acctorder:o-inflight", "inflight", 0).Err(); err != nil {
-		t.Fatal(err)
+	setOrder := func(key, state, sandboxID string) {
+		led, _ := json.Marshal(orderLedger{OrderID: key[len("acctorder:"):], State: state, SandboxID: sandboxID})
+		if err := f.rdb.Set(ctx, key, string(led), 0).Err(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := f.rdb.Set(ctx, "acctorder:o-closed", "closed", 0).Err(); err != nil {
-		t.Fatal(err)
-	}
+	setOrder("acctorder:o-inflight", orderStateInFlight, "")
+	setOrder("acctorder:o-closed", orderStateClosed, "")
 	sb := daytona.Sandbox{ID: "sb-existing", State: "stopped", Labels: map[string]string{
 		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-existing"}}
 	f2 := newAccountRouteFixture(t, []daytona.Sandbox{sb})
-	if err := f2.rdb.Set(ctx, "acctorder:o-existing", "sb-existing", 0).Err(); err != nil {
+	led, _ := json.Marshal(orderLedger{OrderID: "o-existing", State: orderStateCreated, SandboxID: "sb-existing"})
+	if err := f2.rdb.Set(ctx, "acctorder:o-existing", string(led), 0).Err(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -287,7 +299,9 @@ func TestAccountRoute_StopDeleteArchive(t *testing.T) {
 	if w := f.do(t, http.MethodDelete, "/api/sandbox/sb-a", nil, basePayload()); w.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
 	}
-	if v, _ := f.rdb.Get(context.Background(), "acctorder:o-10").Result(); v != "closed" {
+	v, _ := f.rdb.Get(context.Background(), "acctorder:o-10").Result()
+	var closedLed orderLedger
+	if json.Unmarshal([]byte(v), &closedLed) != nil || closedLed.State != orderStateClosed {
 		t.Errorf("order must be closed after delete, got %q", v)
 	}
 	rec, err := f.h.Account.Ledger.Get(context.Background(), "sb-a")
@@ -438,5 +452,72 @@ func TestAccountRoute_CreateRedisRoundTrips(t *testing.T) {
 	used := f.mr.CommandCount() - before
 	if used > 5 {
 		t.Errorf("account create used %d Redis commands (nonce SETNX + order SETNX + ledger pipeline + order SET); the budget is 3 round trips on top of today's create", used)
+	}
+}
+
+type orderProbe struct {
+	rdb  *redis.Client
+	seen string
+	mu   *sync.Mutex
+}
+
+func TestAccountRoute_OrderLedgerWrittenBeforeDaytona(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	var mu sync.Mutex
+	probeVal := ""
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body) //nolint:errcheck
+		v, err := rdb.Get(context.Background(), "acctorder:o-probe").Result()
+		mu.Lock()
+		probeVal = fmt.Sprintf("%s|%v", v, err)
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"id":"sb-new"}`)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	keys := newStaticKey(t)
+	resolver, _ := appauth.NewStaticResolver("broker=" + crypto.PubkeyToAddress(keys.PublicKey).Hex())
+	h := NewHandler(daytona.NewClient(srv.URL, "key"), &mockBilling{}, nil, nil, nil, nil, nil, nil, nil, "", nil, "", rdb, zap.NewNop(), "", nil, nil, 0)
+	h.Account = &AccountRoute{Ledger: acctusage.NewLedger(rdb), Rate: accountTestRate}
+	r := gin.New()
+	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
+	h.Register(group)
+
+	payloadJSON, _ := json.Marshal(createPayload("o-probe"))
+	hdr, err := appauth.Sign(keys, "broker", "provider-app", http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), payloadJSON, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/sandbox", strings.NewReader(`{"snapshot":"snap-x"}`))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	snapshot := probeVal
+	mu.Unlock()
+	parts := strings.SplitN(snapshot, "|", 2)
+	var led orderLedger
+	if strings.TrimSpace(parts[0]) == "" || parts[1] == "nil" {
+		t.Fatalf("the order ledger record must exist before Daytona is called; probe saw %q", snapshot)
+	}
+	if err := json.Unmarshal([]byte(parts[0]), &led); err != nil {
+		t.Fatalf("the order record must be the ledger JSON, got %q", parts[0])
+	}
+	if led.State != orderStateInFlight || led.OrderID != "o-probe" || led.Rate != "1000:2000:3000" {
+		t.Errorf("probe record: %+v", led)
 	}
 }

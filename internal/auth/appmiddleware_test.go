@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -296,5 +297,35 @@ func TestAppOrWalletMiddleware(t *testing.T) {
 	}
 	if w := doApp(t, engine, appReq{http.MethodPost, "/api/x", nil, nil}); w.Code != http.StatusUnauthorized {
 		t.Errorf("a request with neither auth kind must reach the wallet middleware and be refused there, got %d", w.Code)
+	}
+}
+
+func TestAppOrWallet_FailingResolverDoesNotAffectWalletRequests(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	wallet := MiddlewareWithOptions(rdb, Options{})
+	resolver := failingResolver{}
+	engine := gin.New()
+	engine.POST("/api/x", AppOrWalletMiddleware(wallet, rdb, "provider-app", resolver, trustBroker, func() time.Time { return time.Now() }), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"wallet": c.GetString("wallet_address")})
+	})
+
+	key, _ := crypto.GenerateKey()
+	addr := crypto.PubkeyToAddress(key.PublicKey)
+	sr := SignedRequest{Action: "POST:/api/x", ExpiresAt: time.Now().Add(2 * time.Minute).Unix(), Nonce: "abcdefabcdef", Payload: json.RawMessage(`{}`)}
+	msgBytes, _ := json.Marshal(sr)
+	hash := HashMessage(msgBytes)
+	sig, _ := crypto.Sign(hash, key)
+	if sig[64] < 27 {
+		sig[64] += 27
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/x", nil)
+	req.Header.Set("X-Wallet-Address", addr.Hex())
+	req.Header.Set("X-Signed-Message", base64.StdEncoding.EncodeToString(msgBytes))
+	req.Header.Set("X-Wallet-Signature", "0x"+hex.EncodeToString(sig))
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("a failing app resolver must not affect wallet requests, got %d %s", w.Code, w.Body.String())
 	}
 }
