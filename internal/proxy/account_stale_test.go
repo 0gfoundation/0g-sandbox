@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,4 +49,18 @@ func startPayload() map[string]any {
 	p := basePayload()
 	p["rate"] = accountTestRate
 	return p
+}
+
+func TestAccountRoute_StartOnClosedOrderAnswersOrderClosed(t *testing.T) {
+	f := newAccountRouteFixture(t, []daytona.Sandbox{labelledAccountSandbox("sb-a", "o-c")})
+	led, _ := json.Marshal(orderLedger{OrderID: "o-c", SandboxID: "sb-a", State: orderStateClosed, ClosedAt: time.Now().Unix()})
+	if err := f.rdb.Set(context.Background(), "acctorder:o-c", string(led), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rdb.Set(context.Background(), "acct:report:started_at", time.Now().Unix(), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/start", []byte(`{}`), startPayload()); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "order_closed") {
+		t.Fatalf("start on a closed order must answer 409 order_closed, got %d %s", w.Code, w.Body.String())
+	}
 }
