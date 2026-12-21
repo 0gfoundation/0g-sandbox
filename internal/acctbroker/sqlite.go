@@ -946,11 +946,21 @@ type windowRow struct {
 	StopCapped    bool
 }
 
-func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error) {
+func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error) {
 	s.queries.Add(1)
 	placeholders := " AND 0"
 	args := []any{providerAppID}
 	orderIDArgs := []any{}
+	sandboxPlaceholders := ""
+	sandboxArgs := []any{}
+	if len(sandboxIDs) > 0 {
+		ph := make([]string, len(sandboxIDs))
+		for i, id := range sandboxIDs {
+			ph[i] = "?"
+			sandboxArgs = append(sandboxArgs, id)
+		}
+		sandboxPlaceholders = " AND sandbox_id IN (" + strings.Join(ph, ",") + ")"
+	}
 	if len(orderIDs) > 0 {
 		ph := make([]string, len(orderIDs))
 		for i, id := range orderIDs {
@@ -965,11 +975,12 @@ UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_it
 UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts tv WHERE EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=?` + placeholders + ` AND o.account_id=tv.account_id AND o.principal_id=tv.principal_id AND o.key_id=tv.key_id)
 UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM listings WHERE app_id=?
 UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0
-UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=? AND item_closed=1`
+UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=?` + sandboxPlaceholders + ` AND item_closed=1`
 	args = append(args, providerAppID, windowStart, providerAppID)
 	args = append(args, orderIDArgs...)
 	args = append(args, providerAppID)
 	args = append(args, providerAppID)
+	args = append(args, sandboxArgs...)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

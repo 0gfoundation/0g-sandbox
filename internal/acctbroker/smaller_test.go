@@ -147,7 +147,7 @@ func TestUsageSnapshotLoadsOnlyNamedOrders(t *testing.T) {
 	if err := f.store.CreateOrder(context.Background(), openOrder("ord-extra", "prov-1", "sbx-extra", "acc-9", "pr-9", "key-9")); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := f.store.UsageSnapshot(context.Background(), "prov-1", 1799999940, []string{"ord-1"})
+	snap, err := f.store.UsageSnapshot(context.Background(), "prov-1", 1799999940, []string{"ord-1"}, []string{"sbx-1"})
 	if err != nil {
 		t.Fatal(err)
 	}

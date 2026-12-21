@@ -137,7 +137,7 @@ func TestR5UsageSnapshotLoadsOnlyTheNamedOrdersTriples(t *testing.T) {
 	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-9", PrincipalID: "pr-9", KeyID: "key-9", Serve: true, RefreshedAt: f.br.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := f.store.UsageSnapshot(context.Background(), "prov-1", 1799999940, []string{"ord-1"})
+	snap, err := f.store.UsageSnapshot(context.Background(), "prov-1", 1799999940, []string{"ord-1"}, []string{"sbx-1"})
 	if err != nil {
 		t.Fatal(err)
 	}

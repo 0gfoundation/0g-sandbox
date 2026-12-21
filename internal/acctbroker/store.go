@@ -203,7 +203,7 @@ type Store interface {
 	NotifyProviderDeleteAlerted(ctx context.Context, id int64) error
 	ProviderDeletePayload(ctx context.Context, id int64) ([]byte, error)
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
-	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error)
+	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error)
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
 	PendingOutboxAccounts(ctx context.Context) ([]string, error)

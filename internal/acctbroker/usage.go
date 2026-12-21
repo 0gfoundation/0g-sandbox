@@ -101,7 +101,11 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			namedOrderIDs = append(namedOrderIDs, report.Items[i].OrderID)
 		}
 	}
-	snap, err := b.Store.UsageSnapshot(ctx, providerAppID, report.WindowStart, namedOrderIDs)
+	sandboxIDs := make([]string, 0, len(seen))
+	for id := range seen {
+		sandboxIDs = append(sandboxIDs, id)
+	}
+	snap, err := b.Store.UsageSnapshot(ctx, providerAppID, report.WindowStart, namedOrderIDs, sandboxIDs)
 	if err != nil {
 		return http.StatusInternalServerError, nil, nil, nil, err
 	}
