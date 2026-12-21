@@ -698,6 +698,21 @@ type OrderView struct {
 	Closed       bool   `json:"closed"`
 }
 
+type RetireResult struct {
+	Record     *Record
+	StopQueued bool
+}
+
+type SandboxExistsError struct{ State string }
+
+func (e *SandboxExistsError) Error() string { return "acctusage: sandbox exists" }
+
+var ErrLookupUnavailable = errors.New("acctusage: sandbox lookup unavailable")
+
+func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force bool) (*RetireResult, error) {
+	return nil, errors.New("acctusage: retire order not implemented")
+}
+
 func (s *Sampler) Retire(ctx context.Context, orderID, reason string) (*Record, error) {
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {
