@@ -63,7 +63,10 @@ A sampler lists Daytona sandboxes every 15 seconds (one list call per tick)
 and records, per account sandbox and per whole minute, the seconds it was in
 state `started`. When the provider was down for part of a window, the window
 gets 60 or 0 seconds depending on whether the sandbox was started before and
-after; a sandbox that vanished closes its record and its window. Windows are
+after; a sandbox missing from the list is closed once its absence is
+confirmed (a 404 on its own lookup, or four successful lists without it);
+nothing is sampled for it meanwhile, so the close can be up to a minute
+late and bills no run time for the gap. Windows are
 sent to `POST <ACCOUNT_BROKER_URL>/v1/usage` oldest first, one request per minute
 window, signed with the provider key; a non-200 leaves the window queued.
 Unsent windows are kept for 6 hours and then dropped with an error log and an
