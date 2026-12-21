@@ -229,7 +229,7 @@ func (r *Reporter) httpClient(ctx context.Context) *http.Client {
 	}
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
-		TLSClientConfig: &tls.Config{
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12,
 			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 				for _, raw := range rawCerts {
 					cert, err := x509.ParseCertificate(raw)
