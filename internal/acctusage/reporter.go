@@ -118,12 +118,15 @@ func (l *Ledger) FirstReporterStart(ctx context.Context) (int64, error) {
 }
 
 type Reporter struct {
-	deps        ReporterDeps
-	client      *http.Client
-	clientPins  string
-	mockClient  *http.Client
-	staleQueued map[string]bool
-	startedAt   int64
+	deps         ReporterDeps
+	client       *http.Client
+	clientPins   string
+	mockClient   *http.Client
+	staleQueued  map[string]bool
+	startedAt    int64
+	lastFailure  string
+	staleAlerted bool
+	agedAlerted  bool
 }
 
 func NewReporter(d ReporterDeps) *Reporter {
@@ -171,18 +174,54 @@ func (r *Reporter) Stale(ctx context.Context) bool {
 }
 
 func (r *Reporter) ReportOnce(ctx context.Context) error {
+	now := r.deps.Now().Unix()
 	err := r.report(ctx)
-	state, serr := r.deps.Ledger.StaleState(ctx, r.deps.MaxStaleSecs, r.deps.Now().Unix())
+	if err != nil {
+		r.lastFailure = err.Error()
+	}
+	state, serr := r.deps.Ledger.StaleState(ctx, r.deps.MaxStaleSecs, now)
 	if serr != nil {
 		r.deps.Log.Error("acctusage: staleness could not be read from the store; nothing is swept this cycle", zap.Error(serr))
 		return err
 	}
-	if state == StalePast {
-		r.staleSweep(ctx)
-	} else {
+	switch state {
+	case StalePast:
+		stopped := r.staleSweep(ctx)
+		if !r.staleAlerted {
+			r.deps.Alerter.Notify(ctx, alert.Kind("acctusage_provider_stale"), alert.SeverityCritical,
+				"acctusage: the provider went stale and stopped its started account sandboxes",
+				map[string]any{"last_failure": r.lastFailure, "stopped": stopped})
+			r.staleAlerted = true
+		}
+	case StaleFresh:
+		if r.staleAlerted {
+			r.deps.Alerter.Notify(ctx, alert.Kind("acctusage_provider_recovered"), alert.SeverityCritical,
+				"acctusage: the provider is reporting again after a stale episode",
+				map[string]any{"last_failure": r.lastFailure})
+			r.staleAlerted = false
+			r.lastFailure = ""
+		}
 		r.staleQueued = map[string]bool{}
 	}
+	r.checkUnsentBacklog(ctx, now)
 	return err
+}
+
+func (r *Reporter) checkUnsentBacklog(ctx context.Context, now int64) {
+	oldest, ok, err := r.deps.Ledger.OldestQueuedStart(ctx)
+	if err != nil {
+		return
+	}
+	aged := ok && now-oldest > 1800
+	if aged && !r.agedAlerted {
+		r.deps.Alerter.Notify(ctx, alert.Kind("acctusage_unsent_window_aged"), alert.SeverityWarning,
+			"acctusage: the oldest unsent usage window is older than thirty minutes",
+			map[string]any{"oldest_window_start": oldest, "age_secs": now - oldest})
+		r.agedAlerted = true
+	}
+	if !aged {
+		r.agedAlerted = false
+	}
 }
 
 func (r *Reporter) report(ctx context.Context) error {
@@ -216,12 +255,13 @@ func (r *Reporter) report(ctx context.Context) error {
 	return sendErr
 }
 
-func (r *Reporter) staleSweep(ctx context.Context) {
+func (r *Reporter) staleSweep(ctx context.Context) int {
 	sbs, err := r.deps.Lister.ListSandboxes(ctx)
 	if err != nil {
 		r.deps.Log.Error("acctusage: stale sweep could not list sandboxes", zap.Error(err))
-		return
+		return 0
 	}
+	stopped := 0
 	for _, sb := range sbs {
 		if !strings.EqualFold(sb.State, "started") || !billingmode.IsAccount(sb.Labels) {
 			continue
@@ -234,7 +274,9 @@ func (r *Reporter) staleSweep(ctx context.Context) {
 			continue
 		}
 		r.staleQueued[sb.ID] = true
+		stopped++
 	}
+	return stopped
 }
 
 func (r *Reporter) pendingGroups(ctx context.Context, now int64) ([][]Window, error) {
@@ -407,6 +449,23 @@ func (l *Ledger) LastReportOK(ctx context.Context) (int64, error) {
 	var ts int64
 	fmt.Sscanf(v, "%d", &ts) //nolint:errcheck
 	return ts, nil
+}
+
+func (l *Ledger) OldestQueuedStart(ctx context.Context) (int64, bool, error) {
+	members, err := l.rdb.ZRange(ctx, windowQueueKey, 0, 0).Result()
+	if err != nil {
+		return 0, false, err
+	}
+	if len(members) == 0 {
+		return 0, false, nil
+	}
+	parts := strings.Split(members[0], ":")
+	if len(parts) != 2 {
+		return 0, false, nil
+	}
+	var start int64
+	fmt.Sscanf(parts[1], "%d", &start) //nolint:errcheck
+	return start, true, nil
 }
 
 func (l *Ledger) MarkWindowAcked(ctx context.Context, w Window) error {
