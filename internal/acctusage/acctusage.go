@@ -354,7 +354,8 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	gone := s.confirmMissing(ctx, recs, present)
 	adopted := s.adoptOrphans(ctx, present, now)
 	for _, rec := range recs {
-		now, win = s.currentWindow(startAt, now, win)
+		now = s.clock.Now().Unix()
+		win = now - now%WindowSeconds
 		if _, ok := adopted[rec.SandboxID]; ok {
 			continue
 		}
@@ -383,7 +384,6 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			}
 			s.recordSample(ctx, rec, win, started, now)
 		} else if gone[rec.SandboxID] {
-			now, win = s.currentWindow(startAt, now, win)
 			if rec.LastSampleAt > 0 {
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, false, false)
 			}
@@ -392,7 +392,8 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			s.noteMissing(ctx, rec.SandboxID, now)
 		}
 	}
-	return s.purge(ctx, now-int64(WindowHold.Seconds()))
+	finNow := s.clock.Now().Unix()
+	return s.purge(ctx, finNow-int64(WindowHold.Seconds()))
 }
 
 func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.Sandbox, now int64) map[string]bool {
@@ -457,8 +458,9 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 		if err := s.ledger.SetOrderCreated(ctx, orderID, id); err != nil {
 			s.log.Error("acctusage: adoption could not set the order key", zap.String("order", orderID), zap.Error(err))
 		}
-		win := now - now%WindowSeconds
-		s.recordSample(ctx, &rec, win, strings.EqualFold(sb.State, "started"), now)
+		writeAt := s.clock.Now().Unix()
+		writeWin := writeAt - writeAt%WindowSeconds
+		s.recordSample(ctx, &rec, writeWin, strings.EqualFold(sb.State, "started"), writeAt)
 		adopted[id] = true
 	}
 	return adopted
@@ -483,14 +485,6 @@ func (s *Sampler) stopClosedOrder(ctx context.Context, sandboxID string, now int
 	if err := s.QueueStop(ctx, sandboxID, "order_closed"); err != nil {
 		s.log.Error("acctusage: stop of a closed order's sandbox", zap.String("sandbox", sandboxID), zap.Error(err))
 	}
-}
-
-func (s *Sampler) currentWindow(startAt time.Time, now, win int64) (int64, int64) {
-	if cur := s.clock.Now(); cur.Sub(startAt) >= TickInterval {
-		n := cur.Unix()
-		return n, n - n%WindowSeconds
-	}
-	return now, win
 }
 
 func (s *Sampler) confirmMissing(ctx context.Context, recs []*Record, present map[string]daytona.Sandbox) map[string]bool {
@@ -577,6 +571,9 @@ func validRateLabel(v string) bool {
 }
 
 func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, started bool, now int64) {
+	if win <= rec.AckedWindow {
+		win = rec.AckedWindow + WindowSeconds
+	}
 	var w *Window
 	if existing, err := s.ledger.Window(ctx, rec.SandboxID, win); err == nil {
 		w = existing
