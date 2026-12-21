@@ -33,6 +33,7 @@ type File struct {
 	Keys           map[string]KeyEntry `json:"keys"`
 	Balances       map[string]int64    `json:"balances"`
 	Stopped        map[string]string   `json:"stopped"`
+	StoppedKeys    map[string]string   `json:"stopped_keys"`
 	Reclaim        map[string]bool     `json:"reclaim"`
 	FailReports    int                 `json:"fail_report_calls"`
 	FeedEvents     []FeedEvent         `json:"feed_events"`
@@ -41,12 +42,13 @@ type File struct {
 }
 
 type Client struct {
-	mu         sync.Mutex
-	now        func() int64
-	keys       map[string]KeyEntry
-	balances   map[string]int64
-	stopped    map[string]string
-	reclaim    map[string]bool
+	mu          sync.Mutex
+	now         func() int64
+	keys        map[string]KeyEntry
+	balances    map[string]int64
+	stopped     map[string]string
+	stoppedKeys map[string]string
+	reclaim     map[string]bool
 	fail       int
 	events     []FeedEvent
 	applied    map[string]bool
@@ -90,16 +92,24 @@ func NewFromAt(f File, now func() int64) *Client {
 	for k, v := range f.Balances {
 		balances[k] = v
 	}
+	stoppedKeys := map[string]string{}
+	for k, v := range f.StoppedKeys {
+		stoppedKeys[lower(k)] = v
+	}
 	keys := map[string]KeyEntry{}
 	for k, v := range f.Keys {
 		keys[lower(k)] = v
 	}
+	for k, v := range f.StoppedKeys {
+		stoppedKeys[lower(k)] = v
+	}
 	return &Client{
-		now:        now,
-		keys:       keys,
-		balances:   balances,
-		stopped:    map[string]string{},
-		reclaim:    map[string]bool{},
+		now:         now,
+		keys:        keys,
+		balances:    balances,
+		stopped:     map[string]string{},
+		stoppedKeys: map[string]string{},
+		reclaim:     map[string]bool{},
 		fail:       f.FailReports,
 		events:     f.FeedEvents,
 		applied:    map[string]bool{},
@@ -132,14 +142,20 @@ func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID stri
 	defer c.mu.Unlock()
 	c.verdictCal++
 	v := acctbroker.Verdict{
-		Serve:  true,
-		Scopes: []acctbroker.Scope{{Kind: "account", ID: accountID}},
+		Serve:       true,
+		PrincipalID: principalID,
+		KeyID:       keyID,
+		Scopes:      []acctbroker.Scope{{Kind: "account", ID: accountID}},
 	}
 	if reason, stopped := c.stopped[accountID]; stopped {
 		v.Serve = false
 		v.Reason = reason
 	}
 	if keyID != "" {
+		if reason, stopped := c.stoppedKeys[lower(keyID)]; stopped {
+			v.Serve = false
+			v.Reason = reason
+		}
 		if key, ok := c.keys[lower(keyID)]; ok {
 			switch {
 			case key.Suspended:
@@ -154,6 +170,34 @@ func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID stri
 	bal := c.balances[accountID]
 	v.Scopes[0].LeftMicros = &bal
 	return v, nil
+}
+
+func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acctbroker.Verdict {
+	v := acctbroker.Verdict{Serve: true, PrincipalID: principalID, KeyID: keyID,
+		Scopes: []acctbroker.Scope{{Kind: "account", ID: accountID}}}
+	if reason, stopped := c.stopped[accountID]; stopped {
+		v.Serve = false
+		v.Reason = reason
+	}
+	if keyID != "" {
+		if reason, stopped := c.stoppedKeys[lower(keyID)]; stopped {
+			v.Serve = false
+			v.Reason = reason
+		}
+		if key, ok := c.keys[lower(keyID)]; ok {
+			switch {
+			case key.Suspended:
+				v.Serve = false
+				v.Reason = "key_suspended"
+			case key.ExpiresAt > 0 && key.ExpiresAt <= now:
+				v.Serve = false
+				v.Reason = "key_expired"
+			}
+		}
+	}
+	bal := c.balances[accountID]
+	v.Scopes[0].LeftMicros = &bal
+	return v
 }
 
 func checkArithmetic(quantityMicros, rateMicros, amountMicros int64) bool {
@@ -188,13 +232,11 @@ func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemRe
 		return nil, nil, errors.New("accountfake: injected report failure")
 	}
 	outcomes := make([]acctbroker.ItemOutcome, 0, len(items))
-	accounts := map[string]bool{}
 	verdicts := []acctbroker.Verdict{}
 	now := c.now()
 	for _, it := range items {
 		outcome := "applied"
 		reason := ""
-		accounts[it.AccountID] = true
 		switch {
 		case c.forced[it.EventID] != "":
 			outcome = c.forced[it.EventID]
@@ -235,15 +277,12 @@ func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemRe
 		}
 		outcomes = append(outcomes, acctbroker.ItemOutcome{EventID: it.EventID, Outcome: outcome, Reason: reason})
 	}
-	for account := range accounts {
-		v := acctbroker.Verdict{Serve: true, Scopes: []acctbroker.Scope{{Kind: "account", ID: account}}}
-		if reason, stopped := c.stopped[account]; stopped {
-			v.Serve = false
-			v.Reason = reason
-		}
-		bal := c.balances[account]
-		v.Scopes[0].LeftMicros = &bal
-		verdicts = append(verdicts, v)
+	triples := map[acctbroker.UsageItemReport]bool{}
+	for _, it := range items {
+		triples[it] = true
+	}
+	for it := range triples {
+		verdicts = append(verdicts, c.verdictFor(it.AccountID, it.PrincipalID, it.KeyID, now))
 	}
 	return outcomes, verdicts, nil
 }
@@ -288,6 +327,16 @@ func (c *Client) PushEvent(ev FeedEvent) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, ev)
+}
+
+func (c *Client) SetStopKey(keyID, reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if reason != "" {
+		c.stoppedKeys[lower(keyID)] = reason
+	} else {
+		delete(c.stoppedKeys, lower(keyID))
+	}
 }
 
 func (c *Client) SetStopped(accountID string, stopped bool, reason string) {

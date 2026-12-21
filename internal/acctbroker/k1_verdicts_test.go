@@ -63,14 +63,16 @@ func indexCursor(i int) string {
 
 func (a *feedAccount) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	outcomes := make([]ItemOutcome, 0, len(items))
-	accounts := map[string]bool{}
+	triples := map[UsageItemReport]bool{}
 	for _, it := range items {
-		accounts[it.AccountID] = true
+		triples[it] = true
 		outcomes = append(outcomes, ItemOutcome{EventID: it.EventID, Outcome: "applied"})
 	}
 	verdicts := []Verdict{}
-	for acc := range accounts {
-		verdicts = append(verdicts, Verdict{Serve: false, Reason: "drained", Scopes: []Scope{{Kind: "account", ID: acc}}})
+	for it := range triples {
+		verdicts = append(verdicts, Verdict{Serve: false, Reason: "drained",
+			PrincipalID: it.PrincipalID, KeyID: it.KeyID,
+			Scopes: []Scope{{Kind: "account", ID: it.AccountID}}})
 	}
 	return outcomes, verdicts, nil
 }

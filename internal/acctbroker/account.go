@@ -26,10 +26,12 @@ type Scope struct {
 }
 
 type Verdict struct {
-	Serve  bool
-	Reason string
-	Scopes []Scope
-	Cursor string
+	Serve       bool
+	Reason      string
+	Scopes      []Scope
+	Cursor      string
+	PrincipalID string
+	KeyID       string
 }
 
 type UsageItemReport struct {

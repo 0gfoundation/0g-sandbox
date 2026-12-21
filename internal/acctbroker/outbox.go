@@ -187,23 +187,25 @@ func (b *Broker) PollFeed(ctx context.Context) error {
 }
 
 func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verdict, triples []TripleVerdict) {
-	byAccount := map[string]Verdict{}
-	for _, v := range verdicts {
-		if id, ok := verdictAccountID(v); ok {
-			byAccount[id] = v
-		}
-	}
 	now := b.Now().Unix()
-	for _, tv := range triples {
-		v, ok := byAccount[tv.AccountID]
+	for _, v := range verdicts {
+		if v.PrincipalID == "" || v.KeyID == "" {
+			continue
+		}
+		id, ok := verdictAccountID(v)
 		if !ok {
 			continue
 		}
-		tv.Serve = v.Serve
-		tv.Reason = v.Reason
-		tv.RefreshedAt = now
-		if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
-			zap.L().Warn("could not cache the verdict a report returned", zap.Error(err))
+		for _, tv := range triples {
+			if tv.AccountID != id || tv.PrincipalID != v.PrincipalID || tv.KeyID != v.KeyID {
+				continue
+			}
+			tv.Serve = v.Serve
+			tv.Reason = v.Reason
+			tv.RefreshedAt = now
+			if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
+				zap.L().Warn("could not cache the verdict a report returned", zap.Error(err))
+			}
 		}
 	}
 }
