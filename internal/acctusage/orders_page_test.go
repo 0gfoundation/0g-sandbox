@@ -52,7 +52,7 @@ func TestOrdersPageNewestFirstWithTruncated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	views, truncated, err := f.sampler.OrdersPaged(context.Background())
+	views, truncated, err := f.sampler.Orders(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestOrdersPageNewestFirstUnderFiveHundredNotTruncated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	views, truncated, err := f.sampler.OrdersPaged(context.Background())
+	views, truncated, err := f.sampler.Orders(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -621,10 +621,13 @@ func (s *Sampler) noteMissing(ctx context.Context, rec *Record, now int64) {
 	last, alerted := s.missingAlertAt[rec.SandboxID]
 	if now-rec.MissingSince >= missingConfirmAlertSecs && (!alerted || now-last >= missingRepeatAlertSecs) {
 		s.missingAlertAt[rec.SandboxID] = now
-		s.log.Error("acctusage: an account sandbox is missing from the list and unconfirmed", zap.String("sandbox", rec.SandboxID))
+		s.log.Error("acctusage: an account sandbox is missing from the list and unconfirmed",
+			zap.String("order", rec.OrderID), zap.String("sandbox", rec.SandboxID),
+			zap.Int64("missing_secs", now-rec.MissingSince))
 		s.alerter.Notify(ctx, alert.Kind("acctusage_missing_unconfirmed"), alert.SeverityCritical,
-			"acctusage: an account sandbox has been missing from the list for ten minutes without a confirmed close",
-			map[string]any{"sandbox": rec.SandboxID})
+			fmt.Sprintf("acctusage: order %s: sandbox %s has been missing from the list for %s without a confirmed close",
+				rec.OrderID, rec.SandboxID, time.Duration(now-rec.MissingSince)*time.Second),
+			map[string]any{"order": rec.OrderID, "sandbox": rec.SandboxID, "missing_secs": now - rec.MissingSince})
 	}
 }
 
@@ -818,20 +821,18 @@ func accountLabeled(sb daytona.Sandbox) bool {
 	return sb.Labels["0g-billing"] == "account" || strings.HasPrefix(sb.Labels["daytona-owner"], "acct:")
 }
 
-func (s *Sampler) OrdersPaged(ctx context.Context) ([]OrderView, bool, error) {
-	return nil, false, nil
-}
-
-func (s *Sampler) Orders(ctx context.Context) ([]OrderView, error) {
+func (s *Sampler) Orders(ctx context.Context) ([]OrderView, bool, error) {
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if len(recs) > 500 {
-		recs = recs[:500]
+	truncated := len(recs) > 500
+	if truncated {
+		recs = recs[len(recs)-500:]
 	}
 	views := make([]OrderView, 0, len(recs))
-	for _, rec := range recs {
+	for i := len(recs) - 1; i >= 0; i-- {
+		rec := recs[i]
 		state := "unknown"
 		if order, ok := s.ledger.GetOrderState(ctx, rec.OrderID); ok && order.State != "" {
 			state = order.State
@@ -842,7 +843,7 @@ func (s *Sampler) Orders(ctx context.Context) ([]OrderView, error) {
 			MissingSince: rec.MissingSince,
 		})
 	}
-	return views, nil
+	return views, truncated, nil
 }
 
 func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win, now int64) {

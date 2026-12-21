@@ -39,7 +39,7 @@ type AccountRoute struct {
 	Rate         AccountRate
 	MaxStaleSecs int64
 	Retire       func(ctx context.Context, orderID, reason string, force bool) (*acctusage.RetireResult, error)
-	Orders       func(ctx context.Context) ([]acctusage.OrderView, error)
+	Orders       func(ctx context.Context) ([]acctusage.OrderView, bool, error)
 }
 
 func (h *Handler) accountStale(ctx context.Context) bool {
@@ -81,7 +81,7 @@ func (h *Handler) accountOrdersList(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
 		return
 	}
-	orders, err := h.Account.Orders(c.Request.Context())
+	orders, truncated, err := h.Account.Orders(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "order store unavailable"})
 		return
@@ -89,7 +89,7 @@ func (h *Handler) accountOrdersList(c *gin.Context) {
 	if orders == nil {
 		orders = []acctusage.OrderView{}
 	}
-	c.JSON(http.StatusOK, gin.H{"orders": orders})
+	c.JSON(http.StatusOK, gin.H{"orders": orders, "truncated": truncated})
 }
 
 func (h *Handler) accountOrderRetire(c *gin.Context) {
@@ -102,7 +102,7 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 		return
 	}
 	if h.Account.Retire == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
+		c.JSON(http.StatusNotFound, gin.H{"error": "account route's sampler is not running"})
 		return
 	}
 	req, _, ok := signedRequestOf(c)
@@ -117,6 +117,10 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 	}
 	if req.ResourceID != orderID {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "signed message bound to a different resource"})
+		return
+	}
+	if req.Provider == "" {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "signed message must include the provider address"})
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxRetireBodyBytes+1))

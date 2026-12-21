@@ -116,7 +116,7 @@ func newAdminFixture(t *testing.T, frames [][]daytona.Sandbox) *adminFixture {
 	h.Account.Retire = sampler.RetireOrder
 	h.Account.Orders = sampler.Orders
 	r := gin.New()
-	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
+	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{ProviderAddress: adminFixtureProvider})
 	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, func(string) bool { return false }, time.Now))
 	h.Register(group)
 	return &adminFixture{h: h, r: r, mr: mr, rdb: rdb, ledger: ledger, sampler: sampler, adminKey: adminKey, otherKey: otherKey}
@@ -129,11 +129,14 @@ func nonceFor(t *testing.T) string {
 	return hex.EncodeToString(b)
 }
 
+const adminFixtureProvider = "0x47a8C0Ca5cCEC440b17fd859Dee6a72438aCc31e"
+
 func (f *adminFixture) walletDo(t *testing.T, key *ecdsa.PrivateKey, method, path string, body []byte, bind bool, resourceID string) *httptest.ResponseRecorder {
 	t.Helper()
 	sr := auth.SignedRequest{
 		Action: method + ":" + path, ExpiresAt: time.Now().Add(2 * time.Minute).Unix(),
 		Nonce: nonceFor(t), Payload: json.RawMessage("{}"), ResourceID: resourceID,
+		Provider: adminFixtureProvider,
 	}
 	if bind {
 		sum := sha256.Sum256(body)
@@ -396,7 +399,7 @@ func TestAccountRoutesAnswer404WhenTheAppRouteIsUnset(t *testing.T) {
 	key, _ := crypto.GenerateKey()
 	h := NewHandler(daytona.NewClient(srv.URL, "key"), &mockBilling{}, nil, nil, nil, nil, nil, nil, nil, "", []string{crypto.PubkeyToAddress(key.PublicKey).Hex()}, "", rdb, zap.NewNop(), "", nil, nil, 0)
 	r := gin.New()
-	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
+	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{ProviderAddress: adminFixtureProvider})
 	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, func(string) bool { return false }, time.Now))
 	h.Register(group)
 	f := &adminFixture{h: h, r: r, rdb: rdb, adminKey: key}
@@ -506,7 +509,7 @@ func TestAdminRetireRefusesAnAppSignedRequest(t *testing.T) {
 	h := NewHandler(daytona.NewClient(srv.URL, "key"), &mockBilling{}, nil, nil, nil, nil, nil, nil, nil, "", []string{crypto.PubkeyToAddress(adminKey.PublicKey).Hex()}, "", rdb, zap.NewNop(), "", nil, nil, 0)
 	h.Account = &AccountRoute{Ledger: ledger, Rate: accountTestRate}
 	r := gin.New()
-	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
+	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{ProviderAddress: adminFixtureProvider})
 	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
 	h.Register(group)
 	body := []byte(`{"reason":"no"}`)

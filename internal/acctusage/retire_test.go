@@ -109,9 +109,12 @@ func TestOrdersListsLedgerRecordsForTheOperator(t *testing.T) {
 	f.lister.calls = 0
 	runTicks(t, f, []int64{anchor + 15, anchor + 30}, [][]daytona.Sandbox{{acct("sb-a", "started")}, {acct("sb-a", "started")}})
 
-	views, err := f.sampler.Orders(context.Background())
+	views, truncated, err := f.sampler.Orders(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if truncated {
+		t.Fatal("two orders must not report truncated")
 	}
 	bySandbox := map[string]OrderView{}
 	for _, v := range views {
@@ -139,9 +142,12 @@ func TestOrdersCapsAtFiveHundredRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	views, err := f.sampler.Orders(context.Background())
+	views, truncated, err := f.sampler.Orders(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !truncated {
+		t.Fatal("five hundred and one orders must report truncated")
 	}
 	if len(views) != 500 {
 		t.Fatalf("the order list must cap at five hundred records, got %d", len(views))
