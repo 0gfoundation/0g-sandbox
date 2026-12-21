@@ -1,0 +1,287 @@
+package acctusage
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+)
+
+type fakeClock struct{ t int64 }
+
+func (c *fakeClock) Now() time.Time { return time.Unix(c.t, 0) }
+
+type scriptedLister struct {
+	frames [][]daytona.Sandbox
+	calls  int
+}
+
+func (l *scriptedLister) ListSandboxes(context.Context) ([]daytona.Sandbox, error) {
+	if l.calls >= len(l.frames) {
+		return l.frames[len(l.frames)-1], nil
+	}
+	l.calls++
+	return l.frames[l.calls-1], nil
+}
+
+type fixture struct {
+	ledger  *Ledger
+	lister  *scriptedLister
+	clock   *fakeClock
+	sampler *Sampler
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	f := &fixture{
+		ledger: NewLedger(rdb),
+		lister: &scriptedLister{},
+		clock:  &fakeClock{},
+	}
+	f.sampler = NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil)
+	return f
+}
+
+func acct(sbID, state string) daytona.Sandbox {
+	return daytona.Sandbox{
+		ID:    sbID,
+		State: state,
+		Labels: map[string]string{
+			"daytona-owner": "acct:acc-1",
+			"0g-billing":    "account",
+		},
+	}
+}
+
+func seeded(sid string) Record {
+	return Record{
+		SandboxID: sid,
+		OrderID:   "o-" + sid,
+		AccountID: "acc-1",
+		Rate:      "100:200:300",
+		CPU:       2,
+		MemGB:     4,
+		DiskGB:    10,
+	}
+}
+
+const anchor int64 = 1800000060
+
+func runTicks(t *testing.T, f *fixture, times []int64, frames [][]daytona.Sandbox) {
+	t.Helper()
+	f.lister.frames = frames
+	for _, ts := range times {
+		f.clock.t = ts
+		if err := f.sampler.Tick(context.Background()); err != nil {
+			t.Fatalf("tick at %d: %v", ts, err)
+		}
+	}
+}
+
+func oneState(state string, n int) [][]daytona.Sandbox {
+	var frames [][]daytona.Sandbox
+	for i := 0; i < n; i++ {
+		frames = append(frames, []daytona.Sandbox{acct("sb", state)})
+	}
+	return frames
+}
+
+func mustWindow(t *testing.T, f *fixture, start int64) *Window {
+	t.Helper()
+	w, err := f.ledger.Window(context.Background(), "sb", start)
+	if err != nil {
+		t.Fatalf("window %d: %v", start, err)
+	}
+	return w
+}
+
+func TestSamplerTable(t *testing.T) {
+	cases := []struct {
+		name   string
+		times  []int64
+		frames [][]daytona.Sandbox
+		check  func(*testing.T, *fixture)
+	}{
+		{
+			name:   "started all minute",
+			times:  []int64{anchor, anchor + 15, anchor + 30, anchor + 45},
+			frames: oneState("started", 4),
+			check: func(t *testing.T, f *fixture) {
+				w := mustWindow(t, f, anchor)
+				if w.RunSecs != 60 || !w.Present || w.Closed {
+					t.Errorf("want run 60 present open, got %+v", w)
+				}
+				rec, _ := f.ledger.Get(context.Background(), "sb")
+				if rec.Closed {
+					t.Error("record must stay open")
+				}
+			},
+		},
+		{
+			name:  "started 20s of it",
+			times: []int64{anchor, anchor + 15, anchor + 30, anchor + 45},
+			frames: [][]daytona.Sandbox{
+				{acct("sb", "stopped")},
+				{acct("sb", "stopped")},
+				{acct("sb", "started")},
+				{acct("sb", "started")},
+			},
+			check: func(t *testing.T, f *fixture) {
+				w := mustWindow(t, f, anchor)
+				if w.RunSecs != 30 {
+					t.Errorf("want run 30 (the two started samples), got %+v", w)
+				}
+				if !w.Present {
+					t.Error("must be present")
+				}
+			},
+		},
+		{
+			name:   "stopped",
+			times:  []int64{anchor, anchor + 15},
+			frames: oneState("stopped", 2),
+			check: func(t *testing.T, f *fixture) {
+				w := mustWindow(t, f, anchor)
+				if w.RunSecs != 0 || !w.Present || w.Closed {
+					t.Errorf("want run 0 present open, got %+v", w)
+				}
+			},
+		},
+		{
+			name:   "archived",
+			times:  []int64{anchor, anchor + 15},
+			frames: oneState("archived", 2),
+			check: func(t *testing.T, f *fixture) {
+				w := mustWindow(t, f, anchor)
+				if w.RunSecs != 0 || !w.Present {
+					t.Errorf("archived is present not running, got %+v", w)
+				}
+			},
+		},
+		{
+			name:  "deleted mid-window",
+			times: []int64{anchor, anchor + 15, anchor + 30},
+			frames: [][]daytona.Sandbox{
+				{acct("sb", "started")},
+				{acct("sb", "started")},
+				{},
+				{},
+			},
+			check: func(t *testing.T, f *fixture) {
+				w := mustWindow(t, f, anchor)
+				if !w.Closed {
+					t.Error("window must be closed")
+				}
+				if w.RunSecs != 30 {
+					t.Errorf("want the seconds before deletion, got %+v", w)
+				}
+				rec, _ := f.ledger.Get(context.Background(), "sb")
+				if !rec.Closed {
+					t.Error("record must be closed after vanish")
+				}
+			},
+		},
+		{
+			name:   "provider down 3 minutes, started before and after",
+			times:  []int64{anchor, anchor + 195},
+			frames: [][]daytona.Sandbox{{acct("sb", "started")}, {acct("sb", "started")}},
+			check: func(t *testing.T, f *fixture) {
+				for _, off := range []int64{60, 120} {
+					w := mustWindow(t, f, anchor+off)
+					if w.RunSecs != 60 || !w.Present {
+						t.Errorf("window +%d: want run 60 present, got %+v", off, w)
+					}
+				}
+				w := mustWindow(t, f, anchor+180)
+				if w.RunSecs != 15 {
+					t.Errorf("resumed window has one sample: want run 15, got %+v", w)
+				}
+			},
+		},
+		{
+			name:   "provider down, stopped after",
+			times:  []int64{anchor, anchor + 195},
+			frames: [][]daytona.Sandbox{{acct("sb", "started")}, {acct("sb", "stopped")}},
+			check: func(t *testing.T, f *fixture) {
+				for _, off := range []int64{60, 120, 180} {
+					w := mustWindow(t, f, anchor+off)
+					if w.RunSecs != 0 {
+						t.Errorf("window +%d: want run 0, got %+v", off, w)
+					}
+					if !w.Present {
+						t.Errorf("window +%d: want present", off)
+					}
+				}
+			},
+		},
+		{
+			name:   "7h backlog keeps only the last 6h of unsent windows",
+			times:  []int64{anchor, anchor + 7*3600},
+			frames: [][]daytona.Sandbox{{acct("sb", "started")}, {acct("sb", "started")}},
+			check: func(t *testing.T, f *fixture) {
+				now := anchor + 7*3600
+				from := now - int64(WindowHold.Seconds())
+				if _, err := f.ledger.Window(context.Background(), "sb", anchor); err == nil {
+					t.Error("the 7h-old window must be dropped")
+				}
+				ws, err := f.ledger.QueuedWindows(context.Background(), from, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(ws) < 59 {
+					t.Errorf("want about one hour of kept gap windows, got %d", len(ws))
+				}
+				for _, w := range ws {
+					if w.Start < from {
+						t.Errorf("window %d kept past the 6h hold", w.Start)
+					}
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
+				t.Fatal(err)
+			}
+			runTicks(t, f, tc.times, tc.frames)
+			tc.check(t, f)
+		})
+	}
+}
+
+func TestSamplerOneListCallPerTick(t *testing.T) {
+	f := newFixture(t)
+	var frames [][]daytona.Sandbox
+	sbs := []daytona.Sandbox{}
+	for i := 0; i < 160; i++ {
+		sbs = append(sbs, acct("chain-"+string(rune('a'+i%26))+string(rune('0'+i/26)), "started"))
+	}
+	data := sbs[:160]
+	_ = data
+	for i := 0; i < 40; i++ {
+		s := acct("acct-sb", "started")
+		s.ID = "acct-" + string(rune('a'+i%26)) + string(rune('0'+i/26))
+		sbs = append(sbs, s)
+		if err := f.ledger.Create(context.Background(), seeded(s.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frames = append(frames, sbs)
+	f.lister.frames = frames
+	f.clock.t = anchor
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.lister.calls != 1 {
+		t.Errorf("one tick must make exactly one list call, got %d", f.lister.calls)
+	}
+}

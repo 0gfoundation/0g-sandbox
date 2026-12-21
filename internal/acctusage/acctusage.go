@@ -1,0 +1,345 @@
+package acctusage
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
+	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
+	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+)
+
+const (
+	TickIntervalSeconds = 15
+
+	ledgerKeyPrefix = "acct:ledger:"
+	ledgerIndexKey  = "acct:ledger:idx"
+	windowKeyPrefix = "acct:win:"
+	windowIndexKey  = "acct:win:idx"
+	windowQueueKey  = "acct:win:q"
+
+	WindowHold = 6 * time.Hour
+
+	TickInterval = 15 * time.Second
+
+	WindowSeconds = 60
+)
+
+type Clock interface {
+	Now() time.Time
+}
+
+type SandboxLister interface {
+	ListSandboxes(ctx context.Context) ([]daytona.Sandbox, error)
+}
+
+type Record struct {
+	SandboxID string `json:"sandbox_id"`
+	OrderID   string `json:"order_id"`
+	AccountID string `json:"account_id"`
+	Principal string `json:"principal_id"`
+	KeyID     string `json:"key_id"`
+	Rate      string `json:"rate"`
+	CPU       int    `json:"cpu"`
+	MemGB     int    `json:"mem_gb"`
+	DiskGB    int    `json:"disk_gb"`
+	CreatedAt int64  `json:"created_at"`
+
+	LastSampleAt   int64 `json:"last_sample_at"`
+	LastWindow     int64 `json:"last_window"`
+	LastWindowOpen bool  `json:"last_window_open"`
+	Closed         bool  `json:"closed"`
+}
+
+type Window struct {
+	SandboxID string `json:"sandbox_id"`
+	OrderID   string `json:"order_id"`
+	AccountID string `json:"account_id"`
+	CPU       int    `json:"cpu"`
+	MemGB     int    `json:"mem_gb"`
+	DiskGB    int    `json:"disk_gb"`
+	Start     int64  `json:"start"`
+	RunSecs   int    `json:"run_secs"`
+	Present   bool   `json:"present"`
+	Closed    bool   `json:"closed"`
+}
+
+type Ledger struct {
+	rdb *redis.Client
+}
+
+func NewLedger(rdb *redis.Client) *Ledger { return &Ledger{rdb: rdb} }
+
+func ledgerKey(sid string) string { return ledgerKeyPrefix + sid }
+
+func (l *Ledger) Create(ctx context.Context, rec Record) error {
+	if rec.SandboxID == "" {
+		return fmt.Errorf("sandbox id required")
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	pipe := l.rdb.Pipeline()
+	pipe.Set(ctx, ledgerKey(rec.SandboxID), b, 0)
+	pipe.ZAdd(ctx, ledgerIndexKey, redis.Z{Score: float64(rec.CreatedAt), Member: rec.SandboxID})
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (l *Ledger) Get(ctx context.Context, sandboxID string) (*Record, error) {
+	b, err := l.rdb.Get(ctx, ledgerKey(sandboxID)).Bytes()
+	if err != nil {
+		return nil, err
+	}
+	var rec Record
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (l *Ledger) Save(ctx context.Context, rec *Record) error {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return l.rdb.Set(ctx, ledgerKey(rec.SandboxID), b, 0).Err()
+}
+
+func (l *Ledger) Records(ctx context.Context) ([]*Record, error) {
+	ids, err := l.rdb.ZRange(ctx, ledgerIndexKey, 0, -1).Result()
+	if err != nil {
+		return nil, err
+	}
+	recs := make([]*Record, 0, len(ids))
+	for _, id := range ids {
+		rec, err := l.Get(ctx, id)
+		if err != nil {
+			continue
+		}
+		recs = append(recs, rec)
+	}
+	return recs, nil
+}
+
+func windowKey(sid string, start int64) string {
+	return fmt.Sprintf("%s%s:%d", windowKeyPrefix, sid, start)
+}
+
+func (l *Ledger) AddWindow(ctx context.Context, w Window) error {
+	b, err := json.Marshal(w)
+	if err != nil {
+		return err
+	}
+	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
+	pipe := l.rdb.Pipeline()
+	pipe.Set(ctx, windowKey(w.SandboxID, w.Start), b, 0)
+	pipe.ZAdd(ctx, windowIndexKey, redis.Z{Score: float64(w.Start), Member: member})
+	pipe.ZAdd(ctx, windowQueueKey, redis.Z{Score: float64(w.Start), Member: member})
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (l *Ledger) Window(ctx context.Context, sandboxID string, start int64) (*Window, error) {
+	b, err := l.rdb.Get(ctx, windowKey(sandboxID, start)).Bytes()
+	if err != nil {
+		return nil, err
+	}
+	var w Window
+	if err := json.Unmarshal(b, &w); err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
+func (l *Ledger) QueuedWindows(ctx context.Context, from, to int64) ([]Window, error) {
+	members, err := l.rdb.ZRangeByScore(ctx, windowQueueKey, &redis.ZRangeBy{Min: fmt.Sprintf("%d", from), Max: fmt.Sprintf("%d", to)}).Result()
+	if err != nil {
+		return nil, err
+	}
+	windows := make([]Window, 0, len(members))
+	for _, m := range members {
+		parts := strings.Split(m, ":")
+		if len(parts) != 2 {
+			continue
+		}
+		var start int64
+		fmt.Sscanf(parts[1], "%d", &start) //nolint:errcheck
+		w, err := l.Window(ctx, parts[0], start)
+		if err != nil {
+			continue
+		}
+		windows = append(windows, *w)
+	}
+	return windows, nil
+}
+
+type Sampler struct {
+	ledger  *Ledger
+	lister  SandboxLister
+	clock   Clock
+	log     *zap.Logger
+	alerter alert.Alerter
+}
+
+func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logger, alerter alert.Alerter) *Sampler {
+	if alerter == nil {
+		alerter = alert.Nop{}
+	}
+	return &Sampler{ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter}
+}
+
+func (s *Sampler) Run(ctx context.Context) {
+	ticker := time.NewTicker(TickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.Tick(ctx); err != nil {
+				s.log.Error("acctusage: sample tick failed", zap.Error(err))
+			}
+		}
+	}
+}
+
+func (s *Sampler) Tick(ctx context.Context) error {
+	now := s.clock.Now().Unix()
+	win := now - now%WindowSeconds
+	sbs, err := s.lister.ListSandboxes(ctx)
+	if err != nil {
+		return err
+	}
+	present := make(map[string]daytona.Sandbox, len(sbs))
+	for _, sb := range sbs {
+		if billingmode.IsAccount(sb.Labels) {
+			present[sb.ID] = sb
+		}
+	}
+	recs, err := s.ledger.Records(ctx)
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		sb, seen := present[rec.SandboxID]
+		if seen {
+			started := strings.EqualFold(sb.State, "started")
+			if rec.LastSampleAt > 0 {
+				s.fillGapWindows(ctx, rec, rec.LastWindow, win, rec.LastWindowOpen && started, true)
+			}
+			s.recordSample(ctx, rec, win, started, now)
+		} else if !rec.Closed {
+			if rec.LastSampleAt > 0 {
+				s.fillGapWindows(ctx, rec, rec.LastWindow, win, false, false)
+			}
+			s.closeAtWindow(ctx, rec, win)
+		}
+	}
+	return s.purge(ctx, now-int64(WindowHold.Seconds()))
+}
+
+func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, started bool, now int64) {
+	var w *Window
+	if existing, err := s.ledger.Window(ctx, rec.SandboxID, win); err == nil {
+		w = existing
+	} else {
+		w = &Window{
+			SandboxID: rec.SandboxID, OrderID: rec.OrderID, AccountID: rec.AccountID,
+			CPU: rec.CPU, MemGB: rec.MemGB, DiskGB: rec.DiskGB, Start: win,
+		}
+	}
+	if started {
+		w.RunSecs += TickIntervalSeconds
+		if w.RunSecs > WindowSeconds {
+			w.RunSecs = WindowSeconds
+		}
+	}
+	w.Present = true
+	if err := s.ledger.AddWindow(ctx, *w); err != nil {
+		s.log.Error("acctusage: write window", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+		return
+	}
+	rec.LastWindow = win
+	rec.LastSampleAt = now
+	rec.LastWindowOpen = started
+	if err := s.ledger.Save(ctx, rec); err != nil {
+		s.log.Error("acctusage: save record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+	}
+}
+
+func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win int64) {
+	var w *Window
+	if existing, err := s.ledger.Window(ctx, rec.SandboxID, win); err == nil {
+		w = existing
+	} else {
+		w = &Window{
+			SandboxID: rec.SandboxID, OrderID: rec.OrderID, AccountID: rec.AccountID,
+			CPU: rec.CPU, MemGB: rec.MemGB, DiskGB: rec.DiskGB, Start: win,
+		}
+	}
+	w.Closed = true
+	if err := s.ledger.AddWindow(ctx, *w); err != nil {
+		s.log.Error("acctusage: close window", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+		return
+	}
+	rec.Closed = true
+	if err := s.ledger.Save(ctx, rec); err != nil {
+		s.log.Error("acctusage: close record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+	}
+}
+
+func (s *Sampler) fillGapWindows(ctx context.Context, rec *Record, fromWin, toWin int64, runningAcross bool, presentAfter bool) {
+	for w := fromWin + WindowSeconds; w < toWin; w += WindowSeconds {
+		gap := Window{
+			SandboxID: rec.SandboxID, OrderID: rec.OrderID, AccountID: rec.AccountID,
+			CPU: rec.CPU, MemGB: rec.MemGB, DiskGB: rec.DiskGB, Start: w,
+			Present: presentAfter,
+		}
+		if runningAcross {
+			gap.RunSecs = WindowSeconds
+		}
+		if err := s.ledger.AddWindow(ctx, gap); err != nil {
+			s.log.Error("acctusage: gap window", zap.String("sandbox", rec.SandboxID), zap.Int64("window", w), zap.Error(err))
+		}
+	}
+}
+
+func (s *Sampler) purge(ctx context.Context, cutoff int64) error {
+	members, err := s.ledger.rdb.ZRangeByScore(ctx, windowIndexKey, &redis.ZRangeBy{Min: "-inf", Max: fmt.Sprintf("(%d", cutoff)}).Result()
+	if err != nil {
+		return err
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	pipe := s.ledger.rdb.Pipeline()
+	for _, m := range members {
+		parts := strings.Split(m, ":")
+		if len(parts) != 2 {
+			continue
+		}
+		pipe.Del(ctx, windowKey(parts[0], mustAtoi64(parts[1])))
+		pipe.ZRem(ctx, windowIndexKey, m)
+		pipe.ZRem(ctx, windowQueueKey, m)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return err
+	}
+	s.log.Error("acctusage: unsent windows past the 6h hold were dropped", zap.Int("count", len(members)))
+	s.alerter.Notify(ctx, alert.Kind("acctusage_windows_dropped"), alert.SeverityCritical, "acctusage: unsent usage windows dropped after 6h hold", map[string]any{"count": len(members)})
+	return nil
+}
+
+func mustAtoi64(s string) int64 {
+	var v int64
+	fmt.Sscanf(s, "%d", &v) //nolint:errcheck
+	return v
+}
