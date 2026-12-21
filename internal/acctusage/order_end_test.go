@@ -64,6 +64,7 @@ func TestEveryEndingClosesTheOrderAndRetiresTheRecord(t *testing.T) {
 		{name: "admin delete", intent: false, closedWindow: anchor + 60},
 		{name: "force", intent: false, closedWindow: anchor + 60},
 		{name: "delete answered 404", intent: false, closedWindow: anchor + 60},
+		{name: "vanish (sandbox gone, no intent)", intent: false, closedWindow: anchor + 60},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

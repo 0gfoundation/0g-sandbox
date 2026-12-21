@@ -68,4 +68,21 @@ func TestAccountRoute_FinalOrderKeySetRetries(t *testing.T) {
 	if creates != 1 {
 		t.Fatalf("one order must own one sandbox even when its order-key Set fails once, saw %d Daytona creates", creates)
 	}
+
+	f.mr.FastForward(time.Hour)
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-retry")); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sb-new") {
+		t.Fatalf("a repeat create an hour after the retried write must still return the first sandbox, got %d %s", w.Code, w.Body.String())
+	}
+	creates = 0
+	for _, b := range *f.captured {
+		var m map[string]any
+		if json.Unmarshal(b, &m) == nil {
+			if _, ok := m["labels"].(map[string]any); ok {
+				creates++
+			}
+		}
+	}
+	if creates != 1 {
+		t.Fatalf("no in-flight window may survive the retried write, saw %d Daytona creates", creates)
+	}
 }
