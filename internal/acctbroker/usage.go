@@ -145,7 +145,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		answers[item.SandboxID] = answer
 		ansJSON, _ := json.Marshal(answer)
 		itemsJSON, _ := json.Marshal(items)
-		row := windowRow{SandboxID: item.SandboxID, WindowStart: report.WindowStart,
+		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
 			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON}
 		if item.Closed && order != nil && order.State == OrderOpen {
 			row.CloseOrderID = order.ID
@@ -160,6 +160,13 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 	}
 	resp := writeJSON(http.StatusOK, map[string]any{"sandboxes": answers})
 	return http.StatusOK, resp, answers, billed, nil
+}
+
+func orderAccount(o *Order) string {
+	if o == nil {
+		return ""
+	}
+	return o.AccountID
 }
 
 func (b *Broker) tripleAnswer(ctx context.Context, snap *snapshot, order *Order, now int64) ItemAnswer {

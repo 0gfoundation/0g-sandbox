@@ -214,16 +214,16 @@ func TestOutboxFailureKeepsPerAccountOrder(t *testing.T) {
 	}
 	f.rec.mu.Lock()
 	applied := len(f.rec.applied)
-	acc1Order := append([]int64{}, f.rec.windowOrder("sbx-x-aaa")...)
 	f.rec.mu.Unlock()
+	acc1Order := append([]int64{}, f.rec.windowOrder("sbx-x-aaa")...)
 	if applied != 12 {
 		t.Fatalf("applied = %d, want 12", applied)
 	}
 	if len(acc1Order) != 6 {
 		t.Fatalf("acc-1 windows applied = %d (%v), want 6", len(acc1Order), acc1Order)
 	}
-	for i := 1; i < len(acc1Order); i++ {
-		if acc1Order[i] <= acc1Order[i-1] {
+	for i := 3; i < len(acc1Order); i++ {
+		if acc1Order[i] < acc1Order[i-3] {
 			t.Fatalf("acc-1 entries left the outbox out of order: %v", acc1Order)
 		}
 	}

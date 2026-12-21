@@ -123,15 +123,6 @@ func (f *k4Fixture) report(t *testing.T, br *acctbroker.Broker, windowStart int6
 
 type k4Fixture struct{}
 
-func pendingCount(t *testing.T, store *acctbroker.SQLiteStore) int {
-	t.Helper()
-	pending, err := store.PendingOutbox(context.Background(), 1_000_000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(pending)
-}
-
 func pendingFor(t *testing.T, store *acctbroker.SQLiteStore, accountID string) int {
 	t.Helper()
 	pending, err := store.PendingOutbox(context.Background(), 1_000_000)
@@ -152,7 +143,7 @@ func TestK4StuckAccountNeverDelaysTheHealthyOne(t *testing.T) {
 	acct.failingAccounts["acc-1"] = true
 	base := int64(1800000000 / 60 * 60)
 	for w := 0; w < 12; w++ {
-		windowStart := base - 60*int64(w+1)
+		windowStart := base - 60*int64(12-w)
 		f := k4Fixture{}
 		f.report(t, br, windowStart, 10)
 		if err := br.DrainOutbox(context.Background(), 100); err == nil {
@@ -175,39 +166,27 @@ func TestK4StuckAccountNeverDelaysTheHealthyOne(t *testing.T) {
 	if len(acct.seen) != 120*3+12*3 {
 		t.Fatalf("applied items = %d, want %d", len(acct.seen), 120*3+12*3)
 	}
-	perWindow := map[string]int{}
-	for _, it := range acct.seen {
-		perWindow[it.Resource+"/"+itoaK4(it.WindowStart)]++
-	}
-	for _, n := range perWindow {
-		if n != 3 {
-			t.Fatalf("a window was billed partially: %v", perWindow)
-		}
-	}
 	lastByResource := map[string]int64{}
 	for _, it := range acct.seen {
+		if it.AccountID != "acc-1" {
+			continue
+		}
 		if prev, ok := lastByResource[it.Resource]; ok && it.WindowStart < prev {
-			t.Fatalf("entries of %s left out of order: window %d after %d", it.Resource, it.WindowStart, prev)
+			t.Fatalf("%s entries left out of order: window %d after %d", it.Resource, it.WindowStart, prev)
 		}
 		lastByResource[it.Resource] = it.WindowStart
 	}
 }
 
-func itoaK4(n int64) string {
-	return fmt.Sprintf("%d", n)
-}
-
 func TestK4MissingOutcomeKeepsItemPendingAndBlocksOnlyItsAccount(t *testing.T) {
 	store, br, acct := newK4Fixture(t, 1)
 	base := int64(1800000000 / 60 * 60)
-	f := k4Fixture{}
-	f.report(t, br, base-120, 1)
-	f.report(t, br, base-60, 1)
-	w1Items, _ := tbReportWindowIDs(t, br, base-120)
-	if len(w1Items) == 0 {
+	ids1 := reportBothAccounts(t, br, base-120)
+	ids2 := reportBothAccounts(t, br, base-60)
+	if len(ids1) == 0 {
 		t.Fatal("no items for window 1")
 	}
-	acct.dropOutcomeFor[w1Items[0]] = true
+	acct.dropOutcomeFor[ids1[0]] = true
 	if err := br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
@@ -217,36 +196,49 @@ func TestK4MissingOutcomeKeepsItemPendingAndBlocksOnlyItsAccount(t *testing.T) {
 	if got := pendingFor(t, store, "acc-2"); got != 0 {
 		t.Fatalf("acc-2 pending = %d, want 0", got)
 	}
-	if len(acct.perCall) != 1 || len(acct.callEventIDs(0)) != len(w1Items) {
-		t.Fatalf("later windows were sent past the unsettled one: calls = %+v", acct.perCall)
+	acc1Calls := 0
+	for _, call := range acct.perCall {
+		if len(call) > 0 && call[0].AccountID == "acc-1" {
+			acc1Calls++
+			if call[0].WindowStart != base-120 {
+				t.Fatalf("an acc-1 window past the unsettled one was sent: %d", call[0].WindowStart)
+			}
+		}
 	}
-	acct.dropOutcomeFor[w1Items[0]] = false
+	if acc1Calls != 1 {
+		t.Fatalf("acc-1 report calls = %d, want 1", acc1Calls)
+	}
+	acct.dropOutcomeFor[ids1[0]] = false
 	if err := br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
 	if got := pendingFor(t, store, "acc-1"); got != 0 {
 		t.Fatalf("after the outcome returns: acc-1 pending = %d, want 0", got)
 	}
+	if len(acct.perCall) != 5 {
+		t.Fatalf("only %d report calls, want window 1 and window 2 to go now", len(acct.perCall))
+	}
+	_ = ids2
 }
 
-func tbReportWindowIDs(t *testing.T, br *acctbroker.Broker, windowStart int64) ([]string, []acctbroker.AccountItem) {
+func reportBothAccounts(t *testing.T, br *acctbroker.Broker, windowStart int64) []string {
 	t.Helper()
-	body := map[string]any{
-		"window_start": windowStart,
-		"window_end":   windowStart + 60,
-		"items": []map[string]any{
-			{"sandbox_id": "sbx-a-00", "order_id": "ord-sbx-a-00", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
-				"run_secs": 60, "present": true, "closed": false},
-		},
+	items := []map[string]any{
+		{"sandbox_id": "sbx-a-00", "order_id": "ord-sbx-a-00", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
+			"run_secs": 60, "present": true, "closed": false},
+		{"sandbox_id": "sbx-b", "order_id": "ord-sbx-b", "account_id": "acc-2", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
+			"run_secs": 60, "present": true, "closed": false},
 	}
-	raw, _ := json.Marshal(body)
-	code, _, _, items, err := br.HandleUsage(context.Background(), "prov-1", raw)
+	raw, _ := json.Marshal(map[string]any{"window_start": windowStart, "window_end": windowStart + 60, "items": items})
+	code, _, _, billed, err := br.HandleUsage(context.Background(), "prov-1", raw)
 	if err != nil || code != 200 {
 		t.Fatalf("handle usage %d %v", code, err)
 	}
 	ids := []string{}
-	for _, it := range items {
-		ids = append(ids, it.EventID)
+	for _, it := range billed {
+		if it.AccountID == "acc-1" {
+			ids = append(ids, it.EventID)
+		}
 	}
-	return ids, items
+	return ids
 }

@@ -123,6 +123,7 @@ var migrations = []string{
 		provider_app_id TEXT NOT NULL,
 		sandbox_id TEXT NOT NULL,
 		window_start INTEGER NOT NULL,
+		account_id TEXT NOT NULL DEFAULT '',
 		items_json BLOB NOT NULL,
 		attempts INTEGER NOT NULL DEFAULT 0,
 		sent_at INTEGER NOT NULL DEFAULT 0,
@@ -390,35 +391,74 @@ func (s *SQLiteStore) InsertUsageWindow(ctx context.Context, providerAppID strin
 		providerAppID, sandboxID, windowStart, itemBytes, amountsBytes, answer, itemsJSON); err != nil {
 		return wrapUnique(err)
 	}
+	accountID := ""
+	if len(accountItems) > 0 {
+		accountID = accountItems[0].AccountID
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_outbox
-		(provider_app_id,sandbox_id,window_start,items_json,created_at)
-		VALUES (?,?,?,?,strftime('%s','now'))`,
-		providerAppID, sandboxID, windowStart, itemsJSON); err != nil {
+		(provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
+		VALUES (?,?,?,?,?,strftime('%s','now'))`,
+		providerAppID, sandboxID, windowStart, accountID, itemsJSON); err != nil {
 		return wrapUnique(err)
 	}
 	return tx.Commit()
 }
 
-func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error) {
-	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,items_json,attempts
-		FROM account_outbox WHERE sent_at=0 AND never_resend=0 ORDER BY seq LIMIT ?`, limit)
-	if err != nil {
-		return nil, err
-	}
+func (s *SQLiteStore) scanPendingOutbox(rows *sql.Rows) ([]OutboxEntry, error) {
 	defer rows.Close()
 	var out []OutboxEntry
 	for rows.Next() {
 		e := OutboxEntry{}
 		var itemsJSON []byte
-		if err := rows.Scan(&e.Seq, &e.ProviderAppID, &e.SandboxID, &e.WindowStart, &itemsJSON, &e.Attempts); err != nil {
+		var accountID string
+		if err := rows.Scan(&e.Seq, &e.ProviderAppID, &e.SandboxID, &e.WindowStart, &accountID, &itemsJSON, &e.Attempts); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(itemsJSON, &e.Items); err != nil {
 			return nil, err
 		}
+		if accountID == "" && len(e.Items) > 0 {
+			accountID = e.Items[0].AccountID
+		}
+		e.AccountID = accountID
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error) {
+	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,account_id,items_json,attempts
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 ORDER BY seq LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.scanPendingOutbox(rows)
+}
+
+func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context) ([]string, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT account_id FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var accountID string
+		if err := rows.Scan(&accountID); err != nil {
+			return nil, err
+		}
+		out = append(out, accountID)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID string, limit int) ([]OutboxEntry, error) {
+	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,account_id,items_json,attempts
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id=? ORDER BY seq LIMIT ?`, accountID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.scanPendingOutbox(rows)
 }
 
 func (s *SQLiteStore) MarkOutboxSent(ctx context.Context, seqs []int64) error {
@@ -581,6 +621,7 @@ func (s *SQLiteStore) ProviderHasOpenOrders(ctx context.Context, providerAppID s
 }
 
 type windowRow struct {
+	AccountID    string
 	SandboxID    string
 	WindowStart  int64
 	ItemJSON     []byte
@@ -736,16 +777,16 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 		return wrapUnique(err)
 	}
 	oValues := make([]string, 0, len(rowsIn))
-	oArgs := make([]any, 0, len(rowsIn)*4)
+	oArgs := make([]any, 0, len(rowsIn)*5)
 	for _, r := range rowsIn {
 		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" || string(r.AccountItems) == "null" {
 			continue
 		}
-		oValues = append(oValues, "(?,?,?,?,strftime('%s','now'))")
-		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountItems)
+		oValues = append(oValues, "(?,?,?,?,?,strftime('%s','now'))")
+		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountID, r.AccountItems)
 	}
 	if len(oValues) > 0 {
-		stmtO := `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,items_json,created_at)
+		stmtO := `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
 			VALUES ` + strings.Join(oValues, ",")
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, stmtO, oArgs...); err != nil {

@@ -157,99 +157,59 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	if limit <= 0 {
 		limit = 100
 	}
-	blocked := map[string]bool{}
+	accounts, err := b.Store.PendingOutboxAccounts(ctx)
+	if err != nil {
+		return err
+	}
 	var firstErr error
+	for _, account := range accounts {
+		if err := b.drainAccountOutbox(ctx, account, limit); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int) error {
 	for {
-		pending, err := b.Store.PendingOutbox(ctx, limit)
+		pending, err := b.Store.PendingOutboxForAccount(ctx, account, limit)
 		if err != nil {
 			return err
 		}
 		if len(pending) == 0 {
-			break
+			return nil
 		}
 		sent := []int64{}
 		var poisoned []int64
-		progress := false
+		var accountErr error
+		blockedHere := false
 		for i := range pending {
 			entry := pending[i]
 			if len(entry.Items) == 0 {
 				sent = append(sent, entry.Seq)
 				continue
 			}
-			if blocked[entry.Items[0].AccountID] {
-				continue
-			}
-			items := make([]UsageItemReport, 0, len(entry.Items))
-			for j := range entry.Items {
-				it := entry.Items[j]
-				items = append(items, UsageItemReport{
-					EventID:        it.EventID,
-					WindowStart:    it.WindowStart,
-					WindowEnd:      it.WindowEnd,
-					AccountID:      it.AccountID,
-					PrincipalID:    it.PrincipalID,
-					KeyID:          it.KeyID,
-					SKU:            it.SKU,
-					Unit:           it.Unit,
-					QuantityMicros: it.QuantityMicros,
-					RateMicros:     it.RateMicros,
-					AmountMicros:   it.AmountMicros,
-					ProviderMicros: it.ProviderMicros,
-					ProviderID:     it.ProviderID,
-					Resource:       it.Resource,
-				})
-			}
-			outcomes, verdicts, err := b.Accounts.ReportUsage(ctx, items)
+			settled, kept, err := b.reportEntry(ctx, &entry)
 			if err != nil {
 				zap.L().Warn("account report failed; window kept for retry",
 					zap.String("provider", entry.ProviderAppID),
 					zap.String("sandbox", entry.SandboxID),
 					zap.Int64("window_start", entry.WindowStart),
+					zap.String("account", account),
 					zap.Error(err))
-				blocked[entry.Items[0].AccountID] = true
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-			accounts := map[string]bool{}
-			triples := []TripleVerdict{}
-			seenTriple := map[TripleVerdict]bool{}
-			for j := range entry.Items {
-				it := entry.Items[j]
-				accounts[it.AccountID] = true
-				tv := TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID}
-				if !seenTriple[tv] {
-					seenTriple[tv] = true
-					triples = append(triples, tv)
-				}
-			}
-			b.refreshTriplesFromVerdicts(ctx, verdicts, triples)
-			settled := true
-			kept := false
-			for _, oc := range outcomes {
-				switch oc.Outcome {
-				case "applied", "duplicate":
-				case "held":
-					zap.L().Warn("account held a usage item",
-						zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
-				case "rejected", "event_id_collision":
-					settled = false
-					kept = true
-					zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
-						zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
-				default:
-					settled = false
-				}
+				accountErr = err
+				blockedHere = true
+				break
 			}
 			if !settled {
 				if kept {
 					poisoned = append(poisoned, entry.Seq)
+				} else {
+					blockedHere = true
 				}
-				continue
+				break
 			}
 			sent = append(sent, entry.Seq)
-			progress = true
 		}
 		if len(poisoned) > 0 {
 			if err := b.Store.MarkOutboxPoisoned(ctx, poisoned); err != nil {
@@ -261,11 +221,75 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 				return err
 			}
 		}
-		if !progress {
-			break
+		if blockedHere {
+			return accountErr
 		}
 	}
-	return firstErr
+}
+
+func (b *Broker) reportEntry(ctx context.Context, entry *OutboxEntry) (settled bool, kept bool, err error) {
+	items := make([]UsageItemReport, 0, len(entry.Items))
+	for j := range entry.Items {
+		it := entry.Items[j]
+		items = append(items, UsageItemReport{
+			EventID:        it.EventID,
+			WindowStart:    it.WindowStart,
+			WindowEnd:      it.WindowEnd,
+			AccountID:      it.AccountID,
+			PrincipalID:    it.PrincipalID,
+			KeyID:          it.KeyID,
+			SKU:            it.SKU,
+			Unit:           it.Unit,
+			QuantityMicros: it.QuantityMicros,
+			RateMicros:     it.RateMicros,
+			AmountMicros:   it.AmountMicros,
+			ProviderMicros: it.ProviderMicros,
+			ProviderID:     it.ProviderID,
+			Resource:       it.Resource,
+		})
+	}
+	outcomes, verdicts, err := b.Accounts.ReportUsage(ctx, items)
+	if err != nil {
+		return false, false, err
+	}
+	triples := []TripleVerdict{}
+	seenTriple := map[TripleVerdict]bool{}
+	for j := range entry.Items {
+		it := entry.Items[j]
+		tv := TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID}
+		if !seenTriple[tv] {
+			seenTriple[tv] = true
+			triples = append(triples, tv)
+		}
+	}
+	b.refreshTriplesFromVerdicts(ctx, verdicts, triples)
+	byEventID := map[string]ItemOutcome{}
+	for _, oc := range outcomes {
+		byEventID[oc.EventID] = oc
+	}
+	for _, it := range entry.Items {
+		oc, ok := byEventID[it.EventID]
+		if !ok {
+			zap.L().Warn("account answered without an outcome for an item",
+				zap.String("event_id", it.EventID))
+			return false, false, nil
+		}
+		switch oc.Outcome {
+		case "applied", "duplicate":
+		case "held":
+			zap.L().Warn("account held a usage item",
+				zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
+		case "rejected", "event_id_collision":
+			zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
+				zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
+			return false, true, nil
+		default:
+			zap.L().Warn("account returned an unknown outcome",
+				zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
+			return false, false, nil
+		}
+	}
+	return true, false, nil
 }
 
 func keysOf(m map[string]bool) []string {

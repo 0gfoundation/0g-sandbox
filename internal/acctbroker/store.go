@@ -139,6 +139,7 @@ type OutboxEntry struct {
 	ProviderAppID string
 	SandboxID     string
 	WindowStart   int64
+	AccountID     string
 	Items         []AccountItem
 	Attempts      int64
 }
@@ -172,6 +173,8 @@ type Store interface {
 	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
+	PendingOutboxAccounts(ctx context.Context) ([]string, error)
+	PendingOutboxForAccount(ctx context.Context, accountID string, limit int) ([]OutboxEntry, error)
 	MarkOutboxSent(ctx context.Context, seqs []int64) error
 	MarkOutboxPoisoned(ctx context.Context, seqs []int64) error
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
