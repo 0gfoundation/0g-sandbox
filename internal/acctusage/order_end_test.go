@@ -15,6 +15,7 @@ func newOrderEndHarness(t *testing.T) (*fakeBroker, *reporterFixture, *Sampler) 
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)
 	sampler := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil)
+	sampler.Lookup = goneGetter
 	return fb, f, sampler
 }
 
@@ -79,7 +80,7 @@ func TestEveryEndingClosesTheOrderAndRetiresTheRecord(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			runTicks(t, ticks, []int64{anchor + 65}, [][]daytona.Sandbox{})
+			runTicks(t, ticks, []int64{anchor + 65, anchor + 80}, [][]daytona.Sandbox{})
 			assertOrderEnded(t, f, "o-sb", "sb", tc.closedWindow)
 			if tc.intent {
 				rec, err := f.ledger.Get(context.Background(), "sb")
@@ -100,7 +101,7 @@ func TestExpiryOfTheLastUnsentWindowClosesTheOrderAndRetiresTheRecord(t *testing
 	}
 	ticks := &fixture{ledger: f.ledger, lister: f.lister, clock: f.clock, sampler: sampler}
 	runTicks(t, ticks, []int64{anchor, anchor + 15}, oneState("started", 2))
-	runTicks(t, ticks, []int64{anchor + 60}, [][]daytona.Sandbox{})
+	runTicks(t, ticks, []int64{anchor + 60, anchor + 75}, [][]daytona.Sandbox{})
 	assertOrderEnded(t, f, "o-sb", "sb", anchor+60)
 
 	f.clock.t = anchor + 7*3600

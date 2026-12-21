@@ -3,6 +3,7 @@ package acctusage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -277,6 +278,10 @@ type Sampler struct {
 	closedOrderStops  map[string]int64
 	closedOrderAlerts map[string]int64
 	adoptionAlerts    map[string]int64
+
+	missing       map[string]int
+	lastPresentN  int
+	shrinkAlerted bool
 }
 
 func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logger, alerter alert.Alerter) *Sampler {
@@ -287,6 +292,7 @@ func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logg
 		ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter,
 		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
 		adoptionAlerts: map[string]int64{},
+		missing:        map[string]int{},
 	}
 }
 
@@ -318,6 +324,20 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			present[sb.ID] = sb
 		}
 	}
+	if s.lastPresentN > 0 && len(present)*2 < s.lastPresentN {
+		if !s.shrinkAlerted {
+			s.shrinkAlerted = true
+			s.log.Error("acctusage: the account list shrank below half of the previous list; skipping the tick",
+				zap.Int("present", len(present)), zap.Int("previous", s.lastPresentN))
+			s.alerter.Notify(ctx, alert.Kind("acctusage_list_shrank"), alert.SeverityCritical,
+				"acctusage: the account sandbox list dropped below half of the previous list; the sample tick was skipped",
+				map[string]any{"present": len(present), "previous": s.lastPresentN})
+		}
+		s.lastPresentN = len(present)
+		return nil
+	}
+	s.shrinkAlerted = false
+	s.lastPresentN = len(present)
 	adopted := s.adoptOrphans(ctx, present, now)
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {
@@ -339,12 +359,13 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 		sb, seen := present[rec.SandboxID]
 		if seen {
+			delete(s.missing, rec.SandboxID)
 			started := strings.EqualFold(sb.State, "started")
 			if rec.LastSampleAt > 0 {
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, rec.LastWindowOpen && started, true)
 			}
 			s.recordSample(ctx, rec, win, started, now)
-		} else if !rec.Closed {
+		} else if s.confirmedGone(ctx, rec.SandboxID) {
 			if rec.LastSampleAt > 0 {
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, false, false)
 			}
@@ -431,6 +452,22 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 	return adopted
 }
 
+func (s *Sampler) confirmedGone(ctx context.Context, sandboxID string) bool {
+	if s.Lookup != nil {
+		_, err := s.Lookup.GetSandbox(ctx, sandboxID)
+		if err == nil {
+			delete(s.missing, sandboxID)
+			return false
+		}
+		if errors.Is(err, daytona.ErrNotFound) {
+			delete(s.missing, sandboxID)
+			return true
+		}
+	}
+	s.missing[sandboxID]++
+	return s.missing[sandboxID] >= 4
+}
+
 func validRateLabel(v string) bool {
 	parts := strings.Split(v, ":")
 	if len(parts) != 3 {
@@ -513,6 +550,7 @@ func (s *Sampler) closeOrder(ctx context.Context, rec *Record, now int64) {
 }
 
 func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win, now int64) {
+	delete(s.missing, rec.SandboxID)
 	if win <= rec.AckedWindow {
 		return
 	}

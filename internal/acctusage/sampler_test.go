@@ -54,6 +54,7 @@ func newFixture(t *testing.T) *fixture {
 		clock:  &fakeClock{},
 	}
 	f.sampler = NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil)
+	f.sampler.Lookup = goneGetter
 	return f
 }
 
@@ -175,7 +176,7 @@ func TestSamplerTable(t *testing.T) {
 		},
 		{
 			name:  "deleted mid-window",
-			times: []int64{anchor, anchor + 15, anchor + 30},
+			times: []int64{anchor, anchor + 15, anchor + 30, anchor + 45},
 			frames: [][]daytona.Sandbox{
 				{acct("sb", "started")},
 				{acct("sb", "started")},
@@ -532,7 +533,7 @@ func TestSamplerDoesNotAdoptAClosedOrderAfterRetire(t *testing.T) {
 	if err := f.ledger.Save(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
-	runTicks(t, f, []int64{anchor + 30}, [][]daytona.Sandbox{{}})
+	runTicks(t, f, []int64{anchor + 30, anchor + 45}, [][]daytona.Sandbox{{}, {}})
 	rec, err = f.ledger.Get(context.Background(), "sb")
 	if err != nil || !rec.Closed {
 		t.Fatalf("record must be closed after the intent: %+v %v", rec, err)

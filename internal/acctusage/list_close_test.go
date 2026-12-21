@@ -59,7 +59,7 @@ func TestMissingSandboxClosesOnlyWhenConfirmedGone(t *testing.T) {
 			t.Fatal(err)
 		}
 		runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
-		runTicks(t, f, []int64{anchor + 15}, [][]daytona.Sandbox{{}})
+		runTicks(t, f, []int64{anchor + 15, anchor + 30}, [][]daytona.Sandbox{{}, {}})
 		rec, err := f.ledger.Get(context.Background(), "sb")
 		if err != nil || !rec.Closed {
 			t.Fatalf("a 404 from GetSandbox must close the record in that window: %+v %v", rec, err)
@@ -79,13 +79,14 @@ func TestMissingSandboxClosesOnlyWhenConfirmedGone(t *testing.T) {
 			t.Fatal(err)
 		}
 		runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
-		for i := 1; i <= 3; i++ {
+		runTicks(t, f, []int64{anchor + 15}, [][]daytona.Sandbox{{}})
+		for i := 2; i <= 4; i++ {
 			runTicks(t, f, []int64{anchor + int64(i)*15}, [][]daytona.Sandbox{{}})
 			if rec, err := f.ledger.Get(context.Background(), "sb"); err != nil || rec.Closed {
-				t.Fatalf("three missed lists with an erroring lookup must not close, got %+v %v", rec, err)
+				t.Fatalf("three counted misses with an erroring lookup must not close, got %+v %v", rec, err)
 			}
 		}
-		runTicks(t, f, []int64{anchor + 60}, [][]daytona.Sandbox{{}})
+		runTicks(t, f, []int64{anchor + 75}, [][]daytona.Sandbox{{}})
 		rec, err := f.ledger.Get(context.Background(), "sb")
 		if err != nil || !rec.Closed {
 			t.Fatalf("four consecutive missed lists must close the record: %+v %v", rec, err)
@@ -134,8 +135,8 @@ func TestListBelowHalfFailsTheTickWithoutClosing(t *testing.T) {
 			t.Fatalf("a failed tick must not close any order, %s", id)
 		}
 	}
-	w := mustWindow(t, f, anchor)
-	if w.RunSecs != TickIntervalSeconds {
-		t.Fatalf("a failed tick must not sample, got %+v", w)
+	w, werr := f.ledger.Window(context.Background(), "sb-00", anchor)
+	if werr != nil || w.RunSecs != TickIntervalSeconds {
+		t.Fatalf("a failed tick must not sample, got %+v %v", w, werr)
 	}
 }
