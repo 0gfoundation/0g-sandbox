@@ -156,7 +156,7 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sampler busy"})
 			return
 		default:
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "order store unavailable"})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "retire failed"})
 			return
 		}
 	}

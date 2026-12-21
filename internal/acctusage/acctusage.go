@@ -683,10 +683,12 @@ func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win, now int
 	if rec.LastSampleAt == 0 || start <= rec.AckedWindow {
 		start = win
 	}
-	s.closeRecord(ctx, rec, start, now)
+	if err := s.closeRecord(ctx, rec, start, now); err != nil {
+		s.log.Error("acctusage: close on delete intent", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+	}
 }
 
-func (s *Sampler) closeRecord(ctx context.Context, rec *Record, start, now int64) {
+func (s *Sampler) closeRecord(ctx context.Context, rec *Record, start, now int64) error {
 	var w *Window
 	if existing, err := s.ledger.Window(ctx, rec.SandboxID, start); err == nil {
 		w = existing
@@ -699,22 +701,26 @@ func (s *Sampler) closeRecord(ctx context.Context, rec *Record, start, now int64
 	w.Closed = true
 	if err := s.ledger.AddWindow(ctx, *w); err != nil {
 		s.log.Error("acctusage: close window", zap.String("sandbox", rec.SandboxID), zap.Error(err))
-		return
+		return err
 	}
 	rec.Closed = true
 	if err := s.ledger.Save(ctx, rec); err != nil {
 		s.log.Error("acctusage: close record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+		return err
 	}
-	s.closeOrder(ctx, rec, now)
+	return s.closeOrder(ctx, rec, now)
 }
 
-func (s *Sampler) closeOrder(ctx context.Context, rec *Record, now int64) {
+func (s *Sampler) closeOrder(ctx context.Context, rec *Record, now int64) error {
 	if err := s.ledger.SetOrderClosed(ctx, rec.OrderID, rec.SandboxID, now); err != nil {
 		s.log.Error("acctusage: close order key", zap.String("order", rec.OrderID), zap.Error(err))
+		return err
 	}
 	if err := s.ledger.ClearDeleteIntent(ctx, rec.SandboxID); err != nil {
 		s.log.Error("acctusage: clear delete intent", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+		return err
 	}
+	return nil
 }
 
 type OrderView struct {
@@ -789,7 +795,10 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 		win = rec.AckedWindow + WindowSeconds
 	}
 	s.forgetState(rec.SandboxID)
-	s.closeRecord(ctx, rec, win, now)
+	if cerr := s.closeRecord(ctx, rec, win, now); cerr != nil {
+		s.log.Error("acctusage: retire could not close the order", zap.String("order", orderID), zap.Error(cerr))
+		return nil, cerr
+	}
 	s.log.Warn("acctusage: an operator retired a stuck account order",
 		zap.String("order", orderID), zap.String("sandbox", rec.SandboxID), zap.String("reason", reason),
 		zap.Bool("forced", force), zap.Bool("stop_queued", stopQueued))
@@ -838,7 +847,9 @@ func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win, now int64
 	if win <= rec.AckedWindow {
 		return
 	}
-	s.closeRecord(ctx, rec, win, now)
+	if err := s.closeRecord(ctx, rec, win, now); err != nil {
+		s.log.Error("acctusage: close at window", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+	}
 }
 
 func (s *Sampler) fillGapWindows(ctx context.Context, rec *Record, fromWin, toWin int64, runningAcross bool, presentAfter bool) {
