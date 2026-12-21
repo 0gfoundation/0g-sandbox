@@ -26,6 +26,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/auth"
 	"github.com/0gfoundation/0g-sandbox/internal/billing"
+	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/config"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
@@ -1238,6 +1239,9 @@ func (d daytonaBillable) BillableSandboxIDs(ctx context.Context) (map[string]boo
 	out := make(map[string]bool, len(list))
 	for _, s := range list {
 		if strings.EqualFold(s.State, "archived") {
+			continue
+		}
+		if billingmode.IsAccount(s.Labels) {
 			continue
 		}
 		out[s.ID] = true

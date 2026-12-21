@@ -25,6 +25,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/0gfoundation/0g-sandbox/internal/billing"
+	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/events"
@@ -277,13 +278,28 @@ func (h *Handler) isAdmin(wallet string) bool {
 }
 
 // BrokerDeregister removes a sandbox from broker monitoring. No-op if broker is disabled.
+// BrokerDeregister removes a sandbox from broker monitoring. No-op if broker is disabled.
 func (h *Handler) BrokerDeregister(ctx context.Context, sandboxID string) {
 	if h.broker == nil {
+		return
+	}
+	if h.isAccountSandbox(ctx, sandboxID) {
 		return
 	}
 	if err := h.broker.deregisterSession(ctx, sandboxID); err != nil {
 		h.log.Warn("broker deregister (archive)", zap.String("id", sandboxID), zap.Error(err))
 	}
+}
+
+// isAccountSandbox reports whether the sandbox the id names is on the account
+// route. An unreadable sandbox answers false: the caller keeps today's
+// behaviour rather than dropping a cleanup that may still apply.
+func (h *Handler) isAccountSandbox(ctx context.Context, sandboxID string) bool {
+	sb, err := h.dtona.GetSandbox(ctx, sandboxID)
+	if err != nil {
+		return false
+	}
+	return billingmode.IsAccount(sb.Labels)
 }
 
 // Register mounts all routes. authMiddleware should already be applied to the group.
@@ -779,6 +795,10 @@ func (h *Handler) handleStart(c *gin.Context) {
 	// Fetch sandbox spec once; used for both broker registration and balance check.
 	cpu, memGB := 0, 0
 	if sb, err := h.dtona.GetSandbox(c.Request.Context(), id); err == nil {
+		if billingmode.IsAccount(sb.Labels) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
 		cpu, memGB = sb.CPU, sb.Memory
 	}
 
@@ -890,6 +910,9 @@ func (h *Handler) handleStop(c *gin.Context) {
 		go h.billing.OnStop(ctx, id)
 		if h.broker != nil {
 			go func() {
+				if h.isAccountSandbox(ctx, id) {
+					return
+				}
 				if berr := h.broker.deregisterSession(ctx, id); berr != nil {
 					h.log.Warn("broker deregister (stop)", zap.String("id", id), zap.Error(berr))
 				}
@@ -906,6 +929,9 @@ func (h *Handler) handleDelete(c *gin.Context) {
 		go h.billing.OnDelete(ctx, id)
 		if h.broker != nil {
 			go func() {
+				if h.isAccountSandbox(ctx, id) {
+					return
+				}
 				if berr := h.broker.deregisterSession(ctx, id); berr != nil {
 					h.log.Warn("broker deregister (delete)", zap.String("id", id), zap.Error(berr))
 				}
@@ -929,6 +955,10 @@ func (h *Handler) handleArchive(c *gin.Context) {
 func (h *Handler) handleEnsureBilling(c *gin.Context) {
 	id := c.Param("id")
 	wallet := c.GetString("wallet_address")
+	if sb, err := h.dtona.GetSandbox(c.Request.Context(), id); err == nil && billingmode.IsAccount(sb.Labels) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+		return
+	}
 	go h.billing.EnsureSession(context.WithoutCancel(c.Request.Context()), id, wallet)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -1067,7 +1097,7 @@ func (h *Handler) handleForceStop(c *gin.Context) {
 
 	ctx := context.WithoutCancel(c.Request.Context())
 	h.billing.OnStop(ctx, id)
-	if h.broker != nil {
+	if h.broker != nil && !h.isAccountSandbox(ctx, id) {
 		if berr := h.broker.deregisterSession(ctx, id); berr != nil {
 			h.log.Warn("broker deregister (force-stop)", zap.String("id", id), zap.Error(berr))
 		}
@@ -1290,6 +1320,9 @@ func (h *Handler) handleList(c *gin.Context) {
 	}
 	var filtered []daytona.Sandbox
 	for _, s := range sandboxes {
+		if billingmode.IsAccount(s.Labels) {
+			continue
+		}
 		if strings.EqualFold(s.Labels[ownerLabel], wallet) {
 			filtered = append(filtered, s)
 		}
@@ -1712,7 +1745,7 @@ func (h *Handler) withOwnerNotSealed(next gin.HandlerFunc) gin.HandlerFunc {
 			return
 		}
 		owner := sb.Labels[ownerLabel]
-		if !strings.EqualFold(owner, wallet) {
+		if billingmode.IsAccount(sb.Labels) || !strings.EqualFold(owner, wallet) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 			return
 		}

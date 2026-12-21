@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 )
 
@@ -47,6 +48,9 @@ func CheckOwner(ctx context.Context, dtona *daytona.Client, sandboxID, walletAdd
 	sb, err := dtona.GetSandbox(ctx, sandboxID)
 	if err != nil {
 		return fmt.Errorf("get sandbox: %w", err)
+	}
+	if billingmode.IsAccount(sb.Labels) {
+		return fmt.Errorf("forbidden")
 	}
 	owner, ok := sb.Labels[ownerLabel]
 	if !ok || !strings.EqualFold(owner, walletAddr) {

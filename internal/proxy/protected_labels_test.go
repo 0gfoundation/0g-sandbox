@@ -128,7 +128,7 @@ func TestHandleLabels_AccountLabelsNotOverridable(t *testing.T) {
 		ID: "sb-mine",
 		Labels: map[string]string{
 			ownerLabel:     "0xOWNER",
-			"0g-billing":   "account",
+			"0g-billing":   "broker-copy",
 			"0g-principal": "p1",
 			"0g-key":       "0xk",
 			"0g-order":     "o1",
@@ -139,7 +139,7 @@ func TestHandleLabels_AccountLabelsNotOverridable(t *testing.T) {
 	dtona := daytona.NewClient(srv.URL, "key")
 	r := newTestEngine(dtona, &mockBilling{}, "0xOWNER")
 
-	payload := []byte(`{"labels":{"0G-BILLING":"chain","0g-principal":"evil","env":"keep"}}`)
+	payload := []byte(`{"labels":{"0G-BILLING":"evil","0g-principal":"evil2","env":"keep"}}`)
 	req := httptest.NewRequest(http.MethodPut, "/api/sandbox/sb-mine/labels", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -160,7 +160,7 @@ func TestHandleLabels_AccountLabelsNotOverridable(t *testing.T) {
 	if labels == nil {
 		t.Fatal("forwarded labels body not captured")
 	}
-	if labels["0g-billing"] != "account" {
+	if labels["0g-billing"] != "broker-copy" {
 		t.Errorf("live 0g-billing must survive replace, got %v", labels["0g-billing"])
 	}
 	if labels["0g-principal"] != "p1" {
