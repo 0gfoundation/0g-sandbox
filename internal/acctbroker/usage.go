@@ -20,10 +20,17 @@ type StoredWindow struct {
 	AccountItems []byte
 }
 
+type storedTriple struct {
+	serve       bool
+	reason      string
+	refreshedAt int64
+}
+
 type snapshot struct {
 	orders        []Order
 	windows       map[string]StoredWindow
-	stopped       map[string]string
+	triples       map[[3]string]storedTriple
+	keyUnusable   map[string]bool
 	firstListedAt *int64
 }
 
@@ -126,9 +133,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
 		default:
 			billable = true
-			if reason, stopped := snap.stopped[order.AccountID]; stopped {
-				answer = ItemAnswer{Verdict: "stop", Reason: reason}
-			}
+		}
+		if billable && order != nil {
+			answer = b.tripleAnswer(ctx, snap, order, now)
 		}
 		var items []AccountItem
 		if billable && order != nil {
@@ -153,6 +160,28 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 	}
 	resp := writeJSON(http.StatusOK, map[string]any{"sandboxes": answers})
 	return http.StatusOK, resp, answers, billed, nil
+}
+
+func (b *Broker) tripleAnswer(ctx context.Context, snap *snapshot, order *Order, now int64) ItemAnswer {
+	key := [3]string{order.AccountID, order.PrincipalID, order.KeyID}
+	if st, ok := snap.triples[key]; ok && now-st.refreshedAt > 300 {
+		if v, err := b.Accounts.Verdict(ctx, order.AccountID, order.PrincipalID, order.KeyID); err == nil {
+			st = storedTriple{serve: v.Serve, reason: v.Reason, refreshedAt: now}
+			snap.triples[key] = st
+			tv := TripleVerdict{AccountID: order.AccountID, PrincipalID: order.PrincipalID, KeyID: order.KeyID,
+				Serve: v.Serve, Reason: v.Reason, RefreshedAt: now}
+			if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
+				zap.L().Warn("could not persist a refreshed triple verdict", zap.Error(err))
+			}
+		}
+	}
+	if st, ok := snap.triples[key]; ok && !st.serve {
+		return ItemAnswer{Verdict: "stop", Reason: st.reason}
+	}
+	if snap.keyUnusable[order.KeyID] {
+		return ItemAnswer{Verdict: "stop", Reason: "key_unusable"}
+	}
+	return ItemAnswer{Verdict: "continue"}
 }
 
 func (b *Broker) accountItems(providerAppID string, order *Order, item *UsageItem, windowStart, windowEnd int64) []AccountItem {

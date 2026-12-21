@@ -108,6 +108,32 @@ type PlacingForward struct {
 	UpdatedAt     int64
 }
 
+type TripleVerdict struct {
+	AccountID   string
+	PrincipalID string
+	KeyID       string
+	Serve       bool
+	Reason      string
+	RefreshedAt int64
+}
+
+func (t TripleVerdict) sameTriple(o TripleVerdict) bool {
+	return t.AccountID == o.AccountID && t.PrincipalID == o.PrincipalID && t.KeyID == o.KeyID
+}
+
+func eventNamesTriple(ev AccountEvent, t TripleVerdict) bool {
+	if ev.AccountID != "" && ev.AccountID != t.AccountID {
+		return false
+	}
+	if ev.PrincipalID != "" && ev.PrincipalID != t.PrincipalID {
+		return false
+	}
+	if ev.KeyID != "" && ev.KeyID != t.KeyID {
+		return false
+	}
+	return true
+}
+
 type OutboxEntry struct {
 	Seq           int64
 	ProviderAppID string
@@ -148,8 +174,10 @@ type Store interface {
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
 	MarkOutboxSent(ctx context.Context, seqs []int64) error
 	MarkOutboxPoisoned(ctx context.Context, seqs []int64) error
-	SetAccountStopped(ctx context.Context, accountID string, stopped bool, reason string) error
-	IsAccountStopped(ctx context.Context, accountID string) (bool, string, error)
+	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
+	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
+	OrderTriples(ctx context.Context) ([]TripleVerdict, error)
+	SetKeyUsable(ctx context.Context, keyID string, usable bool) error
 }
 
 type QueryCounter interface {

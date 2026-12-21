@@ -164,7 +164,9 @@ func TestStoppedAccountAnswersStopForItsSandboxesOnly(t *testing.T) {
 	if err := store.CreateOrder(context.Background(), tbOpenOrder("ord-sbx-3", "prov-1", "sbx-3", "acc-2", "pr-2", "key-2")); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetAccountStopped(context.Background(), "acc-1", true, "non_payment"); err != nil {
+	now := br.Now().Unix()
+	if err := store.SetTripleVerdict(context.Background(), acctbroker.TripleVerdict{
+		AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: false, Reason: "non_payment", RefreshedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	answers, items := tbReportWindowMulti(t, br, 1800000000-60)
@@ -198,19 +200,40 @@ func TestStoppedAccountAnswersStopForItsSandboxesOnly(t *testing.T) {
 	}
 }
 
-func TestFeedEventsMarkAccountsStopped(t *testing.T) {
-	_, br, client, _ := newOutboxFixture(t, 0)
-	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-9", Type: "suspension", Reason: "suspended"})
+func TestSuspensionFeedRereadsTripleVerdicts(t *testing.T) {
+	store, br, client, _ := newOutboxFixture(t, 0)
+	client.SetStopped("acc-1", true, "non_payment")
+	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-1", Type: "suspension", Reason: "non_payment"})
 	if err := br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	stopped, reason, err := br.Store.IsAccountStopped(context.Background(), "acc-9")
-	if err != nil || !stopped || reason != "suspended" {
-		t.Fatalf("stopped = %v %v %v", stopped, reason, err)
+	tv, ok := tripleOf(t, store, "acc-1", "pr-1", "key-1")
+	if !ok || tv.Serve || tv.Reason != "non_payment" {
+		t.Fatalf("suspension applied = %+v", tv)
 	}
+	client.SetStopped("acc-1", false, "")
+	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-1", Type: "suspension", Reason: "cleared"})
 	if err := br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	tv, ok = tripleOf(t, store, "acc-1", "pr-1", "key-1")
+	if !ok || !tv.Serve {
+		t.Fatalf("cleared suspension = %+v", tv)
+	}
+}
+
+func tripleOf(t *testing.T, store *acctbroker.SQLiteStore, account, principal, key string) (acctbroker.TripleVerdict, bool) {
+	t.Helper()
+	triples, err := store.TripleVerdicts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tv := range triples {
+		if tv.AccountID == account && tv.PrincipalID == principal && tv.KeyID == key {
+			return tv, true
+		}
+	}
+	return acctbroker.TripleVerdict{}, false
 }
 
 func TestReclaimCheck(t *testing.T) {

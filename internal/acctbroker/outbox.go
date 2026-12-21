@@ -6,6 +6,153 @@ import (
 	"go.uber.org/zap"
 )
 
+func verdictAccountID(v Verdict) (string, bool) {
+	for i := range v.Scopes {
+		if v.Scopes[i].Kind == "account" {
+			return v.Scopes[i].ID, true
+		}
+	}
+	return "", false
+}
+
+func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyID string) error {
+	v, err := b.Accounts.Verdict(ctx, accountID, principalID, keyID)
+	if err != nil {
+		return err
+	}
+	return b.Store.SetTripleVerdict(ctx, TripleVerdict{
+		AccountID: accountID, PrincipalID: principalID, KeyID: keyID,
+		Serve: v.Serve, Reason: v.Reason, RefreshedAt: b.Now().Unix(),
+	})
+}
+
+func (b *Broker) namedTriples(ctx context.Context, ev AccountEvent) ([]TripleVerdict, error) {
+	cached, err := b.Store.TripleVerdicts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[TripleVerdict]bool{}
+	out := []TripleVerdict{}
+	add := func(tv TripleVerdict) {
+		if !seen[tv] {
+			seen[tv] = true
+			out = append(out, tv)
+		}
+	}
+	for _, tv := range cached {
+		if eventNamesTriple(ev, tv) {
+			add(tv)
+		}
+	}
+	if ev.KeyID == "" {
+		orderTriples, err := b.Store.OrderTriples(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, tv := range orderTriples {
+			if eventNamesTriple(ev, tv) {
+				add(tv)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
+	switch ev.Type {
+	case "verdict":
+		if ev.KeyID != "" || ev.PrincipalID != "" || ev.AccountID != "" {
+			if ev.KeyID != "" {
+				return b.refreshTriple(ctx, ev.AccountID, ev.PrincipalID, ev.KeyID)
+			}
+			triples, err := b.namedTriples(ctx, ev)
+			if err != nil {
+				return err
+			}
+			for _, tv := range triples {
+				if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		return nil
+	case "suspension", "account":
+		triples, err := b.namedTriples(ctx, ev)
+		if err != nil {
+			return err
+		}
+		for _, tv := range triples {
+			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "key":
+		if ev.KeyID == "" {
+			return nil
+		}
+		key, err := b.Accounts.LookupKey(ctx, ev.KeyID)
+		if err != nil {
+			return err
+		}
+		return b.Store.SetKeyUsable(ctx, key.KeyID, keyUsableNow(key, b.Now().Unix()))
+	}
+	return nil
+}
+
+func keyUsableNow(k Key, now int64) bool {
+	hasSandbox := false
+	for _, p := range k.Products {
+		if p == "sandbox" {
+			hasSandbox = true
+		}
+	}
+	return hasSandbox && !k.Suspended && (k.ExpiresAt == 0 || k.ExpiresAt > now)
+}
+
+func (b *Broker) PollFeed(ctx context.Context) error {
+	events, next, err := b.Accounts.Feed(ctx, b.feedCursor)
+	if err != nil {
+		return err
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	for _, ev := range events {
+		if err := b.applyFeedEvent(ctx, ev); err != nil {
+			zap.L().Warn("feed event re-read failed; the cursor stays before it",
+				zap.String("type", ev.Type), zap.String("account", ev.AccountID),
+				zap.String("key", ev.KeyID), zap.Error(err))
+			return nil
+		}
+	}
+	b.feedCursor = next
+	return nil
+}
+
+func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verdict, triples []TripleVerdict) {
+	byAccount := map[string]Verdict{}
+	for _, v := range verdicts {
+		if id, ok := verdictAccountID(v); ok {
+			byAccount[id] = v
+		}
+	}
+	now := b.Now().Unix()
+	for _, tv := range triples {
+		v, ok := byAccount[tv.AccountID]
+		if !ok {
+			continue
+		}
+		tv.Serve = v.Serve
+		tv.Reason = v.Reason
+		tv.RefreshedAt = now
+		if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
+			zap.L().Warn("could not cache the verdict a report returned", zap.Error(err))
+		}
+	}
+}
+
 func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	if limit <= 0 {
 		limit = 100
@@ -52,7 +199,7 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 					Resource:       it.Resource,
 				})
 			}
-			outcomes, _, err := b.Accounts.ReportUsage(ctx, items)
+			outcomes, verdicts, err := b.Accounts.ReportUsage(ctx, items)
 			if err != nil {
 				zap.L().Warn("account report failed; window kept for retry",
 					zap.String("provider", entry.ProviderAppID),
@@ -65,6 +212,19 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 				}
 				continue
 			}
+			accounts := map[string]bool{}
+			triples := []TripleVerdict{}
+			seenTriple := map[TripleVerdict]bool{}
+			for j := range entry.Items {
+				it := entry.Items[j]
+				accounts[it.AccountID] = true
+				tv := TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID}
+				if !seenTriple[tv] {
+					seenTriple[tv] = true
+					triples = append(triples, tv)
+				}
+			}
+			b.refreshTriplesFromVerdicts(ctx, verdicts, triples)
 			settled := true
 			kept := false
 			for _, oc := range outcomes {
@@ -108,40 +268,12 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	return firstErr
 }
 
-func (b *Broker) PollFeed(ctx context.Context) error {
-	events, next, err := b.Accounts.Feed(ctx, b.feedCursor)
-	if err != nil {
-		return err
+func keysOf(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
 	}
-	for _, ev := range events {
-		switch ev.Type {
-		case "suspension":
-			if err := b.Store.SetAccountStopped(ctx, ev.AccountID, true, ev.Reason); err != nil {
-				return err
-			}
-		case "account":
-			stopped := ev.Reason != "resumed" && ev.Reason != "reactivated"
-			if err := b.Store.SetAccountStopped(ctx, ev.AccountID, stopped, ev.Reason); err != nil {
-				return err
-			}
-		case "verdict":
-			verdict, err := b.Accounts.Verdict(ctx, ev.AccountID, ev.PrincipalID, ev.KeyID)
-			if err == nil && !verdict.Serve {
-				if err := b.Store.SetAccountStopped(ctx, ev.AccountID, true, verdict.Reason); err != nil {
-					return err
-				}
-			}
-		case "key":
-			if ev.KeyID != "" {
-				if _, err := b.Accounts.LookupKey(ctx, ev.KeyID); err != nil {
-					zap.L().Warn("feed named a key the account no longer returns",
-						zap.String("key", ev.KeyID), zap.Error(err))
-				}
-			}
-		}
-	}
-	b.feedCursor = next
-	return nil
+	return out
 }
 
 func (b *Broker) ReclaimCheck(ctx context.Context, accountID string) (bool, error) {

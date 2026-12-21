@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"go.uber.org/zap"
 )
 
 func (b *Broker) Handler() http.Handler {
@@ -110,6 +111,10 @@ func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request) (*userCont
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return nil, nil, false
 	}
+	if err := b.Store.SetKeyUsable(r.Context(), key.KeyID, keyUsableNow(key, b.Now().Unix())); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return nil, nil, false
+	}
 	hasSandbox := false
 	for _, p := range key.Products {
 		if p == "sandbox" {
@@ -145,6 +150,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	if err != nil {
 		return statusBody(http.StatusServiceUnavailable), http.StatusServiceUnavailable
 	}
+	b.seedTripleVerdict(ctx, uc.key, verdict)
 	if !verdict.Serve {
 		return writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}), http.StatusForbidden
 	}
@@ -266,6 +272,16 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed"}), http.StatusServiceUnavailable
 }
 
+func (b *Broker) seedTripleVerdict(ctx context.Context, key Key, verdict Verdict) {
+	tv := TripleVerdict{
+		AccountID: key.AccountID, PrincipalID: key.PrincipalID, KeyID: key.KeyID,
+		Serve: verdict.Serve, Reason: verdict.Reason, RefreshedAt: b.Now().Unix(),
+	}
+	if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
+		zap.L().Error("could not cache the create verdict", zap.Error(err))
+	}
+}
+
 func userBodyMinusBrokerFields(body []byte) ([]byte, error) {
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -364,6 +380,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		b.seedTripleVerdict(r.Context(), uc.key, verdict)
 		if !verdict.Serve {
 			w.WriteHeader(http.StatusForbidden)
 			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}))

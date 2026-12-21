@@ -3,7 +3,6 @@ package acctbroker_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	acctbroker "github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
@@ -103,21 +102,22 @@ func TestFeedKindsRereadVerdictAndKey(t *testing.T) {
 
 func TestSuspensionAndAccountFeedStopAndResume(t *testing.T) {
 	store, br, client, _ := newOutboxFixture(t, 0)
-	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-9", Type: "suspension", Reason: "non_payment"})
+	client.SetStopped("acc-1", true, "non_payment")
+	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-1", Type: "suspension", Reason: "non_payment"})
 	if err := br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	stopped, reason, err := store.IsAccountStopped(context.Background(), "acc-9")
-	if err != nil || !stopped || reason != "non_payment" {
-		t.Fatalf("stopped = %v %v %v", stopped, reason, err)
+	answers, _ := tbReportWindow(t, br, 1800000000-60, "sbx-1")
+	if answers["sbx-1"].Verdict != "stop" || answers["sbx-1"].Reason != "non_payment" {
+		t.Fatalf("after suspension: %+v", answers["sbx-1"])
 	}
-	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-9", Type: "account", Reason: "resumed"})
+	client.SetStopped("acc-1", false, "")
+	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-1", Type: "account", Reason: "resumed"})
 	if err := br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	stopped, reason, err = store.IsAccountStopped(context.Background(), "acc-9")
-	if err != nil || stopped {
-		t.Fatalf("after resume: stopped = %v %v %v", stopped, reason, err)
+	tv, ok := tripleOf(t, store, "acc-1", "pr-1", "key-1")
+	if !ok || !tv.Serve {
+		t.Fatalf("after resume: %+v", tv)
 	}
-	_ = time.Now
 }

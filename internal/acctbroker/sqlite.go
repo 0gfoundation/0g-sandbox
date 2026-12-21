@@ -145,10 +145,19 @@ var migrations = []string{
 		payload BLOB NOT NULL,
 		updated_at INTEGER NOT NULL
 	)`,
-	`CREATE TABLE IF NOT EXISTS account_states (
-		account_id TEXT PRIMARY KEY,
-		stopped INTEGER NOT NULL DEFAULT 0,
-		reason TEXT NOT NULL DEFAULT ''
+	`CREATE TABLE IF NOT EXISTS triple_verdicts (
+		account_id TEXT NOT NULL,
+		principal_id TEXT NOT NULL,
+		key_id TEXT NOT NULL,
+		serve INTEGER NOT NULL,
+		reason TEXT NOT NULL DEFAULT '',
+		refreshed_at INTEGER NOT NULL,
+		PRIMARY KEY (account_id, principal_id, key_id)
+	)`,
+	`CREATE TABLE IF NOT EXISTS key_states (
+		key_id TEXT PRIMARY KEY,
+		usable INTEGER NOT NULL,
+		refreshed_at INTEGER NOT NULL
 	)`,
 }
 
@@ -441,28 +450,61 @@ func (s *SQLiteStore) MarkOutboxPoisoned(ctx context.Context, seqs []int64) erro
 	return s.markOutbox(ctx, seqs, `UPDATE account_outbox SET never_resend=1 WHERE seq`)
 }
 
-func (s *SQLiteStore) SetAccountStopped(ctx context.Context, accountID string, stopped bool, reason string) error {
-	_, err := s.exec(ctx, `INSERT INTO account_states(account_id,stopped,reason) VALUES (?,?,?)
-		ON CONFLICT(account_id) DO UPDATE SET stopped=excluded.stopped, reason=excluded.reason`,
-		accountID, boolInt(stopped), reason)
+func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) error {
+	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
+		VALUES (?,?,?,?,?,?)
+		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
+		serve=excluded.serve, reason=excluded.reason, refreshed_at=excluded.refreshed_at`,
+		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.RefreshedAt)
 	return err
 }
 
-func (s *SQLiteStore) IsAccountStopped(ctx context.Context, accountID string) (bool, string, error) {
-	rows, err := s.query(ctx, `SELECT stopped, reason FROM account_states WHERE account_id=?`, accountID)
+func scanTripleVerdicts(rows *sql.Rows) ([]TripleVerdict, error) {
+	defer rows.Close()
+	var out []TripleVerdict
+	for rows.Next() {
+		tv := TripleVerdict{}
+		var serve int64
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &serve, &tv.Reason, &tv.RefreshedAt); err != nil {
+			return nil, err
+		}
+		tv.Serve = serve != 0
+		out = append(out, tv)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) TripleVerdicts(ctx context.Context) ([]TripleVerdict, error) {
+	rows, err := s.query(ctx, `SELECT account_id,principal_id,key_id,serve,reason,refreshed_at FROM triple_verdicts`)
 	if err != nil {
-		return false, "", err
+		return nil, err
+	}
+	return scanTripleVerdicts(rows)
+}
+
+func (s *SQLiteStore) OrderTriples(ctx context.Context) ([]TripleVerdict, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT account_id,principal_id,key_id FROM orders`)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
-	if !rows.Next() {
-		return false, "", nil
+	var out []TripleVerdict
+	for rows.Next() {
+		tv := TripleVerdict{}
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
+			return nil, err
+		}
+		out = append(out, tv)
 	}
-	var stopped int64
-	var reason string
-	if err := rows.Scan(&stopped, &reason); err != nil {
-		return false, "", err
-	}
-	return stopped != 0, reason, nil
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool) error {
+	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,refreshed_at)
+		VALUES (?,?,strftime('%s','now'))
+		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at`,
+		keyID, boolInt(usable))
+	return err
 }
 
 func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error {
@@ -562,15 +604,16 @@ func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, w
 	}
 	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at FROM orders WHERE provider_app_id=?` + placeholders + `
 UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM usage_windows WHERE provider_app_id=? AND window_start=?
-UNION ALL SELECT 3, account_id, stopped, reason, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM account_states WHERE stopped=1
-UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM listings WHERE app_id=?`
+UNION ALL SELECT 3, account_id, principal_id, key_id, serve, reason, refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM triple_verdicts
+UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM listings WHERE app_id=?
+UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM key_states WHERE usable=0`
 	args = append(args, providerAppID, windowStart, providerAppID)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	snap := &snapshot{windows: map[string]StoredWindow{}, stopped: map[string]string{}}
+	snap := &snapshot{windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{}, keyUnusable: map[string]bool{}}
 	for rows.Next() {
 		var tag int64
 		var pad [18]any
@@ -610,12 +653,17 @@ UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,
 			w.AccountItems = []byte(anyToString(pad[4]))
 			snap.windows[w.SandboxID] = w
 		case 3:
-			if anyToInt(pad[1]) == 1 {
-				snap.stopped[anyToString(pad[0])] = anyToString(pad[2])
+			key := [3]string{anyToString(pad[0]), anyToString(pad[1]), anyToString(pad[2])}
+			snap.triples[key] = storedTriple{
+				serve:       anyToInt(pad[3]) != 0,
+				reason:      anyToString(pad[4]),
+				refreshedAt: anyToInt(pad[5]),
 			}
 		case 4:
 			first := anyToInt(pad[1])
 			snap.firstListedAt = &first
+		case 5:
+			snap.keyUnusable[anyToString(pad[0])] = true
 		}
 	}
 	return snap, rows.Err()

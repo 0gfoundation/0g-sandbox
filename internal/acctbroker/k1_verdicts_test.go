@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,10 +15,10 @@ import (
 )
 
 type feedAccount struct {
-	stubAccount
+	*stubAccount
 	mu         sync.Mutex
+	feedMu     sync.Mutex
 	events     []AccountEvent
-	failed     atomic.Int64
 	verdictErr atomic.Int64
 }
 
@@ -25,6 +26,14 @@ func (a *feedAccount) push(ev AccountEvent) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.events = append(a.events, ev)
+}
+
+func (a *feedAccount) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
+	a.stubAccount.verdictCalls.Add(1)
+	if a.verdictErr.Add(-1) >= 0 {
+		return Verdict{}, errors.New("verdict read failed")
+	}
+	return a.stubAccount.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
 func (a *feedAccount) Feed(ctx context.Context, cursor string) ([]AccountEvent, string, error) {
@@ -53,7 +62,6 @@ func indexCursor(i int) string {
 }
 
 func (a *feedAccount) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
-	a.failed.Add(1)
 	outcomes := make([]ItemOutcome, 0, len(items))
 	accounts := map[string]bool{}
 	for _, it := range items {
@@ -95,7 +103,7 @@ func newK1Fixture(t *testing.T) *k1Fixture {
 	inner.verdicts["acc-1/pr-1/key-1"] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1"}}}
 	inner.verdicts["acc-1/pr-1/key-2"] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1"}}}
 	inner.verdicts["acc-2/pr-2/key-3"] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-2"}}}
-	acct := &feedAccount{stubAccount: *inner}
+	acct := &feedAccount{stubAccount: inner}
 	br := &Broker{
 		Store: store, AppID: "broker-1", ChainID: 16602,
 		Registry:   "0x1234567890123456789012345678901234567890",
@@ -149,7 +157,7 @@ func (f *k1Fixture) report(t *testing.T, windowStart int64, keys ...string) map[
 }
 
 func (f *k1Fixture) setVerdict(keyID string, v Verdict) {
-	f.acct.verdicts["acc-1/pr-1/"+keyID] = v
+	f.acct.stubAccount.verdicts["acc-1/pr-1/"+keyID] = v
 }
 
 func TestK1KeyBudgetSpendsOnlyThatKey(t *testing.T) {
@@ -220,13 +228,13 @@ func TestK1FailedRereadIsRetriedOnNextPoll(t *testing.T) {
 	if a := f.report(t, 1800000000-120, "key-1"); a["sbx-key-1"].Verdict != "continue" {
 		t.Fatalf("a failed re-read must not leave a half-applied state: %+v", a["sbx-key-1"])
 	}
-	if got := f.acct.verdictCalls.Load(); got != 1 {
+	if got := f.acct.stubAccount.verdictCalls.Load(); got != 1 {
 		t.Fatalf("verdict calls after first poll = %d, want 1", got)
 	}
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatalf("second poll: %v", err)
 	}
-	if got := f.acct.verdictCalls.Load(); got != 2 {
+	if got := f.acct.stubAccount.verdictCalls.Load(); got != 2 {
 		t.Fatalf("the failed event was not re-delivered on the next poll: verdict calls = %d, want 2", got)
 	}
 	if a := f.report(t, 1800000000-60, "key-1"); a["sbx-key-1"].Verdict != "stop" {
@@ -274,9 +282,9 @@ func TestK1UnusableKeyStopsItsOpenOrders(t *testing.T) {
 	if a := f.report(t, 1800000000-120, "key-1", "key-2"); a["sbx-key-1"].Verdict != "continue" {
 		t.Fatalf("baseline = %+v", a)
 	}
-	k := f.acct.keys["key-1"]
+	k := f.acct.stubAccount.keys["key-1"]
 	k.Suspended = true
-	f.acct.keys["key-1"] = k
+	f.acct.stubAccount.keys["key-1"] = k
 	f.acct.push(AccountEvent{AccountID: "acc-1", KeyID: "key-1", Type: "key", Reason: "suspended"})
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
