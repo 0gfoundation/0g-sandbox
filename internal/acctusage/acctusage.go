@@ -270,6 +270,7 @@ type Sampler struct {
 
 	closedOrderStops  map[string]int64
 	closedOrderAlerts map[string]int64
+	adoptionAlerts    map[string]int64
 }
 
 func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logger, alerter alert.Alerter) *Sampler {
@@ -279,6 +280,7 @@ func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logg
 	return &Sampler{
 		ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter,
 		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
+		adoptionAlerts: map[string]int64{},
 	}
 }
 
