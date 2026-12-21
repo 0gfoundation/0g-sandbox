@@ -20,6 +20,7 @@ type ensureTrackingBilling struct {
 	ensures  []string
 	onCreate []string
 	onStop   []string
+	onStart  []string
 }
 
 func (m *ensureTrackingBilling) OnCreate(_ context.Context, sandboxID, _ string, _, _ int) {
@@ -27,7 +28,11 @@ func (m *ensureTrackingBilling) OnCreate(_ context.Context, sandboxID, _ string,
 	defer m.mu.Unlock()
 	m.onCreate = append(m.onCreate, sandboxID)
 }
-func (m *ensureTrackingBilling) OnStart(_ context.Context, _, _ string, _, _ int) {}
+func (m *ensureTrackingBilling) OnStart(_ context.Context, sandboxID, _ string, _, _ int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onStart = append(m.onStart, sandboxID)
+}
 func (m *ensureTrackingBilling) OnStop(_ context.Context, sandboxID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

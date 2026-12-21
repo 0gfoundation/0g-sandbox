@@ -25,6 +25,7 @@ import (
 var accountTestRate = AccountRate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
 
 type accountRouteFixture struct {
+	mr       *miniredis.Miniredis
 	r        *gin.Engine
 	rdb      *redis.Client
 	h        *Handler
@@ -61,7 +62,7 @@ func newAccountRouteFixtureRaw(t *testing.T, srv *httptest.Server, captured *[][
 	resolver, _ := appauth.NewStaticResolver("broker=" + crypto.PubkeyToAddress(keys.PublicKey).Hex())
 	h := NewHandler(dtona, &mockBilling{}, nil, nil, nil, nil, nil, nil, nil, "", nil, "", rdb, zap.NewNop(), "", nil, nil, 0)
 	h.Account = &AccountRoute{Ledger: acctusage.NewLedger(rdb), Rate: accountTestRate}
-	f := &accountRouteFixture{rdb: rdb, h: h, captured: captured, key: keys}
+	f := &accountRouteFixture{mr: mr, rdb: rdb, h: h, captured: captured, key: keys}
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
 	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
@@ -419,5 +420,23 @@ func TestAccountRoute_StaleGate(t *testing.T) {
 	}
 	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-s2")); w.Code != http.StatusCreated {
 		t.Errorf("recovered create: got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAccountRoute_CreateRedisRoundTrips(t *testing.T) {
+	f := newAccountRouteFixture(t, nil)
+	f.rdb.Ping(context.Background()) //nolint:errcheck
+	warm := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-warm"))
+	if warm.Code != http.StatusCreated {
+		t.Fatalf("warm-up create: %d %s", warm.Code, warm.Body.String())
+	}
+	before := f.mr.CommandCount()
+	w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-perf"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	used := f.mr.CommandCount() - before
+	if used > 5 {
+		t.Errorf("account create used %d Redis commands (nonce SETNX + order SETNX + ledger pipeline + order SET); the budget is 3 round trips on top of today's create", used)
 	}
 }

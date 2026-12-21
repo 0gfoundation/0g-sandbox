@@ -1,0 +1,84 @@
+# Account route (broker-placed sandboxes)
+
+Phase 1 account serving: the 0G broker (a tapp app) places sandboxes on this
+provider for a 0G Account, and the provider reports each account sandbox's
+usage to the broker every minute instead of writing on-chain vouchers. The
+wallet (chain) path is unchanged.
+
+## When it is on
+
+The account route is off unless `BROKER_APP_ID` is set. With it unset the
+provider answers every app-signed request with 401 and behaves as before.
+
+## Environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BROKER_APP_ID` | empty (off) | The broker's tapp app id. The provider accepts app requests only from this id. |
+| `BROKER_URL` | (none) | Where usage reports are sent (`POST <BROKER_URL>/v1/usage`). Without it nothing is reported and the stale rule below still applies once enough time passes without a successful report. |
+| `BROKER_INSTANCE` | empty | `<registeredAt>:<owner>` of the broker app registration this provider authorizes. Empty pins the instance first seen (kept in Redis). A re-registration or ownership transfer stops app requests until it is set. |
+| `PRICE_USD_CPU_KSEC_MICROS` | 0 | Micro-USD per 1000 CPU-seconds. Integer ≥ 0. |
+| `PRICE_USD_MEM_GB_KSEC_MICROS` | 0 | Micro-USD per 1000 GB-seconds of memory. Integer ≥ 0. |
+| `PRICE_USD_DISK_GB_KMIN_MICROS` | 0 | Micro-USD per 1000 GB-minutes of disk. Integer ≥ 0. |
+| `ACCOUNT_MAX_STALE_SECS` | 600 | Seconds without a successful usage report after which every started account sandbox is stopped (reason `broker_unreachable`) and account-route create and start answer 503, until a report succeeds. Integer ≥ 0. |
+| `APP_SIGNERS` | empty | Dev/test only (`MOCK_TEE=true`): `<app id>=<address>,…` used as the app-signer resolver instead of the tapp app-identity discovery. |
+
+Non-integer or negative price values, and a negative `ACCOUNT_MAX_STALE_SECS`,
+refuse to start the process.
+
+The three prices also appear in `GET /api/info` as
+`account.rate` (with `account.broker_app_id`) when `BROKER_APP_ID` is set.
+
+## What the account route serves
+
+App-signed requests from `BROKER_APP_ID` carry a payload with
+`account_id`, `principal_id`, `key_id` (and `order_id` plus `rate` on
+create, `rate` on start). The routes served:
+
+- `POST /api/sandbox` — create. Sets the labels `daytona-owner=acct:<account_id>`,
+  `0g-billing=account`, `0g-principal`, `0g-key`, `0g-order`, `0g-rate`.
+  The order id is taken atomically before Daytona is called: a repeat of an
+  in-flight order answers 409 `order_in_progress`, a finished order returns
+  the existing sandbox, an order whose sandbox was deleted answers 409
+  `order_closed`. A `rate` other than the provider's current one answers 409
+  `rate_mismatch` with the current rate in the body.
+- `GET /api/sandbox` — this account's sandboxes only.
+- `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`,
+  `DELETE /api/sandbox/:id` — only for the caller's own account sandboxes;
+  every other route on the account plane answers 403 (labels, toolbox,
+  ssh-access, exec, passthrough, ensure-billing).
+
+Wallet users never see account sandboxes: they answer as a sandbox the caller
+does not own, and they are excluded from wallet lists, chain billing, the
+generator's billable set and the legacy broker session hooks. Admin routes
+(archive-all, force-stop, force-delete, sessions) keep covering every
+sandbox.
+
+`SEALED_ONLY` and sealed creates apply on the account route as on the wallet
+route.
+
+## Usage reporting
+
+A sampler lists Daytona sandboxes every 15 seconds (one list call per tick)
+and records, per account sandbox and per whole minute, the seconds it was in
+state `started`. When the provider was down for part of a window, the window
+gets 60 or 0 seconds depending on whether the sandbox was started before and
+after; a sandbox that vanished closes its record and its window. Windows are
+sent to `POST <BROKER_URL>/v1/usage` oldest first, one request per minute
+window, signed with the provider key; a non-200 leaves the window queued.
+Unsent windows are kept for 6 hours and then dropped with an error log and an
+alert. A `stop` verdict from the broker stops that one sandbox; account-route
+stops are stop only — the stop handler never archives an account sandbox.
+
+## Redis keys added
+
+| Key | Purpose |
+|---|---|
+| `acct:ledger:<sandboxID>` | The account sandbox's ledger record (order, account, rate, spec, closed flag). |
+| `acct:ledger:idx` | ZSET of ledger record ids by creation time. |
+| `acct:win:<sandboxID>:<window>` | One sampled minute of one sandbox. |
+| `acct:win:idx`, `acct:win:q` | ZSET indexes of windows; `q` holds the unsent ones. |
+| `acctorder:<orderID>` | `inflight`, the sandbox id, or `closed`. |
+| `acct:report:last_ok` | Unix time of the last successful usage report (drives the stale rule). |
+| `auth:appnonce:<nonce>` | Seen app-request nonces (separate from the wallet store). |
+| `identity:broker:<chain>:<registry>:<appID>:instance` | The broker app's pinned registration instance. |
