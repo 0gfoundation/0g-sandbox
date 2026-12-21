@@ -1,0 +1,457 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
+	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
+	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+	"github.com/0gfoundation/0g-sandbox/internal/registry"
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+)
+
+const acctOrderKeyPrefix = "acctorder:"
+
+type AccountRate struct {
+	CPUKSecMicros    int64 `json:"cpu_ksec_micros"`
+	MemGBKSecMicros  int64 `json:"mem_gb_ksec_micros"`
+	DiskGBKMinMicros int64 `json:"disk_gb_kmin_micros"`
+}
+
+type AccountRoute struct {
+	Ledger *acctusage.Ledger
+	Rate   AccountRate
+}
+
+func (r AccountRate) String() string {
+	return fmt.Sprintf("%d:%d:%d", r.CPUKSecMicros, r.MemGBKSecMicros, r.DiskGBKMinMicros)
+}
+
+type accountPayload struct {
+	AccountID string       `json:"account_id"`
+	Principal string       `json:"principal_id"`
+	KeyID     string       `json:"key_id"`
+	OrderID   string       `json:"order_id"`
+	Rate      *AccountRate `json:"rate"`
+}
+
+func isAppRequest(c *gin.Context) bool {
+	return c.GetString("app_id") != ""
+}
+
+func appPayload(c *gin.Context) (accountPayload, error) {
+	var p accountPayload
+	raw, ok := c.Get("app_payload")
+	if !ok {
+		return p, errors.New("missing app payload")
+	}
+	err := json.Unmarshal(raw.(json.RawMessage), &p)
+	return p, err
+}
+
+func (h *Handler) answerAccountRateConflict(c *gin.Context, stored AccountRate) {
+	c.JSON(http.StatusConflict, gin.H{"error": "rate_mismatch", "rate": stored})
+}
+
+func (h *Handler) accountCreate(c *gin.Context) {
+	p, err := appPayload(c)
+	if err != nil || p.AccountID == "" || p.OrderID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid app payload"})
+		return
+	}
+	if p.Rate == nil || *p.Rate != h.Account.Rate {
+		h.answerAccountRateConflict(c, h.Account.Rate)
+		return
+	}
+	orderKey := acctOrderKeyPrefix + p.OrderID
+	taken, err := h.rdb.SetNX(c.Request.Context(), orderKey, "inflight", 0).Result()
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "order store unavailable"})
+		return
+	}
+	if !taken {
+		existing, _ := h.rdb.Get(c.Request.Context(), orderKey).Result()
+		switch existing {
+		case "inflight":
+			c.JSON(http.StatusConflict, gin.H{"error": "order_in_progress"})
+			return
+		case "closed":
+			c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
+			return
+		case "":
+			c.JSON(http.StatusConflict, gin.H{"error": "order_in_progress"})
+			return
+		default:
+			h.returnExistingAccountSandbox(c, existing)
+			return
+		}
+	}
+
+	freeOrder := func() {
+		delCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
+		defer cancel()
+		h.rdb.Del(delCtx, orderKey) //nolint:errcheck
+	}
+
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		freeOrder()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "read body"})
+		return
+	}
+	if err := requireSnapshotCreate(body); err != nil {
+		freeOrder()
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	sealed := extractSealed(body)
+	if err := ValidatePublicPorts(body, sealed); err != nil {
+		freeOrder()
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if !sealed && h.SealedOnly {
+		freeOrder()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this provider only accepts sealed sandboxes; set \"sealed\": true in the create request"})
+		return
+	}
+	if sealed && h.sealKey == nil {
+		freeOrder()
+		c.JSON(http.StatusNotImplemented, gin.H{"error": "sealed containers not available: KMS app signer not configured"})
+		return
+	}
+	if sealed && h.SealIssuer == nil {
+		freeOrder()
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sealed issuer authentication not configured"})
+		return
+	}
+	if h.Usage != nil {
+		if err := h.Usage.AdmitCreate(); err != nil {
+			freeOrder()
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "this provider's disk is nearly full and it is not taking new sandboxes; try again later or use another provider"})
+			return
+		}
+	}
+
+	var imageHash, snapshotID string
+	if sealed {
+		src, serr := h.resolveImageRef(c.Request.Context(), body)
+		if serr != nil {
+			freeOrder()
+			if errors.Is(serr, errSnapshotOverridesImage) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": serr.Error()})
+				return
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"error": "sealed containers require an image or snapshot: " + serr.Error()})
+			return
+		}
+		snapshotID = src.snapshotID
+		imageHash, serr = registry.GetDigest(c.Request.Context(), src.image)
+		if serr != nil {
+			freeOrder()
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "sealed containers require the image to be present in the registry", "detail": serr.Error()})
+			return
+		}
+		if snapshotID != "" {
+			if status, cerr := checkSnapshotRunsImage(c.Request.Context(), src, imageHash); cerr != nil {
+				freeOrder()
+				if status == http.StatusBadRequest {
+					c.JSON(status, gin.H{"error": cerr.Error()})
+				} else {
+					c.JSON(status, gin.H{"error": "sealed containers require the snapshot's images to be readable", "detail": cerr.Error()})
+				}
+				return
+			}
+		}
+		if hasDirectImage(body) {
+			pinned, perr := registry.PinRef(src.image, imageHash)
+			if perr != nil {
+				freeOrder()
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid image reference"})
+				return
+			}
+			body, err = rewriteImage(body, pinned)
+			if err != nil {
+				freeOrder()
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+				return
+			}
+		}
+	}
+
+	modified, err := InjectOwner(body, "acct:"+p.AccountID)
+	if err != nil {
+		freeOrder()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	modified, err = setAccountLabels(modified, map[string]string{
+		billingLabel:   "account",
+		principalLabel: p.Principal,
+		keyLabel:       p.KeyID,
+		orderLabel:     p.OrderID,
+		rateLabel:      h.Account.Rate.String(),
+	})
+	if err != nil {
+		freeOrder()
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	if snapshotID != "" {
+		modified, err = setCreateField(modified, "snapshot", snapshotID)
+		if err != nil {
+			freeOrder()
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+			return
+		}
+	}
+	if sealed {
+		issuerCtx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		issuer, issuerErr := h.SealIssuer(issuerCtx)
+		ctxErr := issuerCtx.Err()
+		cancel()
+		if issuerErr != nil || ctxErr != nil {
+			freeOrder()
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sealed issuer authentication unavailable"})
+			return
+		}
+		modified, err = InjectSeal(modified, h.sealKey, imageHash, issuer)
+		if err != nil {
+			freeOrder()
+			if strings.HasPrefix(err.Error(), "seal_id must be") || errors.Is(err, ErrCallerEnvKey) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "seal initialization failed"})
+			return
+		}
+	}
+
+	c.Request.Body = io.NopCloser(bytes.NewReader(modified))
+	c.Request.ContentLength = int64(len(modified))
+	detached := c.Request.Clone(context.WithoutCancel(c.Request.Context()))
+	upstream := httptest.NewRecorder()
+	h.rp.ServeHTTP(upstream, detached)
+
+	result := upstream.Result()
+	respBytes := upstream.Body.Bytes()
+	if sealed && result.StatusCode >= 200 && result.StatusCode < 300 {
+		if stripped, serr := stripSealKey(respBytes); serr == nil {
+			respBytes = stripped
+		}
+	}
+	if result.StatusCode >= 200 && result.StatusCode < 300 {
+		id := extractID(upstream.Body.Bytes())
+		if id == "" {
+			freeOrder()
+			c.JSON(http.StatusBadGateway, gin.H{"error": "sandbox id missing from upstream response"})
+			return
+		}
+		cpu, memGB := extractResources(upstream.Body.Bytes())
+		rec := acctusage.Record{
+			SandboxID: id, OrderID: p.OrderID, AccountID: p.AccountID,
+			Principal: p.Principal, KeyID: p.KeyID, Rate: h.Account.Rate.String(),
+			CPU: cpu, MemGB: memGB, DiskGB: extractDiskBytes(upstream.Body.Bytes()),
+			CreatedAt: time.Now().Unix(),
+		}
+		if lerr := h.Account.Ledger.Create(context.WithoutCancel(c.Request.Context()), rec); lerr != nil {
+			h.log.Error("acctusage: ledger create", zap.String("id", id), zap.Error(lerr))
+		}
+		setCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
+		h.rdb.Set(setCtx, orderKey, id, 0) //nolint:errcheck
+		cancel()
+	} else {
+		freeOrder()
+	}
+
+	for k, vs := range result.Header {
+		if strings.EqualFold(k, "Content-Length") {
+			continue
+		}
+		for _, v := range vs {
+			c.Writer.Header().Add(k, v)
+		}
+	}
+	c.Writer.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+	c.Writer.WriteHeader(result.StatusCode)
+	c.Writer.Write(respBytes) //nolint:errcheck
+}
+
+func (h *Handler) returnExistingAccountSandbox(c *gin.Context, sandboxID string) {
+	sb, err := h.dtona.GetSandbox(c.Request.Context(), sandboxID)
+	if err != nil || !billingmode.IsAccount(sb.Labels) {
+		c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
+		return
+	}
+	c.JSON(http.StatusOK, sb)
+}
+
+func (h *Handler) accountList(c *gin.Context) {
+	p, err := appPayload(c)
+	if err != nil || p.AccountID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid app payload"})
+		return
+	}
+	sandboxes, err := h.dtona.ListSandboxes(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
+		return
+	}
+	want := "acct:" + p.AccountID
+	var out []daytona.Sandbox
+	for _, s := range sandboxes {
+		if s.Labels[ownerLabel] == want && billingmode.IsAccount(s.Labels) {
+			out = append(out, s)
+		}
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, bool) {
+	p, err := appPayload(c)
+	if err != nil || p.AccountID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid app payload"})
+		return p, false
+	}
+	sb, err := h.dtona.GetSandbox(c.Request.Context(), id)
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return p, false
+	}
+	if !billingmode.IsAccount(sb.Labels) || sb.Labels[ownerLabel] != "acct:"+p.AccountID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return p, false
+	}
+	return p, true
+}
+
+func (h *Handler) forwardAccount(c *gin.Context) gin.ResponseWriter {
+	upstream := httptest.NewRecorder()
+	h.rp.ServeHTTP(upstream, c.Request)
+	result := upstream.Result()
+	for k, vs := range result.Header {
+		if strings.EqualFold(k, "Content-Length") {
+			continue
+		}
+		for _, v := range vs {
+			c.Writer.Header().Add(k, v)
+		}
+	}
+	body := upstream.Body.Bytes()
+	c.Writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	c.Writer.WriteHeader(result.StatusCode)
+	c.Writer.Write(body) //nolint:errcheck
+	return c.Writer
+}
+
+func (h *Handler) dispatchAccountAction(c *gin.Context) bool {
+	if !isAppRequest(c) {
+		return false
+	}
+	action := c.Param("action")
+	switch action {
+	case "/start":
+		h.accountStart(c)
+	case "/stop":
+		h.accountStop(c)
+	case "/archive":
+		h.accountArchive(c)
+	default:
+		c.JSON(http.StatusForbidden, gin.H{"error": "account route does not serve this action"})
+	}
+	return true
+}
+
+func (h *Handler) accountStart(c *gin.Context) {
+	id := c.Param("id")
+	p, ok := h.accountSandboxFor(c, id)
+	if !ok {
+		return
+	}
+	sb, err := h.dtona.GetSandbox(c.Request.Context(), id)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
+		return
+	}
+	if p.Rate == nil || p.Rate.String() != sb.Labels[rateLabel] {
+		stored := parseRateLabel(sb.Labels[rateLabel])
+		h.answerAccountRateConflict(c, stored)
+		return
+	}
+	h.forwardAccount(c)
+}
+
+func (h *Handler) accountStop(c *gin.Context) {
+	id := c.Param("id")
+	if _, ok := h.accountSandboxFor(c, id); !ok {
+		return
+	}
+	h.forwardAccount(c)
+}
+
+func (h *Handler) accountArchive(c *gin.Context) {
+	id := c.Param("id")
+	if _, ok := h.accountSandboxFor(c, id); !ok {
+		return
+	}
+	h.forwardAccount(c)
+}
+
+func (h *Handler) accountGet(c *gin.Context) {
+	id := c.Param("id")
+	if _, ok := h.accountSandboxFor(c, id); !ok {
+		return
+	}
+	h.forwardAccount(c)
+}
+
+func (h *Handler) accountDelete(c *gin.Context) {
+	id := c.Param("id")
+	if _, ok := h.accountSandboxFor(c, id); !ok {
+		return
+	}
+	h.forwardAccount(c)
+	if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
+		ctx := context.WithoutCancel(c.Request.Context())
+		if rec, err := h.Account.Ledger.Get(ctx, id); err == nil {
+			w := *rec
+			w.Closed = true
+			h.Account.Ledger.Save(ctx, &w)                            //nolint:errcheck
+			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, "closed", 0) //nolint:errcheck
+		}
+	}
+}
+
+func extractOrderIDFromPayload(p accountPayload) string { return p.OrderID }
+
+func parseRateLabel(v string) AccountRate {
+	parts := strings.Split(v, ":")
+	if len(parts) != 3 {
+		return AccountRate{}
+	}
+	var r AccountRate
+	r.CPUKSecMicros, _ = strconv.ParseInt(parts[0], 10, 64)
+	r.MemGBKSecMicros, _ = strconv.ParseInt(parts[1], 10, 64)
+	r.DiskGBKMinMicros, _ = strconv.ParseInt(parts[2], 10, 64)
+	return r
+}
+
+func extractDiskBytes(body []byte) int {
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return 0
+	}
+	d, _ := m["disk"].(float64)
+	return int(d)
+}

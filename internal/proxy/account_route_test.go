@@ -1,0 +1,386 @@
+package proxy
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"crypto/ecdsa"
+	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/auth"
+	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+)
+
+var accountTestRate = AccountRate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
+
+type accountRouteFixture struct {
+	r        *gin.Engine
+	rdb      *redis.Client
+	h        *Handler
+	captured *[][]byte
+	key      *ecKey
+}
+
+func newAccountRouteFixture(t *testing.T, sandboxes []daytona.Sandbox) *accountRouteFixture {
+	t.Helper()
+	srv, captured := mockDaytona(t, sandboxes)
+	return newAccountRouteFixtureRaw(t, srv, captured)
+}
+
+func newFailingDaytona(t *testing.T) (*httptest.Server, *[][]byte) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv, &[][]byte{}
+}
+
+func newAccountRouteFixtureRaw(t *testing.T, srv *httptest.Server, captured *[][]byte) *accountRouteFixture {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	dtona := daytona.NewClient(srv.URL, "key")
+	keys := newStaticKey(t)
+	resolver, _ := appauth.NewStaticResolver("broker=" + crypto.PubkeyToAddress(keys.PublicKey).Hex())
+	h := NewHandler(dtona, &mockBilling{}, nil, nil, nil, nil, nil, nil, nil, "", nil, "", rdb, zap.NewNop(), "", nil, nil, 0)
+	h.Account = &AccountRoute{Ledger: acctusage.NewLedger(rdb), Rate: accountTestRate}
+	f := &accountRouteFixture{rdb: rdb, h: h, captured: captured, key: keys}
+	r := gin.New()
+	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
+	h.Register(group)
+	f.r = r
+	return f
+}
+
+func (f *accountRouteFixture) do(t *testing.T, method, path string, body []byte, payload map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	payloadJSON, _ := json.Marshal(payload)
+	hdr, err := appauth.Sign(f.key, "broker", "provider-app", method, path, body, payloadJSON, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	f.r.ServeHTTP(w, req)
+	return w
+}
+
+func basePayload() map[string]any {
+	return map[string]any{"account_id": "acc-1", "principal_id": "p1", "key_id": "0xk"}
+}
+
+func createPayload(orderID string) map[string]any {
+	p := basePayload()
+	p["order_id"] = orderID
+	p["rate"] = accountTestRate
+	return p
+}
+
+func lastLabels(t *testing.T, captured *[][]byte) map[string]any {
+	t.Helper()
+	for i := len(*captured) - 1; i >= 0; i-- {
+		var m map[string]any
+		if json.Unmarshal((*captured)[i], &m) == nil {
+			if l, ok := m["labels"].(map[string]any); ok {
+				return l
+			}
+		}
+	}
+	t.Fatal("no labeled request captured")
+	return nil
+}
+
+func TestAccountRoute_CreateSetsLabelsLedgerAndOrder(t *testing.T) {
+	f := newAccountRouteFixture(t, nil)
+	body := []byte(`{"snapshot":"snap-x"}`)
+	w := f.do(t, http.MethodPost, "/api/sandbox", body, createPayload("o-1"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: got %d %s", w.Code, w.Body.String())
+	}
+	labels := lastLabels(t, f.captured)
+	if got := labels[ownerLabel]; got != "acct:acc-1" {
+		t.Errorf("owner label: %v", got)
+	}
+	if labels[billingLabel] != "account" {
+		t.Errorf("billing label: %v", labels[billingLabel])
+	}
+	if labels[principalLabel] != "p1" || labels[keyLabel] != "0xk" || labels[orderLabel] != "o-1" {
+		t.Errorf("principal/key/order labels: %v", labels)
+	}
+	if labels[rateLabel] != "1000:2000:3000" {
+		t.Errorf("rate label: %v", labels[rateLabel])
+	}
+	orderVal, err := f.rdb.Get(context.Background(), "acctorder:o-1").Result()
+	if err != nil || orderVal != "sb-new" {
+		t.Errorf("acctorder after create: %q %v", orderVal, err)
+	}
+	rec, err := f.h.Account.Ledger.Get(context.Background(), "sb-new")
+	if err != nil {
+		t.Fatalf("ledger record missing: %v", err)
+	}
+	if rec.OrderID != "o-1" || rec.AccountID != "acc-1" || rec.Principal != "p1" || rec.KeyID != "0xk" {
+		t.Errorf("ledger record: %+v", rec)
+	}
+	if rec.Rate != "1000:2000:3000" {
+		t.Errorf("ledger rate: %s", rec.Rate)
+	}
+}
+
+func TestAccountRoute_CreateRateMismatch(t *testing.T) {
+	f := newAccountRouteFixture(t, nil)
+	p := createPayload("o-2")
+	p["rate"] = AccountRate{CPUKSecMicros: 999, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
+	before := len(*f.captured)
+	w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), p)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("want 409, got %d %s", w.Code, w.Body.String())
+	}
+	var out map[string]any
+	json.Unmarshal(w.Body.Bytes(), &out) //nolint:errcheck
+	if out["error"] != "rate_mismatch" {
+		t.Errorf("error: %v", out["error"])
+	}
+	if len(*f.captured) != before {
+		t.Error("a rate mismatch must not reach Daytona")
+	}
+}
+
+func TestAccountRoute_OrderStates(t *testing.T) {
+	f := newAccountRouteFixture(t, nil)
+	ctx := context.Background()
+	if err := f.rdb.Set(ctx, "acctorder:o-inflight", "inflight", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rdb.Set(ctx, "acctorder:o-closed", "closed", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	sb := daytona.Sandbox{ID: "sb-existing", State: "stopped", Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-existing"}}
+	f2 := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+	if err := f2.rdb.Set(ctx, "acctorder:o-existing", "sb-existing", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{}`), createPayload("o-inflight")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "order_in_progress") {
+		t.Errorf("in-progress: %d %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{}`), createPayload("o-closed")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "order_closed") {
+		t.Errorf("closed: %d %s", w.Code, w.Body.String())
+	}
+	if w := f2.do(t, http.MethodPost, "/api/sandbox", []byte(`{}`), createPayload("o-existing")); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sb-existing") {
+		t.Errorf("repeat create must return the existing sandbox: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAccountRoute_CreateFailureFreesOrderAndWritesNoLedger(t *testing.T) {
+	srv, captured := newFailingDaytona(t)
+	f := newAccountRouteFixtureRaw(t, srv, captured)
+	w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-3"))
+	if w.Code >= 200 && w.Code < 300 {
+		t.Fatalf("expected failure, got %d", w.Code)
+	}
+	if exists, _ := f.rdb.Exists(context.Background(), "acctorder:o-3").Result(); exists != 0 {
+		t.Error("failed create left a ledger record")
+	}
+	second := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-3"))
+	if second.Code == http.StatusConflict {
+		t.Error("order was not freed after the failed create")
+	}
+}
+
+func TestAccountRoute_ConcurrentCreatesOneSandbox(t *testing.T) {
+	f := newAccountRouteFixture(t, nil)
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-race"))
+			codes[i] = w.Code
+		}(i)
+	}
+	wg.Wait()
+	creates := 0
+	for _, b := range *f.captured {
+		var m map[string]any
+		if json.Unmarshal(b, &m) == nil {
+			if _, ok := m["labels"].(map[string]any); ok {
+				creates++
+			}
+		}
+	}
+	if creates != 1 {
+		t.Errorf("two concurrent creates with one order must make one Daytona create, saw %d", creates)
+	}
+	oneOK, oneConflict := false, false
+	for _, c := range codes {
+		if c == http.StatusCreated {
+			oneOK = true
+		}
+		if c == http.StatusConflict {
+			oneConflict = true
+		}
+	}
+	if !oneOK || !oneConflict {
+		t.Errorf("want exactly one success and one conflict, got %v", codes)
+	}
+}
+
+func TestAccountRoute_Start(t *testing.T) {
+	sb := daytona.Sandbox{ID: "sb-a", State: "stopped", CPU: 2, Memory: 4, Disk: 10, Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-9", rateLabel: "1000:2000:3000"}}
+	f := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+	p := basePayload()
+	p["rate"] = accountTestRate
+	if w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/start", nil, p); w.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+
+	p["rate"] = AccountRate{CPUKSecMicros: 1, MemGBKSecMicros: 2, DiskGBKMinMicros: 3}
+	w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/start", nil, p)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "rate_mismatch") {
+		t.Errorf("start with wrong rate: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAccountRoute_StopDeleteArchive(t *testing.T) {
+	sb := daytona.Sandbox{ID: "sb-a", State: "started", Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-10", rateLabel: "1000:2000:3000"}}
+	f := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+	if err := f.h.Account.Ledger.Create(context.Background(), acctusage.Record{SandboxID: "sb-a", OrderID: "o-10", AccountID: "acc-1", Rate: "1000:2000:3000"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rdb.Set(context.Background(), "acctorder:o-10", "sb-a", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/stop", nil, basePayload()); w.Code != http.StatusOK {
+		t.Fatalf("stop: %d %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/archive", nil, basePayload()); w.Code != http.StatusOK {
+		t.Fatalf("archive: %d %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodDelete, "/api/sandbox/sb-a", nil, basePayload()); w.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
+	}
+	if v, _ := f.rdb.Get(context.Background(), "acctorder:o-10").Result(); v != "closed" {
+		t.Errorf("order must be closed after delete, got %q", v)
+	}
+	rec, err := f.h.Account.Ledger.Get(context.Background(), "sb-a")
+	if err != nil || !rec.Closed {
+		t.Errorf("ledger record must be closed at delete: %+v %v", rec, err)
+	}
+	for _, b := range *f.captured {
+		if strings.Contains(string(b), "archive") {
+			t.Error("account-route stop must forward a stop, never an archive")
+		}
+	}
+}
+
+func TestAccountRoute_StopCallsNoBillingHook(t *testing.T) {
+	sb := daytona.Sandbox{ID: "sb-a", State: "started", Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-11"}}
+	f := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+	bh := &ensureTrackingBilling{}
+	f.h.billing = bh
+	if w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/stop", nil, basePayload()); w.Code != http.StatusOK {
+		t.Fatalf("stop: %d", w.Code)
+	}
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		bh.mu.Lock()
+		n := len(bh.onStop)
+		bh.mu.Unlock()
+		if n > 0 {
+			t.Fatal("wallet billing OnStop fired on the account route")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestAccountRoute_GetAndList(t *testing.T) {
+	own := daytona.Sandbox{ID: "sb-own", State: "started", Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-12"}}
+	other := daytona.Sandbox{ID: "sb-other", State: "started", Labels: map[string]string{
+		ownerLabel: "acct:acc-2", billingLabel: "account", orderLabel: "o-13"}}
+	chain := daytona.Sandbox{ID: "sb-chain", State: "started", Labels: map[string]string{ownerLabel: "0xU"}}
+	f := newAccountRouteFixture(t, []daytona.Sandbox{own, other, chain})
+
+	if w := f.do(t, http.MethodGet, "/api/sandbox/sb-own", nil, basePayload()); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sb-own") {
+		t.Errorf("get own: %d %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodGet, "/api/sandbox/sb-other", nil, basePayload()); w.Code != http.StatusForbidden {
+		t.Errorf("get another account's sandbox: %d", w.Code)
+	}
+	if w := f.do(t, http.MethodGet, "/api/sandbox/sb-chain", nil, basePayload()); w.Code != http.StatusForbidden {
+		t.Errorf("get chain sandbox: %d", w.Code)
+	}
+
+	w := f.do(t, http.MethodGet, "/api/sandbox", nil, basePayload())
+	if w.Code != http.StatusOK {
+		t.Fatalf("list: %d", w.Code)
+	}
+	var out []daytona.Sandbox
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].ID != "sb-own" {
+		t.Errorf("list must hold only this account's sandboxes, got %+v", out)
+	}
+}
+
+func TestAccountRoute_EverythingElseForbidden(t *testing.T) {
+	sb := daytona.Sandbox{ID: "sb-a", State: "started", Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-14"}}
+	f := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+	routes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPut, "/api/sandbox/sb-a/labels"},
+		{http.MethodPost, "/api/sandbox/sb-a/ssh-access"},
+		{http.MethodGet, "/api/sandbox/sb-a/usage"},
+		{http.MethodGet, "/api/sandbox/sb-a/ports/8080/preview-url"},
+		{http.MethodGet, "/api/toolbox/sb-a/x"},
+		{http.MethodPost, "/api/sandbox/sb-a/ensure-billing"},
+	}
+	for _, rt := range routes {
+		if w := f.do(t, rt.method, rt.path, nil, basePayload()); w.Code != http.StatusForbidden {
+			t.Errorf("%s %s on the account route: got %d want 403", rt.method, rt.path, w.Code)
+		}
+	}
+}
+
+type ecKey = ecdsa.PrivateKey
+
+func newStaticKey(t *testing.T) *ecKey {
+	t.Helper()
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}

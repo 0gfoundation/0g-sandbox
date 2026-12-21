@@ -611,6 +611,12 @@ func main() {
 	})
 	api := r.Group("/api", auth.AppOrWalletMiddleware(walletAuth, rdb, backendAppName, brokerAuth, brokerTrust, time.Now))
 	proxyHandler := proxy.NewHandler(dtona, billingHandler, onchain, onchain, onchain, createFee, pricePerCPUPerSec, pricePerMemGBPerSec, computePricePerSec, providerHex, cfg.Chain.AdminList(), cfg.Server.SSHGatewayHost, rdb, log, cfg.Server.BrokerURL, onchain.ProviderKey(), onchain.ProviderKey(), cfg.Billing.VoucherIntervalSec)
+	if cfg.Account.BrokerAppID != "" {
+		proxyHandler.Account = &proxy.AccountRoute{
+			Ledger: acctusage.NewLedger(rdb),
+			Rate:   proxy.AccountRate{CPUKSecMicros: cfg.Account.PriceCPUKSecMicros, MemGBKSecMicros: cfg.Account.PriceMemGBKSecMicros, DiskGBKMinMicros: cfg.Account.PriceDiskGBKMinMicros},
+		}
+	}
 	proxyHandler.Grants = &grants.Store{RDB: rdb}
 	proxyHandler.SealIssuer = func(ctx context.Context) (proxy.SealIssuer, error) {
 		epoch, err := onchain.GetSealedAppInstance(ctx, backendAppName)

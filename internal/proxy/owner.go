@@ -34,6 +34,22 @@ var protectedLabelKeys = []string{
 	rateLabel,
 }
 
+func setAccountLabels(body []byte, add map[string]string) ([]byte, error) {
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, err
+	}
+	labels, _ := m["labels"].(map[string]any)
+	if labels == nil {
+		labels = make(map[string]any)
+	}
+	for k, v := range add {
+		labels[k] = v
+	}
+	m["labels"] = labels
+	return json.Marshal(m)
+}
+
 func isAccountProtectedLabel(k string) bool {
 	for _, p := range []string{billingLabel, principalLabel, keyLabel, orderLabel, rateLabel} {
 		if strings.EqualFold(k, p) {

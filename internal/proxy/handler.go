@@ -140,6 +140,11 @@ type Handler struct {
 	// SealIssuer authenticates this provider's current app instance on each
 	// sealed create. No issuer scope is accepted from the create request.
 	SealIssuer func(ctx context.Context) (SealIssuer, error)
+
+	// Account holds the account-route wiring (internal/proxy/account_route.go).
+	// nil or a nil pointer = the account route is off: app-signed requests
+	// never get past the auth middleware's 401.
+	Account *AccountRoute
 	// Usage serves GET /api/sandbox/:id/usage and hears of owner starts. nil
 	// (RUNNER_API_URL unset, tests) = the route answers 503.
 	Usage UsageTracker
@@ -332,7 +337,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	rg.DELETE("/snapshots/:id", h.handleSnapshotDelete)
 
 	// ── DELETE /sandbox/:id (no action suffix, safe to register separately) ─
-	rg.DELETE("/sandbox/:id", h.withOwnerOrAdmin(h.handleDelete))
+	rg.DELETE("/sandbox/:id", h.withAppFallback(h.withOwnerOrAdmin(h.handleDelete), h.accountDelete))
 
 	// ── Catch-all for /sandbox/:id/<action> ────────────────────────────────
 	// Blocked (autostop/autoarchive), lifecycle hooks, label protection, and
@@ -340,7 +345,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	rg.Any("/sandbox/:id/*action", h.handleCatchAll)
 
 	// ── GET /sandbox/:id (no wildcard suffix) ─────────────────────────────
-	rg.GET("/sandbox/:id", h.withOwnerOrAdmin(h.forward))
+	rg.GET("/sandbox/:id", h.withAppFallback(h.withOwnerOrAdmin(h.forward), h.accountGet))
 
 	// ── Toolbox API (/api/toolbox/:id/*) — owner check + sealed check + transparent forward
 	rg.Any("/toolbox/:id/*action", h.withOwnerNotSealed(h.forward))
@@ -373,6 +378,14 @@ func (h *Handler) RegisterPublic(rg *gin.RouterGroup) {
 // ── Create ─────────────────────────────────────────────────────────────────
 
 func (h *Handler) handleCreate(c *gin.Context) {
+	if isAppRequest(c) {
+		if h.Account == nil {
+			c.JSON(http.StatusForbidden, gin.H{"error": "account route not configured"})
+			return
+		}
+		h.accountCreate(c)
+		return
+	}
 	wallet := c.GetString("wallet_address")
 
 	// Read body early so we can extract cpu/mem for the broker top-up call
@@ -1312,6 +1325,14 @@ func (h *Handler) handleLabels(c *gin.Context) {
 // ── List ────────────────────────────────────────────────────────────────────
 
 func (h *Handler) handleList(c *gin.Context) {
+	if isAppRequest(c) {
+		if h.Account == nil {
+			c.JSON(http.StatusForbidden, gin.H{"error": "account route not configured"})
+			return
+		}
+		h.accountList(c)
+		return
+	}
 	wallet := c.GetString("wallet_address")
 	sandboxes, err := h.dtona.ListSandboxes(c.Request.Context())
 	if err != nil {
@@ -1626,6 +1647,9 @@ func firstSegment(p string) string {
 // Gin requires a single catch-all to avoid routing-tree conflicts between
 // static sub-paths and wildcard segments.
 func (h *Handler) handleCatchAll(c *gin.Context) {
+	if h.dispatchAccountAction(c) {
+		return
+	}
 	action := c.Param("action") // e.g. "/start", "/stop", "/autostop/30", "/labels"
 
 	// Only the canonical spelling of a managed action is accepted. Other paths
@@ -1698,6 +1722,20 @@ func (h *Handler) stripVolumesThenForward(c *gin.Context) {
 }
 
 // withOwner wraps a handler with an ownership check.
+func (h *Handler) withAppFallback(wallet gin.HandlerFunc, account gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isAppRequest(c) {
+			if h.Account == nil {
+				c.JSON(http.StatusForbidden, gin.H{"error": "account route not configured"})
+				return
+			}
+			account(c)
+			return
+		}
+		wallet(c)
+	}
+}
+
 func (h *Handler) withOwner(next gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
