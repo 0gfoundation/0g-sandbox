@@ -55,9 +55,6 @@ func newAttestorIdentity(chainID uint64, registry, appID, authorized string, rdb
 	return newAppIdentity("attestor", chainID, registry, appID, authorized, rdb, chain, resolve)
 }
 
-// newAppIdentity is the identity discovery of an app, generic over the app id
-// and the pin-namespace role: the attestor keeps its historical key, and the
-// account-route broker pins its own instance under its own key.
 func newAppIdentity(role string, chainID uint64, registry, appID, authorized string, rdb *redis.Client, chain appInstanceReader,
 	resolve func(context.Context, uint64, string, string) (*tee.AppIdentity, error)) *attestorIdentity {
 	return &attestorIdentity{

@@ -141,9 +141,6 @@ type Handler struct {
 	// sealed create. No issuer scope is accepted from the create request.
 	SealIssuer func(ctx context.Context) (SealIssuer, error)
 
-	// Account holds the account-route wiring (internal/proxy/account_route.go).
-	// nil or a nil pointer = the account route is off: app-signed requests
-	// never get past the auth middleware's 401.
 	Account *AccountRoute
 	// Usage serves GET /api/sandbox/:id/usage and hears of owner starts. nil
 	// (RUNNER_API_URL unset, tests) = the route answers 503.
@@ -283,7 +280,6 @@ func (h *Handler) isAdmin(wallet string) bool {
 }
 
 // BrokerDeregister removes a sandbox from broker monitoring. No-op if broker is disabled.
-// BrokerDeregister removes a sandbox from broker monitoring. No-op if broker is disabled.
 func (h *Handler) BrokerDeregister(ctx context.Context, sandboxID string) {
 	if h.broker == nil {
 		return
@@ -296,9 +292,6 @@ func (h *Handler) BrokerDeregister(ctx context.Context, sandboxID string) {
 	}
 }
 
-// isAccountSandbox reports whether the sandbox the id names is on the account
-// route. An unreadable sandbox answers false: the caller keeps today's
-// behaviour rather than dropping a cleanup that may still apply.
 func (h *Handler) isAccountSandbox(ctx context.Context, sandboxID string) bool {
 	sb, err := h.dtona.GetSandbox(ctx, sandboxID)
 	if err != nil {

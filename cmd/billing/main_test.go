@@ -37,7 +37,7 @@ type mockDaytona struct {
 	archiveFailIDs map[string]bool // POST /archive → 500
 	archived       map[string]bool // set once archive succeeds; drives GET state
 	goneIDs        map[string]bool // GET → 404 (deleted / never existed)
-	acctIDs        map[string]bool // account-route label in GET
+	acctIDs        map[string]bool
 	srv            *httptest.Server
 }
 

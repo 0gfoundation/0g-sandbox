@@ -22,8 +22,6 @@ const (
 	rateLabel      = "0g-rate"
 )
 
-// protectedLabelKeys are owned by the provider: caller-supplied variants are
-// stripped on create, and the live values are re-injected on label replace.
 var protectedLabelKeys = []string{
 	ownerLabel,
 	sealedLabel,
