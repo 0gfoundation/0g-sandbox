@@ -303,6 +303,61 @@ func TestReportMockModeUsesPlainClient(t *testing.T) {
 	}
 }
 
+func TestReportRefused4xxMovedAside(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	alerter := &recordingAlerter{}
+	f.reporter.deps.Alerter = alerter
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	fb.mu.Lock()
+	fb.status = http.StatusBadRequest
+	fb.mu.Unlock()
+	f.clock.t = anchor + 60
+
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatalf("a 4xx refusal must not fail the cycle or block later windows: %v", err)
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb-1", anchor); err != nil {
+		t.Error("a refused window must be kept for 6h")
+	}
+	if ws, err := f.ledger.QueuedWindows(context.Background(), 0, anchor); err != nil || len(ws) != 0 {
+		t.Errorf("a refused window must leave the queue, got %v %v", err, ws)
+	}
+	if got := alerter.snapshot(); len(got) != 1 {
+		t.Errorf("a 4xx refusal must alert exactly once, got %v", got)
+	}
+
+	fb.mu.Lock()
+	fb.status = http.StatusOK
+	fb.mu.Unlock()
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-2", anchor+60, 30, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 120
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := fb.calls()
+	if len(calls) != 2 {
+		t.Fatalf("the newer window must be sent after a 4xx refusal, got %d calls", len(calls))
+	}
+	var body map[string]any
+	if err := json.Unmarshal(calls[1].body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if int64(body["window_start"].(float64)) != anchor+60 {
+		t.Errorf("the second report must carry only the newer window: %v", body["window_start"])
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb-2", anchor+60); err == nil {
+		t.Error("the second window must be acknowledged and removed")
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb-1", anchor); err != nil {
+		t.Error("the refused window must still be kept aside")
+	}
+}
+
 func TestAckedWindowLeavesRedis(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"go.uber.org/zap"
@@ -58,6 +59,7 @@ type ReporterDeps struct {
 	BrokerURL    string
 	MaxStaleSecs int64
 	Mock         bool
+	Alerter      alert.Alerter
 	QueueStop    func(ctx context.Context, sandboxID, reason string) error
 	TLSPins      func(ctx context.Context) []string
 	Now          func() time.Time
@@ -87,6 +89,9 @@ func NewReporter(d ReporterDeps) *Reporter {
 		log = zap.NewNop()
 	}
 	d.Log = log
+	if d.Alerter == nil {
+		d.Alerter = alert.Nop{}
+	}
 	startedAt := time.Now().Unix()
 	if d.Now != nil {
 		startedAt = d.Now().Unix()
@@ -238,6 +243,15 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	}
 	defer resp.Body.Close()
 	answerBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		for _, w := range windows {
+			r.deps.Ledger.MoveQueuedAside(ctx, w) //nolint:errcheck
+		}
+		r.deps.Log.Error("acctusage: report refused by the broker; moved aside", zap.Int("status", resp.StatusCode), zap.Int("windows", len(windows)))
+		r.deps.Alerter.Notify(ctx, alert.Kind("acctusage_report_refused"), alert.SeverityCritical,
+			"acctusage: the broker refused a usage report", map[string]any{"status": resp.StatusCode, "windows": len(windows)})
+		return nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("usage report: broker answered %d", resp.StatusCode)
 	}
@@ -323,6 +337,11 @@ func (l *Ledger) RemoveQueued(ctx context.Context, w Window) error {
 	pipe.ZRem(ctx, windowIndexKey, member)
 	_, err := pipe.Exec(ctx)
 	return err
+}
+
+func (l *Ledger) MoveQueuedAside(ctx context.Context, w Window) error {
+	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
+	return l.rdb.ZRem(ctx, windowQueueKey, member).Err()
 }
 
 func (l *Ledger) RetireRecord(ctx context.Context, sandboxID string) error {
