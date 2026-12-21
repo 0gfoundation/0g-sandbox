@@ -117,6 +117,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		if stored, ok := snap.windows[item.SandboxID]; ok {
 			answers[item.SandboxID] = stored.Answer()
 			if string(stored.ItemJSON) != string(itemJSON) {
+				b.alertWarn(alert.KindIdempotencyConflict, "usage idempotency conflict: different numbers for the same window",
+					map[string]any{"provider": providerAppID, "sandbox": item.SandboxID,
+						"window_start": report.WindowStart})
 				zap.L().Warn("usage idempotency conflict: different numbers for the same window",
 					zap.String("provider", providerAppID), zap.String("sandbox", item.SandboxID),
 					zap.Int64("window_start", report.WindowStart))
