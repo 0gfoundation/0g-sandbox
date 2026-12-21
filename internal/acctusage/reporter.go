@@ -405,6 +405,9 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	if r.client != nil && r.clientPins == key {
 		return r.client, nil
 	}
+	if r.client != nil {
+		r.client.CloseIdleConnections()
+	}
 	allowed := map[string]bool{}
 	for _, p := range pins {
 		allowed[strings.ToLower(p)] = true
