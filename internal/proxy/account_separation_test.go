@@ -56,7 +56,7 @@ func accountSandbox(id string) daytona.Sandbox {
 			principalLabel:   "p1",
 			keyLabel:         "0xk",
 			orderLabel:       "o1",
-			rateLabel:        "1:2:3",
+			rateLabel:        "1000:2000:3000",
 			"0g-billing-mix": "noise",
 		},
 	}

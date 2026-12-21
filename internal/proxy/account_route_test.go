@@ -521,3 +521,66 @@ func TestAccountRoute_OrderLedgerWrittenBeforeDaytona(t *testing.T) {
 		t.Errorf("probe record: %+v", led)
 	}
 }
+
+func TestAllThreeCallerKindsOnEveryIdRoute(t *testing.T) {
+	routes := []struct {
+		name       string
+		method     string
+		path       string
+		appPayload map[string]any
+		wantWallet int
+		wantAdmin  int
+		wantApp    int
+	}{
+		{"get", http.MethodGet, "/api/sandbox/sb-r", nil, http.StatusForbidden, http.StatusOK, http.StatusOK},
+		{"delete", http.MethodDelete, "/api/sandbox/sb-r", nil, http.StatusForbidden, http.StatusOK, http.StatusOK},
+		{"start", http.MethodPost, "/api/sandbox/sb-r/start", withRatePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusOK},
+		{"stop", http.MethodPost, "/api/sandbox/sb-r/stop", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusOK},
+		{"archive", http.MethodPost, "/api/sandbox/sb-r/archive", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusOK},
+		{"ensure-billing", http.MethodPost, "/api/sandbox/sb-r/ensure-billing", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusForbidden},
+		{"ssh-access", http.MethodPost, "/api/sandbox/sb-r/ssh-access", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
+		{"labels", http.MethodPut, "/api/sandbox/sb-r/labels", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
+		{"usage", http.MethodGet, "/api/sandbox/sb-r/usage", basePayload(), http.StatusForbidden, http.StatusServiceUnavailable, http.StatusForbidden},
+		{"ports", http.MethodGet, "/api/sandbox/sb-r/ports/8080/preview-url", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
+		{"force-stop", http.MethodPost, "/api/sandbox/sb-r/force-stop", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusForbidden},
+		{"force", http.MethodDelete, "/api/sandbox/sb-r/force", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusForbidden},
+		{"toolbox", http.MethodGet, "/api/toolbox/sb-r/x", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
+	}
+
+	for _, rt := range routes {
+		t.Run(rt.name, func(t *testing.T) {
+			sb := accountSandbox("sb-r")
+			rWallet, _ := newSeparationEngine(t, []daytona.Sandbox{sb}, "0xNOBODY", nil)
+			if w := doPlainRequest(rWallet, rt.method, rt.path); w.Code != rt.wantWallet {
+				t.Errorf("wallet-noAdmin: got %d want %d", w.Code, rt.wantWallet)
+			}
+			rAdmin, _ := newSeparationEngine(t, []daytona.Sandbox{sb}, "0xADMIN", []string{"0xADMIN"})
+			if w := doPlainRequest(rAdmin, rt.method, rt.path); w.Code != rt.wantAdmin {
+				t.Errorf("admin: got %d want %d", w.Code, rt.wantAdmin)
+			}
+			f := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+			if err := f.rdb.Set(context.Background(), "acct:report:last_ok", time.Now().Unix(), 0).Err(); err != nil {
+				t.Fatal(err)
+			}
+			payload := rt.appPayload
+			if payload == nil {
+				payload = basePayload()
+			}
+			if w := f.do(t, rt.method, rt.path, nil, payload); w.Code != rt.wantApp {
+				t.Errorf("app caller: got %d want %d (%s)", w.Code, rt.wantApp, w.Body.String())
+			}
+		})
+	}
+}
+
+func withRatePayload() map[string]any {
+	p := basePayload()
+	p["rate"] = accountTestRate
+	return p
+}
+
+func doPlainRequest(r *gin.Engine, method, path string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+	return w
+}
