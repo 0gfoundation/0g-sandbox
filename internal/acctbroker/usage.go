@@ -122,6 +122,8 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
 		case item.RunSecs < 0 || item.RunSecs > 60:
 			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
+		case !rateInRange(&order.Rate):
+			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
 		default:
 			billable = true
 			if reason, stopped := snap.stopped[order.AccountID]; stopped {

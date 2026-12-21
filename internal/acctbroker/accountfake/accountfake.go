@@ -211,6 +211,9 @@ func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemRe
 			if outcome == "event_id_collision" {
 				reason = "id_collision"
 			}
+		case it.AmountMicros < 0 || it.RateMicros < 0:
+			outcome = "rejected"
+			reason = "negative_amount"
 		case !checkArithmetic(it.QuantityMicros, it.RateMicros, it.AmountMicros):
 			outcome = "rejected"
 			reason = "arithmetic"

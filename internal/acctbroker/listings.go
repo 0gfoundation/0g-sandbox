@@ -97,6 +97,14 @@ func (b *Broker) currentOwner(ctx context.Context, appID string) (common.Address
 	return owner, nil
 }
 
+const maxRateMicros = 1_000_000_000
+
+func rateInRange(r *appauth.Rate) bool {
+	return r.CPUKSecMicros >= 0 && r.CPUKSecMicros <= maxRateMicros &&
+		r.MemGBKSecMicros >= 0 && r.MemGBKSecMicros <= maxRateMicros &&
+		r.DiskGBKMinMicros >= 0 && r.DiskGBKMinMicros <= maxRateMicros
+}
+
 func recoverOwner(body []byte, sigHex string) (common.Address, error) {
 	sig, err := hex.DecodeString(strings.TrimPrefix(sigHex, "0x"))
 	if err != nil || len(sig) != 65 {
@@ -141,9 +149,6 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 	if err != nil {
 		return statusBody(http.StatusBadGateway)
 	}
-	if info.BrokerAppID != b.AppID {
-		return statusBody(http.StatusForbidden)
-	}
 	fresh, err := b.Store.ConsumeListingNonce(ctx, sub.Nonce, sub.ExpiresAt)
 	if err != nil {
 		return statusBody(http.StatusInternalServerError)
@@ -161,17 +166,28 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 	if firstListed == 0 {
 		firstListed = now.Unix()
 	}
+	state := ListingListed
+	if info.BrokerAppID != b.AppID || !rateInRange(&info.Rate) {
+		state = ListingSuspended
+	}
 	l := &Listing{
 		AppID: sub.AppID, URL: sub.URL, Registry: sub.Registry, Payout: sub.Payout,
 		ChainID: sub.ChainID, Owner: strings.ToLower(owner.Hex()), Nonce: sub.Nonce,
-		ExpiresAt: sub.ExpiresAt, State: ListingListed, Rate: info.Rate,
+		ExpiresAt: sub.ExpiresAt, State: state, Rate: info.Rate,
 		SealedOnly: info.SealedOnly, BrokerAppID: info.BrokerAppID,
 		FirstListedAt: firstListed, CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
 	}
 	if err := b.Store.UpsertListing(ctx, l); err != nil {
 		return statusBody(http.StatusInternalServerError)
 	}
-	b.SetTrustedApp(sub.AppID)
+	if state == ListingListed {
+		b.SetTrustedApp(sub.AppID)
+		return statusBody(http.StatusOK)
+	}
+	b.UnsetTrustedApp(sub.AppID)
+	if info.BrokerAppID != b.AppID {
+		return statusBody(http.StatusForbidden)
+	}
 	return statusBody(http.StatusOK)
 }
 
@@ -237,9 +253,13 @@ func (b *Broker) RefreshListings(ctx context.Context) error {
 			} else {
 				l.Rate = info.Rate
 				l.SealedOnly = info.SealedOnly
+				l.BrokerAppID = info.BrokerAppID
 				l.UpdatedAt = b.Now().Unix()
 				if err := b.Store.UpsertListing(ctx, &l); err != nil {
 					return err
+				}
+				if info.BrokerAppID != b.AppID || !rateInRange(&info.Rate) {
+					ok = false
 				}
 			}
 		}
