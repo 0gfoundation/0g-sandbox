@@ -48,6 +48,10 @@ type SandboxLister interface {
 	ListSandboxes(ctx context.Context) ([]daytona.Sandbox, error)
 }
 
+type SandboxGetter interface {
+	GetSandbox(ctx context.Context, id string) (*daytona.Sandbox, error)
+}
+
 type Record struct {
 	SandboxID string `json:"sandbox_id"`
 	OrderID   string `json:"order_id"`
@@ -265,6 +269,8 @@ type Sampler struct {
 	alerter alert.Alerter
 
 	QueueStop func(ctx context.Context, sandboxID, reason string) error
+
+	Lookup SandboxGetter
 
 	OnWindowWritten func()
 
