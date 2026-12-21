@@ -104,6 +104,7 @@ type daytonaFake struct {
 	boxes            map[string]*fakeSandbox
 	snapshots        map[string]daytona.Snapshot
 	failNext         map[string]int
+	hangs            map[string]bool
 	dropFromList     map[string]bool
 	destroying       map[string]*fakeSandbox
 	swallowStop      bool
@@ -121,6 +122,7 @@ func newDaytonaFake() *daytonaFake {
 		stopped:      map[string]bool{},
 		dropFromList: map[string]bool{},
 		failNext:     map[string]int{},
+		hangs:        map[string]bool{},
 		snapshots: map[string]daytona.Snapshot{
 			"snap-1": {ID: "snap-1", Name: "snap-1", CPU: 2, Mem: 4, Disk: 10, State: "ready"},
 		},
@@ -147,6 +149,10 @@ func (d *daytonaFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if d.failNext[key] > 0 {
 		d.failNext[key]--
 		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	if d.hangs[key] {
+		<-r.Context().Done()
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/sandbox")
@@ -266,6 +272,18 @@ func (d *daytonaFake) del(w http.ResponseWriter, id string) {
 		d.destroying[id] = &ghost
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (d *daytonaFake) fail(method, path string, times int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.failNext[method+" "+path] += times
+}
+
+func (d *daytonaFake) hang(method, path string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.hangs[method+" "+path] = true
 }
 
 func (d *daytonaFake) clearDestroying(id string) {
