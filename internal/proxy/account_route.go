@@ -303,9 +303,21 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		led.SandboxID = id
 		led.State = orderStateCreated
 		ledBytes, _ := json.Marshal(led)
-		setCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
-		h.rdb.Set(setCtx, orderKey, string(ledBytes), 0) //nolint:errcheck
-		cancel()
+		for i := 0; i < 3; i++ {
+			if i > 0 {
+				select {
+				case <-time.After(100 * time.Millisecond):
+				case <-c.Request.Context().Done():
+				}
+			}
+			setCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
+			err := h.rdb.Set(setCtx, orderKey, string(ledBytes), 0).Err()
+			cancel()
+			if err == nil {
+				break
+			}
+			h.log.Error("acctusage: order key write", zap.String("order", p.OrderID), zap.Error(err))
+		}
 	} else {
 		freeOrder()
 	}

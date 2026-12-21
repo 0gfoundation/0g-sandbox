@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+
+	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"testing"
 	"time"
 
@@ -34,7 +36,7 @@ func (h *flakySetHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis
 }
 
 func TestAccountRoute_FinalOrderKeySetRetries(t *testing.T) {
-	f := newAccountRouteFixture(t, nil)
+	f := newAccountRouteFixture(t, []daytona.Sandbox{labelledAccountSandbox("sb-new", "o-retry")})
 	remains := int32(1)
 	f.rdb.AddHook(&flakySetHook{remains: &remains})
 	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-retry")); w.Code != http.StatusCreated {
