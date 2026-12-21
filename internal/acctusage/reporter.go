@@ -23,7 +23,10 @@ import (
 	"go.uber.org/zap"
 )
 
-const lastReportOKKey = "acct:report:last_ok"
+const (
+	lastReportOKKey       = "acct:report:last_ok"
+	firstReporterStartKey = "acct:report:started_at"
+)
 
 type ReportItem struct {
 	SandboxID string `json:"sandbox_id"`
@@ -79,6 +82,8 @@ func Stale(lastOK, startedAt, maxStaleSecs, now int64) bool {
 type Reporter struct {
 	deps        ReporterDeps
 	client      *http.Client
+	clientPins  string
+	mockClient  *http.Client
 	staleQueued map[string]bool
 	startedAt   int64
 }
@@ -95,6 +100,14 @@ func NewReporter(d ReporterDeps) *Reporter {
 	startedAt := time.Now().Unix()
 	if d.Now != nil {
 		startedAt = d.Now().Unix()
+	}
+	prior, err := d.Ledger.rdb.Get(context.Background(), firstReporterStartKey).Int64()
+	if err != nil || prior == 0 {
+		if serr := d.Ledger.rdb.SetNX(context.Background(), firstReporterStartKey, startedAt, 0).Err(); serr != nil {
+			d.Log.Error("acctusage: could not persist the first start", zap.Error(serr))
+		}
+	} else if prior < startedAt {
+		startedAt = prior
 	}
 	return &Reporter{deps: d, staleQueued: map[string]bool{}, startedAt: startedAt}
 }
@@ -141,8 +154,8 @@ func (r *Reporter) report(ctx context.Context) error {
 	}
 	accountIDs, err := r.accountSandboxes(ctx)
 	if err != nil {
-		r.deps.Log.Error("acctusage: could not list sandboxes for verdicts", zap.Error(err))
-		accountIDs = map[string]bool{}
+		r.deps.Log.Error("acctusage: could not list sandboxes for verdicts; nothing is reported or acknowledged", zap.Error(err))
+		return err
 	}
 	var sendErr error
 	for _, windows := range groups {
@@ -289,7 +302,10 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 
 func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	if r.deps.Mock {
-		return &http.Client{Timeout: 2 * time.Minute}, nil
+		if r.mockClient == nil {
+			r.mockClient = &http.Client{Timeout: 2 * time.Minute}
+		}
+		return r.mockClient, nil
 	}
 	var pins []string
 	if r.deps.TLSPins != nil {
@@ -297,6 +313,10 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	}
 	if len(pins) == 0 {
 		return nil, errNoPin
+	}
+	key := strings.Join(sortedPins(pins), ",")
+	if r.client != nil && r.clientPins == key {
+		return r.client, nil
 	}
 	allowed := map[string]bool{}
 	for _, p := range pins {
@@ -320,7 +340,15 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 			},
 		},
 	}
-	return &http.Client{Transport: transport, Timeout: 2 * time.Minute}, nil
+	r.client = &http.Client{Transport: transport, Timeout: 2 * time.Minute}
+	r.clientPins = key
+	return r.client, nil
+}
+
+func sortedPins(pins []string) []string {
+	out := append([]string(nil), pins...)
+	sort.Strings(out)
+	return out
 }
 
 func (l *Ledger) MarkReportOK(ctx context.Context, ts int64) error {
