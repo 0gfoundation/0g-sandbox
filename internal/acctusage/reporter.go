@@ -83,6 +83,9 @@ func Stale(lastOK, startedAt, maxStaleSecs, now int64) bool {
 	if maxStaleSecs <= 0 {
 		return false
 	}
+	if lastOK == 0 && startedAt == 0 {
+		return false
+	}
 	if lastOK == 0 {
 		lastOK = startedAt
 	}

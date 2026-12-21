@@ -1103,7 +1103,7 @@ type stopHooks struct {
 	// filesystem stays in place, without an archive.
 	keep map[string]bool
 	// onStopped run after every completed stop, whatever its reason.
-	onStopped []func(ctx context.Context, sandboxID string)
+	onStopped    []func(ctx context.Context, sandboxID string)
 	accountRoute bool
 }
 
@@ -1119,7 +1119,10 @@ func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
 
 var labelDecisionRetryDelay = 30 * time.Second
 
+const labelDecisionMaxTries = 10
+
 func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *daytona.Client, rdb *redis.Client, alerter alert.Alerter, log *zap.Logger, deregisterBroker func(context.Context, string), hooks stopHooks) {
+	labelFails := map[string]int{}
 	for {
 		select {
 		case sig := <-stopCh:
@@ -1167,6 +1170,16 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 			}
 			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, sig.SandboxID)
 			if acctErr != nil {
+				labelFails[sig.SandboxID]++
+				if labelFails[sig.SandboxID] >= labelDecisionMaxTries {
+					log.Error("stop handler: could not decide account vs chain after every try; giving up until the next stop signal",
+						zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
+					alerter.Notify(ctx, alert.Kind("stop_label_decision_gave_up"), alert.SeverityCritical,
+						"Stop handler: the account decision failed ten times in a row; the stop signal was dropped until the sandbox is signalled again",
+						map[string]any{"sandbox": sig.SandboxID, "reason": sig.Reason})
+					delete(labelFails, sig.SandboxID)
+					continue
+				}
 				log.Error("stop handler: could not decide account vs chain; re-queued after a delay",
 					zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
 				go func(sig settler.StopSignal) {
@@ -1181,6 +1194,7 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				}(sig)
 				continue
 			}
+			delete(labelFails, sig.SandboxID)
 			if acct {
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue

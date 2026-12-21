@@ -464,8 +464,11 @@ func TestStaleMissingLastOKCountsProcessStart(t *testing.T) {
 	if Stale(0, 700, 600, 1000) {
 		t.Error("a fresh process inside its first ACCOUNT_MAX_STALE_SECS must not be stale")
 	}
-	if !Stale(0, 0, 600, 601) {
-		t.Error("a missing last_ok past the grace window must count as stale")
+	if Stale(0, 0, 600, 601) {
+		t.Error("with neither a last ok nor a first start the provider must not read as past the limit")
+	}
+	if !Stale(0, 700, 600, 1301) {
+		t.Error("a missing last_ok past the first start plus the limit must count as stale")
 	}
 	if !Stale(400, 0, 600, 1001) {
 		t.Error("an old last_ok past the limit must count as stale")
