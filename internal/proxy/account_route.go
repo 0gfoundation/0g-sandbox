@@ -38,7 +38,7 @@ type AccountRoute struct {
 	Ledger       *acctusage.Ledger
 	Rate         AccountRate
 	MaxStaleSecs int64
-	Retire       func(ctx context.Context, orderID, reason string) (*acctusage.Record, error)
+	Retire       func(ctx context.Context, orderID, reason string, force bool) (*acctusage.RetireResult, error)
 	Orders       func(ctx context.Context) ([]acctusage.OrderView, error)
 }
 
@@ -130,13 +130,15 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 	}
 	var body struct {
 		Reason string `json:"reason"`
+		Force  bool   `json:"force"`
 	}
 	if json.Unmarshal(raw, &body) != nil || body.Reason == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "a non-empty reason is required"})
 		return
 	}
-	rec, err := h.Account.Retire(c.Request.Context(), orderID, body.Reason)
+	res, err := h.Account.Retire(c.Request.Context(), orderID, body.Reason, body.Force)
 	if err != nil {
+		var exists *acctusage.SandboxExistsError
 		switch {
 		case errors.Is(err, acctusage.ErrOrderNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
@@ -144,22 +146,29 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 		case errors.Is(err, acctusage.ErrOrderClosed):
 			c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
 			return
-		case errors.Is(err, acctusage.ErrSandboxListed):
-			c.JSON(http.StatusConflict, gin.H{"error": "sandbox_listed"})
+		case errors.As(err, &exists):
+			c.JSON(http.StatusConflict, gin.H{"error": "sandbox_exists", "state": exists.State})
+			return
+		case errors.Is(err, acctusage.ErrLookupUnavailable):
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
 			return
 		default:
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "order store unavailable"})
 			return
 		}
 	}
+	reason := body.Reason
+	if res.StopQueued {
+		reason += "; forced retire: a stop was queued for the sandbox"
+	}
 	pushErr := events.Push(c.Request.Context(), h.rdb, events.Event{
-		Type: events.TypeOrderRetired, Message: body.Reason,
-		SandboxID: rec.SandboxID, User: c.GetString("wallet_address"), OrderID: orderID,
+		Type: events.TypeOrderRetired, Message: reason,
+		SandboxID: res.Record.SandboxID, User: c.GetString("wallet_address"), OrderID: orderID,
 	})
 	if pushErr != nil {
 		h.log.Error("account route: the retire reason could not reach the audit log", zap.Error(pushErr))
 	}
-	c.JSON(http.StatusOK, gin.H{"order_id": orderID, "sandbox_id": rec.SandboxID, "state": "retired"})
+	c.JSON(http.StatusOK, gin.H{"order_id": orderID, "sandbox_id": res.Record.SandboxID, "state": "retired", "stop_queued": res.StopQueued})
 }
 
 func isAppRequest(c *gin.Context) bool {

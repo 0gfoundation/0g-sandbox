@@ -9,8 +9,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,6 +59,39 @@ type adminFixture struct {
 	badKey   *ecdsa.PrivateKey
 }
 
+type stubSandboxGetter struct {
+	state string
+	err   error
+}
+
+func (g stubSandboxGetter) GetSandbox(context.Context, string) (*daytona.Sandbox, error) {
+	if g.err != nil {
+		return nil, g.err
+	}
+	if g.state == "" {
+		return nil, daytona.ErrNotFound
+	}
+	return &daytona.Sandbox{ID: "sb-live", State: g.state}, nil
+}
+
+type retireStopRecorder struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *retireStopRecorder) queueStop(_ context.Context, sandboxID, reason string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, sandboxID+"|"+reason)
+	return nil
+}
+
+func (r *retireStopRecorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
+}
+
 func newAdminFixture(t *testing.T, frames [][]daytona.Sandbox) *adminFixture {
 	t.Helper()
 	mr := miniredis.RunT(t)
@@ -71,9 +107,10 @@ func newAdminFixture(t *testing.T, frames [][]daytona.Sandbox) *adminFixture {
 	}
 	ledger := acctusage.NewLedger(rdb)
 	sampler := acctusage.NewSampler(ledger, &frameLister{frames: frames}, wallClockNow{}, zap.NewNop(), nil)
+	sampler.Lookup = stubSandboxGetter{err: fmt.Errorf("daytona GetSandbox: dial tcp: connection refused")}
 	h := NewHandler(daytona.NewClient(srv.URL, "key"), &mockBilling{}, nil, nil, nil, nil, nil, nil, nil, "", []string{crypto.PubkeyToAddress(adminKey.PublicKey).Hex()}, "", rdb, zap.NewNop(), "", nil, nil, 0)
 	h.Account = &AccountRoute{Ledger: ledger, Rate: accountTestRate}
-	h.Account.Retire = sampler.Retire
+	h.Account.Retire = sampler.RetireOrder
 	h.Account.Orders = sampler.Orders
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
@@ -137,6 +174,7 @@ func TestAdminRetireClosesAStuckRecord(t *testing.T) {
 	if err := f.sampler.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	f.sampler.Lookup = stubSandboxGetter{}
 
 	body, _ := json.Marshal(map[string]string{"reason": "operator note"})
 	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-stuck/retire", body, true, "o-stuck")
@@ -179,19 +217,68 @@ func TestAdminRetireClosesAStuckRecord(t *testing.T) {
 	}
 }
 
-func TestAdminRetireRefusedWhileTheSandboxIsListed(t *testing.T) {
-	f := newAdminFixture(t, [][]daytona.Sandbox{{
-		{ID: "sb-live", State: "started", Labels: map[string]string{"daytona-owner": "acct:acc-1", "0g-billing": "account"}},
-	}})
+func TestAdminRetireRefusedWhileTheSandboxIsRunning(t *testing.T) {
+	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
 	seedAccountRecord(t, f, "o-live", "sb-live")
 	if err := f.sampler.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	f.sampler.Lookup = stubSandboxGetter{state: "started"}
 
 	body, _ := json.Marshal(map[string]string{"reason": "no"})
 	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-live/retire", body, true, "o-live")
 	if w.Code != http.StatusConflict {
-		t.Fatalf("retire of a listed sandbox must be refused with 409, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("retire of a running sandbox must be refused with 409, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Error string `json:"error"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error != "sandbox_exists" || resp.State != "started" {
+		t.Fatalf("the refusal must name sandbox_exists with the sandbox's state, got %s", w.Body.String())
+	}
+}
+
+func TestAdminRetireForceClosesAndReportsTheQueuedStop(t *testing.T) {
+	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
+	seedAccountRecord(t, f, "o-live", "sb-live")
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.sampler.Lookup = stubSandboxGetter{state: "started"}
+	stops := &retireStopRecorder{}
+	f.sampler.QueueStop = stops.queueStop
+
+	body, _ := json.Marshal(map[string]any{"reason": "operator note", "force": true})
+	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-live/retire", body, true, "o-live")
+	if w.Code != http.StatusOK {
+		t.Fatalf("a forced retire must close the order, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		StopQueued bool `json:"stop_queued"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || !resp.StopQueued {
+		t.Fatalf("the response must say a stop was queued, got %s", w.Body.String())
+	}
+	if got := stops.snapshot(); len(got) != 1 || got[0] != "sb-live|order_closed" {
+		t.Fatalf("a forced retire must queue exactly one stop, got %v", got)
+	}
+	rec, err := f.ledger.Get(context.Background(), "sb-live")
+	if err != nil || !rec.Closed {
+		t.Fatalf("a forced retire must close the record, got %+v %v", rec, err)
+	}
+	list, err := events.List(context.Background(), f.rdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range list {
+		if e.Type == "order_retired" && e.SandboxID == "sb-live" && strings.Contains(e.Message, "a stop was queued") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the audit entry must say a stop was queued, got %+v", list)
 	}
 }
 

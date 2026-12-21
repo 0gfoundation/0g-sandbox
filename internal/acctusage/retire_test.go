@@ -23,7 +23,7 @@ func samplerWithAlerter(t *testing.T, f *fixture, alerter alert.Alerter, lookup 
 func TestRetireClosesAMissingUnconfirmedRecord(t *testing.T) {
 	f := newFixture(t)
 	alerter := &detailAlerter{}
-	f.sampler = samplerWithAlerter(t, f, alerter, brokenGetter)
+	f.sampler = samplerWithAlerter(t, f, alerter, clockedGetter{clock: f.clock, until: anchor + 650})
 	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
 		t.Fatal(err)
 	}
@@ -31,12 +31,12 @@ func TestRetireClosesAMissingUnconfirmedRecord(t *testing.T) {
 	runTicks(t, f, []int64{anchor + 15, anchor + 615}, [][]daytona.Sandbox{{}, {}})
 	f.clock.t = anchor + 700
 
-	rec, err := f.sampler.Retire(context.Background(), "o-sb", "stuck since tuesday")
+	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck since tuesday", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rec.Closed {
-		t.Fatalf("retire must close the record, got %+v", rec)
+	if res.Record == nil || !res.Record.Closed {
+		t.Fatalf("retire must close the record, got %+v", res)
 	}
 	at := anchor + 700
 	win := at - at%WindowSeconds
@@ -75,30 +75,10 @@ func TestRetireClosesAMissingUnconfirmedRecord(t *testing.T) {
 	}
 }
 
-func TestRetireIsRefusedWhileTheSandboxIsListed(t *testing.T) {
-	f := newFixture(t)
-	alerter := &detailAlerter{}
-	f.sampler = samplerWithAlerter(t, f, alerter, brokenGetter)
-	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
-		t.Fatal(err)
-	}
-	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
-	f.clock.t = anchor + 15
-
-	_, err := f.sampler.Retire(context.Background(), "o-sb", "listed")
-	if !errors.Is(err, ErrSandboxListed) {
-		t.Fatalf("retire of a listed sandbox must be refused, got %v", err)
-	}
-	rec, gerr := f.ledger.Get(context.Background(), "sb")
-	if gerr != nil || rec.Closed {
-		t.Fatalf("a refused retire must leave the record open, got %+v %v", rec, gerr)
-	}
-}
-
 func TestRetireRefusesAnUnknownOrder(t *testing.T) {
 	f := newFixture(t)
 	f.sampler = samplerWithAlerter(t, f, &detailAlerter{}, brokenGetter)
-	if _, err := f.sampler.Retire(context.Background(), "o-nobody", "gone"); !errors.Is(err, ErrOrderNotFound) {
+	if _, err := f.sampler.RetireOrder(context.Background(), "o-nobody", "gone", false); !errors.Is(err, ErrOrderNotFound) {
 		t.Fatalf("retire of an unknown order must be refused, got %v", err)
 	}
 }
@@ -111,7 +91,7 @@ func TestRetireRefusesAnAlreadyClosedOrder(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor, anchor + 15}, [][]daytona.Sandbox{{}, {}})
 	f.clock.t = anchor + 30
-	if _, err := f.sampler.Retire(context.Background(), "o-sb", "again"); !errors.Is(err, ErrOrderClosed) {
+	if _, err := f.sampler.RetireOrder(context.Background(), "o-sb", "again", false); !errors.Is(err, ErrOrderClosed) {
 		t.Fatalf("retire of an already closed order must be refused, got %v", err)
 	}
 }
@@ -166,4 +146,16 @@ func TestOrdersCapsAtFiveHundredRecords(t *testing.T) {
 	if len(views) != 500 {
 		t.Fatalf("the order list must cap at five hundred records, got %d", len(views))
 	}
+}
+
+type clockedGetter struct {
+	clock *fakeClock
+	until int64
+}
+
+func (g clockedGetter) GetSandbox(context.Context, string) (*daytona.Sandbox, error) {
+	if g.clock.t < g.until {
+		return nil, fmt.Errorf("daytona GetSandbox sb: dial tcp: connection refused")
+	}
+	return nil, fmt.Errorf("daytona GetSandbox sb: %w", daytona.ErrNotFound)
 }

@@ -661,7 +661,7 @@ func main() {
 	if cfg.Account.BrokerAppID != "" {
 		acctLedger := acctusage.NewLedger(rdb)
 		sampler := acctusage.NewSampler(acctLedger, dtona, wallClock{}, log.Named("acctusage"), alerter)
-		proxyHandler.Account.Retire = sampler.Retire
+		proxyHandler.Account.Retire = sampler.RetireOrder
 		proxyHandler.Account.Orders = sampler.Orders
 		sampler.Lookup = dtona
 		sampler.QueueStop = func(stopCtx context.Context, sandboxID, reason string) error {

@@ -56,7 +56,6 @@ const (
 var (
 	ErrOrderNotFound = errors.New("acctusage: order not found")
 	ErrOrderClosed   = errors.New("acctusage: order already closed")
-	ErrSandboxListed = errors.New("acctusage: sandbox still listed")
 )
 
 var confirmationLookupTimeout = 3 * time.Second
@@ -355,7 +354,9 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		return err
 	}
 	present := make(map[string]daytona.Sandbox, len(sbs))
+	raw := make(map[string]daytona.Sandbox, len(sbs))
 	for _, sb := range sbs {
+		raw[sb.ID] = sb
 		if accountLabeled(sb) {
 			present[sb.ID] = sb
 		}
@@ -364,7 +365,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	gone := s.confirmMissing(ctx, recs, present)
+	gone := s.confirmMissing(ctx, recs, raw)
 	adopted := s.adoptOrphans(ctx, present, now)
 	for _, rec := range recs {
 		now = s.clock.Now().Unix()
@@ -373,7 +374,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			continue
 		}
 		if rec.Closed {
-			if sb, ok := present[rec.SandboxID]; ok && strings.EqualFold(sb.State, "started") {
+			if sb, ok := raw[rec.SandboxID]; ok && strings.EqualFold(sb.State, "started") {
 				if order, ok := s.ledger.GetOrderState(ctx, rec.OrderID); ok && order.State == "closed" {
 					s.stopClosedOrder(ctx, rec.SandboxID, now)
 				}
@@ -387,7 +388,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			s.closeWithIntent(ctx, rec, win, now)
 			continue
 		}
-		sb, seen := present[rec.SandboxID]
+		sb, seen := raw[rec.SandboxID]
 		if seen {
 			s.mu.Lock()
 			_, wasMissing := s.missingSince[rec.SandboxID]
@@ -710,10 +711,6 @@ func (e *SandboxExistsError) Error() string { return "acctusage: sandbox exists"
 var ErrLookupUnavailable = errors.New("acctusage: sandbox lookup unavailable")
 
 func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force bool) (*RetireResult, error) {
-	return nil, errors.New("acctusage: retire order not implemented")
-}
-
-func (s *Sampler) Retire(ctx context.Context, orderID, reason string) (*Record, error) {
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {
 		return nil, err
@@ -729,14 +726,26 @@ func (s *Sampler) Retire(ctx context.Context, orderID, reason string) (*Record, 
 		return nil, ErrOrderNotFound
 	}
 	if rec.Closed {
-		return rec, ErrOrderClosed
+		return nil, ErrOrderClosed
 	}
-	listed, err := s.sandboxListed(ctx, rec.SandboxID)
-	if err != nil {
-		return nil, err
+	if s.Lookup == nil {
+		return nil, ErrLookupUnavailable
 	}
-	if listed {
-		return rec, ErrSandboxListed
+	sb, lerr := s.Lookup.GetSandbox(ctx, rec.SandboxID)
+	if lerr != nil && !errors.Is(lerr, daytona.ErrNotFound) {
+		return nil, ErrLookupUnavailable
+	}
+	stopQueued := false
+	if sb != nil {
+		if !force {
+			return nil, &SandboxExistsError{State: sb.State}
+		}
+		if s.QueueStop != nil {
+			if qerr := s.QueueStop(ctx, rec.SandboxID, "order_closed"); qerr != nil {
+				return nil, qerr
+			}
+			stopQueued = true
+		}
 	}
 	now := s.clock.Now().Unix()
 	win := now - now%WindowSeconds
@@ -746,24 +755,13 @@ func (s *Sampler) Retire(ctx context.Context, orderID, reason string) (*Record, 
 	s.forgetState(rec.SandboxID)
 	s.closeRecord(ctx, rec, win, now)
 	s.log.Warn("acctusage: an operator retired a stuck account order",
-		zap.String("order", orderID), zap.String("sandbox", rec.SandboxID), zap.String("reason", reason))
+		zap.String("order", orderID), zap.String("sandbox", rec.SandboxID), zap.String("reason", reason),
+		zap.Bool("forced", force), zap.Bool("stop_queued", stopQueued))
 	s.alerter.Notify(ctx, alert.Kind("acctusage_order_retired"), alert.SeverityWarning,
 		"acctusage: an operator retired a stuck account order",
-		map[string]any{"order": orderID, "sandbox": rec.SandboxID, "reason": reason})
-	return rec, nil
-}
-
-func (s *Sampler) sandboxListed(ctx context.Context, sandboxID string) (bool, error) {
-	sbs, err := s.lister.ListSandboxes(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, sb := range sbs {
-		if sb.ID == sandboxID && accountLabeled(sb) {
-			return true, nil
-		}
-	}
-	return false, nil
+		map[string]any{"order": orderID, "sandbox": rec.SandboxID, "reason": reason,
+			"forced": force, "stop_queued": stopQueued})
+	return &RetireResult{Record: rec, StopQueued: stopQueued}, nil
 }
 
 func accountLabeled(sb daytona.Sandbox) bool {
