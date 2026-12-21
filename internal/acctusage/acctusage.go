@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -300,6 +302,7 @@ type Sampler struct {
 
 	missingSince   map[string]int64
 	missingAlerted map[string]bool
+	lookupCursor   int
 }
 
 func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logger, alerter alert.Alerter) *Sampler {
@@ -494,26 +497,48 @@ func (s *Sampler) confirmMissing(ctx context.Context, recs []*Record, present ma
 	if s.Lookup == nil {
 		return nil
 	}
-	gone := map[string]bool{}
-	budget := confirmationLookupBudget
+	var missing []string
 	for _, rec := range recs {
 		if rec.Closed || rec.DeleteIntent || s.ledger.HasDeleteIntent(ctx, rec.SandboxID) {
 			continue
 		}
-		if _, ok := present[rec.SandboxID]; ok {
-			continue
-		}
-		if budget <= 0 {
-			continue
-		}
-		budget--
-		lctx, cancel := context.WithTimeout(ctx, confirmationLookupTimeout)
-		_, err := s.Lookup.GetSandbox(lctx, rec.SandboxID)
-		cancel()
-		if err != nil && errors.Is(err, daytona.ErrNotFound) {
-			gone[rec.SandboxID] = true
+		if _, ok := present[rec.SandboxID]; !ok {
+			missing = append(missing, rec.SandboxID)
 		}
 	}
+	if len(missing) == 0 {
+		return nil
+	}
+	sort.Strings(missing)
+	n := confirmationLookupBudget
+	if n > len(missing) {
+		n = len(missing)
+	}
+	start := s.lookupCursor % len(missing)
+	chosen := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		chosen = append(chosen, missing[(start+i)%len(missing)])
+	}
+	s.lookupCursor = (start + n) % len(missing)
+
+	gone := map[string]bool{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, id := range chosen {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			lctx, cancel := context.WithTimeout(ctx, confirmationLookupTimeout)
+			defer cancel()
+			_, err := s.Lookup.GetSandbox(lctx, id)
+			if err != nil && errors.Is(err, daytona.ErrNotFound) {
+				mu.Lock()
+				gone[id] = true
+				mu.Unlock()
+			}
+		}(id)
+	}
+	wg.Wait()
 	return gone
 }
 
