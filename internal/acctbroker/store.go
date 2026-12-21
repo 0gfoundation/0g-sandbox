@@ -130,6 +130,7 @@ type Store interface {
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
 	ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error)
+	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
 	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error

@@ -477,6 +477,15 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 	return tx.Commit()
 }
 
+func (s *SQLiteStore) ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error) {
+	rows, err := s.query(ctx, `SELECT 1 FROM orders WHERE provider_app_id=? AND state=? LIMIT 1`, providerAppID, string(OrderOpen))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	return rows.Next(), rows.Err()
+}
+
 type windowRow struct {
 	SandboxID    string
 	WindowStart  int64

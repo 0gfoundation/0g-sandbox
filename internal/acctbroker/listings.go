@@ -188,6 +188,7 @@ func (b *Broker) HandleDelisting(ctx context.Context, appID string, body []byte,
 	if err := b.Store.SetListingState(ctx, appID, ListingRemoved); err != nil {
 		return statusBody(http.StatusInternalServerError), err
 	}
+	b.UnsetTrustedApp(appID)
 	return statusBody(http.StatusOK), nil
 }
 

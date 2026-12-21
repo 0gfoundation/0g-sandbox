@@ -68,10 +68,11 @@ func newPerfFixture(t *testing.T, failFirst bool) (*SQLiteStore, *Broker, *stubA
 				CPU: 2, MemGB: 4, DiskGB: 10,
 				Rate:  appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
 				State: OrderPlacing, CreatedAt: time.Now().Unix(), UpdatedAt: time.Now().Unix()}
+			o.State = OrderOpen
+			o.OpenedAt = time.Now().Unix() - 180
+			o.CreatedAt = time.Now().Unix() - 180
+			o.UpdatedAt = o.CreatedAt
 			if err := store.CreateOrder(context.Background(), o); err != nil {
-				t.Fatal(err)
-			}
-			if err := store.SetOrderOpen(context.Background(), o.ID, o.SandboxID, 2, 4, 10, o.Rate); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -50,6 +50,22 @@ func (b *Broker) trustsApp(appID string) bool {
 	return b.trusted[appID]
 }
 
+func (b *Broker) RebuildTrust(ctx context.Context) error {
+	listings, err := b.Store.ListListings(ctx)
+	if err != nil {
+		return err
+	}
+	b.trustMu.Lock()
+	b.trusted = map[string]bool{}
+	for _, l := range listings {
+		if l.State == ListingListed {
+			b.trusted[l.AppID] = true
+		}
+	}
+	b.trustMu.Unlock()
+	return nil
+}
+
 func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 	body, err := readAll(r)
 	if err != nil {
@@ -61,7 +77,14 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ownAppID := b.AppID
-	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, b.trustsApp, b.Resolver, b.appNonces, b.Now())
+	trustWithOpenOrders := func(appID string) bool {
+		if b.trustsApp(appID) {
+			return true
+		}
+		open, err := b.Store.ProviderHasOpenOrders(r.Context(), appID)
+		return err == nil && open
+	}
+	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, trustWithOpenOrders, b.Resolver, b.appNonces, b.Now())
 	if err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -162,21 +185,24 @@ type BadRequestJSON struct{}
 
 func (BadRequestJSON) Error() string { return "bad json" }
 
-func NewTeeResolver(chainID int64, registry string) appauth.Resolver {
-	return &teeResolver{chainID: chainID, registry: registry}
+func NewTeeResolver(chainID int64, registry string) *teeResolver {
+	return &teeResolver{chainID: chainID, registry: registry, resolve: tee.ResolveAppIdentity}
 }
+
+var _ appauth.Resolver = (*teeResolver)(nil)
 
 type teeResolver struct {
 	chainID  int64
 	registry string
+	resolve  func(ctx context.Context, chainID uint64, registry, appID string) (*tee.AppIdentity, error)
 }
 
 func (t *teeResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
-	id, err := tee.ResolveAppIdentity(ctx, uint64(t.chainID), t.registry, appID)
+	id, err := t.resolve(ctx, uint64(t.chainID), t.registry, appID)
 	if err != nil {
 		return common.Address{}, nil, time.Time{}, err
 	}
-	return id.Signer, id.TLSPins, time.Unix(int64(id.RegisteredAt), 0).Add(10 * time.Minute), nil
+	return id.Signer, id.TLSPins, id.ExpiresAt, nil
 }
 
 func (b *Broker) SetKeys(key *ecdsa.PrivateKey, signer common.Address) {

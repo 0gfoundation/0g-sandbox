@@ -101,6 +101,9 @@ func main() {
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
 	broker.SetOrderIDs(uuid.NewString)
 	broker.SetGateway(acctbroker.NewGateway(key, appID, !mockTee))
+	if err := broker.RebuildTrust(ctx); err != nil {
+		log.Fatal("rebuild trust set", zap.Error(err))
+	}
 
 	go refreshLoop(ctx, broker, log)
 	go accountLoop(ctx, broker, log)
