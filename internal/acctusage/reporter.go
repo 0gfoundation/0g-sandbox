@@ -63,10 +63,21 @@ type ReporterDeps struct {
 	Log          *zap.Logger
 }
 
+func Stale(lastOK, startedAt, maxStaleSecs, now int64) bool {
+	if maxStaleSecs <= 0 {
+		return false
+	}
+	if lastOK == 0 {
+		lastOK = startedAt
+	}
+	return now-lastOK > maxStaleSecs
+}
+
 type Reporter struct {
 	deps        ReporterDeps
 	client      *http.Client
 	staleQueued map[string]bool
+	startedAt   int64
 }
 
 func NewReporter(d ReporterDeps) *Reporter {
@@ -75,14 +86,14 @@ func NewReporter(d ReporterDeps) *Reporter {
 		log = zap.NewNop()
 	}
 	d.Log = log
-	return &Reporter{deps: d, staleQueued: map[string]bool{}}
+	startedAt := time.Now().Unix()
+	if d.Now != nil {
+		startedAt = d.Now().Unix()
+	}
+	return &Reporter{deps: d, staleQueued: map[string]bool{}, startedAt: startedAt}
 }
 
 func (r *Reporter) Run(ctx context.Context) {
-	first, err := r.deps.Ledger.LastReportOK(ctx)
-	if err != nil || first == 0 {
-		r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix()) //nolint:errcheck
-	}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -98,14 +109,8 @@ func (r *Reporter) Run(ctx context.Context) {
 }
 
 func (r *Reporter) Stale(ctx context.Context) bool {
-	if r.deps.MaxStaleSecs <= 0 {
-		return false
-	}
-	last, err := r.deps.Ledger.LastReportOK(ctx)
-	if err != nil {
-		return false
-	}
-	return r.deps.Now().Unix()-last > r.deps.MaxStaleSecs
+	last, _ := r.deps.Ledger.LastReportOK(ctx)
+	return Stale(last, r.startedAt, r.deps.MaxStaleSecs, r.deps.Now().Unix())
 }
 
 func (r *Reporter) ReportOnce(ctx context.Context) error {

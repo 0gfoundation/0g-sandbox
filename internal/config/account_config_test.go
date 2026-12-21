@@ -26,6 +26,7 @@ func TestAccountPrices(t *testing.T) {
 	t.Run("broker set", func(t *testing.T) {
 		setRequiredEnv(t)
 		t.Setenv("BROKER_APP_ID", "the-broker")
+		t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
 		t.Setenv("PRICE_USD_CPU_KSEC_MICROS", "1000")
 		t.Setenv("PRICE_USD_MEM_GB_KSEC_MICROS", "2000")
 		t.Setenv("PRICE_USD_DISK_GB_KMIN_MICROS", "3000")
@@ -75,6 +76,58 @@ func TestAccountPrices(t *testing.T) {
 		t.Setenv("ACCOUNT_MAX_STALE_SECS", "-5")
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ACCOUNT_MAX_STALE_SECS") {
 			t.Fatalf("negative ACCOUNT_MAX_STALE_SECS must be refused, got %v", err)
+		}
+	})
+}
+
+func TestAccountBrokerURL(t *testing.T) {
+	t.Run("account variables only keep the legacy hooks off", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("BROKER_APP_ID", "the-broker")
+		t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Account.BrokerURL != "https://broker.example" {
+			t.Errorf("ACCOUNT_BROKER_URL: got %q", cfg.Account.BrokerURL)
+		}
+		if cfg.Server.BrokerURL != "" {
+			t.Errorf("the legacy broker URL must stay empty so the legacy session hooks stay off, got %q", cfg.Server.BrokerURL)
+		}
+	})
+	t.Run("BROKER_APP_ID without ACCOUNT_BROKER_URL is a startup error", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("BROKER_APP_ID", "the-broker")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ACCOUNT_BROKER_URL") {
+			t.Fatalf("BROKER_APP_ID without ACCOUNT_BROKER_URL must be refused naming ACCOUNT_BROKER_URL, got %v", err)
+		}
+	})
+	t.Run("legacy BROKER_URL alone does not configure the reporter", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("BROKER_URL", "https://legacy.example")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Account.BrokerURL != "" {
+			t.Errorf("BROKER_URL must not be the account broker's URL, got %q", cfg.Account.BrokerURL)
+		}
+		if cfg.Server.BrokerURL != "https://legacy.example" {
+			t.Errorf("the legacy BROKER_URL must reach the server config, got %q", cfg.Server.BrokerURL)
+		}
+	})
+	t.Run("both URLs stay separate", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("BROKER_URL", "https://legacy.example")
+		t.Setenv("BROKER_APP_ID", "the-broker")
+		t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Server.BrokerURL != "https://legacy.example" || cfg.Account.BrokerURL != "https://broker.example" {
+			t.Errorf("urls: server %q account %q", cfg.Server.BrokerURL, cfg.Account.BrokerURL)
 		}
 	})
 }

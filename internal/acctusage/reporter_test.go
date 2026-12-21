@@ -263,6 +263,43 @@ func TestStaleSweepOnlyAccountStartedOncePerEpisode(t *testing.T) {
 	}
 }
 
+func TestStaleMissingLastOKCountsProcessStart(t *testing.T) {
+	f := newReporterFixture(t, "http://unused")
+	if f.reporter.startedAt != anchor {
+		t.Fatalf("the reporter must remember its process start, got %d", f.reporter.startedAt)
+	}
+	f.clock.t = anchor
+	if Stale(0, 700, 600, 1000) {
+		t.Error("a fresh process inside its first ACCOUNT_MAX_STALE_SECS must not be stale")
+	}
+	if !Stale(0, 0, 600, 601) {
+		t.Error("a missing last_ok past the grace window must count as stale")
+	}
+	if !Stale(400, 0, 600, 1001) {
+		t.Error("an old last_ok past the limit must count as stale")
+	}
+	if Stale(400, 0, 600, 1000) {
+		t.Error("a fresh last_ok must not be stale")
+	}
+	if Stale(1000, 0, 0, 99999) {
+		t.Error("a disabled stale rule must never be stale")
+	}
+
+	if f.reporter.Stale(context.Background()) {
+		t.Error("a fresh process with no last_ok must not be stale inside the grace window")
+	}
+	f.clock.t = anchor + 601
+	if !f.reporter.Stale(context.Background()) {
+		t.Error("past its grace window with no last_ok the provider must be stale")
+	}
+	if err := f.ledger.MarkReportOK(context.Background(), anchor+601); err != nil {
+		t.Fatal(err)
+	}
+	if f.reporter.Stale(context.Background()) {
+		t.Error("a fresh last_ok must clear staleness")
+	}
+}
+
 func TestReportHeartbeatEveryWindow(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)

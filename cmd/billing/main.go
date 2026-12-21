@@ -46,6 +46,7 @@ import (
 )
 
 func main() {
+	processStart := time.Now()
 	if len(os.Args) > 1 && os.Args[1] == "cancel-pending-settlement" {
 		if err := runCancelPendingSettlement(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -616,6 +617,7 @@ func main() {
 			Ledger:       acctusage.NewLedger(rdb),
 			Rate:         proxy.AccountRate{CPUKSecMicros: cfg.Account.PriceCPUKSecMicros, MemGBKSecMicros: cfg.Account.PriceMemGBKSecMicros, DiskGBKMinMicros: cfg.Account.PriceDiskGBKMinMicros},
 			MaxStaleSecs: cfg.Account.MaxStaleSecs,
+			StartedAt:    processStart.Unix(),
 		}
 	}
 	proxyHandler.Grants = &grants.Store{RDB: rdb}
@@ -682,25 +684,23 @@ func main() {
 	if cfg.Account.BrokerAppID != "" {
 		acctLedger := acctusage.NewLedger(rdb)
 		go acctusage.NewSampler(acctLedger, dtona, wallClock{}, log.Named("acctusage"), alerter).Run(ctx)
-		if cfg.Account.BrokerURL != "" {
-			go acctusage.NewReporter(acctusage.ReporterDeps{
-				Ledger: acctLedger, Lister: dtona, SignKey: onchain.ProviderKey(),
-				OwnAppID: backendAppName, BrokerAppID: cfg.Account.BrokerAppID, BrokerURL: cfg.Account.BrokerURL,
-				MaxStaleSecs: cfg.Account.MaxStaleSecs,
-				QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
-					return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
-				},
-				TLSPins: func(pinCtx context.Context) []string {
-					signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
-					if err != nil || signer == (common.Address{}) {
-						return nil
-					}
-					return pins
-				},
-				Now: time.Now, Log: log.Named("acctusage"),
-			}).Run(ctx)
-		}
-		log.Info("account usage sampler on", zap.String("broker_app_id", cfg.Account.BrokerAppID))
+		go acctusage.NewReporter(acctusage.ReporterDeps{
+			Ledger: acctLedger, Lister: dtona, SignKey: onchain.ProviderKey(),
+			OwnAppID: backendAppName, BrokerAppID: cfg.Account.BrokerAppID, BrokerURL: cfg.Account.BrokerURL,
+			MaxStaleSecs: cfg.Account.MaxStaleSecs,
+			QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
+				return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+			},
+			TLSPins: func(pinCtx context.Context) []string {
+				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
+				if err != nil || signer == (common.Address{}) {
+					return nil
+				}
+				return pins
+			},
+			Now: time.Now, Log: log.Named("acctusage"),
+		}).Run(ctx)
+		log.Info("account usage sampler on", zap.String("broker_app_id", cfg.Account.BrokerAppID), zap.String("broker_url", cfg.Account.BrokerURL))
 	}
 
 	// Admin-only: pull an image from an external registry into the internal registry.

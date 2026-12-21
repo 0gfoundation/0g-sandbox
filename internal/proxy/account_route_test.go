@@ -448,6 +448,22 @@ func TestAccountRoute_StaleGate(t *testing.T) {
 	}
 }
 
+func TestAccountRoute_StaleGateMissingLastOK(t *testing.T) {
+	f := newAccountRouteFixture(t, nil)
+	f.h.Account.MaxStaleSecs = 600
+	f.h.Account.StartedAt = time.Now().Add(-700 * time.Second).Unix()
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-missing")); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("a missing last_ok past the grace window must be stale: got %d %s", w.Code, w.Body.String())
+	}
+
+	f2 := newAccountRouteFixture(t, nil)
+	f2.h.Account.MaxStaleSecs = 600
+	f2.h.Account.StartedAt = time.Now().Unix()
+	if w := f2.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-fresh")); w.Code != http.StatusCreated {
+		t.Errorf("a fresh process inside the grace window must accept creates: got %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestAccountRoute_CreateRedisRoundTrips(t *testing.T) {
 	f := newAccountRouteFixture(t, nil)
 	f.rdb.Ping(context.Background()) //nolint:errcheck
@@ -461,8 +477,8 @@ func TestAccountRoute_CreateRedisRoundTrips(t *testing.T) {
 		t.Fatalf("create: %d %s", w.Code, w.Body.String())
 	}
 	used := f.mr.CommandCount() - before
-	if used > 5 {
-		t.Errorf("account create used %d Redis commands (nonce SETNX + order SETNX + ledger pipeline + order SET); the budget is 3 round trips on top of today's create", used)
+	if used > 6 {
+		t.Errorf("account create used %d Redis commands (nonce SETNX + order SETNX + last_ok GET + ledger pipeline + order SET); the budget is 3 round trips on top of today's create", used)
 	}
 }
 

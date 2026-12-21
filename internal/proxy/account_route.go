@@ -36,17 +36,15 @@ type AccountRoute struct {
 	Ledger       *acctusage.Ledger
 	Rate         AccountRate
 	MaxStaleSecs int64
+	StartedAt    int64
 }
 
 func (h *Handler) accountStale(ctx context.Context) bool {
-	if h.Account == nil || h.Account.MaxStaleSecs <= 0 {
+	if h.Account == nil {
 		return false
 	}
-	last, err := h.Account.Ledger.LastReportOK(ctx)
-	if err != nil {
-		return false
-	}
-	return time.Now().Unix()-last > h.Account.MaxStaleSecs
+	last, _ := h.Account.Ledger.LastReportOK(ctx)
+	return acctusage.Stale(last, h.Account.StartedAt, h.Account.MaxStaleSecs, time.Now().Unix())
 }
 
 func (r AccountRate) String() string {

@@ -263,7 +263,7 @@ func Load() (*Config, error) {
 		"usage.notices":                    "SANDBOX_NOTICES",
 		"usage.balance_notice_min":         "BALANCE_NOTICE_MIN",
 		"account.broker_app_id":            "BROKER_APP_ID",
-		"account.broker_url":               "BROKER_URL",
+		"account.broker_url":               "ACCOUNT_BROKER_URL",
 		"account.broker_instance":          "BROKER_INSTANCE",
 		"account.max_stale_secs":           "ACCOUNT_MAX_STALE_SECS",
 	}
@@ -414,6 +414,9 @@ func (c *Config) validate() error {
 	}
 	if c.Usage.BalanceNoticeMin < 0 {
 		return fmt.Errorf("BALANCE_NOTICE_MIN must not be negative, got %d", c.Usage.BalanceNoticeMin)
+	}
+	if c.Account.BrokerAppID != "" && c.Account.BrokerURL == "" {
+		return fmt.Errorf("ACCOUNT_BROKER_URL is required when BROKER_APP_ID is set")
 	}
 	if c.Chain.ProviderKeySource != "local" && c.Chain.ProviderKeySource != "kms" {
 		return fmt.Errorf("PROVIDER_KEY_SOURCE must be \"local\" or \"kms\", got %q", c.Chain.ProviderKeySource)
