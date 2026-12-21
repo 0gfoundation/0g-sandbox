@@ -47,6 +47,8 @@ const (
 	confirmationLookupBudget = 10
 
 	missingConfirmAlertSecs int64 = 600
+
+	missingRepeatAlertSecs int64 = 6 * 3600
 )
 
 var confirmationLookupTimeout = 3 * time.Second
@@ -301,7 +303,7 @@ type Sampler struct {
 	adoptionAlerts    map[string]int64
 
 	missingSince   map[string]int64
-	missingAlerted map[string]bool
+	missingAlertAt map[string]int64
 	lookupCursor   int
 }
 
@@ -314,7 +316,7 @@ func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logg
 		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
 		adoptionAlerts: map[string]int64{},
 		missingSince:   map[string]int64{},
-		missingAlerted: map[string]bool{},
+		missingAlertAt: map[string]int64{},
 	}
 }
 
@@ -538,7 +540,7 @@ func (s *Sampler) confirmMissing(ctx context.Context, recs []*Record, present ma
 
 func (s *Sampler) noteBack(sandboxID string) {
 	delete(s.missingSince, sandboxID)
-	delete(s.missingAlerted, sandboxID)
+	delete(s.missingAlertAt, sandboxID)
 }
 
 func (s *Sampler) noteMissing(ctx context.Context, sandboxID string, now int64) {
@@ -547,8 +549,9 @@ func (s *Sampler) noteMissing(ctx context.Context, sandboxID string, now int64) 
 		first = now
 		s.missingSince[sandboxID] = now
 	}
-	if !s.missingAlerted[sandboxID] && now-first >= missingConfirmAlertSecs {
-		s.missingAlerted[sandboxID] = true
+	last, alerted := s.missingAlertAt[sandboxID]
+	if now-first >= missingConfirmAlertSecs && (!alerted || now-last >= missingRepeatAlertSecs) {
+		s.missingAlertAt[sandboxID] = now
 		s.log.Error("acctusage: an account sandbox is missing from the list and unconfirmed", zap.String("sandbox", sandboxID))
 		s.alerter.Notify(ctx, alert.Kind("acctusage_missing_unconfirmed"), alert.SeverityCritical,
 			"acctusage: an account sandbox has been missing from the list for ten minutes without a confirmed close",
@@ -607,7 +610,7 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 
 func (s *Sampler) forgetState(sandboxID string) {
 	delete(s.missingSince, sandboxID)
-	delete(s.missingAlerted, sandboxID)
+	delete(s.missingAlertAt, sandboxID)
 	delete(s.closedOrderStops, sandboxID)
 }
 
