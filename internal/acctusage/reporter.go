@@ -317,7 +317,12 @@ func (l *Ledger) LastReportOK(ctx context.Context) (int64, error) {
 
 func (l *Ledger) RemoveQueued(ctx context.Context, w Window) error {
 	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
-	return l.rdb.ZRem(ctx, windowQueueKey, member).Err()
+	pipe := l.rdb.Pipeline()
+	pipe.Del(ctx, windowKey(w.SandboxID, w.Start))
+	pipe.ZRem(ctx, windowQueueKey, member)
+	pipe.ZRem(ctx, windowIndexKey, member)
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 func (l *Ledger) RetireRecord(ctx context.Context, sandboxID string) error {

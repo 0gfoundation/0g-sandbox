@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -76,6 +77,7 @@ func (s *stopRecorder) snapshot() []string {
 }
 
 type reporterFixture struct {
+	mr       *miniredis.Miniredis
 	ledger   *Ledger
 	lister   *scriptedLister
 	clock    *fakeClock
@@ -89,6 +91,7 @@ func newReporterFixture(t *testing.T, brokerURL string) *reporterFixture {
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	key, _ := crypto.GenerateKey()
 	f := &reporterFixture{
+		mr:     mr,
 		ledger: NewLedger(rdb),
 		lister: &scriptedLister{},
 		clock:  &fakeClock{t: anchor},
@@ -297,6 +300,83 @@ func TestReportMockModeUsesPlainClient(t *testing.T) {
 	}
 	if calls := fb.calls(); len(calls) != 1 {
 		t.Fatalf("mock mode must send the report, got %d calls", len(calls))
+	}
+}
+
+func TestAckedWindowLeavesRedis(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	w := seededWindow("sb-1", anchor, 60, false)
+	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 60
+
+	mr := f.mr
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb-1", anchor); err == nil {
+		t.Error("an acknowledged window must leave its key behind")
+	}
+	if keys := func() []string {
+		k := mr.Keys()
+		var out []string
+		for _, key := range k {
+			if strings.HasPrefix(key, "acct:win:") {
+				out = append(out, key)
+			}
+		}
+		return out
+	}(); len(keys) != 0 {
+		t.Errorf("acknowledged windows must leave no keys, found %v", keys)
+	}
+	if members, _ := f.ledger.rdb.ZCard(context.Background(), windowIndexKey).Result(); members != 0 {
+		t.Errorf("acknowledged windows must leave the index, %d members left", members)
+	}
+	if members, _ := f.ledger.rdb.ZCard(context.Background(), windowQueueKey).Result(); members != 0 {
+		t.Errorf("acknowledged windows must leave the queue, %d members left", members)
+	}
+}
+
+func TestReportAtSevenHoursNoAlertWhenSentNothingQueued(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	alerter := &recordingAlerter{}
+	sampler := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 60
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 7*3600
+	if err := sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := alerter.snapshot(); len(got) != 0 {
+		t.Errorf("a report that was sent and acknowledged must not raise a dropped alert 7h later, got %v", got)
+	}
+}
+
+func TestUnsentWindowAtSevenHoursAlertsOnce(t *testing.T) {
+	f := newReporterFixture(t, "http://unused")
+	alerter := &recordingAlerter{}
+	sampler := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
+	f.lister.frames = [][]daytona.Sandbox{{}}
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 7*3600
+	for i := 0; i < 2; i++ {
+		if err := sampler.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := alerter.snapshot()
+	if len(got) != 1 {
+		t.Fatalf("a window still queued at 7h must raise exactly one drop alert, got %v", got)
 	}
 }
 

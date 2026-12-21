@@ -429,15 +429,29 @@ func (s *Sampler) fillGapWindows(ctx context.Context, rec *Record, fromWin, toWi
 }
 
 func (s *Sampler) purge(ctx context.Context, cutoff int64) error {
-	members, err := s.ledger.rdb.ZRangeByScore(ctx, windowIndexKey, &redis.ZRangeBy{Min: "-inf", Max: fmt.Sprintf("(%d", cutoff)}).Result()
+	queue, err := s.ledger.rdb.ZRangeByScore(ctx, windowQueueKey, &redis.ZRangeBy{Min: "-inf", Max: fmt.Sprintf("(%d", cutoff)}).Result()
 	if err != nil {
 		return err
 	}
-	if len(members) == 0 {
+	aside, err := s.ledger.rdb.ZRangeByScore(ctx, windowIndexKey, &redis.ZRangeBy{Min: "-inf", Max: fmt.Sprintf("(%d", cutoff)}).Result()
+	if err != nil {
+		return err
+	}
+	if len(queue) == 0 && len(aside) == 0 {
 		return nil
 	}
+	stillQueued := make(map[string]bool, len(queue))
+	for _, m := range queue {
+		stillQueued[m] = true
+	}
+	silent := map[string]bool{}
+	for _, m := range aside {
+		if !stillQueued[m] {
+			silent[m] = true
+		}
+	}
 	pipe := s.ledger.rdb.Pipeline()
-	for _, m := range members {
+	for _, m := range queue {
 		parts := strings.Split(m, ":")
 		if len(parts) != 2 {
 			continue
@@ -446,11 +460,21 @@ func (s *Sampler) purge(ctx context.Context, cutoff int64) error {
 		pipe.ZRem(ctx, windowIndexKey, m)
 		pipe.ZRem(ctx, windowQueueKey, m)
 	}
+	for m := range silent {
+		parts := strings.Split(m, ":")
+		if len(parts) != 2 {
+			continue
+		}
+		pipe.Del(ctx, windowKey(parts[0], mustAtoi64(parts[1])))
+		pipe.ZRem(ctx, windowIndexKey, m)
+	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		return err
 	}
-	s.log.Error("acctusage: unsent windows past the 6h hold were dropped", zap.Int("count", len(members)))
-	s.alerter.Notify(ctx, alert.Kind("acctusage_windows_dropped"), alert.SeverityCritical, "acctusage: unsent usage windows dropped after 6h hold", map[string]any{"count": len(members)})
+	if len(queue) > 0 {
+		s.log.Error("acctusage: unsent windows past the 6h hold were dropped", zap.Int("count", len(queue)))
+		s.alerter.Notify(ctx, alert.Kind("acctusage_windows_dropped"), alert.SeverityCritical, "acctusage: unsent usage windows dropped after 6h hold", map[string]any{"count": len(queue)})
+	}
 	return nil
 }
 
