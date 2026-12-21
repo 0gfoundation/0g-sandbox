@@ -160,6 +160,10 @@ var migrations = []string{
 		usable INTEGER NOT NULL,
 		refreshed_at INTEGER NOT NULL
 	)`,
+	`CREATE TABLE IF NOT EXISTS order_work_claims (
+		order_id TEXT PRIMARY KEY,
+		held_until INTEGER NOT NULL
+	)`,
 }
 
 func (s *SQLiteStore) Migrate() error {
@@ -578,19 +582,36 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 	return tx.Commit()
 }
 
-func (s *SQLiteStore) SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte) error {
+func (s *SQLiteStore) SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error {
 	_, err := s.exec(ctx, `INSERT INTO placing_forwards(order_id,provider_app_id,forward_body,payload,updated_at)
-		VALUES (?,?,?,?,strftime('%s','now'))
+		VALUES (?,?,?,?,?)
 		ON CONFLICT(order_id) DO UPDATE SET provider_app_id=excluded.provider_app_id,
 		forward_body=excluded.forward_body, payload=excluded.payload, updated_at=excluded.updated_at`,
-		orderID, providerAppID, forwardBody, payload)
+		orderID, providerAppID, forwardBody, payload, sentAt)
+	return err
+}
+
+func (s *SQLiteStore) ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error) {
+	s.queries.Add(1)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO order_work_claims(order_id,held_until) VALUES (?,?)
+		ON CONFLICT(order_id) DO UPDATE SET held_until=excluded.held_until WHERE order_work_claims.held_until <= ?`,
+		orderID, heldUntil, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *SQLiteStore) ReleaseOrderWork(ctx context.Context, orderID string) error {
+	_, err := s.exec(ctx, `DELETE FROM order_work_claims WHERE order_id=?`, orderID)
 	return err
 }
 
 func (s *SQLiteStore) ListPlacingForwards(ctx context.Context) ([]PlacingForward, error) {
-	rows, err := s.query(ctx, `SELECT f.order_id, f.provider_app_id, f.forward_body, f.payload, o.updated_at
+	rows, err := s.query(ctx, `SELECT f.order_id, f.provider_app_id, f.forward_body, f.payload, f.updated_at
 		FROM placing_forwards f JOIN orders o ON o.id = f.order_id
-		WHERE o.state = ? ORDER BY o.updated_at`, string(OrderPlacing))
+		WHERE o.state = ? ORDER BY f.updated_at`, string(OrderPlacing))
 	if err != nil {
 		return nil, err
 	}

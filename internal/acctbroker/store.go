@@ -145,7 +145,10 @@ type OutboxEntry struct {
 }
 
 var orderStateRank = map[OrderState]int{
-	OrderPlacing: 0, OrderOpen: 1, OrderClosed: 2, OrderAbandoned: 2,
+	OrderPlacing:   0,
+	OrderOpen:      1,
+	OrderAbandoned: 1,
+	OrderClosed:    2,
 }
 
 func StateMovesForward(from, to OrderState) bool {
@@ -166,9 +169,11 @@ type Store interface {
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
 	ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
-	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte) error
+	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error
 	ListPlacingForwards(ctx context.Context) ([]PlacingForward, error)
 	DeletePlacingForward(ctx context.Context, orderID string) error
+	ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error)
+	ReleaseOrderWork(ctx context.Context, orderID string) error
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
 	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error

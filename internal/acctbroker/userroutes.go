@@ -195,6 +195,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		if err := b.Store.CreateOrder(ctx, order); err != nil {
 			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 		}
+		sentAt := b.Now().Unix()
+		held, err := b.Store.ClaimOrderWork(ctx, orderID, sentAt+90, sentAt)
+		if err != nil || !held {
+			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		}
 		forwardBody, err := userBodyMinusBrokerFields(body)
 		if err != nil {
 			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
@@ -206,13 +211,14 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			"order_id":     orderID,
 			"rate":         cand.Rate,
 		})
-		if err := b.Store.SavePlacingForward(ctx, orderID, cand.AppID, forwardBody, payload); err != nil {
+		if err := b.Store.SavePlacingForward(ctx, orderID, cand.AppID, forwardBody, payload, sentAt); err != nil {
 			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 		}
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand, http.MethodPost, "/api/sandbox", forwardBody, payload)
 		lastStatus = status
 		if err != nil {
 			status = 0
+			b.Store.ReleaseOrderWork(ctx, orderID)
 			continue
 		}
 		if status == http.StatusOK {
@@ -232,6 +238,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 			}
 			b.Store.DeletePlacingForward(ctx, orderID)
+			b.Store.ReleaseOrderWork(ctx, orderID)
 			out, ok := parsedJSONBody(respBody)
 			if !ok {
 				return statusBody(http.StatusBadGateway), http.StatusBadGateway
@@ -258,6 +265,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		}
 		b.Store.DeletePlacingForward(ctx, orderID)
 		b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
+		b.Store.ReleaseOrderWork(ctx, orderID)
 		if status == http.StatusServiceUnavailable || (status == http.StatusConflict && isRateMismatch(respBody)) {
 			continue
 		}
