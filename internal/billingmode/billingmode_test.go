@@ -23,11 +23,22 @@ func TestMode(t *testing.T) {
 }
 
 func TestIsAccount(t *testing.T) {
-	if !IsAccount(map[string]string{"0g-billing": "account"}) {
-		t.Error("account label must be account mode")
+	acct := map[string]string{"daytona-owner": "acct:acc-1", "0g-billing": "account"}
+	if !IsAccount(acct) {
+		t.Error("an acct:-owned sandbox with the account label must be account mode")
+	}
+	wallet := map[string]string{"daytona-owner": "0xW", "0g-billing": "account"}
+	if IsAccount(wallet) {
+		t.Error("a wallet-owned sandbox carrying the account label must stay a chain sandbox")
+	}
+	if IsAccount(map[string]string{"0g-billing": "account"}) {
+		t.Error("the account label without an acct: owner must not be account mode")
 	}
 	if IsAccount(map[string]string{"0g-billing": "chain"}) {
 		t.Error("chain label must not be account mode")
+	}
+	if IsAccount(map[string]string{"daytona-owner": "acct:acc-1"}) {
+		t.Error("an acct: owner without the label must not be account mode")
 	}
 	if IsAccount(nil) {
 		t.Error("no labels must not be account mode")

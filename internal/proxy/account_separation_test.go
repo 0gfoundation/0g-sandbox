@@ -153,11 +153,11 @@ func TestAccountSandbox_EnsureSessionSkipped(t *testing.T) {
 func TestHandleList_ExcludesAccountSandboxes(t *testing.T) {
 	wallet := "0xWALLET"
 	chainSb := daytona.Sandbox{ID: "sb-chain", State: "started", Labels: map[string]string{ownerLabel: wallet}}
-	sameOwnerAcct := daytona.Sandbox{ID: "sb-acct2", State: "started", Labels: map[string]string{
+	sameOwnerLabelled := daytona.Sandbox{ID: "sb-acct2", State: "started", Labels: map[string]string{
 		ownerLabel:   wallet,
 		billingLabel: "account",
 	}}
-	r, _ := newSeparationEngine(t, []daytona.Sandbox{chainSb, accountSandbox("sb-acct"), sameOwnerAcct}, wallet, nil)
+	r, _ := newSeparationEngine(t, []daytona.Sandbox{chainSb, accountSandbox("sb-acct"), sameOwnerLabelled}, wallet, nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/sandbox", nil))
 	if w.Code != http.StatusOK {
@@ -167,13 +167,23 @@ func TestHandleList_ExcludesAccountSandboxes(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
+	if len(out) != 2 {
+		t.Fatalf("want the two chain sandboxes, got %v", out)
+	}
+	seenChain, seenLabelled := false, false
 	for _, s := range out {
-		if s.Labels[billingLabel] == "account" {
-			t.Errorf("account sandbox %s leaked into wallet list", s.ID)
+		if s.ID == "sb-acct" {
+			t.Error("account sandbox leaked into wallet list")
+		}
+		if s.ID == "sb-chain" {
+			seenChain = true
+		}
+		if s.ID == "sb-acct2" {
+			seenLabelled = true
 		}
 	}
-	if len(out) != 1 || out[0].ID != "sb-chain" {
-		t.Errorf("want only the chain sandbox, got %v", out)
+	if !seenChain || !seenLabelled {
+		t.Errorf("want the chain and the wallet-owned labelled sandbox listed, got %v", out)
 	}
 }
 
@@ -182,6 +192,19 @@ func TestCheckOwner_AccountSandboxForbiddenForOwnerMatch(t *testing.T) {
 	dtona := daytona.NewClient(srv.URL, "key")
 	if err := CheckOwner(context.Background(), dtona, "sb-acct", "acct:acc-1"); err == nil {
 		t.Error("a wallet equal to the account owner string must still be refused on an account sandbox")
+	}
+}
+
+func TestCheckOwner_WalletOwnedLabelledSandboxReachable(t *testing.T) {
+	sb := daytona.Sandbox{ID: "sb-wallet", State: "started", Labels: map[string]string{
+		ownerLabel: "0xWALLET", billingLabel: "account"}}
+	srv, _ := mockDaytona(t, []daytona.Sandbox{sb})
+	dtona := daytona.NewClient(srv.URL, "key")
+	if err := CheckOwner(context.Background(), dtona, "sb-wallet", "0xWALLET"); err != nil {
+		t.Errorf("a wallet-owned sandbox carrying the account label must stay reachable by its owner: %v", err)
+	}
+	if err := CheckOwner(context.Background(), dtona, "sb-wallet", "0xOTHER"); err == nil {
+		t.Error("another wallet must still be refused")
 	}
 }
 
