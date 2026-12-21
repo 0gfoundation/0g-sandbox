@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -69,6 +70,10 @@ func (b *Broker) RebuildTrust(ctx context.Context) error {
 func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 	body, err := readAll(r)
 	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if r.Header.Get(appauth.AppIDHeader) != "" && r.Header.Get("X-Wallet-Address") != "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -224,5 +229,40 @@ func (b *Broker) SetGateway(gw ProviderGateway) {
 }
 
 func NewUserNonceStore(store *SQLiteStore) appauth.NonceStore {
-	return NewAppNonceStore(store)
+	return &userNonceStore{store: store}
+}
+
+type userNonceStore struct {
+	store *SQLiteStore
+}
+
+func (n *userNonceStore) Use(ctx context.Context, nonce string, until time.Time) (bool, error) {
+	return sqliteNonceUse(n.store, `INSERT INTO user_nonces(nonce, expires_at) VALUES (?,?)`, ctx, nonce, until)
+}
+
+type appNonceStore struct {
+	store *SQLiteStore
+}
+
+func NewAppNonceStore(store *SQLiteStore) appauth.NonceStore {
+	return &appNonceStore{store: store}
+}
+
+func (n *appNonceStore) Use(ctx context.Context, nonce string, until time.Time) (bool, error) {
+	return sqliteNonceUse(n.store, `INSERT INTO app_nonces(nonce, expires_at) VALUES (?,?)`, ctx, nonce, until)
+}
+
+func sqliteNonceUse(store *SQLiteStore, insertQuery string, ctx context.Context, nonce string, until time.Time) (bool, error) {
+	store.queries.Add(1)
+	_, err := store.db.ExecContext(ctx, insertQuery, nonce, until.Unix())
+	if err != nil && strings.Contains(err.Error(), "constraint") {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	store.queries.Add(1)
+	store.db.ExecContext(ctx, `DELETE FROM user_nonces WHERE expires_at < strftime('%s','now')`)
+	store.db.ExecContext(ctx, `DELETE FROM app_nonces WHERE expires_at < strftime('%s','now')`)
+	return true, nil
 }

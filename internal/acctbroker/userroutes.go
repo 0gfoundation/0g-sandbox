@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -95,6 +96,10 @@ func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request) (*userCont
 		return nil, nil, false
 	}
 	addr, _, err := b.AuthenticateUser(r, body)
+	if errors.Is(err, appauth.ErrMixedAuth) {
+		w.WriteHeader(http.StatusBadRequest)
+		return nil, nil, false
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		return nil, nil, false

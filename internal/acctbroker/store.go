@@ -143,7 +143,7 @@ type Store interface {
 	ListPlacingForwards(ctx context.Context) ([]PlacingForward, error)
 	DeletePlacingForward(ctx context.Context, orderID string) error
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
-	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64) (*snapshot, error)
+	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
 	MarkOutboxSent(ctx context.Context, seqs []int64) error

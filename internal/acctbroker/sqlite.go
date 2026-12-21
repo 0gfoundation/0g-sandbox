@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
 
@@ -130,6 +129,10 @@ var migrations = []string{
 		never_resend INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL,
 		UNIQUE (provider_app_id, sandbox_id, window_start)
+	)`,
+	`CREATE TABLE IF NOT EXISTS user_nonces (
+		nonce TEXT PRIMARY KEY,
+		expires_at INTEGER NOT NULL
 	)`,
 	`CREATE TABLE IF NOT EXISTS app_nonces (
 		nonce TEXT PRIMARY KEY,
@@ -541,14 +544,28 @@ type windowRow struct {
 	ItemJSON     []byte
 	AnswerJSON   []byte
 	AccountItems []byte
+	CloseOrderID string
+	CloseAt      int64
 }
 
-func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64) (*snapshot, error) {
+func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error) {
 	s.queries.Add(1)
-	rows, err := s.db.QueryContext(ctx, `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at FROM orders WHERE provider_app_id=?
+	placeholders := " AND 0"
+	args := []any{providerAppID}
+	if len(orderIDs) > 0 {
+		ph := make([]string, len(orderIDs))
+		for i, id := range orderIDs {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		placeholders = " AND id IN (" + strings.Join(ph, ",") + ")"
+	}
+	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at FROM orders WHERE provider_app_id=?` + placeholders + `
 UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM usage_windows WHERE provider_app_id=? AND window_start=?
 UNION ALL SELECT 3, account_id, stopped, reason, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM account_states WHERE stopped=1
-UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM listings WHERE app_id=?`, providerAppID, providerAppID, windowStart, providerAppID)
+UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM listings WHERE app_id=?`
+	args = append(args, providerAppID, windowStart, providerAppID)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -653,6 +670,16 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 		return err
 	}
 	defer tx.Rollback()
+	for _, r := range rowsIn {
+		if r.CloseOrderID == "" {
+			continue
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, closed_at=?, updated_at=? WHERE id=? AND state=?`,
+			string(OrderClosed), r.CloseAt, r.CloseAt, r.CloseOrderID, string(OrderOpen)); err != nil {
+			return err
+		}
+	}
 	stmtW := `INSERT INTO usage_windows
 		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at)
 		VALUES ` + strings.Join(values, ",")
@@ -678,26 +705,4 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 		}
 	}
 	return tx.Commit()
-}
-
-type appNonceStore struct {
-	store *SQLiteStore
-}
-
-func NewAppNonceStore(store *SQLiteStore) appauth.NonceStore {
-	return &appNonceStore{store: store}
-}
-
-func (n *appNonceStore) Use(ctx context.Context, nonce string, until time.Time) (bool, error) {
-	n.store.queries.Add(1)
-	_, err := n.store.db.ExecContext(ctx, `INSERT INTO app_nonces(nonce, expires_at) VALUES (?,?)`, nonce, until.Unix())
-	if err != nil && strings.Contains(err.Error(), "constraint") {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	n.store.queries.Add(1)
-	n.store.db.ExecContext(ctx, `DELETE FROM app_nonces WHERE expires_at < strftime('%s','now')`)
-	return true, nil
 }

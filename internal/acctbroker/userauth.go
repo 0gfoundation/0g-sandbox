@@ -32,6 +32,9 @@ type walletMessage struct {
 }
 
 func (b *Broker) AuthenticateUser(req *http.Request, body []byte) (common.Address, []byte, error) {
+	if req.Header.Get(appauth.AppIDHeader) != "" && req.Header.Get("X-Wallet-Address") != "" {
+		return common.Address{}, nil, appauth.ErrMixedAuth
+	}
 	wallet := strings.ToLower(req.Header.Get("X-Wallet-Address"))
 	msgB64 := req.Header.Get("X-Signed-Message")
 	sigHex := req.Header.Get("X-Wallet-Signature")

@@ -77,7 +77,15 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 	if now-maxAge > report.WindowStart {
 		return http.StatusBadRequest, statusBody(http.StatusBadRequest), nil, nil, nil
 	}
-	snap, err := b.Store.UsageSnapshot(ctx, providerAppID, report.WindowStart)
+	namedOrderIDs := make([]string, 0, len(report.Items))
+	seenOrderIDs := map[string]bool{}
+	for i := range report.Items {
+		if report.Items[i].OrderID != "" && !seenOrderIDs[report.Items[i].OrderID] {
+			seenOrderIDs[report.Items[i].OrderID] = true
+			namedOrderIDs = append(namedOrderIDs, report.Items[i].OrderID)
+		}
+	}
+	snap, err := b.Store.UsageSnapshot(ctx, providerAppID, report.WindowStart, namedOrderIDs)
 	if err != nil {
 		return http.StatusInternalServerError, nil, nil, nil, err
 	}
@@ -128,11 +136,13 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		answers[item.SandboxID] = answer
 		ansJSON, _ := json.Marshal(answer)
 		itemsJSON, _ := json.Marshal(items)
-		newWindows = append(newWindows, windowRow{SandboxID: item.SandboxID, WindowStart: report.WindowStart,
-			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON})
+		row := windowRow{SandboxID: item.SandboxID, WindowStart: report.WindowStart,
+			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON}
 		if item.Closed && order != nil && order.State == OrderOpen {
-			b.Store.SetOrderForward(ctx, order.ID, OrderClosed, report.WindowEnd)
+			row.CloseOrderID = order.ID
+			row.CloseAt = report.WindowEnd
 		}
+		newWindows = append(newWindows, row)
 	}
 	if len(newWindows) > 0 {
 		if err := b.Store.InsertUsageWindowsBatch(ctx, providerAppID, newWindows); err != nil {
