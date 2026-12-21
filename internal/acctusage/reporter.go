@@ -122,7 +122,7 @@ type Reporter struct {
 	client       *http.Client
 	clientPins   string
 	mockClient   *http.Client
-	staleQueued  map[string]bool
+	staleQueued  map[string]int64
 	startedAt    int64
 	lastFailure  string
 	staleAlerted bool
@@ -150,7 +150,7 @@ func NewReporter(d ReporterDeps) *Reporter {
 	} else if prior < startedAt {
 		startedAt = prior
 	}
-	return &Reporter{deps: d, staleQueued: map[string]bool{}, startedAt: startedAt}
+	return &Reporter{deps: d, staleQueued: map[string]int64{}, startedAt: startedAt}
 }
 
 func (r *Reporter) Run(ctx context.Context) {
@@ -201,7 +201,7 @@ func (r *Reporter) ReportOnce(ctx context.Context) error {
 			r.staleAlerted = false
 			r.lastFailure = ""
 		}
-		r.staleQueued = map[string]bool{}
+		r.staleQueued = map[string]int64{}
 	}
 	r.checkUnsentBacklog(ctx, now)
 	return err
@@ -262,18 +262,19 @@ func (r *Reporter) staleSweep(ctx context.Context) int {
 		return 0
 	}
 	stopped := 0
+	now := r.deps.Now().Unix()
 	for _, sb := range sbs {
 		if !strings.EqualFold(sb.State, "started") || !billingmode.IsAccount(sb.Labels) {
 			continue
 		}
-		if r.staleQueued[sb.ID] {
+		if queued, ok := r.staleQueued[sb.ID]; ok && now-queued < 300 {
 			continue
 		}
 		if err := r.deps.QueueStop(ctx, sb.ID, "broker_unreachable"); err != nil {
 			r.deps.Log.Error("acctusage: stale stop", zap.String("sandbox", sb.ID), zap.Error(err))
 			continue
 		}
-		r.staleQueued[sb.ID] = true
+		r.staleQueued[sb.ID] = now
 		stopped++
 	}
 	return stopped
