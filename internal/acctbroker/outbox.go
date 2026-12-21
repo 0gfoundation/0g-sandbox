@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
@@ -77,6 +78,20 @@ func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
 			}
 		}
 		return nil
+	case "principal":
+		if ev.PrincipalID == "" {
+			return nil
+		}
+		triples, err := b.Store.OrderTriplesForPrincipal(ctx, ev.PrincipalID)
+		if err != nil {
+			return err
+		}
+		for _, tv := range triples {
+			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "key":
 		if ev.KeyID == "" {
 			return nil
@@ -103,42 +118,68 @@ func keyUsableNow(k Key, now int64) bool {
 
 const feedStuckAfter = 10 * time.Minute
 
-func (b *Broker) noteFeedStuck(cursor string, t time.Time) time.Time {
+func feedEventID(cursor string, index int) string {
+	return cursor + "#" + strconv.Itoa(index)
+}
+
+func (b *Broker) noteFeedStuck(eventID string, t time.Time) time.Time {
 	b.feedStuckMu.Lock()
 	defer b.feedStuckMu.Unlock()
 	if b.feedStuckSince == nil {
 		b.feedStuckSince = map[string]time.Time{}
 	}
-	first, ok := b.feedStuckSince[cursor]
+	first, ok := b.feedStuckSince[eventID]
 	if !ok {
-		b.feedStuckSince[cursor] = t
+		b.feedStuckSince[eventID] = t
 		return t
 	}
 	return first
 }
 
-func (b *Broker) alertStuckOnce(cursor string, ev AccountEvent, applyErr error) bool {
+func (b *Broker) alertStuckOnce(eventID string, ev AccountEvent, applyErr error) bool {
 	b.feedStuckMu.Lock()
 	if b.feedStuckAlerted == nil {
 		b.feedStuckAlerted = map[string]bool{}
 	}
-	already := b.feedStuckAlerted[cursor]
+	already := b.feedStuckAlerted[eventID]
 	if !already {
-		b.feedStuckAlerted[cursor] = true
+		b.feedStuckAlerted[eventID] = true
 	}
 	b.feedStuckMu.Unlock()
 	if !already {
 		b.alertNow(alert.KindFeedEventStuck, "a feed event has been stuck for ten minutes; skipped",
-			map[string]any{"type": ev.Type, "account": ev.AccountID, "key": ev.KeyID, "error": applyErr.Error()})
+			map[string]any{"event": eventID, "type": ev.Type, "account": ev.AccountID, "key": ev.KeyID, "error": applyErr.Error()})
 	}
 	return already
 }
 
-func (b *Broker) clearFeedStuck(cursor string) {
+func (b *Broker) feedEventHandled(eventID string) bool {
 	b.feedStuckMu.Lock()
 	defer b.feedStuckMu.Unlock()
-	delete(b.feedStuckSince, cursor)
-	delete(b.feedStuckAlerted, cursor)
+	if b.feedApplied == nil {
+		return false
+	}
+	return b.feedApplied[eventID]
+}
+
+func (b *Broker) markFeedHandled(eventID string) {
+	b.feedStuckMu.Lock()
+	defer b.feedStuckMu.Unlock()
+	if b.feedApplied == nil {
+		b.feedApplied = map[string]bool{}
+	}
+	b.feedApplied[eventID] = true
+}
+
+func (b *Broker) clearFeedStuck(prefix string, n int) {
+	b.feedStuckMu.Lock()
+	defer b.feedStuckMu.Unlock()
+	for i := 0; i < n; i++ {
+		id := feedEventID(prefix, i)
+		delete(b.feedStuckSince, id)
+		delete(b.feedStuckAlerted, id)
+		delete(b.feedApplied, id)
+	}
 }
 
 func (b *Broker) PollFeed(ctx context.Context) error {
@@ -154,20 +195,26 @@ func (b *Broker) PollFeed(ctx context.Context) error {
 		return nil
 	}
 	now := b.Now()
-	for _, ev := range events {
+	for i, ev := range events {
+		id := feedEventID(cursor, i)
+		if b.feedEventHandled(id) {
+			continue
+		}
 		if err := b.applyFeedEvent(ctx, ev); err != nil {
-			first := b.noteFeedStuck(cursor, now)
+			first := b.noteFeedStuck(id, now)
 			if now.Sub(first) < feedStuckAfter {
-				zap.L().Warn("feed event re-read failed; the cursor stays before it",
-					zap.String("type", ev.Type), zap.String("account", ev.AccountID),
+				zap.L().Warn("feed event apply failed; the cursor stays before it",
+					zap.String("event", id), zap.String("type", ev.Type), zap.String("account", ev.AccountID),
 					zap.String("key", ev.KeyID), zap.Error(err))
 				return nil
 			}
-			b.alertStuckOnce(cursor, ev, err)
+			b.alertStuckOnce(id, ev, err)
+			b.markFeedHandled(id)
 			continue
 		}
+		b.markFeedHandled(id)
 	}
-	b.clearFeedStuck(cursor)
+	b.clearFeedStuck(cursor, len(events))
 	b.feedCursor = next
 	return b.Store.SetFeedCursor(ctx, next)
 }
