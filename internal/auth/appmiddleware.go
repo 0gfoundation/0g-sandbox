@@ -13,6 +13,8 @@ import (
 
 const AppNonceKeyPrefix = "auth:appnonce:"
 
+const maxAppBodyBytes = 1 << 20
+
 type appNonceStore struct{ rdb *redis.Client }
 
 func (s appNonceStore) Use(ctx context.Context, nonce string, until time.Time) (bool, error) {
@@ -25,6 +27,13 @@ func AppMiddleware(rdb *redis.Client, ownAppID string, resolver appauth.Resolver
 		if c.GetHeader(appauth.AppIDHeader) == "" {
 			c.Next()
 			return
+		}
+		if trust != nil && !trust(c.GetHeader(appauth.AppIDHeader)) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": appauth.ErrUntrustedApp.Error()})
+			return
+		}
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAppBodyBytes)
 		}
 		appID, payload, err := appauth.Verify(c.Request, ownAppID, trust, resolver, nonces, now())
 		if err != nil {

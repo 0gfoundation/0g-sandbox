@@ -329,3 +329,63 @@ func TestAppOrWallet_FailingResolverDoesNotAffectWalletRequests(t *testing.T) {
 		t.Errorf("a failing app resolver must not affect wallet requests, got %d %s", w.Code, w.Body.String())
 	}
 }
+
+type countingReader struct {
+	inner *strings.Reader
+	reads int
+}
+
+func (cr *countingReader) Read(p []byte) (int, error) {
+	cr.reads++
+	return cr.inner.Read(p)
+}
+
+func TestAppMiddlewareUntrustedAppIDRefusedBeforeBodyRead(t *testing.T) {
+	key, _ := crypto.GenerateKey()
+	resolver := fixedResolverFor(t, key)
+	r, _ := appTestEngine(t, resolver, trustBroker)
+	hdr := mustSign(t, key, "untrusted-app", "provider-app", http.MethodPost, "/api/x", []byte(`{"a":1}`), nil, fixedAppNow)
+	body := &countingReader{inner: strings.NewReader(`{"a":1}`)}
+	httpReq := httptest.NewRequest(http.MethodPost, "/api/x", body)
+	for k, v := range hdr {
+		httpReq.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httpReq)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("untrusted app id must be 401, got %d", w.Code)
+	}
+	if body.reads != 0 {
+		t.Errorf("an untrusted app id must be refused before the body is read (0 reads tolerated), saw %d reads", body.reads)
+	}
+}
+
+func TestAppMiddlewareCapsTrustedBodyAtOneMiB(t *testing.T) {
+	key, _ := crypto.GenerateKey()
+	resolver := fixedResolverFor(t, key)
+	r, _ := appTestEngine(t, resolver, trustBroker)
+	big := make([]byte, 2<<20)
+	for i := range big {
+		big[i] = 'x'
+	}
+	hdr := mustSign(t, key, "broker", "provider-app", http.MethodPost, "/api/x", big, nil, fixedAppNow)
+	w := doApp(t, r, appReq{http.MethodPost, "/api/x", big, hdr})
+	if w.Code == http.StatusOK {
+		t.Fatal("a body above the app middleware's cap must not pass verification")
+	}
+}
+
+func TestAppMiddlewareTrustedBodyJustUnderCapPasses(t *testing.T) {
+	key, _ := crypto.GenerateKey()
+	resolver := fixedResolverFor(t, key)
+	r, _ := appTestEngine(t, resolver, trustBroker)
+	body := make([]byte, 1<<20)
+	for i := range body {
+		body[i] = 'x'
+	}
+	hdr := mustSign(t, key, "broker", "provider-app", http.MethodPost, "/api/x", body, nil, fixedAppNow)
+	w := doApp(t, r, appReq{http.MethodPost, "/api/x", body, hdr})
+	if w.Code != http.StatusOK {
+		t.Fatalf("a 1 MiB body must still pass, got %d %s", w.Code, w.Body.String())
+	}
+}
