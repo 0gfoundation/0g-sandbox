@@ -357,7 +357,6 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	// ── Admin-only: local Redis billing audit log (created/stopped/auto_stopped/settled) ──
 	rg.GET("/audit-log", h.handleAuditLog)
 
-	// ── Admin-only: account-route order ledger (operator view and stuck-record way out) ──
 	rg.GET("/account/orders", h.accountOrdersList)
 	rg.POST("/account/orders/:order_id/retire", h.accountOrderRetire)
 }
