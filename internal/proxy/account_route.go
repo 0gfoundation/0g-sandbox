@@ -450,6 +450,10 @@ func (h *Handler) accountStart(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
 		return
 	}
+	if order, ok := h.Account.Ledger.GetOrderState(c.Request.Context(), sb.Labels[orderLabel]); ok && order.State == orderStateClosed {
+		c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
+		return
+	}
 	if h.accountStale(c.Request.Context()) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
 		return

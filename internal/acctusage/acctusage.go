@@ -39,6 +39,8 @@ const (
 	TickInterval = 15 * time.Second
 
 	WindowSeconds = 60
+
+	closedOrderStopRetickSecs int64 = 300
 )
 
 type Clock interface {
@@ -348,6 +350,11 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			continue
 		}
 		if rec.Closed {
+			if sb, ok := present[rec.SandboxID]; ok && strings.EqualFold(sb.State, "started") {
+				if order, ok := s.ledger.GetOrderState(ctx, rec.OrderID); ok && order.State == "closed" {
+					s.stopClosedOrder(ctx, rec.SandboxID, now)
+				}
+			}
 			continue
 		}
 		if !rec.DeleteIntent && s.ledger.HasDeleteIntent(ctx, rec.SandboxID) {
@@ -407,15 +414,7 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 				closedAt := order.ClosedAt
 				started := strings.EqualFold(sb.State, "started")
 				if started {
-					if _, stopped := s.closedOrderStops[id]; !stopped {
-						if s.QueueStop != nil {
-							if err := s.QueueStop(ctx, id, "order_closed"); err != nil {
-								s.log.Error("acctusage: stop of a closed order's sandbox", zap.String("sandbox", id), zap.Error(err))
-							} else {
-								s.closedOrderStops[id] = now
-							}
-						}
-					}
+					s.stopClosedOrder(ctx, id, now)
 				}
 				if _, ok := s.closedOrderAlerts[id]; !ok {
 					if closedAt == 0 || now-closedAt > 600 {
@@ -450,6 +449,19 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 		adopted[id] = true
 	}
 	return adopted
+}
+
+func (s *Sampler) stopClosedOrder(ctx context.Context, sandboxID string, now int64) {
+	if last, ok := s.closedOrderStops[sandboxID]; ok && now-last < closedOrderStopRetickSecs {
+		return
+	}
+	if s.QueueStop == nil {
+		return
+	}
+	s.closedOrderStops[sandboxID] = now
+	if err := s.QueueStop(ctx, sandboxID, "order_closed"); err != nil {
+		s.log.Error("acctusage: stop of a closed order's sandbox", zap.String("sandbox", sandboxID), zap.Error(err))
+	}
 }
 
 func (s *Sampler) confirmedGone(ctx context.Context, sandboxID string) bool {

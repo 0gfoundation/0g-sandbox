@@ -59,6 +59,9 @@ func TestClosedRecordWithStartedSandboxIsStopped(t *testing.T) {
 		return nil
 	}
 	rec := seeded("sb-unclosed")
+	if err := f.ledger.Create(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
 	rec.Closed = true
 	if err := f.ledger.Save(context.Background(), &rec); err != nil {
 		t.Fatal(err)
