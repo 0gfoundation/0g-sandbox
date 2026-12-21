@@ -111,7 +111,7 @@ func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request) (*userCont
 			hasSandbox = true
 		}
 	}
-	if !hasSandbox {
+	if !hasSandbox || key.Suspended || (key.ExpiresAt > 0 && key.ExpiresAt <= b.Now().Unix()) {
 		w.WriteHeader(http.StatusForbidden)
 		return nil, nil, false
 	}
@@ -354,6 +354,30 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"key_id":       uc.key.KeyID,
 	}
 	if strings.HasSuffix(forwardPath, "/start") {
+		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if !verdict.Serve {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}))
+			return
+		}
+		cost, costOK := checkedPrecheckCost(order.CPU, order.MemGB, order.DiskGB, &order.Rate)
+		covered := costOK
+		if covered {
+			for _, sc := range verdict.Scopes {
+				if sc.LeftMicros == nil || *sc.LeftMicros < cost {
+					covered = false
+				}
+			}
+		}
+		if !covered {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "insufficient_balance"}))
+			return
+		}
 		payload["rate"] = order.Rate
 	}
 	payloadJSON, _ := json.Marshal(payload)
