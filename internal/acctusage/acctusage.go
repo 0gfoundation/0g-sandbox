@@ -293,11 +293,12 @@ func (l *Ledger) QueuedWindows(ctx context.Context, from, to int64) ([]Window, e
 }
 
 type Sampler struct {
-	ledger  *Ledger
-	lister  SandboxLister
-	clock   Clock
-	log     *zap.Logger
-	alerter alert.Alerter
+	ledger         *Ledger
+	lister         SandboxLister
+	RetireLockWait time.Duration
+	clock          Clock
+	log            *zap.Logger
+	alerter        alert.Alerter
 
 	QueueStop func(ctx context.Context, sandboxID, reason string) error
 
@@ -709,6 +710,8 @@ type SandboxExistsError struct{ State string }
 func (e *SandboxExistsError) Error() string { return "acctusage: sandbox exists" }
 
 var ErrLookupUnavailable = errors.New("acctusage: sandbox lookup unavailable")
+
+var ErrLockBusy = errors.New("acctusage: the sampler is busy")
 
 func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force bool) (*RetireResult, error) {
 	recs, err := s.ledger.Records(ctx)

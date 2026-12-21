@@ -379,3 +379,16 @@ func TestAccountRoutesAnswer404WhenTheAppRouteIsUnset(t *testing.T) {
 		t.Fatalf("retire must answer 404 with the app route unset, got %d", w.Code)
 	}
 }
+
+func TestAdminRetireAnswersServiceUnavailableWhenTheSamplerIsBusy(t *testing.T) {
+	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
+	seedAccountRecord(t, f, "o-busy", "sb-busy")
+	f.h.Account.Retire = func(context.Context, string, string, bool) (*acctusage.RetireResult, error) {
+		return nil, acctusage.ErrLockBusy
+	}
+	body, _ := json.Marshal(map[string]string{"reason": "no"})
+	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-busy/retire", body, true, "o-busy")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("retire while the sampler is busy must answer 503, got %d: %s", w.Code, w.Body.String())
+	}
+}
