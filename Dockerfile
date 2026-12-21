@@ -29,4 +29,5 @@ FROM alpine:3.19 AS acctbroker
 RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /app/acctbroker .
+USER nobody
 ENTRYPOINT ["./acctbroker"]

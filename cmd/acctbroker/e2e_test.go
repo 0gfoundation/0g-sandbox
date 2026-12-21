@@ -42,7 +42,12 @@ func TestBinaryStartsWithFakeAndAnswersHealthz(t *testing.T) {
 	bin := buildBinary(t)
 	dir := t.TempDir()
 	port := fmt.Sprintf("%d", 18000+time.Now().UnixNano()%2000)
-	keyHex := "8a2b5c1d4e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809"
+	devKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyHex := crypto.FromECDSA(devKey)
+	keyHexStr := hex.EncodeToString(keyHex)
 	accountJSON, err := json.Marshal(accountfake.File{})
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +61,7 @@ func TestBinaryStartsWithFakeAndAnswersHealthz(t *testing.T) {
 		"PORT="+port,
 		"DB_PATH="+filepath.Join(dir, "db.sqlite"),
 		"MOCK_TEE=true",
-		"MOCK_APP_PRIVATE_KEY="+keyHex,
+		"MOCK_APP_PRIVATE_KEY="+keyHexStr,
 		"APP_SIGNERS=prov-1=0x0000000000000000000000000000000000000001",
 		"ACCOUNT_FAKE_FILE="+filepath.Join(dir, "account.json"),
 	)

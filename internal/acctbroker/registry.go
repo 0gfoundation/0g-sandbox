@@ -73,9 +73,9 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 			if len(pins) == 0 {
 				return nil, errors.New("acctbroker: no tls pins for provider")
 			}
-			tlsc = &tls.Config{InsecureSkipVerify: true, VerifyPeerCertificate: pinVerifier(pins)}
+			tlsc = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, VerifyPeerCertificate: pinVerifier(pins)}
 		}
-		transport := &http.Transport{TLSClientConfig: tlsc}
+		transport := &http.Transport{TLSClientConfig: tlsc, ForceAttemptHTTP2: false}
 		if h.Timeout > 0 {
 			transport.TLSHandshakeTimeout = h.Timeout
 		}
