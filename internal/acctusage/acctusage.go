@@ -49,6 +49,8 @@ const (
 	missingConfirmAlertSecs int64 = 600
 
 	missingRepeatAlertSecs int64 = 6 * 3600
+
+	reappearanceGapSecs int64 = 5 * WindowSeconds
 )
 
 var confirmationLookupTimeout = 3 * time.Second
@@ -302,9 +304,10 @@ type Sampler struct {
 	closedOrderAlerts map[string]int64
 	adoptionAlerts    map[string]int64
 
-	missingSince   map[string]int64
-	missingAlertAt map[string]int64
-	lookupCursor   int
+	missingSince        map[string]int64
+	reappearanceAlerted map[string]bool
+	missingAlertAt      map[string]int64
+	lookupCursor        int
 }
 
 func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logger, alerter alert.Alerter) *Sampler {
@@ -314,9 +317,10 @@ func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logg
 	return &Sampler{
 		ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter,
 		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
-		adoptionAlerts: map[string]int64{},
-		missingSince:   map[string]int64{},
-		missingAlertAt: map[string]int64{},
+		adoptionAlerts:      map[string]int64{},
+		missingSince:        map[string]int64{},
+		reappearanceAlerted: map[string]bool{},
+		missingAlertAt:      map[string]int64{},
 	}
 }
 
@@ -378,11 +382,24 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 		sb, seen := present[rec.SandboxID]
 		if seen {
+			_, wasMissing := s.missingSince[rec.SandboxID]
 			s.noteBack(rec.SandboxID)
 			s.repairOrderKey(ctx, rec)
 			started := strings.EqualFold(sb.State, "started")
 			if rec.LastSampleAt > 0 {
-				s.fillGapWindows(ctx, rec, rec.LastWindow, win, rec.LastWindowOpen && started, true)
+				runningAcross := rec.LastWindowOpen && started
+				longGap := win-rec.LastWindow > reappearanceGapSecs
+				if longGap {
+					runningAcross = false
+					if wasMissing && !s.reappearanceAlerted[rec.SandboxID] {
+						s.reappearanceAlerted[rec.SandboxID] = true
+						s.log.Warn("acctusage: a sandbox reappeared started after a long unconfirmed gap; the gap is billed as not running", zap.String("sandbox", rec.SandboxID), zap.Int64("gap_secs", win-rec.LastWindow))
+						s.alerter.Notify(ctx, alert.Kind("acctusage_reappearance_gap"), alert.SeverityWarning,
+							"acctusage: a sandbox reappeared started after being missing and unconfirmed for more than five minutes; the gap is billed as not running",
+							map[string]any{"sandbox": rec.SandboxID, "gap_secs": win - rec.LastWindow})
+					}
+				}
+				s.fillGapWindows(ctx, rec, rec.LastWindow, win, runningAcross, true)
 			}
 			s.recordSample(ctx, rec, win, started, now)
 		} else if gone[rec.SandboxID] {
@@ -544,6 +561,7 @@ func (s *Sampler) noteBack(sandboxID string) {
 }
 
 func (s *Sampler) noteMissing(ctx context.Context, sandboxID string, now int64) {
+	delete(s.reappearanceAlerted, sandboxID)
 	first, ok := s.missingSince[sandboxID]
 	if !ok {
 		first = now
@@ -609,6 +627,7 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 }
 
 func (s *Sampler) forgetState(sandboxID string) {
+	delete(s.reappearanceAlerted, sandboxID)
 	delete(s.missingSince, sandboxID)
 	delete(s.missingAlertAt, sandboxID)
 	delete(s.closedOrderStops, sandboxID)
