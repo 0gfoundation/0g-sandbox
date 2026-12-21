@@ -135,3 +135,37 @@ func closeOrderThroughSampler(t *testing.T, f *accountRouteFixture) {
 		t.Fatalf("sampler tick: %v", err)
 	}
 }
+
+type staticLister struct{ sbs []daytona.Sandbox }
+
+func (l staticLister) ListSandboxes(context.Context) ([]daytona.Sandbox, error) { return l.sbs, nil }
+
+func repairOrderKeyThroughSampler(t *testing.T, f *accountRouteFixture) {
+	t.Helper()
+	sampler := acctusage.NewSampler(acctusage.NewLedger(f.rdb), staticLister{[]daytona.Sandbox{labelledAccountSandbox("sb-x", "o-fix")}},
+		&samplerClock{t: time.Now().Unix()}, zap.NewNop(), nil)
+	if err := sampler.Tick(context.Background()); err != nil {
+		t.Fatalf("sampler tick must repair the order key: %v", err)
+	}
+}
+
+func TestAccountRoute_RepeatCreateAfterRepairReturnsTheFirstSandbox(t *testing.T) {
+	f := newAccountRouteFixture(t, nil)
+	if err := f.h.Account.Ledger.Create(context.Background(), acctusage.Record{
+		SandboxID: "sb-x", OrderID: "o-fix", AccountID: "acc-1", Rate: "1000:2000:3000"}); err != nil {
+		t.Fatal(err)
+	}
+	led, _ := json.Marshal(orderLedger{OrderID: "o-fix", State: orderStateInFlight, SandboxID: "sb-x"})
+	if err := f.rdb.Set(context.Background(), "acctorder:o-fix", string(led), 10*time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	f.mr.FastForward(15 * time.Minute)
+	repairOrderKeyThroughSampler(t, f)
+	creates := len(*f.captured)
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-fix")); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sb-x") {
+		t.Fatalf("a repeat create after the repair must return the first sandbox, got %d %s", w.Code, w.Body.String())
+	}
+	if got := len(*f.captured) - creates; got != 0 {
+		t.Errorf("no second sandbox may be created for one order, got %d", got)
+	}
+}
