@@ -264,14 +264,22 @@ type Sampler struct {
 	log     *zap.Logger
 	alerter alert.Alerter
 
+	QueueStop func(ctx context.Context, sandboxID, reason string) error
+
 	OnWindowWritten func()
+
+	closedOrderStops  map[string]int64
+	closedOrderAlerts map[string]int64
 }
 
 func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logger, alerter alert.Alerter) *Sampler {
 	if alerter == nil {
 		alerter = alert.Nop{}
 	}
-	return &Sampler{ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter}
+	return &Sampler{
+		ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter,
+		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
+	}
 }
 
 func (s *Sampler) Run(ctx context.Context) {
@@ -365,10 +373,22 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 		if order, ok := s.ledger.GetOrderState(ctx, orderID); ok {
 			if order.State == "closed" {
 				closedAt := order.ClosedAt
-				if closedAt == 0 || now-closedAt > 600 {
-					s.log.Error("acctusage: a closed order's sandbox is still listed", zap.String("sandbox", id), zap.String("order", orderID))
-					s.alerter.Notify(ctx, alert.Kind("acctusage_closed_order_listed"), alert.SeverityCritical,
-						"acctusage: a closed order's sandbox is still listed ten minutes after closing", map[string]any{"sandbox": id, "order": orderID})
+				if _, stopped := s.closedOrderStops[id]; !stopped {
+					if s.QueueStop != nil {
+						if err := s.QueueStop(ctx, id, "order_closed"); err != nil {
+							s.log.Error("acctusage: stop of a closed order's sandbox", zap.String("sandbox", id), zap.Error(err))
+						} else {
+							s.closedOrderStops[id] = now
+						}
+					}
+				}
+				if _, ok := s.closedOrderAlerts[id]; !ok {
+					if closedAt == 0 || now-closedAt > 600 {
+						s.closedOrderAlerts[id] = now
+						s.log.Error("acctusage: a closed order's sandbox is still listed", zap.String("sandbox", id), zap.String("order", orderID))
+						s.alerter.Notify(ctx, alert.Kind("acctusage_closed_order_listed"), alert.SeverityCritical,
+							"acctusage: a closed order's sandbox is still listed ten minutes after closing", map[string]any{"sandbox": id, "order": orderID})
+					}
 				}
 				continue
 			}

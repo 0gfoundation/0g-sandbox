@@ -663,7 +663,11 @@ func main() {
 	go billing.RunGenerator(ctx, rdb, billingHandler, daytonaBillable{dtona}, proxyHandler.BrokerDeregister, log)
 	if cfg.Account.BrokerAppID != "" {
 		acctLedger := acctusage.NewLedger(rdb)
-		go acctusage.NewSampler(acctLedger, dtona, wallClock{}, log.Named("acctusage"), alerter).Run(ctx)
+		sampler := acctusage.NewSampler(acctLedger, dtona, wallClock{}, log.Named("acctusage"), alerter)
+		sampler.QueueStop = func(stopCtx context.Context, sandboxID, reason string) error {
+			return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+		}
+		go sampler.Run(ctx)
 		go acctusage.NewReporter(acctusage.ReporterDeps{
 			Ledger: acctLedger, Lister: dtona, SignKey: onchain.ProviderKey(),
 			OwnAppID: backendAppName, BrokerAppID: cfg.Account.BrokerAppID, BrokerURL: cfg.Account.BrokerURL,
