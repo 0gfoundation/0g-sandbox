@@ -205,6 +205,8 @@ type Store interface {
 	OrderTriples(ctx context.Context) ([]TripleVerdict, error)
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool) error
+	FeedCursor(ctx context.Context) (string, error)
+	SetFeedCursor(ctx context.Context, cursor string) error
 }
 
 type QueryCounter interface {

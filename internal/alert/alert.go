@@ -45,6 +45,8 @@ const (
 	KindProviderIgnoresStop   Kind = "provider_ignores_stop"
 	KindProviderDeleteGaveUp  Kind = "provider_delete_gave_up"
 	KindStuckOrderGiveUp      Kind = "stuck_order_give_up"
+	KindFeedEventStuck        Kind = "feed_event_stuck"
+	KindAccountItemHeld       Kind = "acct_item_held"
 )
 
 // Severity is included in the webhook payload so receivers can route or

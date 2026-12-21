@@ -115,7 +115,7 @@ func (c *Client) LookupKey(ctx context.Context, address string) (acctbroker.Key,
 	c.lookupCal++
 	entry, ok := c.keys[lower(address)]
 	if !ok {
-		return acctbroker.Key{}, errors.New("accountfake: unknown key")
+		return acctbroker.Key{}, acctbroker.ErrKeyUnknown
 	}
 	return acctbroker.Key{
 		AccountID:   entry.AccountID,

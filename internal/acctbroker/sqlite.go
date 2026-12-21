@@ -123,6 +123,10 @@ var migrations = []string{
 	)`,
 	`ALTER TABLE usage_windows ADD COLUMN answered_stop INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
+	`CREATE TABLE IF NOT EXISTS feed_state (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		cursor TEXT NOT NULL DEFAULT ''
+	)`,
 	`CREATE TABLE IF NOT EXISTS account_outbox (
 		seq INTEGER PRIMARY KEY AUTOINCREMENT,
 		provider_app_id TEXT NOT NULL,
@@ -583,6 +587,28 @@ func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) 
 		out = append(out, tv)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLiteStore) FeedCursor(ctx context.Context) (string, error) {
+	rows, err := s.query(ctx, `SELECT cursor FROM feed_state WHERE id=1`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return "", nil
+	}
+	var cursor string
+	if err := rows.Scan(&cursor); err != nil {
+		return "", err
+	}
+	return cursor, rows.Err()
+}
+
+func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
+	_, err := s.exec(ctx, `INSERT INTO feed_state(id,cursor) VALUES (1,?)
+		ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor`, cursor)
+	return err
 }
 
 func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool) error {

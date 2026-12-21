@@ -2,8 +2,11 @@ package acctbroker
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+var ErrKeyUnknown = errors.New("acctbroker: key not found")
 
 type Key struct {
 	AccountID   string

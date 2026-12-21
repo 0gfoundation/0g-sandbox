@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,16 +24,8 @@ func (c *r4FeedClient) LookupKey(ctx context.Context, address string) (Key, erro
 	if k, ok := c.keys[address]; ok {
 		return k, nil
 	}
-	return Key{}, errR4UnknownKey()
+	return Key{}, ErrKeyUnknown
 }
-
-func errR4UnknownKey() error {
-	return &r4UnknownKeyError{}
-}
-
-type r4UnknownKeyError struct{}
-
-func (*r4UnknownKeyError) Error() string { return "unknown key" }
 
 func (c *r4FeedClient) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	c.verdictCalls.Add(1)
@@ -71,7 +64,7 @@ func (c *r4FeedClient) Feed(ctx context.Context, cursor string) ([]AccountEvent,
 	if len(out) == 0 {
 		return nil, cursor, nil
 	}
-	return out, cursor, nil
+	return out, strconv.Itoa(start + len(out) - 1), nil
 }
 
 func (c *r4FeedClient) ReclaimCheck(ctx context.Context, accountID string) (bool, error) {

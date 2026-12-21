@@ -147,6 +147,9 @@ type Broker struct {
 	insecureListings bool
 	refreshBackoff   refreshBackoff
 	reportLocks      sync.Map
+	feedStuckMu      sync.Mutex
+	feedStuckSince   map[string]time.Time
+	feedStuckAlerted map[string]bool
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

@@ -2,6 +2,8 @@ package acctbroker
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"go.uber.org/zap"
@@ -62,20 +64,20 @@ func (b *Broker) namedTriples(ctx context.Context, ev AccountEvent) ([]TripleVer
 func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
 	switch ev.Type {
 	case "verdict":
-		if ev.KeyID != "" || ev.PrincipalID != "" || ev.AccountID != "" {
-			if ev.KeyID != "" {
-				return b.refreshTriple(ctx, ev.AccountID, ev.PrincipalID, ev.KeyID)
-			}
-			triples, err := b.namedTriples(ctx, ev)
-			if err != nil {
+		if ev.AccountID == "" {
+			return nil
+		}
+		if ev.KeyID != "" {
+			return b.refreshTriple(ctx, ev.AccountID, ev.PrincipalID, ev.KeyID)
+		}
+		triples, err := b.namedTriples(ctx, ev)
+		if err != nil {
+			return err
+		}
+		for _, tv := range triples {
+			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
 				return err
 			}
-			for _, tv := range triples {
-				if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
-					return err
-				}
-			}
-			return nil
 		}
 		return nil
 	case "suspension", "account":
@@ -94,10 +96,11 @@ func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
 			return nil
 		}
 		key, err := b.Accounts.LookupKey(ctx, ev.KeyID)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrKeyUnknown) {
 			return err
 		}
-		return b.Store.SetKeyUsable(ctx, key.KeyID, keyUsableNow(key, b.Now().Unix()))
+		usable := err == nil && keyUsableNow(key, b.Now().Unix())
+		return b.Store.SetKeyUsable(ctx, ev.KeyID, usable)
 	}
 	return nil
 }
@@ -112,24 +115,75 @@ func keyUsableNow(k Key, now int64) bool {
 	return hasSandbox && !k.Suspended && (k.ExpiresAt == 0 || k.ExpiresAt > now)
 }
 
+const feedStuckAfter = 10 * time.Minute
+
+func (b *Broker) noteFeedStuck(cursor string, t time.Time) time.Time {
+	b.feedStuckMu.Lock()
+	defer b.feedStuckMu.Unlock()
+	if b.feedStuckSince == nil {
+		b.feedStuckSince = map[string]time.Time{}
+	}
+	first, ok := b.feedStuckSince[cursor]
+	if !ok {
+		b.feedStuckSince[cursor] = t
+		return t
+	}
+	return first
+}
+
+func (b *Broker) alertStuckOnce(cursor string, ev AccountEvent, applyErr error) bool {
+	b.feedStuckMu.Lock()
+	if b.feedStuckAlerted == nil {
+		b.feedStuckAlerted = map[string]bool{}
+	}
+	already := b.feedStuckAlerted[cursor]
+	if !already {
+		b.feedStuckAlerted[cursor] = true
+	}
+	b.feedStuckMu.Unlock()
+	if !already {
+		b.alertNow(alert.KindFeedEventStuck, "a feed event has been stuck for ten minutes; skipped",
+			map[string]any{"type": ev.Type, "account": ev.AccountID, "key": ev.KeyID, "error": applyErr.Error()})
+	}
+	return already
+}
+
+func (b *Broker) clearFeedStuck(cursor string) {
+	b.feedStuckMu.Lock()
+	defer b.feedStuckMu.Unlock()
+	delete(b.feedStuckSince, cursor)
+	delete(b.feedStuckAlerted, cursor)
+}
+
 func (b *Broker) PollFeed(ctx context.Context) error {
-	events, next, err := b.Accounts.Feed(ctx, b.feedCursor)
+	cursor, err := b.Store.FeedCursor(ctx)
+	if err != nil {
+		return err
+	}
+	events, next, err := b.Accounts.Feed(ctx, cursor)
 	if err != nil {
 		return err
 	}
 	if len(events) == 0 {
 		return nil
 	}
+	now := b.Now()
 	for _, ev := range events {
 		if err := b.applyFeedEvent(ctx, ev); err != nil {
-			zap.L().Warn("feed event re-read failed; the cursor stays before it",
-				zap.String("type", ev.Type), zap.String("account", ev.AccountID),
-				zap.String("key", ev.KeyID), zap.Error(err))
-			return nil
+			first := b.noteFeedStuck(cursor, now)
+			if now.Sub(first) < feedStuckAfter {
+				zap.L().Warn("feed event re-read failed; the cursor stays before it",
+					zap.String("type", ev.Type), zap.String("account", ev.AccountID),
+					zap.String("key", ev.KeyID), zap.Error(err))
+				return nil
+			}
+			b.alertStuckOnce(cursor, ev, err)
+			continue
 		}
 	}
+	b.clearFeedStuck(cursor)
 	b.feedCursor = next
-	return nil
+	return b.Store.SetFeedCursor(ctx, next)
 }
 
 func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verdict, triples []TripleVerdict) {
