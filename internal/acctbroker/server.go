@@ -3,8 +3,10 @@ package acctbroker
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"io"
+	"net/http"
 	"sync"
 	"time"
 
@@ -26,6 +28,10 @@ type OwnerReader interface {
 	AppOwner(ctx context.Context, appID string) (common.Address, error)
 }
 
+func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 type resolvedApp struct {
 	signer    common.Address
 	tlsPins   []string
@@ -38,16 +44,21 @@ type ownerEntry struct {
 }
 
 type Broker struct {
-	Store       Store
-	AppID       string
-	ChainID     int64
-	Registry    string
-	Resolver    appauth.Resolver
-	OwnerReader OwnerReader
-	InfoClient  InfoClient
-	Accounts    AccountClient
-	MaxItemAge  int64
-	Now         func() time.Time
+	Store           Store
+	AppID           string
+	ChainID         int64
+	Registry        string
+	Resolver        appauth.Resolver
+	OwnerReader     OwnerReader
+	InfoClient      InfoClient
+	Accounts        AccountClient
+	MaxItemAge      int64
+	Now             func() time.Time
+	Key             *ecdsa.PrivateKey
+	SignerAddress   common.Address
+	ProviderGateway ProviderGateway
+	userNonces      appauth.NonceStore
+	orderIDs        func() string
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

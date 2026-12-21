@@ -42,6 +42,9 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 		rc := cached
 		return &rc, nil
 	}
+	if b.Resolver == nil {
+		return nil, errors.New("acctbroker: no resolver configured")
+	}
 	signer, pins, expiresAt, err := b.Resolver.Resolve(ctx, appID)
 	if err != nil {
 		return nil, err
