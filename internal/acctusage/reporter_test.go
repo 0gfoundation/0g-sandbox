@@ -630,3 +630,25 @@ func TestStaleRuleStopsAndClears(t *testing.T) {
 		t.Errorf("queued windows must be drained, got %v %v", err, ws)
 	}
 }
+
+func TestStaleSweepRunsWhenTheHTTPClientFails(t *testing.T) {
+	f := newReporterFixture(t, "http://unused")
+	f.reporter.deps.Mock = false
+	f.reporter.deps.TLSPins = nil
+	f.lister.frames = [][]daytona.Sandbox{{
+		acct("sb-acct", "started"),
+		{ID: "sb-chain", State: "started", Labels: map[string]string{"daytona-owner": "0xW"}},
+	}}
+	if err := f.ledger.MarkReportOK(context.Background(), anchor); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 601
+
+	if err := f.reporter.ReportOnce(context.Background()); err == nil {
+		t.Fatal("a report without pinned TLS keys must fail")
+	}
+	stops := f.stops.snapshot()
+	if len(stops) != 1 || stops[0] != "sb-acct|broker_unreachable" {
+		t.Fatalf("the stale rule must run on every tick, stopping started account sandboxes, got %v", stops)
+	}
+}
