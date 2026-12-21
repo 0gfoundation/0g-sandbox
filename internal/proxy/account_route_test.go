@@ -231,6 +231,22 @@ func TestAccountRoute_ExistingOrderOnlyForItsOwnAccount(t *testing.T) {
 	}
 }
 
+func TestAccountRoute_RepeatCreateAfterPriceChangeReturnsExisting(t *testing.T) {
+	sbRow := daytona.Sandbox{ID: "sb-p", State: "stopped", Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-r", rateLabel: "1000:2000:3000"}}
+	f := newAccountRouteFixture(t, []daytona.Sandbox{sbRow})
+	led, _ := json.Marshal(orderLedger{OrderID: "o-r", AccountID: "acc-1", Rate: "1000:2000:3000", State: orderStateCreated, SandboxID: "sb-p"})
+	if err := f.rdb.Set(context.Background(), "acctorder:o-r", string(led), 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	f.h.Account.Rate = AccountRate{CPUKSecMicros: 4242, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
+	p := createPayload("o-r")
+	p["rate"] = AccountRate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{}`), p); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sb-p") {
+		t.Errorf("a repeat create after a price change must return the existing sandbox, got %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestAccountRoute_CreateFailureFreesOrderAndWritesNoLedger(t *testing.T) {
 	srv, captured := newFailingDaytona(t)
 	f := newAccountRouteFixtureRaw(t, srv, captured)

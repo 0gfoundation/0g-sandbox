@@ -87,10 +87,6 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
 		return
 	}
-	if p.Rate == nil || *p.Rate != h.Account.Rate {
-		h.answerAccountRateConflict(c, h.Account.Rate)
-		return
-	}
 	orderKey := acctOrderKeyPrefix + p.OrderID
 	led := orderLedger{
 		OrderID: p.OrderID, AccountID: p.AccountID, Principal: p.Principal,
@@ -128,6 +124,12 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		delCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
 		defer cancel()
 		h.rdb.Del(delCtx, orderKey) //nolint:errcheck
+	}
+
+	if p.Rate == nil || *p.Rate != h.Account.Rate {
+		freeOrder()
+		h.answerAccountRateConflict(c, h.Account.Rate)
+		return
 	}
 
 	body, err := io.ReadAll(c.Request.Body)
