@@ -11,12 +11,30 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
 	"github.com/ethereum/go-ethereum/crypto"
 )
+
+type r4SafeBuilder struct {
+	mu sync.Mutex
+	sb strings.Builder
+}
+
+func (b *r4SafeBuilder) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sb.Write(p)
+}
+
+func (b *r4SafeBuilder) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sb.String()
+}
 
 func startBrokerForAlerts(t *testing.T, extraEnv ...string) string {
 	t.Helper()
@@ -46,7 +64,7 @@ func startBrokerForAlerts(t *testing.T, extraEnv ...string) string {
 		"ACCOUNT_FAKE_FILE="+filepath.Join(dir, "account.json"),
 	)
 	cmd.Env = append(cmd.Env, extraEnv...)
-	stderr := &strings.Builder{}
+	stderr := &r4SafeBuilder{}
 	cmd.Stderr = stderr
 	cmd.Stdout = io.Discard
 	if err := cmd.Start(); err != nil {
