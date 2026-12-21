@@ -201,6 +201,9 @@ func (d *daytonaFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		sb.State = "stopped"
 		d.writeJSON(w, map[string]any{})
+	case action == "archive" && r.Method == http.MethodPost:
+		sb.State = "archived"
+		d.writeJSON(w, map[string]any{})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
