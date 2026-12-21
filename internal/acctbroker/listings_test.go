@@ -222,12 +222,16 @@ func TestSubmitListingRefusesWrongType(t *testing.T) {
 
 func TestSubmitListingRefusesPastOwner(t *testing.T) {
 	f := newListingFixture(t)
-	pastKey, err := crypto.GenerateKey()
+	assertCode(t, f.submit("prov-1", nil, nil), http.StatusOK)
+	newOwner, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := f.submit("prov-1", nil, pastKey)
-	assertCode(t, body, http.StatusUnauthorized)
+	f.br.OwnerReader.(*fakeRegistry).owners["prov-1"] = crypto.PubkeyToAddress(newOwner.PublicKey)
+	past := f.submit("prov-1", func(b map[string]any) { b["nonce"] = strings.Repeat("h", 32) }, nil)
+	assertCode(t, past, http.StatusUnauthorized)
+	fresh := f.submit("prov-1", func(b map[string]any) { b["nonce"] = strings.Repeat("i", 32) }, newOwner)
+	assertCode(t, fresh, http.StatusOK)
 }
 
 func TestSubmitListingRefusesOtherBroker(t *testing.T) {

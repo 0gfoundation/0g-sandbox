@@ -38,8 +38,9 @@ func newUsageFixture(t *testing.T) *usageFixture {
 	}
 	br := &Broker{
 		Store: store, AppID: "broker-1", ChainID: 16602, Registry: "0x1234567890123456789012345678901234567890",
-		Resolver: resolver,
-		Now:      func() time.Time { return time.Unix(1800000000, 0) },
+		Resolver:   resolver,
+		MaxItemAge: 3600,
+		Now:        func() time.Time { return time.Unix(1800000000, 0) },
 	}
 	now := br.Now().Unix()
 	ownerKey, _ := crypto.GenerateKey()
@@ -62,10 +63,11 @@ func newUsageFixture(t *testing.T) *usageFixture {
 }
 
 func openOrder(id, prov, sbx, acc, principal, key string) *Order {
+	at := int64(1800000000 - 7200)
 	return &Order{ID: id, ProviderAppID: prov, SandboxID: sbx, AccountID: acc, PrincipalID: principal, KeyID: key,
 		CPU: 2, MemGB: 4, DiskGB: 10,
 		Rate:  appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000},
-		State: OrderOpen, CreatedAt: 1, UpdatedAt: 1, OpenedAt: 1}
+		State: OrderOpen, CreatedAt: at, UpdatedAt: at, OpenedAt: at}
 }
 
 func (f *usageFixture) report(t *testing.T, mutate func(map[string]any)) ([]byte, []AccountItem, int, map[string]ItemAnswer) {

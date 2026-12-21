@@ -690,7 +690,7 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 	oValues := make([]string, 0, len(rowsIn))
 	oArgs := make([]any, 0, len(rowsIn)*4)
 	for _, r := range rowsIn {
-		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" {
+		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" || string(r.AccountItems) == "null" {
 			continue
 		}
 		oValues = append(oValues, "(?,?,?,?,strftime('%s','now'))")
