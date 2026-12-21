@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
@@ -33,10 +36,12 @@ func env(key, dflt string) string {
 	return dflt
 }
 
+var loopAlerter alert.Alerter
+
 func main() {
 	log := zap.Must(zap.NewProduction())
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
 
 	appID := env("BROKER_APP_ID", "")
 	if appID == "" {
@@ -104,6 +109,7 @@ func main() {
 	}
 
 	alerter := alert.NewWebhook(env("ALERT_WEBHOOK_URL", ""), appID, nil, dedupWindow(), log)
+	loopAlerter = alerter
 	if env("ALERT_WEBHOOK_URL", "") != "" {
 		log.Info("alert webhook configured", zap.Duration("dedup", dedupWindow()))
 	} else {
@@ -144,9 +150,41 @@ func main() {
 	log.Info("acctbroker listening",
 		zap.String("port", port), zap.String("app_id", appID),
 		zap.String("signer", signerAddress.Hex()))
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatal("listen", zap.Error(err))
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.ListenAndServe() }()
+	select {
+	case err := <-serveErr:
+		if err != nil && err != http.ErrServerClosed {
+			log.Fatal("listen", zap.Error(err))
+		}
+	case <-ctx.Done():
+		log.Info("shutting down on signal")
+		stopWarn()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Warn("graceful shutdown failed", zap.Error(err))
+		}
+		cancel()
+		<-serveErr
 	}
+	if err := store.Close(); err != nil {
+		log.Warn("store close", zap.Error(err))
+	}
+}
+
+func recoverPass(log *zap.Logger, name string, body func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("background pass panicked; it continues on its next tick",
+				zap.String("pass", name), zap.Any("panic", r))
+			if loopAlerter != nil {
+				loopAlerter.Notify(context.Background(), "background_pass_panic", alert.SeverityCritical,
+					"a background pass panicked and continues on its next tick",
+					map[string]any{"pass": name, "panic": fmt.Sprint(r)})
+			}
+		}
+	}()
+	body()
 }
 
 func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
@@ -157,9 +195,11 @@ func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := b.RefreshListings(ctx); err != nil {
-				log.Warn("listing refresh failed", zap.Error(err))
-			}
+			recoverPass(log, "listings", func() {
+				if err := b.RefreshListings(ctx); err != nil {
+					log.Warn("listing refresh failed", zap.Error(err))
+				}
+			})
 		}
 	}
 }
@@ -173,9 +213,11 @@ func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, n
 			return
 		case <-t.C:
 			c, cancel := context.WithTimeout(ctx, 50*time.Second)
-			if err := pass(c); err != nil {
-				log.Warn("account pass failed", zap.String("pass", name), zap.Error(err))
-			}
+			recoverPass(log, name, func() {
+				if err := pass(c); err != nil {
+					log.Warn("account pass failed", zap.String("pass", name), zap.Error(err))
+				}
+			})
 			cancel()
 		}
 	}
