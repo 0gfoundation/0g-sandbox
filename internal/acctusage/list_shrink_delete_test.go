@@ -52,7 +52,10 @@ func TestListShrinkGuardIgnoresOrdinaryDeletes(t *testing.T) {
 				{acct("sb-00", "started")},
 			},
 			check: func(t *testing.T, f *fixture, _ *recordingAlerter) {
-				w := mustWindow(t, f, anchor)
+				w, err := f.ledger.Window(context.Background(), "sb-00", anchor)
+				if err != nil {
+					t.Fatalf("window 1800000060 for sb-00: %v", err)
+				}
 				if w.RunSecs != 2*TickIntervalSeconds {
 					t.Fatalf("the surviving sandbox must keep being sampled, got %+v", w)
 				}

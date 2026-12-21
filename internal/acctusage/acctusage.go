@@ -41,6 +41,8 @@ const (
 	WindowSeconds = 60
 
 	closedOrderStopRetickSecs int64 = 300
+
+	shrinkGuardMin = 4
 )
 
 type Clock interface {
@@ -329,7 +331,20 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			present[sb.ID] = sb
 		}
 	}
-	if s.lastPresentN > 0 && len(present)*2 < s.lastPresentN {
+	recs, err := s.ledger.Records(ctx)
+	if err != nil {
+		return err
+	}
+	vanished := 0
+	for _, rec := range recs {
+		if rec.Closed || rec.DeleteIntent || s.ledger.HasDeleteIntent(ctx, rec.SandboxID) {
+			continue
+		}
+		if _, ok := present[rec.SandboxID]; !ok {
+			vanished++
+		}
+	}
+	if s.lastPresentN >= shrinkGuardMin && vanished*2 > s.lastPresentN {
 		if !s.shrinkAlerted {
 			s.shrinkAlerted = true
 			s.log.Error("acctusage: the account list shrank below half of the previous list; skipping the tick",
@@ -344,10 +359,6 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	s.shrinkAlerted = false
 	s.lastPresentN = len(present)
 	adopted := s.adoptOrphans(ctx, present, now)
-	recs, err := s.ledger.Records(ctx)
-	if err != nil {
-		return err
-	}
 	for _, rec := range recs {
 		if _, ok := adopted[rec.SandboxID]; ok {
 			continue
