@@ -347,7 +347,7 @@ func TestSamplerAdoptionSetsInFlightOrderCreated(t *testing.T) {
 	if !strings.Contains(v, `"state":"created"`) || !strings.Contains(v, `"sandbox_id":"sb-ad"`) {
 		t.Errorf("adoption must set the in-flight order to created, got %s", v)
 	}
-	if mr.TTL("acctorder:o-ad") >= 0 {
+	if mr.TTL("acctorder:o-ad") != 0 {
 		t.Error("an adopted order key is created and must live until the sandbox is deleted")
 	}
 }

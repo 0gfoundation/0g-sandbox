@@ -25,7 +25,6 @@ const (
 	windowQueueKey  = "acct:win:q"
 
 	orderKeyPrefix = "acctorder:"
-	orderKeyTTL    = 10 * time.Minute
 
 	orderLabel     = "0g-order"
 	principalLabel = "0g-principal"
@@ -166,7 +165,7 @@ func (l *Ledger) SetOrderCreated(ctx context.Context, orderID, sandboxID string)
 	if err != nil {
 		return err
 	}
-	return l.rdb.Set(ctx, orderKeyPrefix+orderID, b, orderKeyTTL).Err()
+	return l.rdb.Set(ctx, orderKeyPrefix+orderID, b, 0).Err()
 }
 
 func windowKey(sid string, start int64) string {

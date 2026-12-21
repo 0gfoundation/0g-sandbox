@@ -23,7 +23,8 @@ import (
 
 const (
 	acctOrderKeyPrefix = "acctorder:"
-	orderKeyTTL        = 10 * time.Minute
+	inFlightOrderTTL   = 10 * time.Minute
+	closedOrderTTL     = 30 * 24 * time.Hour
 )
 
 type AccountRate struct {
@@ -93,7 +94,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		KeyID: p.KeyID, Rate: h.Account.Rate.String(), CreatedAt: time.Now().Unix(), State: orderStateInFlight,
 	}
 	ledBytes, _ := json.Marshal(led)
-	taken, err := h.rdb.SetNX(c.Request.Context(), orderKey, string(ledBytes), orderKeyTTL).Result()
+	taken, err := h.rdb.SetNX(c.Request.Context(), orderKey, string(ledBytes), inFlightOrderTTL).Result()
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "order store unavailable"})
 		return
@@ -300,7 +301,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		led.State = orderStateCreated
 		ledBytes, _ := json.Marshal(led)
 		setCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
-		h.rdb.Set(setCtx, orderKey, string(ledBytes), orderKeyTTL) //nolint:errcheck
+		h.rdb.Set(setCtx, orderKey, string(ledBytes), 0) //nolint:errcheck
 		cancel()
 	} else {
 		freeOrder()
@@ -482,7 +483,7 @@ func (h *Handler) accountDelete(c *gin.Context) {
 			w.DeleteIntent = true
 			h.Account.Ledger.Save(ctx, &w) //nolint:errcheck
 			closedLed, _ := json.Marshal(orderLedger{OrderID: w.OrderID, SandboxID: id, State: orderStateClosed})
-			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, string(closedLed), orderKeyTTL) //nolint:errcheck
+			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, string(closedLed), closedOrderTTL) //nolint:errcheck
 		}
 	}
 }

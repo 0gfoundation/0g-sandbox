@@ -65,7 +65,7 @@ func TestAccountRoute_CreatedOrderKeyHasNoTTL(t *testing.T) {
 	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-live")); w.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", w.Code, w.Body.String())
 	}
-	if ttl := f.mr.TTL("acctorder:o-live"); ttl >= 0 {
+	if ttl := f.mr.TTL("acctorder:o-live"); ttl != 0 {
 		t.Errorf("a created order key lives until the sandbox is deleted, got TTL %v", ttl)
 	}
 }
@@ -111,7 +111,7 @@ func TestAccountRoute_InFlightOrderKeyExpiresAfterTenMinutes(t *testing.T) {
 	if w := <-done; w.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", w.Code, w.Body.String())
 	}
-	if ttl := f.mr.TTL("acctorder:o-flight"); ttl >= 0 {
+	if ttl := f.mr.TTL("acctorder:o-flight"); ttl != 0 {
 		t.Errorf("a completed create must leave a durable order key, got TTL %v", ttl)
 	}
 }
