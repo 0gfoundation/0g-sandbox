@@ -533,9 +533,10 @@ func TestAccountRoute_OrderLedgerWrittenBeforeDaytona(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	var mu sync.Mutex
 	probeVal := ""
+	var createBody []byte
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/sandbox", func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body) //nolint:errcheck
+		createBody, _ = io.ReadAll(r.Body)
 		v, err := rdb.Get(context.Background(), "acctorder:o-probe").Result()
 		mu.Lock()
 		probeVal = fmt.Sprintf("%s|%v", v, err)
@@ -587,6 +588,19 @@ func TestAccountRoute_OrderLedgerWrittenBeforeDaytona(t *testing.T) {
 	if led.State != orderStateInFlight || led.OrderID != "o-probe" || led.Rate != "1000:2000:3000" {
 		t.Errorf("probe record: %+v", led)
 	}
+	var create map[string]any
+	if err := json.Unmarshal(createBody, &create); err != nil {
+		t.Fatalf("the Daytona create request must be JSON, got %q", createBody)
+	}
+	labels, _ := create["labels"].(map[string]any)
+	if labels == nil {
+		t.Fatalf("the protected labels must be in the Daytona create request, got %q", createBody)
+	}
+	if labels[ownerLabel] != "acct:acc-1" || labels[billingLabel] != "account" ||
+		labels[orderLabel] != "o-probe" || labels[principalLabel] != "p1" || labels[keyLabel] != "0xk" ||
+		labels[rateLabel] != "1000:2000:3000" {
+		t.Errorf("protected labels in the create request: %v", labels)
+	}
 }
 
 func TestAllThreeCallerKindsOnEveryIdRoute(t *testing.T) {
@@ -617,12 +631,14 @@ func TestAllThreeCallerKindsOnEveryIdRoute(t *testing.T) {
 	for _, rt := range routes {
 		t.Run(rt.name, func(t *testing.T) {
 			sb := accountSandbox("sb-r")
-			rWallet, _ := newSeparationEngine(t, []daytona.Sandbox{sb}, "0xNOBODY", nil)
-			if w := doPlainRequest(rWallet, rt.method, rt.path); w.Code != rt.wantWallet {
+			walletKey, _ := crypto.GenerateKey()
+			adminKey2, _ := crypto.GenerateKey()
+			rWallet, _ := newSeparationEngine(t, []daytona.Sandbox{sb}, walletKey, nil)
+			if w := doWalletRequest(t, rWallet, walletKey, rt.method, rt.path); w.Code != rt.wantWallet {
 				t.Errorf("wallet-noAdmin: got %d want %d", w.Code, rt.wantWallet)
 			}
-			rAdmin, _ := newSeparationEngine(t, []daytona.Sandbox{sb}, "0xADMIN", []string{"0xADMIN"})
-			if w := doPlainRequest(rAdmin, rt.method, rt.path); w.Code != rt.wantAdmin {
+			rAdmin, _ := newSeparationEngine(t, []daytona.Sandbox{sb}, adminKey2, []string{crypto.PubkeyToAddress(adminKey2.PublicKey).Hex()})
+			if w := doWalletRequest(t, rAdmin, adminKey2, rt.method, rt.path); w.Code != rt.wantAdmin {
 				t.Errorf("admin: got %d want %d", w.Code, rt.wantAdmin)
 			}
 			f := newAccountRouteFixture(t, []daytona.Sandbox{sb})

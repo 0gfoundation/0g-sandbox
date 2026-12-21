@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/auth"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
 
@@ -62,24 +65,29 @@ func accountSandbox(id string) daytona.Sandbox {
 	}
 }
 
-func newSeparationEngine(t *testing.T, sandboxes []daytona.Sandbox, wallet string, admins []string) (*gin.Engine, *ensureTrackingBilling) {
+func newSeparationEngine(t *testing.T, sandboxes []daytona.Sandbox, key *ecKey, admins []string) (*gin.Engine, *ensureTrackingBilling) {
 	t.Helper()
 	srv, _ := mockDaytona(t, sandboxes)
 	dtona := daytona.NewClient(srv.URL, "key")
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
 	bh := &ensureTrackingBilling{}
-	h := NewHandler(dtona, bh, nil, nil, nil, nil, nil, nil, nil, "", admins, "", nil, zap.NewNop(), "", nil, nil, 0)
+	addr := ""
+	if key != nil {
+		addr = crypto.PubkeyToAddress(key.PublicKey).Hex()
+	}
+	h := NewHandler(dtona, bh, nil, nil, nil, nil, nil, nil, nil, addr, admins, "", rdb, zap.NewNop(), "", nil, nil, 0)
 	r := gin.New()
-	api := r.Group("/api", func(c *gin.Context) {
-		c.Set("wallet_address", wallet)
-		c.Next()
-	})
+	api := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, nil, time.Now))
 	h.Register(api)
 	return r, bh
 }
 
 func TestAccountSandbox_WalletRoutesForbidden_AdminCovered(t *testing.T) {
-	wallet := "0xWALLET"
-	admin := "0xADMIN"
+	walletKey, _ := crypto.GenerateKey()
+	adminKey, _ := crypto.GenerateKey()
+	admin := crypto.PubkeyToAddress(adminKey.PublicKey).Hex()
 	chainSb := daytona.Sandbox{ID: "sb-acct", State: "stopped", Labels: map[string]string{
 		ownerLabel:   "acct:acc-1",
 		billingLabel: "account",
@@ -108,16 +116,14 @@ func TestAccountSandbox_WalletRoutesForbidden_AdminCovered(t *testing.T) {
 	}
 
 	for _, rt := range routes {
-		r, _ := newSeparationEngine(t, []daytona.Sandbox{chainSb}, wallet, nil)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(rt.method, rt.path, nil))
+		r, _ := newSeparationEngine(t, []daytona.Sandbox{chainSb}, walletKey, nil)
+		w := doWalletRequest(t, r, walletKey, rt.method, rt.path)
 		if w.Code != rt.wantWallet {
 			t.Errorf("%s: wallet on account sandbox: got %d want %d", rt.name, w.Code, rt.wantWallet)
 		}
 
-		rAdmin, _ := newSeparationEngine(t, []daytona.Sandbox{chainSb}, admin, []string{admin})
-		wAdmin := httptest.NewRecorder()
-		rAdmin.ServeHTTP(wAdmin, httptest.NewRequest(rt.method, rt.path, nil))
+		rAdmin, _ := newSeparationEngine(t, []daytona.Sandbox{chainSb}, adminKey, []string{admin})
+		wAdmin := doWalletRequest(t, rAdmin, adminKey, rt.method, rt.path)
 		if wAdmin.Code != rt.wantAdmin {
 			t.Errorf("%s: admin on account sandbox: got %d want %d", rt.name, wAdmin.Code, rt.wantAdmin)
 		}
@@ -125,11 +131,11 @@ func TestAccountSandbox_WalletRoutesForbidden_AdminCovered(t *testing.T) {
 }
 
 func TestAccountSandbox_EnsureSessionSkipped(t *testing.T) {
-	admin := "0xADMIN"
+	adminKey, _ := crypto.GenerateKey()
+	admin := crypto.PubkeyToAddress(adminKey.PublicKey).Hex()
 	sb := accountSandbox("sb-acct")
-	r, bh := newSeparationEngine(t, []daytona.Sandbox{sb}, admin, []string{admin})
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-acct/ensure-billing", nil))
+	r, bh := newSeparationEngine(t, []daytona.Sandbox{sb}, adminKey, []string{admin})
+	w := doWalletRequest(t, r, adminKey, http.MethodPost, "/api/sandbox/sb-acct/ensure-billing")
 	if w.Code != http.StatusOK {
 		t.Fatalf("admin ensure-billing: got %d", w.Code)
 	}
@@ -151,15 +157,15 @@ func TestAccountSandbox_EnsureSessionSkipped(t *testing.T) {
 }
 
 func TestHandleList_ExcludesAccountSandboxes(t *testing.T) {
-	wallet := "0xWALLET"
+	walletKey, _ := crypto.GenerateKey()
+	wallet := crypto.PubkeyToAddress(walletKey.PublicKey).Hex()
 	chainSb := daytona.Sandbox{ID: "sb-chain", State: "started", Labels: map[string]string{ownerLabel: wallet}}
 	sameOwnerLabelled := daytona.Sandbox{ID: "sb-acct2", State: "started", Labels: map[string]string{
 		ownerLabel:   wallet,
 		billingLabel: "account",
 	}}
-	r, _ := newSeparationEngine(t, []daytona.Sandbox{chainSb, accountSandbox("sb-acct"), sameOwnerLabelled}, wallet, nil)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/sandbox", nil))
+	r, _ := newSeparationEngine(t, []daytona.Sandbox{chainSb, accountSandbox("sb-acct"), sameOwnerLabelled}, walletKey, nil)
+	w := doWalletRequest(t, r, walletKey, http.MethodGet, "/api/sandbox")
 	if w.Code != http.StatusOK {
 		t.Fatalf("got %d", w.Code)
 	}
@@ -223,18 +229,18 @@ func TestBrokerHooks_SkipAccountSandboxes(t *testing.T) {
 
 	srv, _ := mockDaytona(t, []daytona.Sandbox{accountSandbox("sb-acct")})
 	dtona := daytona.NewClient(srv.URL, "key")
-	key, _ := crypto.GenerateKey()
-	admin := "0xADMIN"
-	h := NewHandler(dtona, &ensureTrackingBilling{}, nil, nil, nil, nil, nil, nil, nil, "", []string{admin}, "", nil, zap.NewNop(), brokerSrv.URL, key, nil, 0)
+	sealKey, _ := crypto.GenerateKey()
+	adminKey, _ := crypto.GenerateKey()
+	admin := crypto.PubkeyToAddress(adminKey.PublicKey).Hex()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
+	h := NewHandler(dtona, &ensureTrackingBilling{}, nil, nil, nil, nil, nil, nil, nil, "", []string{admin}, "", rdb, zap.NewNop(), brokerSrv.URL, sealKey, nil, 0)
 	r := gin.New()
-	api := r.Group("/api", func(c *gin.Context) {
-		c.Set("wallet_address", admin)
-		c.Next()
-	})
+	api := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, nil, time.Now))
 	h.Register(api)
 
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-acct/force-stop", nil))
+	w := doWalletRequest(t, r, adminKey, http.MethodPost, "/api/sandbox/sb-acct/force-stop")
 	if w.Code != http.StatusOK {
 		t.Fatalf("admin force-stop: got %d", w.Code)
 	}
