@@ -9,6 +9,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest"
 )
 
 type fakeClock struct{ t int64 }
@@ -283,5 +284,33 @@ func TestSamplerOneListCallPerTick(t *testing.T) {
 	}
 	if f.lister.calls != 1 {
 		t.Errorf("one tick must make exactly one list call, got %d", f.lister.calls)
+	}
+}
+
+func TestSamplerOneBadLedgerRecordAffectsOnlyItself(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	if err := rdb.Set(context.Background(), ledgerKeyPrefix+"sb-bad", "not json", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rdb.ZAdd(context.Background(), ledgerIndexKey, redis.Z{Score: 1, Member: "sb-bad"}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{ledger: NewLedger(rdb), lister: &scriptedLister{}, clock: &fakeClock{}}
+	f.sampler = NewSampler(f.ledger, f.lister, f.clock, zaptest.NewLogger(t), nil)
+	if err := f.ledger.Create(context.Background(), seeded("sb-good")); err != nil {
+		t.Fatal(err)
+	}
+	f.lister.frames = [][]daytona.Sandbox{{acct("sb-good", "started")}}
+	f.clock.t = anchor
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatalf("one bad record must not fail the tick: %v", err)
+	}
+	w, err := f.ledger.Window(context.Background(), "sb-good", anchor)
+	if err != nil {
+		t.Fatalf("the healthy sandbox must still be sampled: %v", err)
+	}
+	if w.SandboxID != "sb-good" || w.RunSecs != 15 {
+		t.Errorf("the healthy sandbox must still be sampled, got %+v", w)
 	}
 }
