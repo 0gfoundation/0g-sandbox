@@ -215,6 +215,7 @@ func TestStopVerdictStopsOnlyThatSandbox(t *testing.T) {
 	fb.response = `{"sandboxes":{"sb-1":{"verdict":"stop","reason":"unknown_order"},"sb-2":{"verdict":"continue"}}}`
 	fb.mu.Unlock()
 	f := newReporterFixture(t, fb.srv.URL)
+	f.lister.frames = [][]daytona.Sandbox{{acct("sb-1", "started"), acct("sb-2", "started")}}
 	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +314,43 @@ func TestReportHeartbeatEveryWindow(t *testing.T) {
 	}
 	if f.reporter.Stale(context.Background()) {
 		t.Fatal("the first successful report must clear staleness")
+	}
+}
+
+func TestVerdictActsOnlyOnReportedAccountSandboxes(t *testing.T) {
+	fb := newFakeBroker(t)
+	fb.mu.Lock()
+	fb.response = `{"sandboxes":{"sb-acct1":{"verdict":"continue"},"sb-chain":{"verdict":"stop","reason":"unknown_order"},"sb-ghost":{"verdict":"stop","reason":"unknown_order"}}}`
+	fb.mu.Unlock()
+	f := newReporterFixture(t, fb.srv.URL)
+	f.lister.frames = [][]daytona.Sandbox{{
+		acct("sb-acct1", "started"),
+		{ID: "sb-chain", State: "started", Labels: map[string]string{"daytona-owner": "0xW"}},
+	}}
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-acct1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 120
+
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if stops := f.stops.snapshot(); len(stops) != 0 {
+		t.Fatalf("a chain sandbox or an unreported id must not be stopped, got %v", stops)
+	}
+
+	fb.mu.Lock()
+	fb.response = `{"sandboxes":{"sb-acct1":{"verdict":"stop","reason":"unknown_order"}}}`
+	fb.mu.Unlock()
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-acct1", anchor+60, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stops := f.stops.snapshot()
+	if len(stops) != 1 || stops[0] != "sb-acct1|unknown_order" {
+		t.Fatalf("a reported account sandbox with a stop verdict must be stopped, got %v", stops)
 	}
 }
 

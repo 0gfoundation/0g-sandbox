@@ -115,16 +115,21 @@ func (r *Reporter) ReportOnce(ctx context.Context) error {
 		return err
 	}
 	httpClient := r.httpClient(ctx)
+	accountIDs, err := r.accountSandboxes(ctx)
+	if err != nil {
+		r.deps.Log.Error("acctusage: could not list sandboxes for verdicts", zap.Error(err))
+		accountIDs = map[string]bool{}
+	}
 	var sendErr error
 	for _, windows := range groups {
-		if err := r.sendGroup(ctx, httpClient, windows[0].Start, windows); err != nil {
+		if err := r.sendGroup(ctx, httpClient, windows[0].Start, windows, accountIDs); err != nil {
 			sendErr = err
 			break
 		}
 	}
 	heartbeat := (now - WindowSeconds) - (now-WindowSeconds)%WindowSeconds
 	if sendErr == nil && len(groups) == 0 && heartbeat >= 0 {
-		if err := r.sendGroup(ctx, httpClient, heartbeat, nil); err != nil {
+		if err := r.sendGroup(ctx, httpClient, heartbeat, nil, accountIDs); err != nil {
 			sendErr = err
 		}
 	}
@@ -180,7 +185,21 @@ func (r *Reporter) pendingGroups(ctx context.Context, now int64) ([][]Window, er
 	return groups, nil
 }
 
-func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int64, windows []Window) error {
+func (r *Reporter) accountSandboxes(ctx context.Context) (map[string]bool, error) {
+	sbs, err := r.deps.Lister.ListSandboxes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(sbs))
+	for _, sb := range sbs {
+		if billingmode.IsAccount(sb.Labels) {
+			out[sb.ID] = true
+		}
+	}
+	return out, nil
+}
+
+func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int64, windows []Window, accountIDs map[string]bool) error {
 	body := reportBody{WindowStart: start, WindowEnd: start + WindowSeconds, Items: []ReportItem{}}
 	for _, w := range windows {
 		body.Items = append(body.Items, ReportItem{
@@ -217,8 +236,12 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	if err := json.Unmarshal(answerBytes, &answer); err != nil {
 		return err
 	}
+	reported := map[string]bool{}
+	for _, w := range windows {
+		reported[w.SandboxID] = true
+	}
 	for id, verdict := range answer.Sandboxes {
-		if verdict.Verdict == "stop" {
+		if verdict.Verdict == "stop" && reported[id] && accountIDs[id] {
 			if err := r.deps.QueueStop(ctx, id, verdict.Reason); err != nil {
 				r.deps.Log.Error("acctusage: verdict stop", zap.String("sandbox", id), zap.Error(err))
 			}

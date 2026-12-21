@@ -22,6 +22,9 @@ type scriptedLister struct {
 }
 
 func (l *scriptedLister) ListSandboxes(context.Context) ([]daytona.Sandbox, error) {
+	if len(l.frames) == 0 {
+		return nil, nil
+	}
 	if l.calls >= len(l.frames) {
 		return l.frames[len(l.frames)-1], nil
 	}

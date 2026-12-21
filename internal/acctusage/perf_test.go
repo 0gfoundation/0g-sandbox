@@ -44,6 +44,7 @@ func TestPerformanceFixture_SamplerOneListCallPerTick(t *testing.T) {
 func TestPerformanceFixture_OneReportRequestPerWindow(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)
+	f.lister.frames = [][]daytona.Sandbox{perfSandboxes(160)}
 	for i := 0; i < 40; i++ {
 		sid := "acct-" + string(rune('a'+i%26)) + string(rune('0'+i/26%26))
 		if err := f.ledger.Create(context.Background(), seeded(sid)); err != nil {
