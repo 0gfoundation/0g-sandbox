@@ -25,6 +25,7 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/auth"
 	"github.com/0gfoundation/0g-sandbox/internal/billing"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
@@ -586,11 +587,29 @@ func main() {
 	// Public read-only API surface — no wallet signature required.
 	// Anything mounted here should be derivable from public chain RPC.
 	apiPublic := r.Group("/api")
-	api := r.Group("/api", auth.MiddlewareWithOptions(rdb, auth.Options{
+	var brokerAuth appauth.Resolver
+	if cfg.Account.BrokerAppID != "" {
+		if static, err := appauth.AppSignersFromEnv(os.Getenv("APP_SIGNERS"), os.Getenv("MOCK_TEE")); err != nil {
+			log.Fatal("bad APP_SIGNERS", zap.Error(err))
+		} else if static != nil {
+			brokerAuth = static
+		} else {
+			brokerIdentity := newAppIdentity("broker", uint64(cfg.Chain.ChainID), cfg.Chain.TappRegistry,
+				cfg.Account.BrokerAppID, cfg.Account.BrokerInstance, rdb, onchain, tee.ResolveAppIdentity)
+			if err := brokerIdentity.storeAuthorized(ctx); err != nil {
+				log.Fatal("failed to store BROKER_INSTANCE", zap.Error(err))
+			}
+			brokerAuth = newAppAuthResolver(brokerIdentity)
+		}
+	}
+	brokerAppID := cfg.Account.BrokerAppID
+	brokerTrust := func(appID string) bool { return brokerAppID != "" && appID == brokerAppID }
+	walletAuth := auth.MiddlewareWithOptions(rdb, auth.Options{
 		ProviderAddress:       providerHex,
 		Strict:                cfg.Server.AuthStrict,
 		RequireRequestBinding: cfg.Server.AuthRequireRequestBinding,
-	}))
+	})
+	api := r.Group("/api", auth.AppOrWalletMiddleware(walletAuth, rdb, backendAppName, brokerAuth, brokerTrust, time.Now))
 	proxyHandler := proxy.NewHandler(dtona, billingHandler, onchain, onchain, onchain, createFee, pricePerCPUPerSec, pricePerMemGBPerSec, computePricePerSec, providerHex, cfg.Chain.AdminList(), cfg.Server.SSHGatewayHost, rdb, log, cfg.Server.BrokerURL, onchain.ProviderKey(), onchain.ProviderKey(), cfg.Billing.VoucherIntervalSec)
 	proxyHandler.Grants = &grants.Store{RDB: rdb}
 	proxyHandler.SealIssuer = func(ctx context.Context) (proxy.SealIssuer, error) {
