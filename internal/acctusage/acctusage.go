@@ -63,6 +63,7 @@ type Record struct {
 	LastSampleAt   int64 `json:"last_sample_at"`
 	LastWindow     int64 `json:"last_window"`
 	LastWindowOpen bool  `json:"last_window_open"`
+	AckedWindow    int64 `json:"acked_window"`
 	DeleteIntent   bool  `json:"delete_intent"`
 	Closed         bool  `json:"closed"`
 }
@@ -435,9 +436,9 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 }
 
 func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win int64) {
-	start := win
-	if rec.LastSampleAt > 0 {
-		start = rec.LastWindow
+	start := rec.LastWindow
+	if rec.LastSampleAt == 0 || start <= rec.AckedWindow {
+		start = win
 	}
 	var w *Window
 	if existing, err := s.ledger.Window(ctx, rec.SandboxID, start); err == nil {
@@ -463,6 +464,9 @@ func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win int64) {
 }
 
 func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win int64) {
+	if win <= rec.AckedWindow {
+		return
+	}
 	var w *Window
 	if existing, err := s.ledger.Window(ctx, rec.SandboxID, win); err == nil {
 		w = existing
@@ -485,6 +489,9 @@ func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win int64) {
 
 func (s *Sampler) fillGapWindows(ctx context.Context, rec *Record, fromWin, toWin int64, runningAcross bool, presentAfter bool) {
 	for w := fromWin + WindowSeconds; w < toWin; w += WindowSeconds {
+		if w <= rec.AckedWindow {
+			continue
+		}
 		gap := Window{
 			SandboxID: rec.SandboxID, OrderID: rec.OrderID, AccountID: rec.AccountID,
 			CPU: rec.CPU, MemGB: rec.MemGB, DiskGB: rec.DiskGB, Start: w,

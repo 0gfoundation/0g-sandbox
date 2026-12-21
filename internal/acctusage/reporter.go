@@ -292,7 +292,8 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 		}
 	}
 	for _, w := range windows {
-		r.deps.Ledger.RemoveQueued(ctx, w) //nolint:errcheck
+		r.deps.Ledger.MarkWindowAcked(ctx, w) //nolint:errcheck
+		r.deps.Ledger.RemoveQueued(ctx, w)    //nolint:errcheck
 		if w.Closed {
 			r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
 		}
@@ -363,6 +364,18 @@ func (l *Ledger) LastReportOK(ctx context.Context) (int64, error) {
 	var ts int64
 	fmt.Sscanf(v, "%d", &ts) //nolint:errcheck
 	return ts, nil
+}
+
+func (l *Ledger) MarkWindowAcked(ctx context.Context, w Window) error {
+	rec, err := l.Get(ctx, w.SandboxID)
+	if err != nil {
+		return err
+	}
+	if w.Start <= rec.AckedWindow {
+		return nil
+	}
+	rec.AckedWindow = w.Start
+	return l.Save(ctx, rec)
 }
 
 func (l *Ledger) RemoveQueued(ctx context.Context, w Window) error {
