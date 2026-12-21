@@ -43,7 +43,12 @@ const (
 	closedOrderStopRetickSecs int64 = 300
 
 	shrinkGuardMin = 4
+
+	confirmationLookupBudget = 10
+	missingCloseThreshold    = 4
 )
+
+var confirmationLookupTimeout = 3 * time.Second
 
 type Clock interface {
 	Now() time.Time
@@ -285,6 +290,7 @@ type Sampler struct {
 	closedOrderStops  map[string]int64
 	closedOrderAlerts map[string]int64
 	adoptionAlerts    map[string]int64
+	lookupBudget      int
 
 	missing       map[string]int
 	lastPresentN  int
@@ -319,8 +325,10 @@ func (s *Sampler) Run(ctx context.Context) {
 }
 
 func (s *Sampler) Tick(ctx context.Context) error {
-	now := s.clock.Now().Unix()
+	startAt := s.clock.Now()
+	now := startAt.Unix()
 	win := now - now%WindowSeconds
+	s.lookupBudget = confirmationLookupBudget
 	sbs, err := s.lister.ListSandboxes(ctx)
 	if err != nil {
 		return err
@@ -360,6 +368,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	s.lastPresentN = len(present)
 	adopted := s.adoptOrphans(ctx, present, now)
 	for _, rec := range recs {
+		now, win = s.currentWindow(startAt, now, win)
 		if _, ok := adopted[rec.SandboxID]; ok {
 			continue
 		}
@@ -388,6 +397,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			}
 			s.recordSample(ctx, rec, win, started, now)
 		} else if s.confirmedGone(ctx, rec.SandboxID) {
+			now, win = s.currentWindow(startAt, now, win)
 			if rec.LastSampleAt > 0 {
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, false, false)
 			}
@@ -487,9 +497,24 @@ func (s *Sampler) stopClosedOrder(ctx context.Context, sandboxID string, now int
 	}
 }
 
+func (s *Sampler) currentWindow(startAt time.Time, now, win int64) (int64, int64) {
+	if cur := s.clock.Now(); cur.Sub(startAt) >= TickInterval {
+		n := cur.Unix()
+		return n, n - n%WindowSeconds
+	}
+	return now, win
+}
+
 func (s *Sampler) confirmedGone(ctx context.Context, sandboxID string) bool {
 	if s.Lookup != nil {
-		_, err := s.Lookup.GetSandbox(ctx, sandboxID)
+		if s.lookupBudget <= 0 {
+			s.missing[sandboxID]++
+			return s.missing[sandboxID] >= missingCloseThreshold
+		}
+		s.lookupBudget--
+		lctx, cancel := context.WithTimeout(ctx, confirmationLookupTimeout)
+		_, err := s.Lookup.GetSandbox(lctx, sandboxID)
+		cancel()
 		if err == nil {
 			delete(s.missing, sandboxID)
 			return false
@@ -500,7 +525,7 @@ func (s *Sampler) confirmedGone(ctx context.Context, sandboxID string) bool {
 		}
 	}
 	s.missing[sandboxID]++
-	return s.missing[sandboxID] >= 4
+	return s.missing[sandboxID] >= missingCloseThreshold
 }
 
 func validRateLabel(v string) bool {
