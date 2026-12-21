@@ -1172,10 +1172,11 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 			if acctErr != nil {
 				labelFails[sig.SandboxID]++
 				if labelFails[sig.SandboxID] >= labelDecisionMaxTries {
-					log.Error("stop handler: could not decide account vs chain after every try; giving up until the next stop signal",
+					log.Error("stop handler: could not decide account vs chain after every try; giving up and removing the stop marker",
 						zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
+					rdb.Del(ctx, "stop:sandbox:"+sig.SandboxID) //nolint:errcheck
 					alerter.Notify(ctx, alert.Kind("stop_label_decision_gave_up"), alert.SeverityCritical,
-						"Stop handler: the account decision failed ten times in a row; the stop signal was dropped until the sandbox is signalled again",
+						"Stop handler: the account decision failed ten times in a row; the stop marker was removed so the next stop signal starts afresh",
 						map[string]any{"sandbox": sig.SandboxID, "reason": sig.Reason})
 					delete(labelFails, sig.SandboxID)
 					continue
