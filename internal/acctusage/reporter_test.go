@@ -652,3 +652,107 @@ func TestStaleSweepRunsWhenTheHTTPClientFails(t *testing.T) {
 		t.Fatalf("the stale rule must run on every tick, stopping started account sandboxes, got %v", stops)
 	}
 }
+
+func TestReport401RetriesEveryWindowInOrder(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	for i := 0; i < 3; i++ {
+		if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor+int64(i)*60, 60, i == 2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fb.mu.Lock()
+	fb.status = http.StatusUnauthorized
+	fb.mu.Unlock()
+	f.clock.t = anchor + 240
+	if err := f.reporter.ReportOnce(context.Background()); err == nil {
+		t.Fatal("a 401 must fail the cycle and be retried")
+	}
+	ws, err := f.ledger.QueuedWindows(context.Background(), 0, anchor+240)
+	if err != nil || len(ws) != 3 {
+		t.Fatalf("a 401 must leave every window queued for retry, got %v %+v", err, ws)
+	}
+
+	fb.mu.Lock()
+	fb.status = http.StatusOK
+	fb.mu.Unlock()
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := fb.calls()
+	if len(calls) != 3 {
+		t.Fatalf("the retry must deliver every window, got %d calls", len(calls))
+	}
+	for i, c := range calls {
+		var body map[string]any
+		if err := json.Unmarshal(c.body, &body); err != nil {
+			t.Fatal(err)
+		}
+		if int64(body["window_start"].(float64)) != anchor+int64(i)*60 {
+			t.Errorf("window %d out of order: %v", i, body["window_start"])
+		}
+	}
+}
+
+func TestReport400RetiresClosedRecordMovedAside(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-gone", anchor, 30, true)); err != nil {
+		t.Fatal(err)
+	}
+	fb.mu.Lock()
+	fb.status = http.StatusBadRequest
+	fb.mu.Unlock()
+	f.clock.t = anchor + 60
+
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb-gone", anchor); err != nil {
+		t.Error("a set-aside window must be kept 6h")
+	}
+	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
+		t.Error("a closed record whose last window was moved aside must still be retired")
+	}
+}
+
+func TestSetAsideWindowExpiryAlertsAndRetires(t *testing.T) {
+	f := newReporterFixture(t, "http://unused")
+	alerter := &recordingAlerter{}
+	sampler := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
+	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
+		t.Fatal(err)
+	}
+	w := seededWindow("sb-gone", anchor, 60, true)
+	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	f.lister.frames = [][]daytona.Sandbox{{}}
+	f.clock.t = anchor
+	if err := sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.MoveQueuedAside(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 7*3600
+	if err := sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := alerter.snapshot()
+	found := false
+	for _, k := range got {
+		if k == "acctusage_windows_dropped" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("an expired set-aside window must raise the dropped-windows alert, got %v", got)
+	}
+	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
+		t.Error("a closed record whose last window expired as set-aside must be retired")
+	}
+}
