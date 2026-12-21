@@ -124,6 +124,15 @@ func newK1Fixture(t *testing.T) *k1Fixture {
 			t.Fatal(err)
 		}
 	}
+	for _, tv := range []TripleVerdict{
+		{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now},
+		{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-2", Serve: true, RefreshedAt: now},
+		{AccountID: "acc-2", PrincipalID: "pr-1", KeyID: "key-3", Serve: true, RefreshedAt: now},
+	} {
+		if err := store.SetTripleVerdict(context.Background(), tv); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return &k1Fixture{store: store, br: br, acct: acct}
 }
 

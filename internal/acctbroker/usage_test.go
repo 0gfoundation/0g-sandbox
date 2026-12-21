@@ -59,6 +59,14 @@ func newUsageFixture(t *testing.T) *usageFixture {
 	if err := store.CreateOrder(context.Background(), openOrder("ord-2", "prov-1", "sbx-2", "acc-2", "pr-2", "key-2")); err != nil {
 		t.Fatal(err)
 	}
+	for _, tv := range []TripleVerdict{
+		{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now},
+		{AccountID: "acc-2", PrincipalID: "pr-2", KeyID: "key-2", Serve: true, RefreshedAt: now},
+	} {
+		if err := store.SetTripleVerdict(context.Background(), tv); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return &usageFixture{store: store, br: br, sigKey: ""}
 }
 

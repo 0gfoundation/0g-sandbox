@@ -77,6 +77,10 @@ func newPerfFixture(t *testing.T, failFirst bool) (*SQLiteStore, *Broker, *stubA
 			}
 		}
 	}
+	if err := store.SetTripleVerdict(context.Background(), TripleVerdict{
+		AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: time.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
 
 	userKey, _ := crypto.GenerateKey()
 	userAddr := stringsToLower(crypto.PubkeyToAddress(userKey.PublicKey).Hex())

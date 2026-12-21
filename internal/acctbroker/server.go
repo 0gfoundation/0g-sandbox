@@ -145,6 +145,7 @@ type Broker struct {
 	trusted          map[string]bool
 	feedCursor       string
 	insecureListings bool
+	refreshBackoff   refreshBackoff
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

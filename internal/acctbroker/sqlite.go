@@ -557,6 +557,27 @@ func (s *SQLiteStore) OrderTriples(ctx context.Context) ([]TripleVerdict, error)
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT tv.account_id, tv.principal_id, tv.key_id
+		FROM orders o
+		JOIN triple_verdicts tv
+		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
+		WHERE o.state=? AND o.opened_at<=?`, string(OrderOpen), openedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TripleVerdict
+	for rows.Next() {
+		tv := TripleVerdict{}
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
+			return nil, err
+		}
+		out = append(out, tv)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool) error {
 	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,refreshed_at)
 		VALUES (?,?,strftime('%s','now'))

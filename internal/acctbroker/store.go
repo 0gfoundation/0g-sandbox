@@ -203,6 +203,7 @@ type Store interface {
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
 	OrderTriples(ctx context.Context) ([]TripleVerdict, error)
+	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool) error
 }
 

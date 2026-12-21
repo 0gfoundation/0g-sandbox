@@ -86,6 +86,14 @@ func newHTTPUsageFixture(t *testing.T) *httpUsageFixture {
 			t.Fatal(err)
 		}
 	}
+	if err := store.SetTripleVerdict(context.Background(), TripleVerdict{
+		AccountID: "acc-sbx-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetTripleVerdict(context.Background(), TripleVerdict{
+		AccountID: "acc-sbx-2", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now}); err != nil {
+		t.Fatal(err)
+	}
 	return &httpUsageFixture{t: t, store: store, br: br, provKey: provKey}
 }
 

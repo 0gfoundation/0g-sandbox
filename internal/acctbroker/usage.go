@@ -137,7 +137,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		}
 		var stopUpdate int64
 		if billable && order != nil {
-			answer = b.tripleAnswer(ctx, snap, order, now)
+			answer = b.tripleAnswer(snap, order, now)
 			stopUpdate = order.StopCount
 			if answer.Verdict == "continue" {
 				stopUpdate = 0
@@ -188,20 +188,13 @@ func orderAccount(o *Order) string {
 	return o.AccountID
 }
 
-func (b *Broker) tripleAnswer(ctx context.Context, snap *snapshot, order *Order, now int64) ItemAnswer {
+func (b *Broker) tripleAnswer(snap *snapshot, order *Order, now int64) ItemAnswer {
 	key := [3]string{order.AccountID, order.PrincipalID, order.KeyID}
-	if st, ok := snap.triples[key]; ok && now-st.refreshedAt > 300 {
-		if v, err := b.Accounts.Verdict(ctx, order.AccountID, order.PrincipalID, order.KeyID); err == nil {
-			st = storedTriple{serve: v.Serve, reason: v.Reason, refreshedAt: now}
-			snap.triples[key] = st
-			tv := TripleVerdict{AccountID: order.AccountID, PrincipalID: order.PrincipalID, KeyID: order.KeyID,
-				Serve: v.Serve, Reason: v.Reason, RefreshedAt: now}
-			if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
-				zap.L().Warn("could not persist a refreshed triple verdict", zap.Error(err))
-			}
-		}
+	st, ok := snap.triples[key]
+	if !ok || now-st.refreshedAt > verdictStaleSecs {
+		return ItemAnswer{Verdict: "stop", Reason: "account_unreachable"}
 	}
-	if st, ok := snap.triples[key]; ok && !st.serve {
+	if !st.serve {
 		return ItemAnswer{Verdict: "stop", Reason: st.reason}
 	}
 	if snap.keyUnusable[order.KeyID] {
