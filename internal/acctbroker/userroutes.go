@@ -133,6 +133,9 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	if err := strictDecode(body, &req); err != nil {
 		return statusBody(http.StatusBadRequest), http.StatusBadRequest
 	}
+	if !validSize(req.CPU, req.MemGB, req.DiskGB) {
+		return statusBody(http.StatusBadRequest), http.StatusBadRequest
+	}
 	verdict, err := b.Accounts.Verdict(ctx, uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
 	if err != nil {
 		return statusBody(http.StatusServiceUnavailable), http.StatusServiceUnavailable
@@ -158,11 +161,13 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	}
 	var lastStatus int
 	for i, cand := range cands {
-		cost := appauth.PrecheckCost(req.CPU, req.MemGB, req.DiskGB, &cand.Rate)
-		covered := true
-		for _, sc := range verdict.Scopes {
-			if sc.LeftMicros == nil || *sc.LeftMicros < cost {
-				covered = false
+		cost, ok := checkedPrecheckCost(req.CPU, req.MemGB, req.DiskGB, &cand.Rate)
+		covered := ok
+		if covered {
+			for _, sc := range verdict.Scopes {
+				if sc.LeftMicros == nil || *sc.LeftMicros < cost {
+					covered = false
+				}
 			}
 		}
 		if !covered {
@@ -200,6 +205,13 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			if err := json.Unmarshal(respBody, &pr); err != nil || pr.ID == "" {
 				b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
 				continue
+			}
+			if pr.CPU != req.CPU || pr.MemGB != req.MemGB || pr.DiskGB != req.DiskGB {
+				b.ProviderGateway.Forward(ctx, &cand, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
+				b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
+				return writeJSON(http.StatusConflict, map[string]any{
+					"error": "size_mismatch", "cpu": pr.CPU, "mem_gb": pr.MemGB, "disk_gb": pr.DiskGB,
+				}), http.StatusConflict
 			}
 			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, pr.CPU, pr.MemGB, pr.DiskGB, cand.Rate); err != nil {
 				return statusBody(http.StatusInternalServerError), http.StatusInternalServerError

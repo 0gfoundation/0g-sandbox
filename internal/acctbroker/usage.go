@@ -139,7 +139,13 @@ func (b *Broker) accountItems(providerAppID string, order *Order, item *UsageIte
 		if qty == 0 {
 			return
 		}
-		amount := appauth.Amount(qty, rate)
+		amount, ok := checkedAmount(qty, rate)
+		if !ok {
+			zap.L().Warn("usage amount overflows; item refused",
+				zap.String("provider", providerAppID), zap.String("sandbox", item.SandboxID),
+				zap.String("sku", sku), zap.Int64("quantity_micros", qty), zap.Int64("rate_micros", rate))
+			return
+		}
 		out = append(out, AccountItem{
 			EventID:        eventID(providerAppID, item.SandboxID, sku, windowStart),
 			WindowStart:    windowStart,

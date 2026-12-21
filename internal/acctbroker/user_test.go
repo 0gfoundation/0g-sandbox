@@ -63,13 +63,15 @@ func (s *stubAccount) ReclaimCheck(ctx context.Context, accountID string) (bool,
 func left(v int64) *int64 { return &v }
 
 type fakeProviderServer struct {
-	mu       sync.Mutex
-	appID    string
-	failMode string
-	failN    atomic.Int64
-	creates  atomic.Int64
-	owner    string
-	pins     []string
+	mu             sync.Mutex
+	appID          string
+	failMode       string
+	failN          atomic.Int64
+	creates        atomic.Int64
+	deletes        atomic.Int64
+	answerCpuDelta int64
+	owner          string
+	pins           []string
 }
 
 func testProviderHandler(p *fakeProviderServer, resolver appauth.Resolver, nonces appauth.NonceStore, t *testing.T) http.Handler {
@@ -103,10 +105,16 @@ func testProviderHandler(p *fakeProviderServer, resolver appauth.Resolver, nonce
 			mem, _ := req["mem_gb"].(float64)
 			disk, _ := req["disk_gb"].(float64)
 			id := fmt.Sprintf("sbx-%s-%d", p.appID, p.creates.Load())
-			w.Write([]byte(fmt.Sprintf(`{"id":%q,"cpu":%d,"mem_gb":%d,"disk_gb":%d,"state":"started"}`, id, int(cpu)+1, int(mem), int(disk))))
+			w.Write([]byte(fmt.Sprintf(`{"id":%q,"cpu":%d,"mem_gb":%d,"disk_gb":%d,"state":"started"}`, id, int(cpu)+int(p.answerCpuDelta), int(mem), int(disk))))
 		case "/api/sandbox/list-all":
 			w.WriteHeader(http.StatusForbidden)
 		default:
+			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodDelete {
+				p.deletes.Add(1)
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(`{}`))
+				return
+			}
 			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {
 				w.WriteHeader(http.StatusOK)
 				w.Write([]byte(`{}`))
@@ -302,7 +310,7 @@ func TestCreatePlacesSandboxWithCheapestProvider(t *testing.T) {
 	if len(orders) != 1 || orders[0].State != OrderOpen || orders[0].ProviderAppID != "prov-1" {
 		t.Fatalf("orders = %+v", orders)
 	}
-	if orders[0].CPU != 3 || orders[0].MemGB != 4 || orders[0].DiskGB != 10 {
+	if orders[0].CPU != 2 || orders[0].MemGB != 4 || orders[0].DiskGB != 10 {
 		t.Fatalf("recorded spec = %+v", orders[0])
 	}
 	if orders[0].SandboxID == "" {
