@@ -480,11 +480,11 @@ func (h *Handler) accountDelete(c *gin.Context) {
 	if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
 		ctx := context.WithoutCancel(c.Request.Context())
 		if rec, err := h.Account.Ledger.Get(ctx, id); err == nil {
-			w := *rec
-			w.DeleteIntent = true
-			h.Account.Ledger.Save(ctx, &w) //nolint:errcheck
-			closedLed, _ := json.Marshal(orderLedger{OrderID: w.OrderID, SandboxID: id, State: orderStateClosed, ClosedAt: time.Now().Unix()})
-			h.rdb.Set(ctx, acctOrderKeyPrefix+w.OrderID, string(closedLed), closedOrderTTL) //nolint:errcheck
+			if err := h.Account.Ledger.MarkDeleteIntent(ctx, id); err != nil {
+				h.log.Error("acctusage: mark delete intent", zap.String("id", id), zap.Error(err))
+			}
+			closedLed, _ := json.Marshal(orderLedger{OrderID: rec.OrderID, SandboxID: id, State: orderStateClosed, ClosedAt: time.Now().Unix()})
+			h.rdb.Set(ctx, acctOrderKeyPrefix+rec.OrderID, string(closedLed), closedOrderTTL) //nolint:errcheck
 		}
 	}
 }

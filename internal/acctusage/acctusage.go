@@ -26,6 +26,8 @@ const (
 
 	orderKeyPrefix = "acctorder:"
 
+	deleteIntentKeyPrefix = "acct:delint:"
+
 	orderLabel     = "0g-order"
 	principalLabel = "0g-principal"
 	keyLabel       = "0g-key"
@@ -173,6 +175,19 @@ func (l *Ledger) GetOrderState(ctx context.Context, orderID string) (orderKeyRec
 	return rec, true
 }
 
+func (l *Ledger) MarkDeleteIntent(ctx context.Context, sandboxID string) error {
+	return l.rdb.Set(ctx, deleteIntentKeyPrefix+sandboxID, "1", 0).Err()
+}
+
+func (l *Ledger) HasDeleteIntent(ctx context.Context, sandboxID string) bool {
+	n, err := l.rdb.Exists(ctx, deleteIntentKeyPrefix+sandboxID).Result()
+	return err == nil && n == 1
+}
+
+func (l *Ledger) ClearDeleteIntent(ctx context.Context, sandboxID string) error {
+	return l.rdb.Del(ctx, deleteIntentKeyPrefix+sandboxID).Err()
+}
+
 func (l *Ledger) SetOrderCreated(ctx context.Context, orderID, sandboxID string) error {
 	b, err := json.Marshal(orderKeyRecord{OrderID: orderID, SandboxID: sandboxID, State: "created"})
 	if err != nil {
@@ -289,6 +304,9 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 		if rec.Closed {
 			continue
+		}
+		if !rec.DeleteIntent && s.ledger.HasDeleteIntent(ctx, rec.SandboxID) {
+			rec.DeleteIntent = true
 		}
 		if rec.DeleteIntent {
 			s.closeWithIntent(ctx, rec, win)
@@ -417,6 +435,9 @@ func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win int64) {
 	rec.Closed = true
 	if err := s.ledger.Save(ctx, rec); err != nil {
 		s.log.Error("acctusage: close record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+	}
+	if err := s.ledger.ClearDeleteIntent(ctx, rec.SandboxID); err != nil {
+		s.log.Error("acctusage: clear delete intent", zap.String("sandbox", rec.SandboxID), zap.Error(err))
 	}
 }
 
