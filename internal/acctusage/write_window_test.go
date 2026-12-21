@@ -39,6 +39,30 @@ func TestSamplesTakeTheWindowOfTheMomentTheyAreWritten(t *testing.T) {
 	}
 }
 
+func TestAnUnacknowledgedTickThatCrossesTheMinuteWritesIntoTheNewMinute(t *testing.T) {
+	f := newFixture(t)
+	getter := &hangingGetter{clock: f.clock, advance: 3}
+	f.sampler = samplerWithLookup(t, f, &recordingAlerter{}, getter)
+	for _, id := range []string{"sb-00", "sb-m"} {
+		if err := f.ledger.Create(context.Background(), seeded(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.lister.frames = [][]daytona.Sandbox{{acct("sb-00", "started")}}
+	f.clock.t = anchor - 2
+
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if w, err := f.ledger.Window(context.Background(), "sb-00", anchor-WindowSeconds); err == nil {
+		t.Fatalf("a tick that finishes past the minute must not write the minute it started in: %+v", w)
+	}
+	if _, err := f.ledger.Window(context.Background(), "sb-00", anchor); err != nil {
+		t.Fatalf("the sample must land in the window of the moment it is written: %v", err)
+	}
+}
+
 func TestAnAcknowledgedWindowIsNeverWrittenAgain(t *testing.T) {
 	f := newFixture(t)
 	f.sampler = samplerWithLookup(t, f, &recordingAlerter{}, goneGetter)
