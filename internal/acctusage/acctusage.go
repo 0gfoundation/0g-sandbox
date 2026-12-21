@@ -239,6 +239,8 @@ type Sampler struct {
 	clock   Clock
 	log     *zap.Logger
 	alerter alert.Alerter
+
+	OnWindowWritten func()
 }
 
 func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logger, alerter alert.Alerter) *Sampler {
@@ -381,6 +383,9 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 	if err := s.ledger.AddWindow(ctx, *w); err != nil {
 		s.log.Error("acctusage: write window", zap.String("sandbox", rec.SandboxID), zap.Error(err))
 		return
+	}
+	if s.OnWindowWritten != nil {
+		s.OnWindowWritten()
 	}
 	rec.LastWindow = win
 	rec.LastSampleAt = now

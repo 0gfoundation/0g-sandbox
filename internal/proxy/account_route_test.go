@@ -344,9 +344,12 @@ func TestAccountRoute_StopDeleteArchive(t *testing.T) {
 	if json.Unmarshal([]byte(v), &closedLed) != nil || closedLed.State != orderStateClosed {
 		t.Errorf("order must be closed after delete, got %q", v)
 	}
+	if n, _ := f.rdb.Exists(context.Background(), "acct:delint:sb-a").Result(); n != 1 {
+		t.Error("delete must mark its intent in the dedicated key for the sampler to close the record")
+	}
 	rec, err := f.h.Account.Ledger.Get(context.Background(), "sb-a")
-	if err != nil || !rec.DeleteIntent || rec.Closed {
-		t.Errorf("delete must mark intent and let the sampler emit the final window: %+v %v", rec, err)
+	if err != nil || rec.DeleteIntent || rec.Closed {
+		t.Errorf("the handler must not rewrite the record; the sampler closes it: %+v %v", rec, err)
 	}
 	for _, b := range *f.captured {
 		if strings.Contains(string(b), "archive") {
