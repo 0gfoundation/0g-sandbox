@@ -100,7 +100,7 @@ func TestExpiryOfTheLastUnsentWindowClosesTheOrderAndRetiresTheRecord(t *testing
 	ticks := &fixture{ledger: f.ledger, lister: f.lister, clock: f.clock, sampler: sampler}
 	runTicks(t, ticks, []int64{anchor, anchor + 15}, oneState("started", 2))
 	runTicks(t, ticks, []int64{anchor + 60}, [][]daytona.Sandbox{})
-	assertOrderEnded(t, f, "o-sb", "sb", anchor)
+	assertOrderEnded(t, f, "o-sb", "sb", anchor+60)
 
 	f.clock.t = anchor + 7*3600
 	if err := sampler.Tick(context.Background()); err != nil {

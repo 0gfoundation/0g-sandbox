@@ -197,6 +197,14 @@ func (l *Ledger) SetOrderCreated(ctx context.Context, orderID, sandboxID string)
 	return l.rdb.Set(ctx, orderKeyPrefix+orderID, b, 0).Err()
 }
 
+func (l *Ledger) SetOrderClosed(ctx context.Context, orderID, sandboxID string, closedAt int64) error {
+	b, err := json.Marshal(orderKeyRecord{OrderID: orderID, SandboxID: sandboxID, State: "closed", ClosedAt: closedAt})
+	if err != nil {
+		return err
+	}
+	return l.rdb.Set(ctx, orderKeyPrefix+orderID, b, 30*24*time.Hour).Err()
+}
+
 func windowKey(sid string, start int64) string {
 	return fmt.Sprintf("%s%s:%d", windowKeyPrefix, sid, start)
 }
@@ -310,7 +318,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			rec.DeleteIntent = true
 		}
 		if rec.DeleteIntent {
-			s.closeWithIntent(ctx, rec, win)
+			s.closeWithIntent(ctx, rec, win, now)
 			continue
 		}
 		sb, seen := present[rec.SandboxID]
@@ -324,7 +332,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			if rec.LastSampleAt > 0 {
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, false, false)
 			}
-			s.closeAtWindow(ctx, rec, win)
+			s.closeAtWindow(ctx, rec, win, now)
 		}
 	}
 	return s.purge(ctx, now-int64(WindowHold.Seconds()))
@@ -435,7 +443,7 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 	}
 }
 
-func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win int64) {
+func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win, now int64) {
 	start := rec.LastWindow
 	if rec.LastSampleAt == 0 || start <= rec.AckedWindow {
 		start = win
@@ -458,12 +466,19 @@ func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win int64) {
 	if err := s.ledger.Save(ctx, rec); err != nil {
 		s.log.Error("acctusage: close record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
 	}
+	s.closeOrder(ctx, rec, now)
+}
+
+func (s *Sampler) closeOrder(ctx context.Context, rec *Record, now int64) {
+	if err := s.ledger.SetOrderClosed(ctx, rec.OrderID, rec.SandboxID, now); err != nil {
+		s.log.Error("acctusage: close order key", zap.String("order", rec.OrderID), zap.Error(err))
+	}
 	if err := s.ledger.ClearDeleteIntent(ctx, rec.SandboxID); err != nil {
 		s.log.Error("acctusage: clear delete intent", zap.String("sandbox", rec.SandboxID), zap.Error(err))
 	}
 }
 
-func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win int64) {
+func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win, now int64) {
 	if win <= rec.AckedWindow {
 		return
 	}
@@ -485,6 +500,7 @@ func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win int64) {
 	if err := s.ledger.Save(ctx, rec); err != nil {
 		s.log.Error("acctusage: close record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
 	}
+	s.closeOrder(ctx, rec, now)
 }
 
 func (s *Sampler) fillGapWindows(ctx context.Context, rec *Record, fromWin, toWin int64, runningAcross bool, presentAfter bool) {
@@ -533,6 +549,10 @@ func (s *Sampler) purge(ctx context.Context, cutoff int64) error {
 		parts := strings.Split(m, ":")
 		if len(parts) != 2 {
 			continue
+		}
+		if w, err := s.ledger.Window(ctx, parts[0], mustAtoi64(parts[1])); err == nil && w.Closed {
+			pipe.Del(ctx, ledgerKey(parts[0]))
+			pipe.ZRem(ctx, ledgerIndexKey, parts[0])
 		}
 		pipe.Del(ctx, windowKey(parts[0], mustAtoi64(parts[1])))
 		pipe.ZRem(ctx, windowIndexKey, m)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+	"go.uber.org/zap"
 )
 
 func labelledAccountSandbox(id, orderID string) daytona.Sandbox {
@@ -51,6 +52,7 @@ func TestAccountRoute_RepeatCreateOneHourAfterDeleteAnswersOrderClosed(t *testin
 	if w := f.do(t, http.MethodDelete, "/api/sandbox/sb-a", nil, basePayload()); w.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
 	}
+	closeOrderThroughSampler(t, f)
 	f.mr.FastForward(time.Hour)
 	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-del")); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "order_closed") {
 		t.Fatalf("repeat create an hour after delete must answer order_closed, got %d %s", w.Code, w.Body.String())
@@ -113,5 +115,23 @@ func TestAccountRoute_InFlightOrderKeyExpiresAfterTenMinutes(t *testing.T) {
 	}
 	if ttl := f.mr.TTL("acctorder:o-flight"); ttl != 0 {
 		t.Errorf("a completed create must leave a durable order key, got TTL %v", ttl)
+	}
+}
+
+type emptyLister struct{}
+
+func (emptyLister) ListSandboxes(context.Context) ([]daytona.Sandbox, error) { return nil, nil }
+
+type samplerClock struct{ t int64 }
+
+func (c *samplerClock) Now() time.Time { return time.Unix(c.t, 0) }
+
+func closeOrderThroughSampler(t *testing.T, f *accountRouteFixture) {
+	t.Helper()
+	now := time.Now().Unix()
+	ledger := acctusage.NewLedger(f.rdb)
+	sampler := acctusage.NewSampler(ledger, emptyLister{}, &samplerClock{t: now}, zap.NewNop(), nil)
+	if err := sampler.Tick(context.Background()); err != nil {
+		t.Fatalf("sampler tick: %v", err)
 	}
 }

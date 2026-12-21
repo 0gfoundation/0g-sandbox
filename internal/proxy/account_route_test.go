@@ -339,16 +339,20 @@ func TestAccountRoute_StopDeleteArchive(t *testing.T) {
 	if w := f.do(t, http.MethodDelete, "/api/sandbox/sb-a", nil, basePayload()); w.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
 	}
+	if n, _ := f.rdb.Exists(context.Background(), "acct:delint:sb-a").Result(); n != 1 {
+		t.Error("delete must mark its intent in the dedicated key for the sampler to close the record")
+	}
+	closeOrderThroughSampler(t, f)
 	v, _ := f.rdb.Get(context.Background(), "acctorder:o-10").Result()
 	var closedLed orderLedger
 	if json.Unmarshal([]byte(v), &closedLed) != nil || closedLed.State != orderStateClosed {
 		t.Errorf("order must be closed after delete, got %q", v)
 	}
-	if n, _ := f.rdb.Exists(context.Background(), "acct:delint:sb-a").Result(); n != 1 {
-		t.Error("delete must mark its intent in the dedicated key for the sampler to close the record")
+	if n, _ := f.rdb.Exists(context.Background(), "acct:delint:sb-a").Result(); n != 0 {
+		t.Error("the sampler must clear the delete intent when it closes the order")
 	}
 	rec, err := f.h.Account.Ledger.Get(context.Background(), "sb-a")
-	if err != nil || rec.DeleteIntent || rec.Closed {
+	if err != nil || !rec.Closed {
 		t.Errorf("the handler must not rewrite the record; the sampler closes it: %+v %v", rec, err)
 	}
 	for _, b := range *f.captured {
