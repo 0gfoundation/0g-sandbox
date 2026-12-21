@@ -311,6 +311,7 @@ type Sampler struct {
 	adoptionAlerts    map[string]int64
 
 	mu                  sync.Mutex
+	lockWaited          func()
 	missingSince        map[string]int64
 	reappearanceAlerted map[string]bool
 	missingAlertAt      map[string]int64
@@ -323,6 +324,7 @@ func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logg
 	}
 	return &Sampler{
 		ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter,
+		RetireLockWait:   DefaultRetireLockWait,
 		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
 		adoptionAlerts:      map[string]int64{},
 		missingSince:        map[string]int64{},
@@ -346,7 +348,40 @@ func (s *Sampler) Run(ctx context.Context) {
 	}
 }
 
+func (s *Sampler) lockFor(ctx context.Context) bool {
+	if s.mu.TryLock() {
+		return true
+	}
+	if s.lockWaited != nil {
+		s.lockWaited()
+	}
+	wait := s.RetireLockWait
+	if wait <= 0 {
+		wait = DefaultRetireLockWait
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		if s.mu.TryLock() {
+			return true
+		}
+		var timer <-chan time.Time
+		if time.Now().Before(deadline) {
+			timer = time.After(10 * time.Millisecond)
+		}
+		if timer == nil {
+			return false
+		}
+		select {
+		case <-timer:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 func (s *Sampler) Tick(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	startAt := s.clock.Now()
 	now := startAt.Unix()
 	win := now - now%WindowSeconds
@@ -391,9 +426,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 		sb, seen := raw[rec.SandboxID]
 		if seen {
-			s.mu.Lock()
 			_, wasMissing := s.missingSince[rec.SandboxID]
-			s.mu.Unlock()
 			s.noteBack(rec.SandboxID)
 			s.repairOrderKey(ctx, rec)
 			started := strings.EqualFold(sb.State, "started")
@@ -567,15 +600,11 @@ func (s *Sampler) confirmMissing(ctx context.Context, recs []*Record, present ma
 }
 
 func (s *Sampler) noteBack(sandboxID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.missingSince, sandboxID)
 	delete(s.missingAlertAt, sandboxID)
 }
 
 func (s *Sampler) noteMissing(ctx context.Context, sandboxID string, now int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.reappearanceAlerted, sandboxID)
 	first, ok := s.missingSince[sandboxID]
 	if !ok {
@@ -642,8 +671,6 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 }
 
 func (s *Sampler) forgetState(sandboxID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.reappearanceAlerted, sandboxID)
 	delete(s.missingSince, sandboxID)
 	delete(s.missingAlertAt, sandboxID)
@@ -713,7 +740,13 @@ var ErrLookupUnavailable = errors.New("acctusage: sandbox lookup unavailable")
 
 var ErrLockBusy = errors.New("acctusage: the sampler is busy")
 
+const DefaultRetireLockWait = 20 * time.Second
+
 func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force bool) (*RetireResult, error) {
+	if !s.lockFor(ctx) {
+		return nil, ErrLockBusy
+	}
+	defer s.mu.Unlock()
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {
 		return nil, err

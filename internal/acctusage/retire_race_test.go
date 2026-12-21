@@ -38,10 +38,26 @@ type hookGetter struct {
 	block   chan struct{}
 }
 
+func (g *hookGetter) enter() {
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
+}
+
 func (g *hookGetter) GetSandbox(context.Context, string) (*daytona.Sandbox, error) {
-	g.entered <- struct{}{}
+	g.enter()
 	<-g.block
 	return nil, daytona.ErrNotFound
+}
+
+func onceSignal(ch chan struct{}) func() {
+	return func() {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *Sampler) tickInBackground() chan error {
@@ -56,9 +72,11 @@ func TestRetireDuringATickIsSerialized(t *testing.T) {
 		frames:  [][]daytona.Sandbox{{acct("sb", "started")}, {acct("sb", "started")}},
 		blockOn: 2, entered: make(chan struct{}), block: make(chan struct{}),
 	}
-	getter := &hookGetter{entered: make(chan struct{}), block: make(chan struct{})}
+	getter := &hookGetter{entered: make(chan struct{}, 1), block: make(chan struct{})}
+	waited := make(chan struct{})
 	f.sampler = NewSampler(f.ledger, lister, f.clock, zap.NewNop(), nil)
 	f.sampler.Lookup = getter
+	f.sampler.lockWaited = onceSignal(waited)
 	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +94,12 @@ func TestRetireDuringATickIsSerialized(t *testing.T) {
 		_, err := f.sampler.RetireOrder(context.Background(), "o-sb", "race", false)
 		retireDone <- err
 	}()
-	<-getter.entered
+	select {
+	case <-getter.entered:
+	case <-waited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("neither the lookup nor the lock wait fired")
+	}
 	close(lister.block)
 	if err := <-tickDone; err != nil {
 		t.Fatal(err)

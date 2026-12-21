@@ -152,6 +152,9 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 		case errors.Is(err, acctusage.ErrLookupUnavailable):
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
 			return
+		case errors.Is(err, acctusage.ErrLockBusy):
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sampler busy"})
+			return
 		default:
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "order store unavailable"})
 			return
