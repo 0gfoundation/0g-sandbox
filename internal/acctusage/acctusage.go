@@ -1,6 +1,7 @@
 package acctusage
 
 import (
+	"strconv"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
-	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 )
 
@@ -97,7 +97,7 @@ func (l *Ledger) Create(ctx context.Context, rec Record) error {
 		return err
 	}
 	pipe := l.rdb.Pipeline()
-	pipe.Set(ctx, ledgerKey(rec.SandboxID), b, 0)
+	pipe.SetNX(ctx, ledgerKey(rec.SandboxID), b, 0)
 	pipe.ZAdd(ctx, ledgerIndexKey, redis.Z{Score: float64(rec.CreatedAt), Member: rec.SandboxID})
 	_, err = pipe.Exec(ctx)
 	return err
@@ -289,7 +289,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	}
 	present := make(map[string]daytona.Sandbox, len(sbs))
 	for _, sb := range sbs {
-		if billingmode.IsAccount(sb.Labels) {
+		if sb.Labels["0g-billing"] == "account" || strings.HasPrefix(sb.Labels["daytona-owner"], "acct:") {
 			present[sb.ID] = sb
 		}
 	}
@@ -345,24 +345,31 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 			continue
 		}
 		orderID := sb.Labels[orderLabel]
-		if orderID == "" {
-			s.log.Error("acctusage: adoption failed: sandbox without a ledger record and without 0g-order", zap.String("sandbox", id))
+		owner := sb.Labels["daytona-owner"]
+		accountID := strings.TrimPrefix(owner, "acct:")
+		if orderID == "" || !strings.HasPrefix(owner, "acct:") || accountID == "" || !validRateLabel(sb.Labels[rateLabel]) {
+			s.log.Error("acctusage: adoption failed: sandbox with broken labels", zap.String("sandbox", id))
 			s.alerter.Notify(ctx, alert.Kind("acctusage_adoption_failed"), alert.SeverityCritical,
 				"acctusage: account sandbox without a ledger record could not be adopted", map[string]any{"sandbox": id})
 			continue
 		}
-		if order, ok := s.ledger.GetOrderState(ctx, orderID); ok && order.State == "closed" {
-			closedAt := order.ClosedAt
-			if closedAt == 0 || now-closedAt > 600 {
-				s.log.Error("acctusage: a closed order's sandbox is still listed", zap.String("sandbox", id), zap.String("order", orderID))
-				s.alerter.Notify(ctx, alert.Kind("acctusage_closed_order_listed"), alert.SeverityCritical,
-					"acctusage: a closed order's sandbox is still listed ten minutes after closing", map[string]any{"sandbox": id, "order": orderID})
+		if order, ok := s.ledger.GetOrderState(ctx, orderID); ok {
+			if order.State == "closed" {
+				closedAt := order.ClosedAt
+				if closedAt == 0 || now-closedAt > 600 {
+					s.log.Error("acctusage: a closed order's sandbox is still listed", zap.String("sandbox", id), zap.String("order", orderID))
+					s.alerter.Notify(ctx, alert.Kind("acctusage_closed_order_listed"), alert.SeverityCritical,
+						"acctusage: a closed order's sandbox is still listed ten minutes after closing", map[string]any{"sandbox": id, "order": orderID})
+				}
+				continue
 			}
-			continue
+			if order.State == "inflight" {
+				continue
+			}
 		}
 		rec := Record{
 			SandboxID: id, OrderID: orderID,
-			AccountID: strings.TrimPrefix(sb.Labels["daytona-owner"], "acct:"),
+			AccountID: accountID,
 			Principal: sb.Labels[principalLabel], KeyID: sb.Labels[keyLabel], Rate: sb.Labels[rateLabel],
 			CPU: sb.CPU, MemGB: sb.Memory, DiskGB: sb.Disk, CreatedAt: now,
 		}
@@ -379,6 +386,20 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 		adopted[id] = true
 	}
 	return adopted
+}
+
+func validRateLabel(v string) bool {
+	parts := strings.Split(v, ":")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		n, err := strconv.ParseInt(p, 10, 64)
+		if err != nil || n < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, started bool, now int64) {
