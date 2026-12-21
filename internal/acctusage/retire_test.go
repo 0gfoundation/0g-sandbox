@@ -66,6 +66,7 @@ func TestRetireClosesAMissingUnconfirmedRecord(t *testing.T) {
 		MaxStaleSecs: 600, Mock: true, Log: zap.NewNop(),
 		Now: func() time.Time { return time.Unix(f.clock.t, 0) },
 	})
+	f.clock.t = anchor + 720
 	if err := reporter.ReportOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,8 @@ func TestOrdersListsLedgerRecordsForTheOperator(t *testing.T) {
 		}
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb-a", "started"), acct("sb-m", "started")}})
-	runTicks(t, f, []int64{anchor + 15, anchor + 30}, [][]daytona.Sandbox{{acct("sb-a", "started")}, {}})
+	f.lister.calls = 0
+	runTicks(t, f, []int64{anchor + 15, anchor + 30}, [][]daytona.Sandbox{{acct("sb-a", "started")}, {acct("sb-a", "started")}})
 
 	views, err := f.sampler.Orders(context.Background())
 	if err != nil {
@@ -139,7 +141,7 @@ func TestOrdersListsLedgerRecordsForTheOperator(t *testing.T) {
 	if open.OrderID != "o-sb-a" || open.AccountID != "acc-1" || open.State != "created" || open.Closed || open.MissingSince != 0 {
 		t.Fatalf("a listed sandbox must show as an open created order, got %+v", open)
 	}
-	if open.LastSampleAt != anchor {
+	if open.LastSampleAt != anchor+30 {
 		t.Fatalf("the last sample time must be the sampling tick, got %d", open.LastSampleAt)
 	}
 	stuck := bySandbox["sb-m"]

@@ -53,6 +53,12 @@ const (
 	reappearanceGapSecs int64 = 5 * WindowSeconds
 )
 
+var (
+	ErrOrderNotFound = errors.New("acctusage: order not found")
+	ErrOrderClosed   = errors.New("acctusage: order already closed")
+	ErrSandboxListed = errors.New("acctusage: sandbox still listed")
+)
+
 var confirmationLookupTimeout = 3 * time.Second
 
 type Clock interface {
@@ -304,6 +310,7 @@ type Sampler struct {
 	closedOrderAlerts map[string]int64
 	adoptionAlerts    map[string]int64
 
+	mu                  sync.Mutex
 	missingSince        map[string]int64
 	reappearanceAlerted map[string]bool
 	missingAlertAt      map[string]int64
@@ -349,7 +356,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	}
 	present := make(map[string]daytona.Sandbox, len(sbs))
 	for _, sb := range sbs {
-		if sb.Labels["0g-billing"] == "account" || strings.HasPrefix(sb.Labels["daytona-owner"], "acct:") {
+		if accountLabeled(sb) {
 			present[sb.ID] = sb
 		}
 	}
@@ -382,7 +389,9 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 		sb, seen := present[rec.SandboxID]
 		if seen {
+			s.mu.Lock()
 			_, wasMissing := s.missingSince[rec.SandboxID]
+			s.mu.Unlock()
 			s.noteBack(rec.SandboxID)
 			s.repairOrderKey(ctx, rec)
 			started := strings.EqualFold(sb.State, "started")
@@ -556,11 +565,15 @@ func (s *Sampler) confirmMissing(ctx context.Context, recs []*Record, present ma
 }
 
 func (s *Sampler) noteBack(sandboxID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.missingSince, sandboxID)
 	delete(s.missingAlertAt, sandboxID)
 }
 
 func (s *Sampler) noteMissing(ctx context.Context, sandboxID string, now int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.reappearanceAlerted, sandboxID)
 	first, ok := s.missingSince[sandboxID]
 	if !ok {
@@ -627,6 +640,8 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 }
 
 func (s *Sampler) forgetState(sandboxID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.reappearanceAlerted, sandboxID)
 	delete(s.missingSince, sandboxID)
 	delete(s.missingAlertAt, sandboxID)
@@ -639,6 +654,10 @@ func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win, now int
 	if rec.LastSampleAt == 0 || start <= rec.AckedWindow {
 		start = win
 	}
+	s.closeRecord(ctx, rec, start, now)
+}
+
+func (s *Sampler) closeRecord(ctx context.Context, rec *Record, start, now int64) {
 	var w *Window
 	if existing, err := s.ledger.Window(ctx, rec.SandboxID, start); err == nil {
 		w = existing
@@ -669,30 +688,108 @@ func (s *Sampler) closeOrder(ctx context.Context, rec *Record, now int64) {
 	}
 }
 
+type OrderView struct {
+	OrderID      string `json:"order_id"`
+	SandboxID    string `json:"sandbox_id"`
+	AccountID    string `json:"account_id"`
+	State        string `json:"state"`
+	LastSampleAt int64  `json:"last_sample_at"`
+	MissingSince int64  `json:"missing_since"`
+	Closed       bool   `json:"closed"`
+}
+
+func (s *Sampler) Retire(ctx context.Context, orderID, reason string) (*Record, error) {
+	recs, err := s.ledger.Records(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rec *Record
+	for _, r := range recs {
+		if r.OrderID == orderID {
+			rec = r
+			break
+		}
+	}
+	if rec == nil {
+		return nil, ErrOrderNotFound
+	}
+	if rec.Closed {
+		return rec, ErrOrderClosed
+	}
+	listed, err := s.sandboxListed(ctx, rec.SandboxID)
+	if err != nil {
+		return nil, err
+	}
+	if listed {
+		return rec, ErrSandboxListed
+	}
+	now := s.clock.Now().Unix()
+	win := now - now%WindowSeconds
+	if win <= rec.AckedWindow {
+		win = rec.AckedWindow + WindowSeconds
+	}
+	s.forgetState(rec.SandboxID)
+	s.closeRecord(ctx, rec, win, now)
+	s.log.Warn("acctusage: an operator retired a stuck account order",
+		zap.String("order", orderID), zap.String("sandbox", rec.SandboxID), zap.String("reason", reason))
+	s.alerter.Notify(ctx, alert.Kind("acctusage_order_retired"), alert.SeverityWarning,
+		"acctusage: an operator retired a stuck account order",
+		map[string]any{"order": orderID, "sandbox": rec.SandboxID, "reason": reason})
+	return rec, nil
+}
+
+func (s *Sampler) sandboxListed(ctx context.Context, sandboxID string) (bool, error) {
+	sbs, err := s.lister.ListSandboxes(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, sb := range sbs {
+		if sb.ID == sandboxID && accountLabeled(sb) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func accountLabeled(sb daytona.Sandbox) bool {
+	return sb.Labels["0g-billing"] == "account" || strings.HasPrefix(sb.Labels["daytona-owner"], "acct:")
+}
+
+func (s *Sampler) Orders(ctx context.Context) ([]OrderView, error) {
+	recs, err := s.ledger.Records(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(recs) > 500 {
+		recs = recs[:500]
+	}
+	s.mu.Lock()
+	missing := make(map[string]int64, len(s.missingSince))
+	for id, at := range s.missingSince {
+		missing[id] = at
+	}
+	s.mu.Unlock()
+	views := make([]OrderView, 0, len(recs))
+	for _, rec := range recs {
+		state := "unknown"
+		if order, ok := s.ledger.GetOrderState(ctx, rec.OrderID); ok && order.State != "" {
+			state = order.State
+		}
+		views = append(views, OrderView{
+			OrderID: rec.OrderID, SandboxID: rec.SandboxID, AccountID: rec.AccountID,
+			State: state, LastSampleAt: rec.LastSampleAt, Closed: rec.Closed,
+			MissingSince: missing[rec.SandboxID],
+		})
+	}
+	return views, nil
+}
+
 func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win, now int64) {
 	s.forgetState(rec.SandboxID)
 	if win <= rec.AckedWindow {
 		return
 	}
-	var w *Window
-	if existing, err := s.ledger.Window(ctx, rec.SandboxID, win); err == nil {
-		w = existing
-	} else {
-		w = &Window{
-			SandboxID: rec.SandboxID, OrderID: rec.OrderID, AccountID: rec.AccountID,
-			CPU: rec.CPU, MemGB: rec.MemGB, DiskGB: rec.DiskGB, Start: win,
-		}
-	}
-	w.Closed = true
-	if err := s.ledger.AddWindow(ctx, *w); err != nil {
-		s.log.Error("acctusage: close window", zap.String("sandbox", rec.SandboxID), zap.Error(err))
-		return
-	}
-	rec.Closed = true
-	if err := s.ledger.Save(ctx, rec); err != nil {
-		s.log.Error("acctusage: close record", zap.String("sandbox", rec.SandboxID), zap.Error(err))
-	}
-	s.closeOrder(ctx, rec, now)
+	s.closeRecord(ctx, rec, win, now)
 }
 
 func (s *Sampler) fillGapWindows(ctx context.Context, rec *Record, fromWin, toWin int64, runningAcross bool, presentAfter bool) {
