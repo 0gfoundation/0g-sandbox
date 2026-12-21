@@ -248,9 +248,12 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	}
 	defer resp.Body.Close()
 	answerBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
 		for _, w := range windows {
 			r.deps.Ledger.MoveQueuedAside(ctx, w) //nolint:errcheck
+			if w.Closed {
+				r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
+			}
 		}
 		r.deps.Log.Error("acctusage: report refused by the broker; moved aside", zap.Int("status", resp.StatusCode), zap.Int("windows", len(windows)))
 		r.deps.Alerter.Notify(ctx, alert.Kind("acctusage_report_refused"), alert.SeverityCritical,

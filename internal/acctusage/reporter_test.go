@@ -680,10 +680,10 @@ func TestReport401RetriesEveryWindowInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := fb.calls()
-	if len(calls) != 3 {
-		t.Fatalf("the retry must deliver every window, got %d calls", len(calls))
+	if len(calls) != 4 {
+		t.Fatalf("the refused attempt plus the retry must deliver every window, got %d calls", len(calls))
 	}
-	for i, c := range calls {
+	for i, c := range calls[1:] {
 		var body map[string]any
 		if err := json.Unmarshal(c.body, &body); err != nil {
 			t.Fatal(err)

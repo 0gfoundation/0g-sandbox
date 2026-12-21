@@ -464,6 +464,10 @@ func (s *Sampler) purge(ctx context.Context, cutoff int64) error {
 		if len(parts) != 2 {
 			continue
 		}
+		if w, err := s.ledger.Window(ctx, parts[0], mustAtoi64(parts[1])); err == nil && w.Closed {
+			pipe.Del(ctx, ledgerKey(parts[0]))
+			pipe.ZRem(ctx, ledgerIndexKey, parts[0])
+		}
 		pipe.Del(ctx, windowKey(parts[0], mustAtoi64(parts[1])))
 		pipe.ZRem(ctx, windowIndexKey, m)
 	}
@@ -473,6 +477,10 @@ func (s *Sampler) purge(ctx context.Context, cutoff int64) error {
 	if len(queue) > 0 {
 		s.log.Error("acctusage: unsent windows past the 6h hold were dropped", zap.Int("count", len(queue)))
 		s.alerter.Notify(ctx, alert.Kind("acctusage_windows_dropped"), alert.SeverityCritical, "acctusage: unsent usage windows dropped after 6h hold", map[string]any{"count": len(queue)})
+	}
+	if len(silent) > 0 {
+		s.log.Error("acctusage: set-aside windows past the 6h hold were dropped", zap.Int("count", len(silent)))
+		s.alerter.Notify(ctx, alert.Kind("acctusage_windows_dropped"), alert.SeverityCritical, "acctusage: set-aside usage windows dropped after 6h hold", map[string]any{"count": len(silent)})
 	}
 	return nil
 }
