@@ -1,0 +1,85 @@
+package acctbroker
+
+import (
+	"context"
+
+	"go.uber.org/zap"
+)
+
+func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
+	pending, err := b.Store.PendingOutbox(ctx, limit)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	var firstErr error
+	var sent []int64
+	for i := range pending {
+		entry := pending[i]
+		items := make([]UsageItemReport, 0, len(entry.Items))
+		for j := range entry.Items {
+			it := entry.Items[j]
+			items = append(items, UsageItemReport{
+				EventID:        it.EventID,
+				WindowStart:    it.WindowStart,
+				WindowEnd:      it.WindowEnd,
+				AccountID:      it.AccountID,
+				PrincipalID:    it.PrincipalID,
+				KeyID:          it.KeyID,
+				SKU:            it.SKU,
+				Unit:           it.Unit,
+				QuantityMicros: it.QuantityMicros,
+				RateMicros:     it.RateMicros,
+				AmountMicros:   it.AmountMicros,
+				ProviderMicros: it.ProviderMicros,
+				ProviderID:     it.ProviderID,
+				Resource:       it.Resource,
+			})
+		}
+		if err := b.Accounts.ReportUsage(ctx, items); err != nil {
+			zap.L().Warn("account report failed; window kept for retry",
+				zap.String("provider", entry.ProviderAppID),
+				zap.String("sandbox", entry.SandboxID),
+				zap.Int64("window_start", entry.WindowStart),
+				zap.Error(err))
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sent = append(sent, entry.Seq)
+	}
+	if len(sent) > 0 {
+		if err := b.Store.MarkOutboxSent(ctx, sent); err != nil {
+			return err
+		}
+	}
+	return firstErr
+}
+
+func (b *Broker) PollFeed(ctx context.Context) error {
+	events, next, err := b.Accounts.Feed(ctx, b.feedCursor)
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		switch ev.Type {
+		case "stop":
+			if err := b.Store.SetAccountStopped(ctx, ev.AccountID, true, ev.Reason); err != nil {
+				return err
+			}
+		case "resume":
+			if err := b.Store.SetAccountStopped(ctx, ev.AccountID, false, ""); err != nil {
+				return err
+			}
+		}
+	}
+	b.feedCursor = next
+	return nil
+}
+
+func (b *Broker) ReclaimCheck(ctx context.Context, accountID string) (bool, error) {
+	return b.Accounts.ReclaimCheck(ctx, accountID)
+}

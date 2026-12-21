@@ -110,6 +110,7 @@ type Broker struct {
 	orderIDs        func() string
 	trustMu         sync.Mutex
 	trusted         map[string]bool
+	feedCursor      string
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp
