@@ -46,16 +46,24 @@ type UsageItemReport struct {
 	Resource       string
 }
 
+type ItemOutcome struct {
+	EventID string
+	Outcome string
+	Reason  string
+}
+
 type AccountEvent struct {
-	AccountID string
-	Type      string
-	Reason    string
+	AccountID   string
+	PrincipalID string
+	KeyID       string
+	Type        string
+	Reason      string
 }
 
 type AccountClient interface {
 	LookupKey(ctx context.Context, address string) (Key, error)
 	Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error)
-	ReportUsage(ctx context.Context, items []UsageItemReport) error
+	ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error)
 	Feed(ctx context.Context, cursor string) ([]AccountEvent, string, error)
 	ReclaimCheck(ctx context.Context, accountID string) (bool, error)
 }

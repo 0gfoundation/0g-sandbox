@@ -24,19 +24,23 @@ type recordingAccount struct {
 	failed          map[string]bool
 }
 
-func (c *recordingAccount) ReportUsage(ctx context.Context, items []acctbroker.UsageItemReport) error {
+func (c *recordingAccount) ReportUsage(ctx context.Context, items []acctbroker.UsageItemReport) ([]acctbroker.ItemOutcome, []acctbroker.Verdict, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(items) == 0 {
-		return nil
+		return nil, nil, nil
 	}
 	account := items[0].AccountID
 	if c.failAccountOnce[account] && !c.failed[account] {
 		c.failed[account] = true
-		return errAccountDown{}
+		return nil, nil, errAccountDown{}
 	}
 	c.applied = append(c.applied, items...)
-	return nil
+	outcomes := make([]acctbroker.ItemOutcome, 0, len(items))
+	for _, it := range items {
+		outcomes = append(outcomes, acctbroker.ItemOutcome{EventID: it.EventID, Outcome: "applied"})
+	}
+	return outcomes, nil, nil
 }
 
 func (c *recordingAccount) appliedFor(resource string) int {
@@ -118,8 +122,8 @@ func newOutboxScaleFixture(t *testing.T, sandboxes, accounts int) *outboxScaleFi
 		o := &acctbroker.Order{ID: "ord-" + sbx, ProviderAppID: "prov-1", SandboxID: sbx,
 			AccountID: account, PrincipalID: "pr-1", KeyID: "key-1",
 			CPU: 2, MemGB: 4, DiskGB: 10,
-			Rate:     appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000},
-			State:    acctbroker.OrderOpen, CreatedAt: 1, UpdatedAt: 1, OpenedAt: 1}
+			Rate:  appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000},
+			State: acctbroker.OrderOpen, CreatedAt: 1, UpdatedAt: 1, OpenedAt: 1}
 		if err := store.CreateOrder(context.Background(), o); err != nil {
 			t.Fatal(err)
 		}

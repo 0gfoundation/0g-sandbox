@@ -53,3 +53,14 @@ func TestStartRequiresServeVerdict(t *testing.T) {
 		t.Fatal("start did not ask for a verdict")
 	}
 }
+
+func TestCreateTreatsScopeWithoutBudgetAsUnlimited(t *testing.T) {
+	f := newUserFixture(t)
+	f.addListings()
+	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
+	f.accounts.verdicts["acc-1/pr-1/"+f.addr] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1"}}}
+	code, body := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, nil), nil)
+	if code != http.StatusOK {
+		t.Fatalf("create with a scope that has no budget: code %d %s", code, body)
+	}
+}

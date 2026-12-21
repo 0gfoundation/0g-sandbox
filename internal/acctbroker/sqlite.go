@@ -127,6 +127,7 @@ var migrations = []string{
 		items_json BLOB NOT NULL,
 		attempts INTEGER NOT NULL DEFAULT 0,
 		sent_at INTEGER NOT NULL DEFAULT 0,
+		never_resend INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL,
 		UNIQUE (provider_app_id, sandbox_id, window_start)
 	)`,
@@ -388,7 +389,7 @@ func (s *SQLiteStore) InsertUsageWindow(ctx context.Context, providerAppID strin
 
 func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error) {
 	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,items_json,attempts
-		FROM account_outbox WHERE sent_at=0 ORDER BY seq LIMIT ?`, limit)
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 ORDER BY seq LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -409,6 +410,10 @@ func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEnt
 }
 
 func (s *SQLiteStore) MarkOutboxSent(ctx context.Context, seqs []int64) error {
+	return s.markOutbox(ctx, seqs, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq`)
+}
+
+func (s *SQLiteStore) markOutbox(ctx context.Context, seqs []int64, prefix string) error {
 	if len(seqs) == 0 {
 		return nil
 	}
@@ -423,10 +428,14 @@ func (s *SQLiteStore) MarkOutboxSent(ctx context.Context, seqs []int64) error {
 		ph[i] = "?"
 		args[i] = v
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq IN (`+strings.Join(ph, ",")+`)`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, prefix+` IN (`+strings.Join(ph, ",")+`)`, args...); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *SQLiteStore) MarkOutboxPoisoned(ctx context.Context, seqs []int64) error {
+	return s.markOutbox(ctx, seqs, `UPDATE account_outbox SET never_resend=1 WHERE seq`)
 }
 
 func (s *SQLiteStore) SetAccountStopped(ctx context.Context, accountID string, stopped bool, reason string) error {

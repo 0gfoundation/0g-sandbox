@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 )
@@ -16,32 +18,44 @@ type KeyEntry struct {
 	PrincipalID string   `json:"principal_id"`
 	Products    []string `json:"products"`
 	ExpiresAt   int64    `json:"expires_at"`
+	Suspended   bool     `json:"suspended"`
 }
 
 type FeedEvent struct {
-	AccountID string `json:"account_id"`
-	Type      string `json:"type"`
-	Reason    string `json:"reason"`
+	AccountID   string `json:"account_id"`
+	PrincipalID string `json:"principal_id"`
+	KeyID       string `json:"key_id"`
+	Type        string `json:"type"`
+	Reason      string `json:"reason"`
 }
 
 type File struct {
-	Keys        map[string]KeyEntry `json:"keys"`
-	Balances    map[string]int64    `json:"balances"`
-	Stopped     map[string]string   `json:"stopped"`
-	Reclaim     map[string]bool     `json:"reclaim"`
-	FailReports int                 `json:"fail_report_calls"`
-	FeedEvents  []FeedEvent         `json:"feed_events"`
+	Keys           map[string]KeyEntry `json:"keys"`
+	Balances       map[string]int64    `json:"balances"`
+	Stopped        map[string]string   `json:"stopped"`
+	Reclaim        map[string]bool     `json:"reclaim"`
+	FailReports    int                 `json:"fail_report_calls"`
+	FeedEvents     []FeedEvent         `json:"feed_events"`
+	MaxItemAgeSecs int64               `json:"max_item_age_secs"`
+	MaxItemMicros  int64               `json:"max_item_micros"`
 }
 
 type Client struct {
-	mu       sync.Mutex
-	keys     map[string]KeyEntry
-	balances map[string]int64
-	stopped  map[string]string
-	reclaim  map[string]bool
-	fail     int
-	events   []FeedEvent
-	applied  map[string]bool
+	mu         sync.Mutex
+	now        func() int64
+	keys       map[string]KeyEntry
+	balances   map[string]int64
+	stopped    map[string]string
+	reclaim    map[string]bool
+	fail       int
+	events     []FeedEvent
+	applied    map[string]bool
+	forced     map[string]string
+	maxItemAge int64
+	maxItemMic int64
+	verdictCal int
+	lookupCal  int
+	reportCal  int
 }
 
 func Load(path string) (*Client, error) {
@@ -56,25 +70,49 @@ func Load(path string) (*Client, error) {
 	return NewFrom(f), nil
 }
 
+func LoadAt(path string, now func() int64) (*Client, error) {
+	c, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.now = now
+	c.mu.Unlock()
+	return c, nil
+}
+
 func NewFrom(f File) *Client {
+	return NewFromAt(f, func() int64 { return time.Now().Unix() })
+}
+
+func NewFromAt(f File, now func() int64) *Client {
 	balances := map[string]int64{}
 	for k, v := range f.Balances {
 		balances[k] = v
 	}
+	keys := map[string]KeyEntry{}
+	for k, v := range f.Keys {
+		keys[lower(k)] = v
+	}
 	return &Client{
-		keys:     f.Keys,
-		balances: balances,
-		stopped:  map[string]string{},
-		reclaim:  map[string]bool{},
-		fail:     f.FailReports,
-		events:   f.FeedEvents,
-		applied:  map[string]bool{},
+		now:        now,
+		keys:       keys,
+		balances:   balances,
+		stopped:    map[string]string{},
+		reclaim:    map[string]bool{},
+		fail:       f.FailReports,
+		events:     f.FeedEvents,
+		applied:    map[string]bool{},
+		forced:     map[string]string{},
+		maxItemAge: f.MaxItemAgeSecs,
+		maxItemMic: f.MaxItemMicros,
 	}
 }
 
 func (c *Client) LookupKey(ctx context.Context, address string) (acctbroker.Key, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.lookupCal++
 	entry, ok := c.keys[lower(address)]
 	if !ok {
 		return acctbroker.Key{}, errors.New("accountfake: unknown key")
@@ -85,12 +123,14 @@ func (c *Client) LookupKey(ctx context.Context, address string) (acctbroker.Key,
 		KeyID:       lower(address),
 		Products:    entry.Products,
 		ExpiresAt:   entry.ExpiresAt,
+		Suspended:   entry.Suspended,
 	}, nil
 }
 
 func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID string) (acctbroker.Verdict, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.verdictCal++
 	v := acctbroker.Verdict{
 		Serve:  true,
 		Scopes: []acctbroker.Scope{{Kind: "account", ID: accountID}},
@@ -99,26 +139,110 @@ func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID stri
 		v.Serve = false
 		v.Reason = reason
 	}
+	if keyID != "" {
+		if key, ok := c.keys[lower(keyID)]; ok {
+			switch {
+			case key.Suspended:
+				v.Serve = false
+				v.Reason = "key_suspended"
+			case key.ExpiresAt > 0 && key.ExpiresAt <= c.now():
+				v.Serve = false
+				v.Reason = "key_expired"
+			}
+		}
+	}
 	bal := c.balances[accountID]
 	v.Scopes[0].LeftMicros = &bal
 	return v, nil
 }
 
-func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemReport) error {
+func checkArithmetic(quantityMicros, rateMicros, amountMicros int64) bool {
+	expected := roundHalfAwayFromZero(quantityMicros, rateMicros)
+	diff := amountMicros - expected
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= 1
+}
+
+func roundHalfAwayFromZero(quantityMicros, rateMicros int64) int64 {
+	num := new(big.Int).Mul(big.NewInt(quantityMicros), big.NewInt(rateMicros))
+	quo, rem := new(big.Int).QuoRem(num, big.NewInt(1000000), new(big.Int))
+	absRem := new(big.Int).Abs(rem)
+	if absRem.Cmp(big.NewInt(500000)) >= 0 {
+		if num.Sign() < 0 {
+			quo.Sub(quo, big.NewInt(1))
+		} else {
+			quo.Add(quo, big.NewInt(1))
+		}
+	}
+	return quo.Int64()
+}
+
+func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemReport) ([]acctbroker.ItemOutcome, []acctbroker.Verdict, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.reportCal++
 	if c.fail > 0 {
 		c.fail--
-		return errors.New("accountfake: injected report failure")
+		return nil, nil, errors.New("accountfake: injected report failure")
 	}
+	outcomes := make([]acctbroker.ItemOutcome, 0, len(items))
+	accounts := map[string]bool{}
+	verdicts := []acctbroker.Verdict{}
+	now := c.now()
 	for _, it := range items {
-		if c.applied[it.EventID] {
-			continue
+		outcome := "applied"
+		reason := ""
+		accounts[it.AccountID] = true
+		switch {
+		case c.forced[it.EventID] != "":
+			outcome = c.forced[it.EventID]
+			if outcome == "duplicate" {
+				outcome = "duplicate"
+				reason = "seen"
+			}
+			if outcome == "held" {
+				reason = "manual_hold"
+			}
+			if outcome == "rejected" {
+				reason = "policy"
+			}
+			if outcome == "event_id_collision" {
+				reason = "id_collision"
+			}
+		case !checkArithmetic(it.QuantityMicros, it.RateMicros, it.AmountMicros):
+			outcome = "rejected"
+			reason = "arithmetic"
+		case c.maxItemAge > 0 && it.WindowStart < now-c.maxItemAge:
+			outcome = "rejected"
+			reason = "too_old"
+		case c.maxItemMic > 0 && it.AmountMicros > c.maxItemMic:
+			outcome = "rejected"
+			reason = "too_large"
+		case c.applied[it.EventID]:
+			outcome = "duplicate"
+			reason = "seen"
+		default:
+			c.applied[it.EventID] = true
+			c.balances[it.AccountID] -= it.AmountMicros
 		}
-		c.applied[it.EventID] = true
-		c.balances[it.AccountID] -= it.AmountMicros
+		if outcome == "held" {
+			c.applied[it.EventID] = true
+		}
+		outcomes = append(outcomes, acctbroker.ItemOutcome{EventID: it.EventID, Outcome: outcome, Reason: reason})
 	}
-	return nil
+	for account := range accounts {
+		v := acctbroker.Verdict{Serve: true, Scopes: []acctbroker.Scope{{Kind: "account", ID: account}}}
+		if reason, stopped := c.stopped[account]; stopped {
+			v.Serve = false
+			v.Reason = reason
+		}
+		bal := c.balances[account]
+		v.Scopes[0].LeftMicros = &bal
+		verdicts = append(verdicts, v)
+	}
+	return outcomes, verdicts, nil
 }
 
 func (c *Client) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountEvent, string, error) {
@@ -134,7 +258,9 @@ func (c *Client) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountE
 	}
 	var out []acctbroker.AccountEvent
 	for i := start; i < len(c.events); i++ {
-		out = append(out, acctbroker.AccountEvent{AccountID: c.events[i].AccountID, Type: c.events[i].Type, Reason: c.events[i].Reason})
+		ev := c.events[i]
+		out = append(out, acctbroker.AccountEvent{AccountID: ev.AccountID, PrincipalID: ev.PrincipalID,
+			KeyID: ev.KeyID, Type: ev.Type, Reason: ev.Reason})
 	}
 	next := ""
 	if n := start + len(out); n > start {
@@ -171,6 +297,12 @@ func (c *Client) SetStopped(accountID string, stopped bool, reason string) {
 	}
 }
 
+func (c *Client) ForceOutcome(eventID, outcome string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.forced[eventID] = outcome
+}
+
 func (c *Client) Balance(accountID string) int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -190,7 +322,13 @@ func (c *Client) AppliedEventIDs() map[string]bool {
 func (c *Client) ReportCalls() map[string]int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return map[string]int{"applied": len(c.applied)}
+	return map[string]int{"applied": len(c.applied), "calls": c.reportCal}
+}
+
+func (c *Client) Counters() (lookups, verdicts, reports int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lookupCal, c.verdictCal, c.reportCal
 }
 
 func lower(s string) string {

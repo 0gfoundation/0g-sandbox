@@ -147,6 +147,7 @@ type Store interface {
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) error
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
 	MarkOutboxSent(ctx context.Context, seqs []int64) error
+	MarkOutboxPoisoned(ctx context.Context, seqs []int64) error
 	SetAccountStopped(ctx context.Context, accountID string, stopped bool, reason string) error
 	IsAccountStopped(ctx context.Context, accountID string) (bool, string, error)
 }

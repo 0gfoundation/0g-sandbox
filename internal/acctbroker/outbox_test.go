@@ -200,7 +200,7 @@ func TestStoppedAccountAnswersStopForItsSandboxesOnly(t *testing.T) {
 
 func TestFeedEventsMarkAccountsStopped(t *testing.T) {
 	_, br, client, _ := newOutboxFixture(t, 0)
-	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-9", Type: "stop", Reason: "suspended"})
+	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-9", Type: "suspension", Reason: "suspended"})
 	if err := br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}

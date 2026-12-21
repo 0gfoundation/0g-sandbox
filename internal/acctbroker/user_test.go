@@ -52,7 +52,13 @@ func (s *stubAccount) Verdict(ctx context.Context, accountID, principalID, keyID
 	return s.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
-func (s *stubAccount) ReportUsage(ctx context.Context, items []UsageItemReport) error { return nil }
+func (s *stubAccount) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
+	outcomes := make([]ItemOutcome, 0, len(items))
+	for _, it := range items {
+		outcomes = append(outcomes, ItemOutcome{EventID: it.EventID, Outcome: "applied"})
+	}
+	return outcomes, nil, nil
+}
 func (s *stubAccount) Feed(ctx context.Context, cursor string) ([]AccountEvent, string, error) {
 	return nil, "", nil
 }

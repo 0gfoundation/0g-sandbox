@@ -165,7 +165,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		covered := ok
 		if covered {
 			for _, sc := range verdict.Scopes {
-				if sc.LeftMicros == nil || *sc.LeftMicros < cost {
+				if sc.LeftMicros != nil && *sc.LeftMicros < cost {
 					covered = false
 				}
 			}
@@ -368,7 +368,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		covered := costOK
 		if covered {
 			for _, sc := range verdict.Scopes {
-				if sc.LeftMicros == nil || *sc.LeftMicros < cost {
+				if sc.LeftMicros != nil && *sc.LeftMicros < cost {
 					covered = false
 				}
 			}
