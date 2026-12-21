@@ -37,6 +37,7 @@ type mockDaytona struct {
 	archiveFailIDs map[string]bool // POST /archive → 500
 	archived       map[string]bool // set once archive succeeds; drives GET state
 	goneIDs        map[string]bool // GET → 404 (deleted / never existed)
+	acctIDs        map[string]bool // account-route label in GET
 	srv            *httptest.Server
 }
 
@@ -47,6 +48,7 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 		archiveFailIDs: make(map[string]bool),
 		archived:       make(map[string]bool),
 		goneIDs:        make(map[string]bool),
+		acctIDs:        make(map[string]bool),
 	}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/") // ["api","sandbox",id,(action)]
@@ -83,7 +85,12 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 			if m.archived[id] {
 				state = "archived"
 			}
-			w.Write([]byte(`{"id":"` + id + `","state":"` + state + `"}`)) //nolint:errcheck
+			labels := ""
+			if m.acctIDs[id] {
+				labels = `,"labels":{"daytona-owner":"acct:a","0g-billing":"account"`
+				labels += `,"0g-order":"o-1"}`
+			}
+			w.Write([]byte(`{"id":"` + id + `","state":"` + state + `"` + labels + `}`)) //nolint:errcheck
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

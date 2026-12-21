@@ -1,0 +1,270 @@
+package acctusage
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"go.uber.org/zap"
+)
+
+const lastReportOKKey = "acct:report:last_ok"
+
+type ReportItem struct {
+	SandboxID string `json:"sandbox_id"`
+	OrderID   string `json:"order_id"`
+	AccountID string `json:"account_id"`
+	CPU       int    `json:"cpu"`
+	MemGB     int    `json:"mem_gb"`
+	DiskGB    int    `json:"disk_gb"`
+	RunSecs   int    `json:"run_secs"`
+	Present   bool   `json:"present"`
+	Closed    bool   `json:"closed"`
+}
+
+type reportBody struct {
+	WindowStart int64        `json:"window_start"`
+	WindowEnd   int64        `json:"window_end"`
+	Items       []ReportItem `json:"items"`
+}
+
+type reportAnswer struct {
+	Sandboxes map[string]struct {
+		Verdict string `json:"verdict"`
+		Reason  string `json:"reason"`
+	} `json:"sandboxes"`
+}
+
+type ReporterDeps struct {
+	Ledger       *Ledger
+	Lister       SandboxLister
+	SignKey      *ecdsa.PrivateKey
+	OwnAppID     string
+	BrokerAppID  string
+	BrokerURL    string
+	MaxStaleSecs int64
+	QueueStop    func(ctx context.Context, sandboxID, reason string) error
+	TLSPins      func(ctx context.Context) []string
+	Now          func() time.Time
+	Log          *zap.Logger
+}
+
+type Reporter struct {
+	deps   ReporterDeps
+	client *http.Client
+}
+
+func NewReporter(d ReporterDeps) *Reporter {
+	log := d.Log
+	if log == nil {
+		log = zap.NewNop()
+	}
+	d.Log = log
+	return &Reporter{deps: d}
+}
+
+func (r *Reporter) Run(ctx context.Context) {
+	first, err := r.deps.Ledger.LastReportOK(ctx)
+	if err != nil || first == 0 {
+		r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix()) //nolint:errcheck
+	}
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := r.ReportOnce(ctx); err != nil {
+				r.deps.Log.Error("acctusage: report cycle failed", zap.Error(err))
+			}
+		}
+	}
+}
+
+func (r *Reporter) Stale(ctx context.Context) bool {
+	if r.deps.MaxStaleSecs <= 0 {
+		return false
+	}
+	last, err := r.deps.Ledger.LastReportOK(ctx)
+	if err != nil {
+		return false
+	}
+	return r.deps.Now().Unix()-last > r.deps.MaxStaleSecs
+}
+
+func (r *Reporter) ReportOnce(ctx context.Context) error {
+	now := r.deps.Now().Unix()
+	groups, err := r.pendingGroups(ctx, now)
+	if err != nil {
+		return err
+	}
+	httpClient := r.httpClient(ctx)
+	var sendErr error
+	for _, windows := range groups {
+		if err := r.sendGroup(ctx, httpClient, windows); err != nil {
+			sendErr = err
+			break
+		}
+	}
+	if r.Stale(ctx) {
+		r.staleSweep(ctx)
+	}
+	return sendErr
+}
+
+func (r *Reporter) staleSweep(ctx context.Context) {
+	sbs, err := r.deps.Lister.ListSandboxes(ctx)
+	if err != nil {
+		r.deps.Log.Error("acctusage: stale sweep could not list sandboxes", zap.Error(err))
+		return
+	}
+	for _, sb := range sbs {
+		if !strings.EqualFold(sb.State, "started") {
+			continue
+		}
+		if err := r.deps.QueueStop(ctx, sb.ID, "broker_unreachable"); err != nil {
+			r.deps.Log.Error("acctusage: stale stop", zap.String("sandbox", sb.ID), zap.Error(err))
+		}
+	}
+}
+
+func (r *Reporter) pendingGroups(ctx context.Context, now int64) ([][]Window, error) {
+	windows, err := r.deps.Ledger.QueuedWindows(ctx, 0, now-WindowSeconds)
+	if err != nil {
+		return nil, err
+	}
+	byStart := map[int64][]Window{}
+	var starts []int64
+	for _, w := range windows {
+		if _, ok := byStart[w.Start]; !ok {
+			starts = append(starts, w.Start)
+		}
+		byStart[w.Start] = append(byStart[w.Start], w)
+	}
+	sort.Slice(starts, func(i, j int) bool { return starts[i] < starts[j] })
+	groups := make([][]Window, 0, len(starts))
+	for _, s := range starts {
+		items := byStart[s]
+		sort.Slice(items, func(i, j int) bool { return items[i].SandboxID < items[j].SandboxID })
+		groups = append(groups, items)
+	}
+	return groups, nil
+}
+
+func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, windows []Window) error {
+	body := reportBody{WindowStart: windows[0].Start, WindowEnd: windows[0].Start + WindowSeconds}
+	for _, w := range windows {
+		body.Items = append(body.Items, ReportItem{
+			SandboxID: w.SandboxID, OrderID: w.OrderID, AccountID: w.AccountID,
+			CPU: w.CPU, MemGB: w.MemGB, DiskGB: w.DiskGB,
+			RunSecs: w.RunSecs, Present: w.Present, Closed: w.Closed,
+		})
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	hdr, err := appauth.Sign(r.deps.SignKey, r.deps.OwnAppID, r.deps.BrokerAppID, http.MethodPost, "/v1/usage", raw, json.RawMessage("{}"), r.deps.Now())
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(r.deps.BrokerURL, "/")+"/v1/usage", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	answerBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("usage report: broker answered %d", resp.StatusCode)
+	}
+	var answer reportAnswer
+	if err := json.Unmarshal(answerBytes, &answer); err != nil {
+		return err
+	}
+	for id, verdict := range answer.Sandboxes {
+		if verdict.Verdict == "stop" {
+			if err := r.deps.QueueStop(ctx, id, verdict.Reason); err != nil {
+				r.deps.Log.Error("acctusage: verdict stop", zap.String("sandbox", id), zap.Error(err))
+			}
+		}
+	}
+	for _, w := range windows {
+		r.deps.Ledger.RemoveQueued(ctx, w) //nolint:errcheck
+	}
+	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
+}
+
+func (r *Reporter) httpClient(ctx context.Context) *http.Client {
+	if r.deps.TLSPins == nil || !strings.HasPrefix(strings.ToLower(r.deps.BrokerURL), "https://") {
+		return &http.Client{Timeout: 2 * time.Minute}
+	}
+	pins := r.deps.TLSPins(ctx)
+	if len(pins) == 0 {
+		return &http.Client{Timeout: 2 * time.Minute}
+	}
+	allowed := map[string]bool{}
+	for _, p := range pins {
+		allowed[strings.ToLower(p)] = true
+	}
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+		TLSClientConfig: &tls.Config{
+			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+				for _, raw := range rawCerts {
+					cert, err := x509.ParseCertificate(raw)
+					if err != nil {
+						continue
+					}
+					spki := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+					if allowed[fmt.Sprintf("%x", spki)] {
+						return nil
+					}
+				}
+				return errNoPin
+			},
+		},
+	}
+	return &http.Client{Transport: transport, Timeout: 2 * time.Minute}
+}
+
+func (l *Ledger) MarkReportOK(ctx context.Context, ts int64) error {
+	return l.rdb.Set(ctx, lastReportOKKey, ts, 0).Err()
+}
+
+func (l *Ledger) LastReportOK(ctx context.Context) (int64, error) {
+	v, err := l.rdb.Get(ctx, lastReportOKKey).Result()
+	if err != nil {
+		return 0, err
+	}
+	var ts int64
+	fmt.Sscanf(v, "%d", &ts) //nolint:errcheck
+	return ts, nil
+}
+
+func (l *Ledger) RemoveQueued(ctx context.Context, w Window) error {
+	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
+	return l.rdb.ZRem(ctx, windowQueueKey, member).Err()
+}
+
+var errNoPin = errors.New("no certificate matching the broker's pinned TLS keys")

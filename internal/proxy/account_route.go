@@ -30,8 +30,20 @@ type AccountRate struct {
 }
 
 type AccountRoute struct {
-	Ledger *acctusage.Ledger
-	Rate   AccountRate
+	Ledger       *acctusage.Ledger
+	Rate         AccountRate
+	MaxStaleSecs int64
+}
+
+func (h *Handler) accountStale(ctx context.Context) bool {
+	if h.Account == nil || h.Account.MaxStaleSecs <= 0 {
+		return false
+	}
+	last, err := h.Account.Ledger.LastReportOK(ctx)
+	if err != nil {
+		return false
+	}
+	return time.Now().Unix()-last > h.Account.MaxStaleSecs
 }
 
 func (r AccountRate) String() string {
@@ -68,6 +80,10 @@ func (h *Handler) accountCreate(c *gin.Context) {
 	p, err := appPayload(c)
 	if err != nil || p.AccountID == "" || p.OrderID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid app payload"})
+		return
+	}
+	if h.accountStale(c.Request.Context()) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
 		return
 	}
 	if p.Rate == nil || *p.Rate != h.Account.Rate {
@@ -382,6 +398,10 @@ func (h *Handler) accountStart(c *gin.Context) {
 	sb, err := h.dtona.GetSandbox(c.Request.Context(), id)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
+		return
+	}
+	if h.accountStale(c.Request.Context()) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
 		return
 	}
 	if p.Rate == nil || p.Rate.String() != sb.Labels[rateLabel] {

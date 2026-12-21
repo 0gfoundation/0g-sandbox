@@ -613,8 +613,9 @@ func main() {
 	proxyHandler := proxy.NewHandler(dtona, billingHandler, onchain, onchain, onchain, createFee, pricePerCPUPerSec, pricePerMemGBPerSec, computePricePerSec, providerHex, cfg.Chain.AdminList(), cfg.Server.SSHGatewayHost, rdb, log, cfg.Server.BrokerURL, onchain.ProviderKey(), onchain.ProviderKey(), cfg.Billing.VoucherIntervalSec)
 	if cfg.Account.BrokerAppID != "" {
 		proxyHandler.Account = &proxy.AccountRoute{
-			Ledger: acctusage.NewLedger(rdb),
-			Rate:   proxy.AccountRate{CPUKSecMicros: cfg.Account.PriceCPUKSecMicros, MemGBKSecMicros: cfg.Account.PriceMemGBKSecMicros, DiskGBKMinMicros: cfg.Account.PriceDiskGBKMinMicros},
+			Ledger:       acctusage.NewLedger(rdb),
+			Rate:         proxy.AccountRate{CPUKSecMicros: cfg.Account.PriceCPUKSecMicros, MemGBKSecMicros: cfg.Account.PriceMemGBKSecMicros, DiskGBKMinMicros: cfg.Account.PriceDiskGBKMinMicros},
+			MaxStaleSecs: cfg.Account.MaxStaleSecs,
 		}
 	}
 	proxyHandler.Grants = &grants.Store{RDB: rdb}
@@ -679,7 +680,26 @@ func main() {
 	go runStopHandler(ctx, stopCh, dtona, rdb, alerter, log, proxyHandler.BrokerDeregister, hooks)
 	go billing.RunGenerator(ctx, rdb, billingHandler, daytonaBillable{dtona}, proxyHandler.BrokerDeregister, log)
 	if cfg.Account.BrokerAppID != "" {
-		go acctusage.NewSampler(acctusage.NewLedger(rdb), dtona, wallClock{}, log.Named("acctusage"), alerter).Run(ctx)
+		acctLedger := acctusage.NewLedger(rdb)
+		go acctusage.NewSampler(acctLedger, dtona, wallClock{}, log.Named("acctusage"), alerter).Run(ctx)
+		if cfg.Account.BrokerURL != "" {
+			go acctusage.NewReporter(acctusage.ReporterDeps{
+				Ledger: acctLedger, Lister: dtona, SignKey: onchain.ProviderKey(),
+				OwnAppID: backendAppName, BrokerAppID: cfg.Account.BrokerAppID, BrokerURL: cfg.Account.BrokerURL,
+				MaxStaleSecs: cfg.Account.MaxStaleSecs,
+				QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
+					return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+				},
+				TLSPins: func(pinCtx context.Context) []string {
+					signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
+					if err != nil || signer == (common.Address{}) {
+						return nil
+					}
+					return pins
+				},
+				Now: time.Now, Log: log.Named("acctusage"),
+			}).Run(ctx)
+		}
 		log.Info("account usage sampler on", zap.String("broker_app_id", cfg.Account.BrokerAppID))
 	}
 
@@ -1150,7 +1170,7 @@ func runStopHandler(ctx context.Context, stopCh <-chan settler.StopSignal, dtona
 				)
 			}
 			cancel()
-			if hooks.keep[sig.Reason] {
+			if hooks.keep[sig.Reason] || isAccountRouteSandbox(ctx, dtona, sig.SandboxID) {
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue
 			}
@@ -1243,6 +1263,14 @@ const (
 // Transient lookup errors classify as active so the preserve-on-failure path
 // keeps the retry state. State comparison is case-insensitive to match the
 // shutdown path and proxy.
+func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, id string) bool {
+	sb, err := dtona.GetSandbox(ctx, id)
+	if err != nil {
+		return false
+	}
+	return billingmode.IsAccount(sb.Labels)
+}
+
 func classifySandbox(ctx context.Context, dtona *daytona.Client, id string) sandboxDisposition {
 	s, err := dtona.GetSandbox(ctx, id)
 	if err != nil {

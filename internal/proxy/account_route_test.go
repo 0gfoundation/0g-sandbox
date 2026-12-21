@@ -384,3 +384,40 @@ func newStaticKey(t *testing.T) *ecKey {
 	}
 	return key
 }
+
+func TestAccountRoute_StaleGate(t *testing.T) {
+	f := newAccountRouteFixture(t, nil)
+	f.h.Account.MaxStaleSecs = 600
+	ctx := context.Background()
+	old := time.Now().Add(-700 * time.Second).Unix()
+	if err := f.h.Account.Ledger.MarkReportOK(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-s")); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("stale create: got %d want 503", w.Code)
+	}
+	sb := daytona.Sandbox{ID: "sb-a", State: "stopped", Labels: map[string]string{
+		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-9", rateLabel: "1000:2000:3000"}}
+	f2 := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+	f2.h.Account.MaxStaleSecs = 600
+	if err := f2.h.Account.Ledger.MarkReportOK(ctx, time.Now().Add(-700*time.Second).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	p := basePayload()
+	p["rate"] = accountTestRate
+	if w := f2.do(t, http.MethodPost, "/api/sandbox/sb-a/start", nil, p); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("stale start: got %d want 503", w.Code)
+	}
+	if err := f2.h.Account.Ledger.MarkReportOK(ctx, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.h.Account.Ledger.MarkReportOK(ctx, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if w := f2.do(t, http.MethodPost, "/api/sandbox/sb-a/start", nil, p); w.Code != http.StatusOK {
+		t.Errorf("recovered start: got %d %s", w.Code, w.Body.String())
+	}
+	if w := f.do(t, http.MethodPost, "/api/sandbox", []byte(`{"snapshot":"snap-x"}`), createPayload("o-s2")); w.Code != http.StatusCreated {
+		t.Errorf("recovered create: got %d %s", w.Code, w.Body.String())
+	}
+}

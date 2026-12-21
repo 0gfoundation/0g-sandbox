@@ -1,0 +1,282 @@
+package acctusage
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+)
+
+type capturedReport struct {
+	method string
+	path   string
+	body   []byte
+	hdr    http.Header
+}
+
+type fakeBroker struct {
+	mu       sync.Mutex
+	reports  []capturedReport
+	status   int
+	response string
+	srv      *httptest.Server
+}
+
+func newFakeBroker(t *testing.T) *fakeBroker {
+	fb := &fakeBroker{status: http.StatusOK, response: `{"sandboxes":{}}`}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/usage", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		fb.mu.Lock()
+		fb.reports = append(fb.reports, capturedReport{r.Method, r.URL.Path, body, r.Header.Clone()})
+		status, response := fb.status, fb.response
+		fb.mu.Unlock()
+		w.WriteHeader(status)
+		w.Write([]byte(response)) //nolint:errcheck
+	})
+	fb.srv = httptest.NewServer(mux)
+	t.Cleanup(fb.srv.Close)
+	return fb
+}
+
+func (fb *fakeBroker) calls() []capturedReport {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	return append([]capturedReport(nil), fb.reports...)
+}
+
+type stopRecorder struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (s *stopRecorder) queueStop(_ context.Context, sandboxID, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, sandboxID+"|"+reason)
+	return nil
+}
+
+func (s *stopRecorder) snapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.calls...)
+}
+
+type reporterFixture struct {
+	ledger   *Ledger
+	lister   *scriptedLister
+	clock    *fakeClock
+	stops    *stopRecorder
+	reporter *Reporter
+}
+
+func newReporterFixture(t *testing.T, brokerURL string) *reporterFixture {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	key, _ := crypto.GenerateKey()
+	f := &reporterFixture{
+		ledger: NewLedger(rdb),
+		lister: &scriptedLister{},
+		clock:  &fakeClock{t: anchor},
+		stops:  &stopRecorder{},
+	}
+	f.reporter = NewReporter(ReporterDeps{
+		Ledger: f.ledger, Lister: f.lister, SignKey: key,
+		OwnAppID: "provider-app", BrokerAppID: "the-broker", BrokerURL: brokerURL,
+		MaxStaleSecs: 600, QueueStop: f.stops.queueStop,
+		Now: func() time.Time { return time.Unix(f.clock.t, 0) }, Log: zap.NewNop(),
+	})
+	return f
+}
+
+func seededWindow(sid string, start int64, run int, closed bool) Window {
+	return Window{SandboxID: sid, OrderID: "o-" + sid, AccountID: "acc-1", CPU: 2, MemGB: 4, DiskGB: 10,
+		Start: start, RunSecs: run, Present: true, Closed: closed}
+}
+
+func TestReportBodyByteForByte(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	w := seededWindow("sb-1", anchor, 60, false)
+	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 120
+
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := fb.calls()
+	if len(calls) != 1 {
+		t.Fatalf("one report per window, got %d", len(calls))
+	}
+	want := fmt.Sprintf(`{"window_start":%d,"window_end":%d,"items":[{"sandbox_id":"sb-1","order_id":"o-sb-1","account_id":"acc-1","cpu":2,"mem_gb":4,"disk_gb":10,"run_secs":60,"present":true,"closed":false}]}`, anchor, anchor+60)
+	if string(calls[0].body) != want {
+		t.Errorf("report body:\n got %s\nwant %s", calls[0].body, want)
+	}
+	if calls[0].method != http.MethodPost || calls[0].path != "/v1/usage" {
+		t.Errorf("request line: %s %s", calls[0].method, calls[0].path)
+	}
+	if calls[0].hdr.Get(appauth.AppIDHeader) != "provider-app" {
+		t.Errorf("X-App-Id: %q", calls[0].hdr.Get(appauth.AppIDHeader))
+	}
+}
+
+func TestReportRepeatAfterLostAnswerSameBytes(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 45, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 120
+
+	fb.mu.Lock()
+	fb.status = http.StatusInternalServerError
+	fb.mu.Unlock()
+	if err := f.reporter.ReportOnce(context.Background()); err == nil {
+		t.Fatal("failed report must return an error")
+	}
+	ws, err := f.ledger.QueuedWindows(context.Background(), 0, anchor+60)
+	if err != nil || len(ws) != 1 {
+		t.Fatalf("failed report must leave the window queued: %v %+v", err, ws)
+	}
+
+	fb.mu.Lock()
+	fb.status = http.StatusOK
+	fb.mu.Unlock()
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := fb.calls()
+	if len(calls) != 2 {
+		t.Fatalf("want the retried report, got %d", len(calls))
+	}
+	if string(calls[0].body) != string(calls[1].body) {
+		t.Errorf("repeat after a lost answer changed the bytes:\n%s\n%s", calls[0].body, calls[1].body)
+	}
+	ws, err = f.ledger.QueuedWindows(context.Background(), 0, anchor+60)
+	if err != nil || len(ws) != 0 {
+		t.Errorf("successful report must clear the queue: %v %+v", err, ws)
+	}
+}
+
+func TestReportOldestFirstOneRequestPerWindow(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	for _, start := range []int64{anchor, anchor + 60, anchor + 120} {
+		if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", start, 60, false)); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-2", start, 30, false)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.clock.t = anchor + 240
+
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := fb.calls()
+	if len(calls) != 3 {
+		t.Fatalf("one request per window, got %d", len(calls))
+	}
+	for i, wantStart := range []int64{anchor, anchor + 60, anchor + 120} {
+		var body map[string]any
+		if err := json.Unmarshal(calls[i].body, &body); err != nil {
+			t.Fatal(err)
+		}
+		if int64(body["window_start"].(float64)) != wantStart {
+			t.Errorf("report %d out of order: %v", i, body["window_start"])
+		}
+		items := body["items"].([]any)
+		if len(items) != 2 {
+			t.Errorf("window %d must carry one item per record, got %d", i, len(items))
+		}
+	}
+}
+
+func TestStopVerdictStopsOnlyThatSandbox(t *testing.T) {
+	fb := newFakeBroker(t)
+	fb.mu.Lock()
+	fb.response = `{"sandboxes":{"sb-1":{"verdict":"stop","reason":"unknown_order"},"sb-2":{"verdict":"continue"}}}`
+	fb.mu.Unlock()
+	f := newReporterFixture(t, fb.srv.URL)
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-2", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = anchor + 120
+
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stops := f.stops.snapshot()
+	if len(stops) != 1 || stops[0] != "sb-1|unknown_order" {
+		t.Errorf("only the stop-verdict sandbox may be stopped, got %v", stops)
+	}
+}
+
+func TestStaleRuleStopsAndClears(t *testing.T) {
+	fb := newFakeBroker(t)
+	f := newReporterFixture(t, fb.srv.URL)
+	f.lister.frames = [][]daytona.Sandbox{{acct("sb-1", "started"), acct("sb-2", "stopped")}}
+	if err := f.ledger.MarkReportOK(context.Background(), anchor); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", anchor, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	fb.mu.Lock()
+	fb.status = http.StatusInternalServerError
+	fb.mu.Unlock()
+	f.clock.t = anchor + 601
+
+	if err := f.reporter.ReportOnce(context.Background()); err == nil {
+		t.Fatal("a failing broker must fail the report cycle")
+	}
+	if !f.reporter.Stale(context.Background()) {
+		t.Error("the staleness gate must be set while no report has succeeded")
+	}
+	stops := f.stops.snapshot()
+	if len(stops) != 1 || stops[0] != "sb-1|broker_unreachable" {
+		t.Fatalf("stale rule must stop every started account sandbox, got %v", stops)
+	}
+
+	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-2", anchor+60, 60, false)); err != nil {
+		t.Fatal(err)
+	}
+	fb.mu.Lock()
+	fb.status = http.StatusOK
+	fb.mu.Unlock()
+	f.clock.t = anchor + 610
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.reporter.Stale(context.Background()) {
+		t.Error("the next successful report must clear the staleness gate")
+	}
+	stops = f.stops.snapshot()
+	if len(stops) != 1 {
+		t.Errorf("a recovered broker must not stop anything more, got %v", stops)
+	}
+	ws, err := f.ledger.QueuedWindows(context.Background(), 0, anchor+560)
+	if err != nil || len(ws) != 0 {
+		t.Errorf("queued windows must be drained, got %v %v", err, ws)
+	}
+}
