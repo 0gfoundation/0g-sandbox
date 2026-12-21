@@ -96,9 +96,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		order := findOrder(snap, providerAppID, &item)
 		answer := ItemAnswer{Verdict: "continue"}
 		switch {
-		case order == nil:
+		case order == nil || order.SandboxID == "" || item.SandboxID == "" || order.OpenedAt > report.WindowEnd:
 			answer = ItemAnswer{Verdict: "stop", Reason: "unknown_order"}
-		case (order.ClosedAt > 0 && order.ClosedAt <= report.WindowStart) || order.State == OrderAbandoned:
+		case (order.ClosedAt > 0 && order.ClosedAt <= report.WindowStart) || order.State == OrderAbandoned || order.State == OrderPlacing:
 			answer = ItemAnswer{Verdict: "stop", Reason: "order_closed"}
 		case order.CPU != item.CPU || order.MemGB != item.MemGB || order.DiskGB != item.DiskGB:
 			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
