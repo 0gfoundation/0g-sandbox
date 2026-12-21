@@ -1169,6 +1169,7 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				)
 				rdb.Del(ctx, "billing:compute:"+sig.SandboxID) //nolint:errcheck
 				rdb.Del(ctx, "stop:sandbox:"+sig.SandboxID)    //nolint:errcheck
+				stopLabelFails.reset(sig.SandboxID)
 				if deregisterBroker != nil {
 					deregisterBroker(ctx, sig.SandboxID)
 				}

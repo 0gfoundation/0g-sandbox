@@ -450,7 +450,12 @@ func (h *Handler) accountStart(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
 		return
 	}
-	if order, ok := h.Account.Ledger.GetOrderState(c.Request.Context(), sb.Labels[orderLabel]); ok && order.State == orderStateClosed {
+	order, found, orderErr := h.Account.Ledger.OrderState(c.Request.Context(), sb.Labels[orderLabel])
+	if orderErr != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
+		return
+	}
+	if found && order.State == orderStateClosed {
 		c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
 		return
 	}

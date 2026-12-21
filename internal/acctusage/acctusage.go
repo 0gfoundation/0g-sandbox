@@ -182,15 +182,23 @@ type orderKeyRecord struct {
 }
 
 func (l *Ledger) GetOrderState(ctx context.Context, orderID string) (orderKeyRecord, bool) {
+	rec, ok, _ := l.OrderState(ctx, orderID)
+	return rec, ok
+}
+
+func (l *Ledger) OrderState(ctx context.Context, orderID string) (orderKeyRecord, bool, error) {
 	b, err := l.rdb.Get(ctx, orderKeyPrefix+orderID).Bytes()
 	if err != nil {
-		return orderKeyRecord{}, false
+		if errors.Is(err, redis.Nil) {
+			return orderKeyRecord{}, false, nil
+		}
+		return orderKeyRecord{}, false, err
 	}
 	var rec orderKeyRecord
 	if json.Unmarshal(b, &rec) != nil {
-		return orderKeyRecord{State: string(b)}, true
+		return orderKeyRecord{State: string(b)}, true, nil
 	}
-	return rec, true
+	return rec, true, nil
 }
 
 func (l *Ledger) MarkDeleteIntent(ctx context.Context, sandboxID string) error {
@@ -574,7 +582,13 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 	}
 }
 
+func (s *Sampler) forgetState(sandboxID string) {
+	delete(s.missing, sandboxID)
+	delete(s.closedOrderStops, sandboxID)
+}
+
 func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win, now int64) {
+	s.forgetState(rec.SandboxID)
 	start := rec.LastWindow
 	if rec.LastSampleAt == 0 || start <= rec.AckedWindow {
 		start = win
@@ -610,7 +624,7 @@ func (s *Sampler) closeOrder(ctx context.Context, rec *Record, now int64) {
 }
 
 func (s *Sampler) closeAtWindow(ctx context.Context, rec *Record, win, now int64) {
-	delete(s.missing, rec.SandboxID)
+	s.forgetState(rec.SandboxID)
 	if win <= rec.AckedWindow {
 		return
 	}
@@ -684,7 +698,9 @@ func (s *Sampler) purge(ctx context.Context, cutoff int64) error {
 		}
 		if w, err := s.ledger.Window(ctx, parts[0], mustAtoi64(parts[1])); err == nil && w.Closed {
 			pipe.Del(ctx, ledgerKey(parts[0]))
+			pipe.Del(ctx, ackedKeyPrefix+parts[0])
 			pipe.ZRem(ctx, ledgerIndexKey, parts[0])
+			s.forgetState(parts[0])
 		}
 		pipe.Del(ctx, windowKey(parts[0], mustAtoi64(parts[1])))
 		pipe.ZRem(ctx, windowIndexKey, m)
@@ -697,7 +713,9 @@ func (s *Sampler) purge(ctx context.Context, cutoff int64) error {
 		}
 		if w, err := s.ledger.Window(ctx, parts[0], mustAtoi64(parts[1])); err == nil && w.Closed {
 			pipe.Del(ctx, ledgerKey(parts[0]))
+			pipe.Del(ctx, ackedKeyPrefix+parts[0])
 			pipe.ZRem(ctx, ledgerIndexKey, parts[0])
+			s.forgetState(parts[0])
 		}
 		pipe.Del(ctx, windowKey(parts[0], mustAtoi64(parts[1])))
 		pipe.ZRem(ctx, windowIndexKey, m)
