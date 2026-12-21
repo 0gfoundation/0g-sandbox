@@ -46,16 +46,6 @@ func (l *deleteLimiter) release(provider string) {
 	<-ch
 }
 
-func (b *Broker) enqueueDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte) {
-	if sandboxID == "" {
-		return
-	}
-	if err := b.Store.EnqueueProviderDelete(ctx, orderID, providerAppID, sandboxID, payload, b.Now().Unix()); err != nil {
-		zap.L().Error("could not queue a provider delete",
-			zap.String("order", orderID), zap.String("sandbox", sandboxID), zap.Error(err))
-	}
-}
-
 func deleteBackoff(attempts int64) int64 {
 	d := deleteBaseBackoff
 	for i := int64(1); i < attempts && d < deleteMaxBackoff; i++ {

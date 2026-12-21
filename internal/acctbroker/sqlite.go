@@ -571,6 +571,14 @@ func (s *SQLiteStore) OrderTriples(ctx context.Context, accountID string) ([]Tri
 }
 
 func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now int64) error {
+	return s.abandonPlacingTx(ctx, orderID, now, "", "", nil)
+}
+
+func (s *SQLiteStore) AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error {
+	return s.abandonPlacingTx(ctx, orderID, now, providerAppID, sandboxID, payload)
+}
+
+func (s *SQLiteStore) abandonPlacingTx(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -587,6 +595,9 @@ func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now in
 	if !StateMovesForward(OrderState(current), OrderAbandoned) {
 		return ErrBackwardState
 	}
+	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
+		return err
+	}
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
 		string(OrderAbandoned), now, now, orderID, current); err != nil {
@@ -601,6 +612,20 @@ func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now in
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	if sandboxID == "" {
+		return nil
+	}
+	s.queries.Add(1)
+	_, err := tx.ExecContext(ctx, `INSERT INTO provider_deletes
+		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
+		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
+		(SELECT 1 FROM provider_deletes WHERE order_id=?)`,
+		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
+		orderID)
+	return wrapUnique(err)
 }
 
 func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {
@@ -680,6 +705,34 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 	q += ` WHERE id=? AND state=?`
 	args = append(args, id, current)
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+		return wrapUnique(err)
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current string
+	err = tx.QueryRowContext(ctx, `SELECT state FROM orders WHERE id=?`, orderID).Scan(&current)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if !StateMovesForward(OrderState(current), OrderClosed) {
+		return ErrBackwardState
+	}
+	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
+		return err
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
+		string(OrderClosed), now, now, orderID, current); err != nil {
 		return wrapUnique(err)
 	}
 	return tx.Commit()

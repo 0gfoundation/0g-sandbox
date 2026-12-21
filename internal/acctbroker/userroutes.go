@@ -228,11 +228,13 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			}
 			if pr.CPU != req.CPU || pr.MemGB != req.MemGB || pr.DiskGB != req.DiskGB {
 				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
+				queueSandbox := ""
 				if delErr != nil || (delStatus < 200 || delStatus >= 300) && delStatus != http.StatusNotFound {
-					b.enqueueDelete(ctx, orderID, cand.AppID, pr.ID, payload)
+					queueSandbox = pr.ID
 				}
 				b.Store.DeletePlacingForward(ctx, orderID)
-				b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
+				b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, queueSandbox, payload)
+				b.Store.ReleaseOrderWork(ctx, orderID)
 				return writeJSON(http.StatusConflict, map[string]any{
 					"error": "size_mismatch", "cpu": pr.CPU, "mem_gb": pr.MemGB, "disk_gb": pr.DiskGB,
 				}), http.StatusConflict
@@ -450,9 +452,12 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	}
 	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
 	if r.Method == http.MethodDelete {
-		b.Store.SetOrderForward(r.Context(), order.ID, OrderClosed, b.Now().Unix())
+		queueSandbox := ""
 		if err != nil || (status < 200 || status >= 300) && status != http.StatusNotFound {
-			b.enqueueDelete(r.Context(), order.ID, order.ProviderAppID, id, payloadJSON)
+			queueSandbox = id
+		}
+		if cerr := b.Store.CloseOrderWithDelete(r.Context(), order.ID, order.ProviderAppID, queueSandbox, payloadJSON, b.Now().Unix()); cerr != nil {
+			zap.L().Warn("could not close the order and queue its delete", zap.String("order", order.ID), zap.Error(cerr))
 		}
 	}
 	if err != nil {

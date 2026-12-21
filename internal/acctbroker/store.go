@@ -204,6 +204,8 @@ type Store interface {
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
 	OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error
+	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
+	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool) error
 	FeedCursor(ctx context.Context) (string, error)

@@ -34,6 +34,20 @@ func (s *failingForwardStore) AbandonPlacing(ctx context.Context, orderID string
 	return s.SQLiteStore.AbandonPlacing(ctx, orderID, now)
 }
 
+func (s *failingForwardStore) AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error {
+	if s.forwardErr != nil {
+		return s.forwardErr
+	}
+	return s.SQLiteStore.AbandonPlacingWithDelete(ctx, orderID, now, providerAppID, sandboxID, payload)
+}
+
+func (s *failingForwardStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	if s.forwardErr != nil {
+		return s.forwardErr
+	}
+	return s.SQLiteStore.CloseOrderWithDelete(ctx, orderID, providerAppID, sandboxID, payload, now)
+}
+
 func TestClosedItemClosesOrderInSameTransaction(t *testing.T) {
 	f := newUsageFixture(t)
 	inner := f.store
