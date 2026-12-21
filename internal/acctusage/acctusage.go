@@ -370,6 +370,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		sb, seen := present[rec.SandboxID]
 		if seen {
 			delete(s.missing, rec.SandboxID)
+			s.repairOrderKey(ctx, rec)
 			started := strings.EqualFold(sb.State, "started")
 			if rec.LastSampleAt > 0 {
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, rec.LastWindowOpen && started, true)
@@ -452,6 +453,14 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 		adopted[id] = true
 	}
 	return adopted
+}
+
+func (s *Sampler) repairOrderKey(ctx context.Context, rec *Record) {
+	if order, ok := s.ledger.GetOrderState(ctx, rec.OrderID); !ok || order.State == "inflight" {
+		if err := s.ledger.SetOrderCreated(ctx, rec.OrderID, rec.SandboxID); err != nil {
+			s.log.Error("acctusage: repair the created order key", zap.String("order", rec.OrderID), zap.Error(err))
+		}
+	}
 }
 
 func (s *Sampler) stopClosedOrder(ctx context.Context, sandboxID string, now int64) {

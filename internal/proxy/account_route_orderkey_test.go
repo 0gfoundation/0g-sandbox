@@ -150,7 +150,7 @@ func repairOrderKeyThroughSampler(t *testing.T, f *accountRouteFixture) {
 }
 
 func TestAccountRoute_RepeatCreateAfterRepairReturnsTheFirstSandbox(t *testing.T) {
-	f := newAccountRouteFixture(t, nil)
+	f := newAccountRouteFixture(t, []daytona.Sandbox{labelledAccountSandbox("sb-x", "o-fix")})
 	if err := f.h.Account.Ledger.Create(context.Background(), acctusage.Record{
 		SandboxID: "sb-x", OrderID: "o-fix", AccountID: "acc-1", Rate: "1000:2000:3000"}); err != nil {
 		t.Fatal(err)
