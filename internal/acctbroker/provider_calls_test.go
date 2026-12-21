@@ -206,9 +206,11 @@ func TestCreateTimeoutLeavesPlacingAndReaperSettles(t *testing.T) {
 		t.Fatalf("timed-out order state = %+v", orders)
 	}
 	sg.resps = append(sg.resps, scriptResp{status: 200, body: `{"id":"sbx-late","cpu":2,"mem_gb":4,"disk_gb":10}`})
-	sg.resps = append(sg.resps, scriptResp{status: 200, body: `{}`})
 	now = now.Add(90 * time.Second)
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := f.store.GetOrder(context.Background(), orders[0].ID)

@@ -58,6 +58,7 @@ type Order struct {
 	UpdatedAt     int64
 	OpenedAt      int64
 	ClosedAt      int64
+	StopCount     int64
 }
 
 type UsageItem struct {

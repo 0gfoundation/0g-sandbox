@@ -45,7 +45,7 @@ func TestK7ProviderPaidAtMostFiveMinutesPastAStop(t *testing.T) {
 	}
 	rec := &recordingAlerter{}
 	f.br.SetAlerter(rec)
-	base := int64(1800000000/60*60) - 60*8
+	base := int64(1800000000/60*60) - 60*16
 	fullRunWindows := 0
 	diskOnlyWindows := 0
 	for i := 0; i < 8; i++ {

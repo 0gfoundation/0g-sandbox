@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"go.uber.org/zap"
 )
@@ -134,8 +135,22 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		default:
 			billable = true
 		}
+		var stopUpdate int64
 		if billable && order != nil {
 			answer = b.tripleAnswer(ctx, snap, order, now)
+			stopUpdate = order.StopCount
+			if answer.Verdict == "continue" {
+				stopUpdate = 0
+			} else if item.RunSecs > 0 {
+				stopUpdate = order.StopCount + 1
+				if stopUpdate == 6 {
+					b.alertWarn(alert.KindProviderIgnoresStop, "a provider keeps reporting run seconds after a stop",
+						map[string]any{"order": order.ID, "provider": providerAppID, "sandbox": item.SandboxID})
+				}
+				if stopUpdate > 5 {
+					item.RunSecs = 0
+				}
+			}
 		}
 		var items []AccountItem
 		if billable && order != nil {
@@ -147,6 +162,10 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		itemsJSON, _ := json.Marshal(items)
 		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
 			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON}
+		if billable && order != nil && stopUpdate != order.StopCount {
+			row.StopOrderID = order.ID
+			row.StopCount = stopUpdate
+		}
 		if item.Closed && order != nil && order.State == OrderOpen {
 			row.CloseOrderID = order.ID
 			row.CloseAt = report.WindowEnd

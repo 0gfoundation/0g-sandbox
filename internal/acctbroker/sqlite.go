@@ -102,7 +102,8 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL,
 		opened_at INTEGER NOT NULL DEFAULT 0,
-		closed_at INTEGER NOT NULL DEFAULT 0
+		closed_at INTEGER NOT NULL DEFAULT 0,
+		stop_count INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS orders_provider_sandbox ON orders(provider_app_id, sandbox_id) WHERE sandbox_id != ''`,
 	`CREATE TABLE IF NOT EXISTS usage_windows (
@@ -279,14 +280,14 @@ func (s *SQLiteStore) ConsumeListingNonce(ctx context.Context, nonce string, exp
 	return true, nil
 }
 
-const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at`
+const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count`
 
 func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 	o := &Order{}
 	err := row.Scan(&o.ID, &o.ProviderAppID, &o.SandboxID, &o.AccountID, &o.PrincipalID, &o.KeyID,
 		&o.CPU, &o.MemGB, &o.DiskGB,
 		&o.Rate.CPUKSecMicros, &o.Rate.MemGBKSecMicros, &o.Rate.DiskGBKMinMicros,
-		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt)
+		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -724,6 +725,8 @@ type windowRow struct {
 	AccountItems []byte
 	CloseOrderID string
 	CloseAt      int64
+	StopOrderID  string
+	StopCount    int64
 }
 
 func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error) {
@@ -738,11 +741,11 @@ func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, w
 		}
 		placeholders = " AND id IN (" + strings.Join(ph, ",") + ")"
 	}
-	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at FROM orders WHERE provider_app_id=?` + placeholders + `
-UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM usage_windows WHERE provider_app_id=? AND window_start=?
-UNION ALL SELECT 3, account_id, principal_id, key_id, serve, reason, refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM triple_verdicts
-UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM listings WHERE app_id=?
-UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM key_states WHERE usable=0`
+	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count FROM orders WHERE provider_app_id=?` + placeholders + `
+UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=? AND window_start=?
+UNION ALL SELECT 3, account_id, principal_id, key_id, serve, reason, refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts
+UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM listings WHERE app_id=?
+UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0`
 	args = append(args, providerAppID, windowStart, providerAppID)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -753,11 +756,13 @@ UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
 	for rows.Next() {
 		var tag int64
 		var pad [18]any
-		var cols [18]any
+		var stopCount int64
+		var cols [19]any
 		cols[0] = &tag
 		for i := 1; i < 18; i++ {
 			cols[i] = &pad[i-1]
 		}
+		cols[18] = &stopCount
 		if err := rows.Scan(cols[:]...); err != nil {
 			return nil, err
 		}
@@ -781,6 +786,7 @@ UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
 			o.UpdatedAt = anyToInt(pad[14])
 			o.OpenedAt = anyToInt(pad[15])
 			o.ClosedAt = anyToInt(pad[16])
+			o.StopCount = stopCount
 			snap.orders = append(snap.orders, o)
 		case 2:
 			w := StoredWindow{SandboxID: anyToString(pad[0]), WindowStart: anyToInt(pad[1])}
@@ -861,6 +867,25 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, closed_at=?, updated_at=? WHERE id=? AND state=?`,
 			string(OrderClosed), r.CloseAt, r.CloseAt, r.CloseOrderID, string(OrderOpen)); err != nil {
+			return err
+		}
+	}
+	stopRows := make([]windowRow, 0, len(rowsIn))
+	for _, r := range rowsIn {
+		if r.StopOrderID != "" {
+			stopRows = append(stopRows, r)
+		}
+	}
+	if len(stopRows) > 0 {
+		cases := make([]string, 0, len(stopRows))
+		args := make([]any, 0, len(stopRows)*2)
+		for _, r := range stopRows {
+			cases = append(cases, "WHEN ? THEN ?")
+			args = append(args, r.StopOrderID, r.StopCount)
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE orders SET stop_count=CASE id `+strings.Join(cases, " ")+
+			` ELSE stop_count END`, args...); err != nil {
 			return err
 		}
 	}
