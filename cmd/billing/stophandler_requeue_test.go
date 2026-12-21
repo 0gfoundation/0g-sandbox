@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/settler"
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
 

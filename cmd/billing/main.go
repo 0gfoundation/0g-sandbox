@@ -1115,7 +1115,9 @@ func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
 	}
 }
 
-func runStopHandler(ctx context.Context, stopCh <-chan settler.StopSignal, dtona *daytona.Client, rdb *redis.Client, alerter alert.Alerter, log *zap.Logger, deregisterBroker func(context.Context, string), hooks stopHooks) {
+var labelDecisionRetryDelay = 30 * time.Second
+
+func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *daytona.Client, rdb *redis.Client, alerter alert.Alerter, log *zap.Logger, deregisterBroker func(context.Context, string), hooks stopHooks) {
 	for {
 		select {
 		case sig := <-stopCh:
@@ -1163,8 +1165,18 @@ func runStopHandler(ctx context.Context, stopCh <-chan settler.StopSignal, dtona
 			}
 			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, sig.SandboxID)
 			if acctErr != nil {
-				log.Error("stop handler: could not decide account vs chain; marker kept to retry the decision",
+				log.Error("stop handler: could not decide account vs chain; re-queued after a delay",
 					zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
+				go func(sig settler.StopSignal) {
+					select {
+					case <-ctx.Done():
+					case <-time.After(labelDecisionRetryDelay):
+						select {
+						case stopCh <- sig:
+						case <-ctx.Done():
+						}
+					}
+				}(sig)
 				continue
 			}
 			if acct {
