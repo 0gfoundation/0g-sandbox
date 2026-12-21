@@ -53,9 +53,10 @@ func (c *ChainOwnerReader) Close() error {
 }
 
 type HTTPInfoClient struct {
-	Pinned  bool
-	Timeout time.Duration
-	Client  *http.Client
+	Pinned       bool
+	Timeout      time.Duration
+	Client       *http.Client
+	dialOverride func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 type providerInfoBody struct {
@@ -79,11 +80,16 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 				return nil, errNoTLSPins
 			}
 			tlsc = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, VerifyPeerCertificate: pinVerifier(pins)}
-			dialCtx = guardedDialer().DialContext
+			dialCtx = h.dialOverride
+			if dialCtx == nil {
+				dialCtx = guardedDialer().DialContext
+			}
 		}
 		transport := &http.Transport{TLSClientConfig: tlsc, ForceAttemptHTTP2: false}
 		if dialCtx != nil {
 			transport.DialContext = dialCtx
+		} else if h.dialOverride != nil {
+			transport.DialContext = h.dialOverride
 		}
 		if h.Timeout > 0 {
 			transport.TLSHandshakeTimeout = h.Timeout

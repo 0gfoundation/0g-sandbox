@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -16,11 +17,12 @@ type ProviderGateway interface {
 }
 
 type GatewayClient struct {
-	key       *ecdsa.PrivateKey
-	appID     string
-	pinned    bool
-	client    *http.Client
-	pinSource func(ctx context.Context, appID string) ([]string, error)
+	key          *ecdsa.PrivateKey
+	appID        string
+	pinned       bool
+	client       *http.Client
+	pinSource    func(ctx context.Context, appID string) ([]string, error)
+	dialOverride func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 func NewGateway(key *ecdsa.PrivateKey, appID string, pinned bool) *GatewayClient {
@@ -48,7 +50,11 @@ func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, p
 		if len(pins) == 0 {
 			return 0, nil, errNoTLSPins
 		}
-		client = &http.Client{Transport: pinnedTransport(pins), Timeout: 15 * time.Second, CheckRedirect: noRedirect}
+		tr := pinnedTransport(pins)
+		if g.dialOverride != nil {
+			tr.DialContext = g.dialOverride
+		}
+		client = &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: noRedirect}
 	}
 	headers, err := appauth.Sign(g.key, g.appID, listing.AppID, method, pathAndQuery, body, payload, time.Now())
 	if err != nil {
