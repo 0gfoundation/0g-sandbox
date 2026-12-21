@@ -37,6 +37,7 @@ type mockDaytona struct {
 	archiveFailIDs map[string]bool // POST /archive → 500
 	archived       map[string]bool // set once archive succeeds; drives GET state
 	goneIDs        map[string]bool // GET → 404 (deleted / never existed)
+	errIDs         map[string]bool // GET → 500 (lookup error)
 	acctIDs        map[string]bool
 	srv            *httptest.Server
 }
@@ -48,6 +49,7 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 		archiveFailIDs: make(map[string]bool),
 		archived:       make(map[string]bool),
 		goneIDs:        make(map[string]bool),
+		errIDs:         make(map[string]bool),
 		acctIDs:        make(map[string]bool),
 	}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +79,10 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && len(parts) == 3:
 			// GetSandbox — used by WaitStopped and the disposition check.
+			if m.errIDs[id] {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			if m.goneIDs[id] {
 				w.WriteHeader(http.StatusNotFound)
 				return

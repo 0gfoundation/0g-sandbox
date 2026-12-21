@@ -1170,7 +1170,17 @@ func runStopHandler(ctx context.Context, stopCh <-chan settler.StopSignal, dtona
 				)
 			}
 			cancel()
-			if hooks.keep[sig.Reason] || isAccountRouteSandbox(ctx, dtona, sig.SandboxID) {
+			if hooks.keep[sig.Reason] {
+				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
+				continue
+			}
+			acct, acctErr := isAccountRouteSandbox(ctx, dtona, sig.SandboxID)
+			if acctErr != nil {
+				log.Error("stop handler: could not decide account vs chain; marker kept to retry the decision",
+					zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
+				continue
+			}
+			if acct {
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue
 			}
@@ -1263,12 +1273,12 @@ const (
 // Transient lookup errors classify as active so the preserve-on-failure path
 // keeps the retry state. State comparison is case-insensitive to match the
 // shutdown path and proxy.
-func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, id string) bool {
+func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, id string) (bool, error) {
 	sb, err := dtona.GetSandbox(ctx, id)
 	if err != nil {
-		return false
+		return false, err
 	}
-	return billingmode.IsAccount(sb.Labels)
+	return billingmode.IsAccount(sb.Labels), nil
 }
 
 func classifySandbox(ctx context.Context, dtona *daytona.Client, id string) sandboxDisposition {
