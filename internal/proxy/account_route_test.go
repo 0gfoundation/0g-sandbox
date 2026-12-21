@@ -640,6 +640,37 @@ func TestAllThreeCallerKindsOnEveryIdRoute(t *testing.T) {
 	}
 }
 
+func TestAppRequestOutsideAccountRoutesForbiddenEarly(t *testing.T) {
+	sb := accountSandbox("sb-r")
+	routes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/balance"},
+		{http.MethodPost, "/api/grants"},
+		{http.MethodPost, "/api/snapshots"},
+		{http.MethodPost, "/api/archive-all"},
+		{http.MethodGet, "/api/sessions"},
+		{http.MethodGet, "/api/toolbox/sb-r/x"},
+		{http.MethodPost, "/api/sandbox/sb-r/labels"},
+		{http.MethodPost, "/api/sandbox/sb-r/force-stop"},
+		{http.MethodPost, "/api/sandbox/sb-r/ssh-access"},
+		{http.MethodGet, "/api/sandbox/paginated"},
+	}
+	for _, rt := range routes {
+		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
+			f := newAccountRouteFixture(t, []daytona.Sandbox{sb})
+			if err := f.rdb.Set(context.Background(), "acct:report:last_ok", time.Now().Unix(), 0).Err(); err != nil {
+				t.Fatal(err)
+			}
+			w := f.do(t, rt.method, rt.path, nil, basePayload())
+			if w.Code != http.StatusForbidden {
+				t.Errorf("an app-signed request outside the account route must 403 before any wallet handler: got %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func withRatePayload() map[string]any {
 	p := basePayload()
 	p["rate"] = accountTestRate

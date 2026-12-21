@@ -24,6 +24,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/billing"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
@@ -312,6 +313,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	// mount (authorization binds to :id while the raw path is forwarded as
 	// admin — see PathTraversalGuard).
 	rg.Use(PathTraversalGuard())
+	rg.Use(AppRouteGate())
 	rg.POST("/grants", h.handleGrantCreate)
 	rg.GET("/grants", h.handleGrantList)
 	rg.DELETE("/grants/:grantee", h.handleGrantRevoke)
@@ -1562,6 +1564,40 @@ var sandboxActions = map[string]sandboxAction{
 // (/autostop/:interval, /autoarchive/:interval), so they match on the first
 // segment of the action.
 var blockedActions = map[string]bool{"/autostop": true, "/autoarchive": true}
+
+func AppRouteGate() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.GetHeader(appauth.AppIDHeader) == "" {
+			c.Next()
+			return
+		}
+		pattern := c.FullPath()
+		if i := strings.Index(pattern, "/sandbox"); i > 0 {
+			pattern = pattern[i:]
+		}
+		allowed := false
+		switch pattern {
+		case "/sandbox":
+			allowed = c.Request.Method == http.MethodPost || c.Request.Method == http.MethodGet
+		case "/sandbox/:id":
+			allowed = c.Request.Method == http.MethodGet || c.Request.Method == http.MethodDelete
+		case "/sandbox/:id/*action":
+			allowed = c.Request.Method == http.MethodPost
+			if allowed {
+				switch c.Param("action") {
+				case "/start", "/stop", "/archive":
+				default:
+					allowed = false
+				}
+			}
+		}
+		if !allowed {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "the account route does not serve this path"})
+			return
+		}
+		c.Next()
+	}
+}
 
 // isManagedAlias reports whether action is a non-canonical spelling of the
 // sandbox itself or of an action the proxy handles or blocks by name.
