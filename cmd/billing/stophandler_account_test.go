@@ -21,6 +21,9 @@ func TestRunStopHandler_AccountSandboxStopOnlyEveryReason(t *testing.T) {
 			mock := newMockDaytona(t)
 			mock.acctIDs["sb-acct"] = true
 			bg := context.Background()
+			if err := rdb.Set(bg, "stop:sandbox:sb-acct", reason, 0).Err(); err != nil {
+				t.Fatal(err)
+			}
 			ctx, cancel := context.WithCancel(bg)
 			defer cancel()
 			stopCh := make(chan settler.StopSignal, 4)
