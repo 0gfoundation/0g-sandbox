@@ -165,6 +165,21 @@ func TestSuspendedListingNotTrustedAfterRestart(t *testing.T) {
 	}
 }
 
+func TestDelistedProviderGetsNoNewOrder(t *testing.T) {
+	f := newTrustFixture(t)
+	if err := f.br.RebuildTrust(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.delist()
+	cands, counts := f.br.candidates(context.Background(), createRequest{CPU: 2, MemGB: 4, DiskGB: 10})
+	if len(cands) != 0 {
+		t.Fatalf("delisted provider still a candidate: %+v", cands)
+	}
+	if counts.NotListed != 1 {
+		t.Fatalf("excluded counts = %+v", counts)
+	}
+}
+
 func TestDelistedProviderReportsWhileOpenThen401AfterClose(t *testing.T) {
 	f := newTrustFixture(t)
 	if err := f.br.RebuildTrust(context.Background()); err != nil {
