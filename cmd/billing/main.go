@@ -1121,8 +1121,37 @@ var labelDecisionRetryDelay = 30 * time.Second
 
 const labelDecisionMaxTries = 10
 
+type labelFailCounter struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func newLabelFailCounter() *labelFailCounter {
+	return &labelFailCounter{counts: map[string]int{}}
+}
+
+func (c *labelFailCounter) add(id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.counts[id]++
+	return c.counts[id]
+}
+
+func (c *labelFailCounter) reset(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.counts, id)
+}
+
+func (c *labelFailCounter) count(id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.counts[id]
+}
+
+var stopLabelFails = newLabelFailCounter()
+
 func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *daytona.Client, rdb *redis.Client, alerter alert.Alerter, log *zap.Logger, deregisterBroker func(context.Context, string), hooks stopHooks) {
-	labelFails := map[string]int{}
 	for {
 		select {
 		case sig := <-stopCh:
@@ -1170,15 +1199,14 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 			}
 			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, sig.SandboxID)
 			if acctErr != nil {
-				labelFails[sig.SandboxID]++
-				if labelFails[sig.SandboxID] >= labelDecisionMaxTries {
+				if stopLabelFails.add(sig.SandboxID) >= labelDecisionMaxTries {
 					log.Error("stop handler: could not decide account vs chain after every try; giving up and removing the stop marker",
 						zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
 					rdb.Del(ctx, "stop:sandbox:"+sig.SandboxID) //nolint:errcheck
 					alerter.Notify(ctx, alert.Kind("stop_label_decision_gave_up"), alert.SeverityCritical,
 						"Stop handler: the account decision failed ten times in a row; the stop marker was removed so the next stop signal starts afresh",
 						map[string]any{"sandbox": sig.SandboxID, "reason": sig.Reason})
-					delete(labelFails, sig.SandboxID)
+					stopLabelFails.reset(sig.SandboxID)
 					continue
 				}
 				log.Error("stop handler: could not decide account vs chain; re-queued after a delay",
@@ -1195,7 +1223,7 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				}(sig)
 				continue
 			}
-			delete(labelFails, sig.SandboxID)
+			stopLabelFails.reset(sig.SandboxID)
 			if acct {
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue
