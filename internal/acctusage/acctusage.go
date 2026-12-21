@@ -378,12 +378,15 @@ func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.S
 		if order, ok := s.ledger.GetOrderState(ctx, orderID); ok {
 			if order.State == "closed" {
 				closedAt := order.ClosedAt
-				if _, stopped := s.closedOrderStops[id]; !stopped {
-					if s.QueueStop != nil {
-						if err := s.QueueStop(ctx, id, "order_closed"); err != nil {
-							s.log.Error("acctusage: stop of a closed order's sandbox", zap.String("sandbox", id), zap.Error(err))
-						} else {
-							s.closedOrderStops[id] = now
+				started := strings.EqualFold(sb.State, "started")
+				if started {
+					if _, stopped := s.closedOrderStops[id]; !stopped {
+						if s.QueueStop != nil {
+							if err := s.QueueStop(ctx, id, "order_closed"); err != nil {
+								s.log.Error("acctusage: stop of a closed order's sandbox", zap.String("sandbox", id), zap.Error(err))
+							} else {
+								s.closedOrderStops[id] = now
+							}
 						}
 					}
 				}
