@@ -17,14 +17,13 @@ func TestStopHandlerTerminalSandboxPrunesLabelFails(t *testing.T) {
 	mock.acctIDs["sb-prune"] = true
 	mock.mu.Unlock()
 
-	prev := labelDecisionRetryDelay
-	labelDecisionRetryDelay = 20 * time.Millisecond
-	defer func() { labelDecisionRetryDelay = prev }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 64)
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
+	hooks := productionStopHooks(true)
+	hooks.labelRetryDelay = 20 * time.Millisecond
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, hooks)
 
 	if err := rdb.Set(ctx, "stop:sandbox:sb-prune", "insufficient_balance", 0).Err(); err != nil {
 		t.Fatal(err)

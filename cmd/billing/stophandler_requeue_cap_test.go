@@ -35,15 +35,14 @@ func TestStopHandlerStopsRequeueingAfterTenTries(t *testing.T) {
 	mock.errIDs["sb-cap"] = true
 	mock.mu.Unlock()
 
-	prev := labelDecisionRetryDelay
-	labelDecisionRetryDelay = 20 * time.Millisecond
-	defer func() { labelDecisionRetryDelay = prev }()
 
 	alerts := &listAlerter{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 64)
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, alerts, zap.NewNop(), nil, productionStopHooks(true))
+	hooks := productionStopHooks(true)
+	hooks.labelRetryDelay = 20 * time.Millisecond
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, alerts, zap.NewNop(), nil, hooks)
 	stopCh <- settler.StopSignal{SandboxID: "sb-cap", Reason: "insufficient_balance"}
 
 	deadline := time.Now().Add(30 * time.Second)

@@ -16,14 +16,13 @@ func TestStopHandlerRequeuesUndecidableChainSandbox(t *testing.T) {
 	mock.errNTimes["sb-chain"] = 3
 	mock.mu.Unlock()
 
-	prev := labelDecisionRetryDelay
-	labelDecisionRetryDelay = 50 * time.Millisecond
-	defer func() { labelDecisionRetryDelay = prev }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 8)
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
+	hooks := productionStopHooks(true)
+	hooks.labelRetryDelay = 50 * time.Millisecond
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, hooks)
 	stopCh <- settler.StopSignal{SandboxID: "sb-chain", Reason: "insufficient_balance"}
 
 	deadline := time.Now().Add(5 * time.Second)

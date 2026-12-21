@@ -37,15 +37,14 @@ func TestStopHandlerGiveUpRemovesMarkerAndNextStopIsProcessed(t *testing.T) {
 	mock.acctIDs["sb-giveup"] = true
 	mock.mu.Unlock()
 
-	prev := labelDecisionRetryDelay
-	labelDecisionRetryDelay = 20 * time.Millisecond
-	defer func() { labelDecisionRetryDelay = prev }()
+	hooks := productionStopHooks(true)
+	hooks.labelRetryDelay = 20 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopCh := make(chan settler.StopSignal, 64)
 	alerts := &messageAlerter{}
-	go runStopHandler(ctx, stopCh, mock.client(), rdb, alerts, zap.NewNop(), nil, productionStopHooks(true))
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, alerts, zap.NewNop(), nil, hooks)
 
 	if err := rdb.Set(ctx, "stop:sandbox:sb-giveup", "insufficient_balance", 0).Err(); err != nil {
 		t.Fatal(err)
@@ -92,18 +91,14 @@ func TestStopHandlerGiveUpRemovesMarkerAndNextStopIsProcessed(t *testing.T) {
 		t.Fatal("the give-up alert must be raised")
 	}
 
+	stopsAfterGiveUp := len(mock.stoppedIDs())
 	mock.mu.Lock()
 	delete(mock.errIDs, "sb-giveup")
 	mock.mu.Unlock()
 	if err := settler.QueueStop(ctx, rdb, stopCh, "sb-giveup", "order_closed", zap.NewNop()); err != nil {
 		t.Fatal(err)
 	}
-	waitFor("the new stop to be processed", func() bool {
-		for _, id := range mock.stoppedIDs() {
-			if id == "sb-giveup" {
-				return true
-			}
-		}
-		return false
+	waitFor("a stop processed after the give-up", func() bool {
+		return len(mock.stoppedIDs()) > stopsAfterGiveUp
 	})
 }
