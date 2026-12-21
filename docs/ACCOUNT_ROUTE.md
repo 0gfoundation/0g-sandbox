@@ -86,3 +86,49 @@ stops are stop only — the stop handler never archives an account sandbox.
 | `acct:report:last_ok` | Unix time of the last successful usage report (drives the stale rule). |
 | `auth:appnonce:<nonce>` | Seen app-request nonces (separate from the wallet store). |
 | `identity:broker:<chain>:<registry>:<appID>:instance` | The broker app's pinned registration instance. |
+
+The shared stop marker `stop:sandbox:<sandboxID>` also changes in this PR: its value
+is now `reason|token`, not a bare reason. The token lets a give-up delete only the
+marker its own signal chain owns.
+
+### Rollback note
+
+A rollback to a build from before this PR must first let pending stops drain (an
+empty `stop:sandbox:*`): an old build reads the whole `reason|token` value as the
+reason, so a `disk_over_size|<token>` stop would be treated as an unknown, non-keep
+reason and archived — copying a disk-over-size sandbox's filesystem into the
+registry and MinIO — instead of only stopping it.
+
+## When something is stuck
+
+Two admin routes give the operator a way out when a record can never be confirmed
+gone (`acctusage_missing_unconfirmed` keeps firing every six hours):
+
+- `GET /api/account/orders` — wallet-signed, admin only. Lists ledger records with
+  order, sandbox, account, order-key state, last sample time and missing-since
+  (when a sandbox is absent from Daytona's list), at most 500. Both routes answer
+  404 when `BROKER_APP_ID` is unset.
+- `POST /api/account/orders/:order_id/retire` — wallet-signed, admin only, and the
+  signature must be request-bound (action `POST:/api/account/orders/<order>/retire`,
+  `body_sha256`, resource id = the order). Body: `{"reason":"…"}`. Refused with 409
+  while the order's sandbox is still listed, or if the order is already closed.
+  It closes the record through the sampler's one closing path (one `closed` item
+  with `run_secs` 0 in the current window, the order key `closed`, the delete
+  intent cleared); the reason goes to the audit log (`GET /api/audit-log`), and the
+  record leaves the ledger once the broker acknowledges the closed window.
+
+Alerts this route raises, and what each means:
+
+| Alert | Meaning |
+|---|---|
+| `acctusage_missing_unconfirmed` | A sandbox is missing from Daytona's list and its lookup never answers 404. Repeats every six hours; retire the order once you know it is gone. |
+| `acctusage_order_retired` | An operator retired a stuck order through the admin route. |
+| `acctusage_reappearance_gap` | A sandbox reappeared started more than five minutes after going missing; the gap is billed as not running. |
+| `acctusage_closed_order_listed` | A closed order's sandbox is still listed ten minutes after closing; the sampler queues a stop. |
+| `acctusage_adoption_failed` | A listed account sandbox has broken labels and no ledger record; it could not be adopted. |
+| `acctusage_unsent_window_aged` | The oldest unsent usage window is over thirty minutes old. |
+| `acctusage_report_refused` | The broker refused a usage report (4xx); the windows were moved aside. |
+| `acctusage_provider_stale` | Usage reports have failed past `ACCOUNT_MAX_STALE_SECS`; started account sandboxes were stopped. |
+| `acctusage_provider_recovered` | The provider is reporting again after a stale episode. |
+| `acctusage_windows_dropped` | Aged windows were dropped after the aside expiry. |
+| `stop_label_decision_gave_up` | The stop handler could not decide account vs chain ten times in a row; the alert says whether the marker was removed, left to a newer signal, or the store errored. |

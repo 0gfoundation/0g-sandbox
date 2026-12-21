@@ -183,7 +183,7 @@ Signed by the TEE key. Nonce is per `(user, provider)` pair; must be strictly in
 | `billing:compute:<sandboxID>` | Open compute session (JSON) |
 | `billing:nonce:<user>:<provider>` | In-memory nonce counter (seeded from chain on startup) |
 | `voucher:<providerAddr>` | Redis list queue of pending vouchers |
-| `stop:sandbox:<sandboxID>` | Pending stop signal (value = reason string) |
+| `stop:sandbox:<sandboxID>` | Pending stop signal (value = `reason|token`; the token makes the delete owner-checked) |
 | `usage:disk_stop:<sandboxID>` | A stop of a sandbox past its disk size: why, and its phase, `queued` → `stopped` → `grace`, each set by the event itself (JSON, 30-day TTL) |
 | `auth:nonce:<nonce>` | Seen request nonces (replay protection, TTL-based) |
 | `identity:attestor:<chain>:<registry>:<appId>:instance` | Authorized attestor registration instance (`registeredAt:owner`); `ATTESTOR_INSTANCE` replaces it |
