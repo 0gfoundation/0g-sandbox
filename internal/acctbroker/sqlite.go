@@ -629,11 +629,12 @@ func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, 
 }
 
 func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {
-	rows, err := s.query(ctx, `SELECT DISTINCT tv.account_id, tv.principal_id, tv.key_id
+	rows, err := s.query(ctx, `SELECT DISTINCT tv.account_id, tv.principal_id, tv.key_id, tv.refreshed_at
 		FROM orders o
 		JOIN triple_verdicts tv
 		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
-		WHERE o.state=? AND o.opened_at<=?`, string(OrderOpen), openedBefore)
+		WHERE o.state=? AND o.opened_at<=?
+		ORDER BY tv.refreshed_at ASC`, string(OrderOpen), openedBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -641,7 +642,7 @@ func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) 
 	var out []TripleVerdict
 	for rows.Next() {
 		tv := TripleVerdict{}
-		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &tv.RefreshedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, tv)
@@ -879,20 +880,24 @@ func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, w
 	s.queries.Add(1)
 	placeholders := " AND 0"
 	args := []any{providerAppID}
+	orderIDArgs := []any{}
 	if len(orderIDs) > 0 {
 		ph := make([]string, len(orderIDs))
 		for i, id := range orderIDs {
 			ph[i] = "?"
 			args = append(args, id)
+			orderIDArgs = append(orderIDArgs, id)
 		}
 		placeholders = " AND id IN (" + strings.Join(ph, ",") + ")"
 	}
 	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count FROM orders WHERE provider_app_id=?` + placeholders + `
 UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=? AND window_start=?
-UNION ALL SELECT 3, account_id, principal_id, key_id, serve, reason, refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts
+UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts tv WHERE EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=?` + placeholders + ` AND o.account_id=tv.account_id AND o.principal_id=tv.principal_id AND o.key_id=tv.key_id)
 UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM listings WHERE app_id=?
 UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0`
 	args = append(args, providerAppID, windowStart, providerAppID)
+	args = append(args, orderIDArgs...)
+	args = append(args, providerAppID)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

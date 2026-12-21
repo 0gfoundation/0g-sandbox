@@ -12,8 +12,9 @@ const (
 	verdictStaleSecs      = 15 * 60
 	refreshOrderMinAge    = 5 * time.Minute
 	refreshTripleBackoff  = time.Minute
-	refreshBackoffMax     = 15 * time.Minute
+	refreshBackoffMax     = 5 * time.Minute
 	refreshMaxConcurrency = 4
+	refreshBatchLimit     = 8
 )
 
 type tripleKey struct {
@@ -63,13 +64,21 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 		return err
 	}
 	unique := map[tripleKey]bool{}
+	batch := make([]tripleKey, 0, len(triples))
 	for _, tv := range triples {
-		unique[tripleKey{tv.AccountID, tv.PrincipalID, tv.KeyID}] = true
+		k := tripleKey{tv.AccountID, tv.PrincipalID, tv.KeyID}
+		if unique[k] {
+			continue
+		}
+		unique[k] = true
+		if len(batch) < refreshBatchLimit {
+			batch = append(batch, k)
+		}
 	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, refreshMaxConcurrency)
 	var mu sync.Mutex
-	for k := range unique {
+	for _, k := range batch {
 		if !b.refreshBackoff.due(k, now) {
 			continue
 		}
@@ -79,10 +88,16 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 			defer wg.Done()
 			defer func() { <-sem }()
 			if err := b.refreshTriple(ctx, k.account, k.principal, k.key); err != nil {
-				b.refreshBackoff.record(k, true, now)
+				cut := ctx.Err() != nil
+				b.refreshBackoff.record(k, !cut, now)
 				mu.Lock()
-				zap.L().Warn("triple refresh failed; backed off",
-					zap.String("account", k.account), zap.String("key", k.key), zap.Error(err))
+				if cut {
+					zap.L().Warn("triple refresh was cut off by the pass deadline",
+						zap.String("account", k.account), zap.String("key", k.key), zap.Error(err))
+				} else {
+					zap.L().Warn("triple refresh failed; backed off",
+						zap.String("account", k.account), zap.String("key", k.key), zap.Error(err))
+				}
 				mu.Unlock()
 				return
 			}
