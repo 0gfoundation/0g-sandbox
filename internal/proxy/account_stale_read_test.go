@@ -16,7 +16,7 @@ func TestAccountRoute_StaleStoreReadErrorRefusesCreateAndStart(t *testing.T) {
 	f.h.Account.MaxStaleSecs = 600
 	f.h.Account.Ledger = acctBrokenLedger()
 	if err := f.rdb.Set(context.Background(), "acct:report:started_at",
-		time.Now().Add(-601*time.Second).Unix(), 0).Err(); err != nil {
+		time.Now().Add(-60*time.Second).Unix(), 0).Err(); err != nil {
 		t.Fatal(err)
 	}
 
