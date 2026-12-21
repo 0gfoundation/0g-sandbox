@@ -83,7 +83,7 @@ func TestK8PinnedTransportIsReusedPerPinSet(t *testing.T) {
 	unstarted := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"id":"sbx-1","state":"started"}`))
 	}))
-	unstarted.TLS = &tls.Config{Certificates: []tls.Certificate{providerCert}}
+	unstarted.TLS = &tls.Config{Certificates: []tls.Certificate{providerCert}, MinVersion: tls.VersionTLS12}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
