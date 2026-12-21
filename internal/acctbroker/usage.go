@@ -28,12 +28,15 @@ type storedTriple struct {
 	refreshedAt int64
 }
 
+const closedOrderWindowGraceSecs = 120
+
 type snapshot struct {
-	orders        []Order
-	windows       map[string]StoredWindow
-	triples       map[[3]string]storedTriple
-	keyUnusable   map[string]bool
-	firstListedAt *int64
+	orders         []Order
+	windows        map[string]StoredWindow
+	triples        map[[3]string]storedTriple
+	keyUnusable    map[string]bool
+	closedAccepted map[string]bool
+	firstListedAt  *int64
 }
 
 func eventID(providerAppID, sandboxID, sku string, windowStart int64) string {
@@ -132,7 +135,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		switch {
 		case order == nil || order.SandboxID == "" || item.SandboxID == "" || order.OpenedAt > report.WindowEnd:
 			answer = ItemAnswer{Verdict: "stop", Reason: "unknown_order"}
-		case (order.ClosedAt > 0 && order.ClosedAt <= report.WindowStart) || order.State == OrderAbandoned || order.State == OrderPlacing:
+		case (order.State == OrderAbandoned || order.State == OrderPlacing) ||
+			(order.ClosedAt > 0 && (snap.closedAccepted[item.SandboxID] ||
+				report.WindowStart > order.ClosedAt+closedOrderWindowGraceSecs)):
 			answer = ItemAnswer{Verdict: "stop", Reason: "order_closed"}
 		case order.CPU != item.CPU || order.MemGB != item.MemGB || order.DiskGB != item.DiskGB:
 			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
@@ -162,6 +167,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		if item.Closed && billable && order != nil && order.State == OrderOpen {
 			row.CloseOrderID = order.ID
 			row.CloseAt = report.WindowEnd
+		}
+		if item.Closed && billable && order != nil {
+			row.ItemClosed = true
 		}
 		newWindows = append(newWindows, row)
 	}

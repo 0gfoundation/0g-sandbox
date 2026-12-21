@@ -124,6 +124,7 @@ var migrations = []string{
 	`ALTER TABLE usage_windows ADD COLUMN answered_stop INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN stop_capped INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE usage_windows ADD COLUMN item_closed INTEGER NOT NULL DEFAULT 0`,
 	`CREATE TABLE IF NOT EXISTS feed_state (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		cursor TEXT NOT NULL DEFAULT ''
@@ -886,6 +887,7 @@ type windowRow struct {
 	AccountItems  []byte
 	CloseOrderID  string
 	CloseAt       int64
+	ItemClosed    bool
 	StopOrderID   string
 	RunSecs       int64
 	AnsweredStop  bool
@@ -912,16 +914,18 @@ func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, w
 UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=? AND window_start=?
 UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts tv WHERE EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=?` + placeholders + ` AND o.account_id=tv.account_id AND o.principal_id=tv.principal_id AND o.key_id=tv.key_id)
 UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM listings WHERE app_id=?
-UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0`
+UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0
+UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=? AND item_closed=1`
 	args = append(args, providerAppID, windowStart, providerAppID)
 	args = append(args, orderIDArgs...)
+	args = append(args, providerAppID)
 	args = append(args, providerAppID)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	snap := &snapshot{windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{}, keyUnusable: map[string]bool{}}
+	snap := &snapshot{windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{}, keyUnusable: map[string]bool{}, closedAccepted: map[string]bool{}}
 	for rows.Next() {
 		var tag int64
 		var pad [18]any
@@ -975,6 +979,8 @@ UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
 			snap.firstListedAt = &first
 		case 5:
 			snap.keyUnusable[anyToString(pad[0])] = true
+		case 6:
+			snap.closedAccepted[anyToString(pad[0])] = true
 		}
 	}
 	return snap, rows.Err()
@@ -1039,14 +1045,14 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 		return nil, err
 	}
 	values := make([]string, 0, len(rowsIn))
-	args := make([]any, 0, len(rowsIn)*8)
+	args := make([]any, 0, len(rowsIn)*9)
 	for _, r := range rowsIn {
-		values = append(values, "(?,?,?,?,?,?,?,?,?,strftime('%s','now'))")
+		values = append(values, "(?,?,?,?,?,?,?,?,?,?,strftime('%s','now'))")
 		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems,
-			boolInt(r.AnsweredStop), r.RunSecs, boolInt(r.StopCapped))
+			boolInt(r.AnsweredStop), r.RunSecs, boolInt(r.StopCapped), boolInt(r.ItemClosed))
 	}
 	stmtW := `INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,stop_capped,received_at)
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,stop_capped,item_closed,received_at)
 		VALUES ` + strings.Join(values, ",")
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, stmtW, args...); err != nil {
