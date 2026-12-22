@@ -127,6 +127,27 @@ func drainStops(stopCh <-chan StopSignal) map[string]string {
 	}
 }
 
+func awaitStops(t *testing.T, stopCh <-chan StopSignal, want map[string]string) {
+	t.Helper()
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	for len(want) > 0 {
+		select {
+		case s := <-stopCh:
+			expected, ok := want[s.SandboxID]
+			if !ok {
+				continue
+			}
+			if s.Reason != expected {
+				t.Fatalf("stop %s: reason %q, want %q", s.SandboxID, s.Reason, expected)
+			}
+			delete(want, s.SandboxID)
+		case <-timer.C:
+			t.Fatalf("missing stops %v within 15s", want)
+		}
+	}
+}
+
 // The live-observed gap: settler cannot submit (dry wallet), the queue is
 // small (far below backlogSweepThreshold), the user's balance is zero — and
 // the sandbox keeps running unbilled. Before this fix the periodic sweep
@@ -144,18 +165,9 @@ func TestOutage_StopsUnpayableSandboxOnSmallQueue(t *testing.T) {
 	pushVoucher(t, rdb, queueKey, "poor-sb-2", poor, onchain.provider, 100)
 
 	// First cycle: BLPOP → sign → submit fails → forced sweep fires (lastForcedSweep
-	// is zero) → debt parked, both sandboxes stopped. One retry cycle is plenty;
-	// the 5s sleep paces it.
-	time.Sleep(2 * time.Second)
+	// is zero) → debt parked, both sandboxes stopped.
+	awaitStops(t, stopCh, map[string]string{"poor-sb-1": "insufficient_balance", "poor-sb-2": "insufficient_balance"})
 	cancel()
-
-	stops := drainStops(stopCh)
-	if stops["poor-sb-1"] != "insufficient_balance" {
-		t.Errorf("poor-sb-1 not stopped during outage; stops=%v", stops)
-	}
-	if stops["poor-sb-2"] != "insufficient_balance" {
-		t.Errorf("poor-sb-2 not stopped during outage; stops=%v", stops)
-	}
 	for _, sb := range []string{"poor-sb-1", "poor-sb-2"} {
 		got, err := rdb.Get(context.Background(), "stop:sandbox:"+sb).Result()
 		reason, _ := ParseStopMarkerValue(got)
@@ -263,12 +275,9 @@ func TestOutage_RotationHoldStopsUnpayable(t *testing.T) {
 	queueKey := fmt.Sprintf(voucher.VoucherQueueKeyFmt, prov.Hex())
 	pushVoucher(t, rdb, queueKey, "poor-sb", poor, prov, 100)
 
-	time.Sleep(2 * time.Second)
+	awaitStops(t, stopCh, map[string]string{"poor-sb": "insufficient_balance"})
 	cancel()
 
-	if stops := drainStops(stopCh); stops["poor-sb"] != "insufficient_balance" {
-		t.Errorf("unpayable sandbox not stopped during rotation hold; stops=%v", stops)
-	}
 	if rotating.settles != 0 {
 		t.Errorf("rotation hold must not submit, got %d attempts", rotating.settles)
 	}
