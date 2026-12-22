@@ -45,7 +45,7 @@ func TestR5PassLoopRecoversAPanicAndKeepsTicking(t *testing.T) {
 		}
 		return nil
 	}
-	go runAccountPass(ctx, log, 2*time.Millisecond, "r5", pass, &sync.WaitGroup{})
+	go runAccountPass(ctx, log, 2*time.Millisecond, "r5", pass, &passTracker{})
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ticks.Load() >= 2 {

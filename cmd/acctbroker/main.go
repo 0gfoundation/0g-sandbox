@@ -138,7 +138,7 @@ func main() {
 		log.Fatal("rebuild trust set", zap.Error(err))
 	}
 
-	var passWG sync.WaitGroup
+	var passWG passTracker
 	go refreshLoop(ctx, broker, log, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) }, &passWG)
@@ -168,17 +168,40 @@ func main() {
 		}
 		cancel()
 		<-serveErr
-		shutdownWaitPasses(&passWG, 10*time.Second)
+		passWG.close(10 * time.Second)
 	}
 	if err := store.Close(); err != nil {
 		log.Warn("store close", zap.Error(err))
 	}
 }
 
-func shutdownWaitPasses(wg *sync.WaitGroup, cap time.Duration) {
+type passTracker struct {
+	mu     sync.Mutex
+	wg     sync.WaitGroup
+	closed bool
+}
+
+func (p *passTracker) begin() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	p.wg.Add(1)
+	return true
+}
+
+func (p *passTracker) end() {
+	p.wg.Done()
+}
+
+func (p *passTracker) close(cap time.Duration) {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
-		wg.Wait()
+		p.wg.Wait()
 		close(done)
 	}()
 	select {
@@ -202,7 +225,7 @@ func recoverPass(log *zap.Logger, name string, body func()) {
 	body()
 }
 
-func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg *sync.WaitGroup) {
+func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg *passTracker) {
 	t := time.NewTicker(10 * time.Minute)
 	defer t.Stop()
 	for {
@@ -210,18 +233,20 @@ func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg 
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			wg.Add(1)
+			if !wg.begin() {
+				return
+			}
 			recoverPass(log, "listings", func() {
 				if err := b.RefreshListings(ctx); err != nil {
 					log.Warn("listing refresh failed", zap.Error(err))
 				}
 			})
-			wg.Done()
+			wg.end()
 		}
 	}
 }
 
-func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *sync.WaitGroup) {
+func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -230,13 +255,16 @@ func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, n
 			return
 		case <-t.C:
 			c, cancel := context.WithTimeout(ctx, 50*time.Second)
-			wg.Add(1)
+			if !wg.begin() {
+				cancel()
+				return
+			}
 			recoverPass(log, name, func() {
 				if err := pass(c); err != nil {
 					log.Warn("account pass failed", zap.String("pass", name), zap.Error(err))
 				}
 			})
-			wg.Done()
+			wg.end()
 			cancel()
 		}
 	}

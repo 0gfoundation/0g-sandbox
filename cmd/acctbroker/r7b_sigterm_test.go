@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,42 +10,48 @@ import (
 )
 
 func TestR7bShutdownWaitsForARunningPass(t *testing.T) {
-	var wg sync.WaitGroup
-	wg.Add(1)
+	var tr passTracker
+	if !tr.begin() {
+		t.Fatal("a fresh tracker refused its first pass")
+	}
 	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		time.Sleep(1500 * time.Millisecond)
+		defer tr.end()
+		time.Sleep(1200 * time.Millisecond)
 		close(done)
 	}()
 	start := time.Now()
-	shutdownWaitPasses(&wg, 10*time.Second)
-	if elapsed := time.Since(start); elapsed < 1400*time.Millisecond {
-		t.Fatalf("shutdown returned after %v, before the running pass finished", elapsed)
-	}
+	tr.close(10 * time.Second)
+	elapsed := time.Since(start)
 	select {
 	case <-done:
 	default:
 		t.Fatal("shutdown returned while the pass was still running")
 	}
+	if elapsed < 1100*time.Millisecond {
+		t.Fatalf("shutdown returned after %v, before the running pass finished", elapsed)
+	}
 }
 
 func TestR7bShutdownGivesUpAtItsCap(t *testing.T) {
-	var wg sync.WaitGroup
-	wg.Add(1)
-	defer wg.Done()
+	var tr passTracker
+	if !tr.begin() {
+		t.Fatal("a fresh tracker refused its first pass")
+	}
+	defer tr.end()
 	start := time.Now()
-	shutdownWaitPasses(&wg, 300*time.Millisecond)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	tr.close(300 * time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
 		t.Fatalf("shutdown waited %v, past its cap", elapsed)
 	}
-	if elapsed := time.Since(start); elapsed < 250*time.Millisecond {
+	if elapsed < 250*time.Millisecond {
 		t.Fatalf("shutdown returned after %v, without waiting at all", elapsed)
 	}
 }
 
 func TestR7bRunAccountPassRegistersItselfInTheWaitGroup(t *testing.T) {
-	var wg sync.WaitGroup
+	var tr passTracker
 	var inside atomic.Bool
 	release := make(chan struct{})
 	pass := func(context.Context) error {
@@ -56,7 +61,7 @@ func TestR7bRunAccountPassRegistersItselfInTheWaitGroup(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go runAccountPass(ctx, testLogger(), 2*time.Millisecond, "r7b", pass, &wg)
+	go runAccountPass(ctx, zap.NewNop(), 2*time.Millisecond, "r7b", pass, &tr)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && !inside.Load() {
 		time.Sleep(2 * time.Millisecond)
@@ -64,28 +69,35 @@ func TestR7bRunAccountPassRegistersItselfInTheWaitGroup(t *testing.T) {
 	if !inside.Load() {
 		t.Fatal("the pass never ran")
 	}
-	if wgWaiters(&wg) != 1 {
-		t.Fatalf("running passes = %d, want 1", wgWaiters(&wg))
+	trClosed := make(chan struct{})
+	go func() {
+		tr.close(10 * time.Second)
+		close(trClosed)
+	}()
+	select {
+	case <-trClosed:
+		t.Fatal("shutdown did not wait for the running pass")
+	case <-time.After(200 * time.Millisecond):
 	}
 	close(release)
 	cancel()
-	wg.Wait()
-}
-
-func wgWaiters(wg *sync.WaitGroup) int {
-	ch := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(ch)
-	}()
 	select {
-	case <-ch:
-		return 0
-	default:
-		return 1
+	case <-trClosed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("shutdown never returned after the pass ended")
+	}
+	if tr.begin() {
+		t.Fatal("a closed tracker admitted a pass")
 	}
 }
 
-func testLogger() *zap.Logger {
-	return zap.NewNop()
+func TestR7bATrackerAdmitsItsPassesUntilClosed(t *testing.T) {
+	var tr passTracker
+	if !tr.begin() || !tr.begin() {
+		t.Fatal("the tracker admitted too few passes")
+	}
+	tr.close(0)
+	if tr.begin() {
+		t.Fatal("a closed tracker admitted a pass")
+	}
 }
