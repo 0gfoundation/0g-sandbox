@@ -347,11 +347,24 @@ func (r *Reporter) accountSandboxSet(ctx context.Context, sbs []daytona.Sandbox)
 
 func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int64, windows []Window, accountIDs map[string]bool) error {
 	body := reportBody{WindowStart: start, WindowEnd: start + WindowSeconds, Items: []ReportItem{}}
+	finalWindows := make([]Window, 0, len(windows))
 	for _, w := range windows {
+		raw, ok, err := r.deps.Ledger.HandOverWindow(ctx, w.SandboxID, w.Start)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		var hw Window
+		if err := json.Unmarshal(raw, &hw); err != nil {
+			return err
+		}
+		finalWindows = append(finalWindows, hw)
 		body.Items = append(body.Items, ReportItem{
-			SandboxID: w.SandboxID, OrderID: w.OrderID, AccountID: w.AccountID,
-			CPU: w.CPU, MemGB: w.MemGB, DiskGB: w.DiskGB,
-			RunSecs: w.RunSecs, Present: w.Present, Closed: w.Closed,
+			SandboxID: hw.SandboxID, OrderID: hw.OrderID, AccountID: hw.AccountID,
+			CPU: hw.CPU, MemGB: hw.MemGB, DiskGB: hw.DiskGB,
+			RunSecs: hw.RunSecs, Present: hw.Present, Closed: hw.Closed,
 		})
 	}
 	raw, err := json.Marshal(body)
@@ -376,10 +389,12 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	defer resp.Body.Close()
 	answerBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
-		for _, w := range windows {
-			r.deps.Ledger.MoveQueuedAside(ctx, w) //nolint:errcheck
-			if w.Closed {
-				r.retireClosedRecord(ctx, w)
+		for _, w := range finalWindows {
+			if err := r.deps.Ledger.MoveQueuedAside(ctx, w); err != nil {
+				r.deps.Log.Error("acctusage: could not move a refused window aside", zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
+			}
+			if err := r.deps.Ledger.AsideWindow(ctx, w.SandboxID, w.Start); err != nil {
+				r.deps.Log.Error("acctusage: could not mark a refused window aside", zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
 			}
 		}
 		r.deps.Log.Error("acctusage: report refused by the broker; moved aside", zap.Int("status", resp.StatusCode), zap.Int("windows", len(windows)))
@@ -405,28 +420,17 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 			}
 		}
 	}
-	for _, w := range windows {
+	for _, w := range finalWindows {
 		if err := r.deps.Ledger.MarkWindowAcked(ctx, w); err != nil {
 			r.deps.Log.Error("acctusage: could not record the acknowledgement; the window stays queued",
 				zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
 			continue
 		}
-		r.deps.Ledger.RemoveQueued(ctx, w) //nolint:errcheck
-		if w.Closed {
-			r.retireClosedRecord(ctx, w)
+		if err := r.deps.Ledger.RemoveQueued(ctx, w); err != nil {
+			r.deps.Log.Error("acctusage: the acknowledged window could not be removed", zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
 		}
 	}
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
-}
-
-func (r *Reporter) retireClosedRecord(ctx context.Context, w Window) {
-	rec, err := r.deps.Ledger.Get(ctx, w.SandboxID)
-	if err == nil && !rec.Closed {
-		r.deps.Log.Error("acctusage: a closed window was acked while its record is still open; the record stays for the close to resume",
-			zap.String("sandbox", w.SandboxID), zap.String("order", w.OrderID))
-		return
-	}
-	r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
 }
 
 func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
@@ -459,8 +463,8 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 		r.client.CloseIdleConnections()
 	}
 	transport := &http.Transport{
-		DialContext:      (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
-		TLSClientConfig:  tlsCfg,
+		DialContext:       (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+		TLSClientConfig:   tlsCfg,
 		ForceAttemptHTTP2: true,
 	}
 	r.client = &http.Client{Transport: transport, Timeout: 2 * time.Minute}
@@ -528,6 +532,8 @@ func (l *Ledger) RetireRecord(ctx context.Context, sandboxID string) error {
 	pipe := l.rdb.Pipeline()
 	pipe.Del(ctx, ledgerKey(sandboxID))
 	pipe.Del(ctx, ackedKeyPrefix+sandboxID)
+	pipe.Del(ctx, handoverKeyPrefix+sandboxID)
+	pipe.Del(ctx, asideKeyPrefix+sandboxID)
 	pipe.ZRem(ctx, ledgerIndexKey, sandboxID)
 	_, err := pipe.Exec(ctx)
 	return err

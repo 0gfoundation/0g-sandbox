@@ -452,6 +452,9 @@ func TestReporterRetiresRecordAfterClosedWindowAck(t *testing.T) {
 	if err := f.reporter.ReportOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if err := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil).Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
 		t.Error("a record whose closed window was acknowledged must be retired")
 	}
@@ -723,6 +726,9 @@ func TestReport400RetiresClosedRecordMovedAside(t *testing.T) {
 	}
 	if _, err := f.ledger.Window(context.Background(), "sb-gone", anchor); err != nil {
 		t.Error("a set-aside window must be kept 6h")
+	}
+	if err := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil).Tick(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
 		t.Error("a closed record whose last window was moved aside must still be retired")

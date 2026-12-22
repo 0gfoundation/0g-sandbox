@@ -70,6 +70,9 @@ func TestRetireClosesAMissingUnconfirmedRecord(t *testing.T) {
 	if err := reporter.ReportOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.sampler.Tick(context.Background()); err != nil {
+		t.Fatalf("the terminating tick: %v", err)
+	}
 	if _, err := f.ledger.Get(context.Background(), "sb"); err == nil {
 		t.Fatal("the record must be retired once the broker acknowledges the closed window")
 	}

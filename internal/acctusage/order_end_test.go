@@ -89,6 +89,9 @@ func TestEveryEndingClosesTheOrderAndRetiresTheRecord(t *testing.T) {
 				}
 			}
 			drainReports(t, f, anchor+125)
+			if err := sampler.Tick(context.Background()); err != nil {
+				t.Fatalf("the terminating tick: %v", err)
+			}
 			assertRecordRetired(t, f, "sb")
 		})
 	}

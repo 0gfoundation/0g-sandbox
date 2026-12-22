@@ -3,6 +3,7 @@ package acctusage
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -76,8 +77,16 @@ func (h *failingEvals) DialHook(next redis.DialHook) redis.DialHook { return nex
 func (h *failingEvals) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
 		if cmd.Name() == "eval" && h.remain > 0 {
-			h.remain--
-			return errors.New("the ack write failed")
+			hasAckKey := false
+			for _, arg := range cmd.Args() {
+				if s, ok := arg.(string); ok && strings.HasPrefix(s, "acct:ack:") {
+					hasAckKey = true
+				}
+			}
+			if hasAckKey {
+				h.remain--
+				return errors.New("the ack write failed")
+			}
 		}
 		return next(ctx, cmd)
 	}
