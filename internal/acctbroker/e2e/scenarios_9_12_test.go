@@ -64,21 +64,30 @@ func TestS9LostCreateAnswer(t *testing.T) {
 
 func TestS10SizeMismatch(t *testing.T) {
 	e := readyEnv(t)
-	create := map[string]any{"cpu": 2, "mem_gb": 4, "disk_gb": 10}
-	rawCreate, _ := json.Marshal(create)
+	e.daytonaF.setSizeOverride(5, 8, 20)
+	b0 := e.balance()
+	rawCreate, _ := json.Marshal(map[string]any{"snapshot": "snap-1"})
 	code, body := e.userDo(t, http.MethodPost, "/api/sandbox", rawCreate)
 	if code != http.StatusConflict {
-		t.Skipf("DISAGREE: the size-mismatch scenario cannot run over the user route: create answered %d %s, but the contract's 409 size_mismatch requires the provider to accept the create first (blocked by the create-body disagreement, draft 10 sections 2 and 6)", code, body)
+		t.Fatalf("create on a provider that builds another size: %d %s, want 409", code, body)
 	}
 	var conflict struct {
-		Error  string `json:"error"`
-		CPU    int64  `json:"cpu"`
-		MemGB  int64  `json:"mem_gb"`
-		DiskGB int64  `json:"disk_gb"`
+		Error   string           `json:"error"`
+		Sandbox map[string]int64 `json:"sandbox"`
+		Order   map[string]int64 `json:"order"`
 	}
 	json.Unmarshal(body, &conflict)
-	if conflict.Error != "size_mismatch" {
-		t.Fatalf("DISAGREE: create with a wrong-size provider answered %q, want size_mismatch", conflict.Error)
+	if conflict.Error != "size_mismatch" || conflict.Sandbox["cpu"] != 5 || conflict.Order["cpu"] != 2 {
+		t.Fatalf("answer = %s, want size_mismatch with both sizes", body)
+	}
+	e.daytonaF.setSizeOverride(0, 0, 0)
+	e.brokerPass()
+	e.runFor(3 * time.Minute)
+	if n := e.daytonaF.count(); n != 0 {
+		t.Fatalf("%d sandboxes left at the provider after a size mismatch", n)
+	}
+	if billed := b0 - e.balance(); billed != 0 {
+		t.Fatalf("a size-mismatched create billed %d micro-USD", billed)
 	}
 }
 
@@ -229,4 +238,3 @@ type proxyRate = proxy.AccountRate
 func acctRateOf(r appauth.Rate) proxy.AccountRate {
 	return proxy.AccountRate{CPUKSecMicros: r.CPUKSecMicros, MemGBKSecMicros: r.MemGBKSecMicros, DiskGBKMinMicros: r.DiskGBKMinMicros}
 }
-

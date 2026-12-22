@@ -117,7 +117,7 @@ func TestS3StopStartDelete(t *testing.T) {
 		var rep struct {
 			Items []struct {
 				SandboxID string `json:"sandbox_id"`
-				Closed    bool    `json:"closed"`
+				Closed    bool   `json:"closed"`
 			} `json:"items"`
 		}
 		json.Unmarshal([]byte(r), &rep)

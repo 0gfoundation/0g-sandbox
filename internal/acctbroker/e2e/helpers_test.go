@@ -22,12 +22,12 @@ const testRegistryAddr = "0x1234567890123456789012345678901234567890"
 
 func (e *env) signUserHeaders(method, path string, body []byte) (map[string]string, error) {
 	msg := map[string]any{
-		"action":     method + ":" + path,
+		"action":      method + ":" + path,
 		"body_sha256": appauth.BodySum(body),
-		"expires_at": e.clock.Now().Add(2 * time.Minute).Unix(),
-		"nonce":      uuid.NewString(),
-		"payload":    map[string]any{},
-		"provider":   strings.ToLower(crypto.PubkeyToAddress(e.brokerKey.PublicKey).Hex()),
+		"expires_at":  e.clock.Now().Add(2 * time.Minute).Unix(),
+		"nonce":       uuid.NewString(),
+		"payload":     map[string]any{},
+		"provider":    strings.ToLower(crypto.PubkeyToAddress(e.brokerKey.PublicKey).Hex()),
 	}
 	rawMsg, err := json.Marshal(msg)
 	if err != nil {
@@ -38,8 +38,8 @@ func (e *env) signUserHeaders(method, path string, body []byte) (map[string]stri
 		return nil, err
 	}
 	return map[string]string{
-		"X-Wallet-Address":  strings.ToLower(crypto.PubkeyToAddress(e.private.userKey.PublicKey).Hex()),
-		"X-Signed-Message":  base64.StdEncoding.EncodeToString(rawMsg),
+		"X-Wallet-Address":   strings.ToLower(crypto.PubkeyToAddress(e.private.userKey.PublicKey).Hex()),
+		"X-Signed-Message":   base64.StdEncoding.EncodeToString(rawMsg),
 		"X-Wallet-Signature": hex.EncodeToString(sig),
 	}, nil
 }
@@ -68,12 +68,12 @@ func (e *env) userDo(t *testing.T, method, path string, body []byte) (int, []byt
 
 func (e *env) signUserAs(key *ecdsa.PrivateKey, method, path string, body []byte) (map[string]string, error) {
 	msg := map[string]any{
-		"action":     method + ":" + path,
+		"action":      method + ":" + path,
 		"body_sha256": appauth.BodySum(body),
-		"expires_at": e.clock.Now().Add(2 * time.Minute).Unix(),
-		"nonce":      uuid.NewString(),
-		"payload":    map[string]any{},
-		"provider":   strings.ToLower(crypto.PubkeyToAddress(e.brokerKey.PublicKey).Hex()),
+		"expires_at":  e.clock.Now().Add(2 * time.Minute).Unix(),
+		"nonce":       uuid.NewString(),
+		"payload":     map[string]any{},
+		"provider":    strings.ToLower(crypto.PubkeyToAddress(e.brokerKey.PublicKey).Hex()),
 	}
 	rawMsg, err := json.Marshal(msg)
 	if err != nil {
@@ -84,8 +84,8 @@ func (e *env) signUserAs(key *ecdsa.PrivateKey, method, path string, body []byte
 		return nil, err
 	}
 	return map[string]string{
-		"X-Wallet-Address":  strings.ToLower(crypto.PubkeyToAddress(key.PublicKey).Hex()),
-		"X-Signed-Message":  base64.StdEncoding.EncodeToString(rawMsg),
+		"X-Wallet-Address":   strings.ToLower(crypto.PubkeyToAddress(key.PublicKey).Hex()),
+		"X-Signed-Message":   base64.StdEncoding.EncodeToString(rawMsg),
 		"X-Wallet-Signature": hex.EncodeToString(sig),
 	}, nil
 }

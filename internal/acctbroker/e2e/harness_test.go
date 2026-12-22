@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,13 +90,14 @@ func (c *testClock) Advance(d time.Duration) {
 }
 
 type fakeSandbox struct {
-	ID     string            `json:"id"`
-	Name   string            `json:"name"`
-	State  string            `json:"state"`
-	Labels map[string]string `json:"labels"`
-	CPU    int               `json:"cpu"`
-	Memory int               `json:"memory"`
-	Disk   int               `json:"disk"`
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	State    string            `json:"state"`
+	Labels   map[string]string `json:"labels"`
+	CPU      int               `json:"cpu"`
+	Memory   int               `json:"memory"`
+	Disk     int               `json:"disk"`
+	Snapshot string            `json:"snapshot"`
 }
 
 type daytonaFake struct {
@@ -124,7 +126,7 @@ func newDaytonaFake() *daytonaFake {
 		failNext:     map[string]int{},
 		hangs:        map[string]bool{},
 		snapshots: map[string]daytona.Snapshot{
-			"snap-1": {ID: "snap-1", Name: "snap-1", CPU: 2, Mem: 4, Disk: 10, State: "ready"},
+			"snap-1": {ID: "snap-1", Name: "snap-1", CPU: 2, Mem: 4, Disk: 10, State: "active"},
 		},
 	}
 }
@@ -133,7 +135,7 @@ func (d *daytonaFake) sandboxBody(sb *fakeSandbox) map[string]any {
 	return map[string]any{
 		"id": sb.ID, "name": sb.Name, "state": sb.State, "labels": sb.Labels,
 		"cpu": sb.CPU, "memory": sb.Memory, "disk": sb.Disk,
-		"mem_gb": sb.Memory, "disk_gb": sb.Disk,
+		"snapshot": sb.Snapshot,
 	}
 }
 
@@ -228,7 +230,7 @@ func (d *daytonaFake) create(w http.ResponseWriter, r *http.Request) {
 	d.seq++
 	sb := &fakeSandbox{
 		ID: fmt.Sprintf("sbx-%d", d.seq), Name: "sbx", State: "started",
-		Labels: body.Labels, CPU: cpu, Memory: mem, Disk: disk,
+		Labels: body.Labels, CPU: cpu, Memory: mem, Disk: disk, Snapshot: body.Snapshot,
 	}
 	if sb.Labels == nil {
 		sb.Labels = map[string]string{}
@@ -330,9 +332,9 @@ type stubBillingHooks struct{}
 func (stubBillingHooks) OnCreate(context.Context, string, string, int, int) {}
 func (stubBillingHooks) OnStart(context.Context, string, string, int, int)  {}
 func (stubBillingHooks) OnStop(context.Context, string)                     {}
-func (stubBillingHooks) OnDelete(context.Context, string)                    {}
-func (stubBillingHooks) OnArchive(context.Context, string)                   {}
-func (stubBillingHooks) EnsureSession(context.Context, string, string)       {}
+func (stubBillingHooks) OnDelete(context.Context, string)                   {}
+func (stubBillingHooks) OnArchive(context.Context, string)                  {}
+func (stubBillingHooks) EnsureSession(context.Context, string, string)      {}
 
 type stubOwnerReader struct {
 	owner string
@@ -363,18 +365,18 @@ type brokerSide struct {
 }
 
 type env struct {
-	t                  *testing.T
-	clock              *testClock
-	daytonaF           *daytonaFake
-	daytonaS           *httptest.Server
-	prov               *providerSide
-	provS              *httptest.Server
-	provDown           atomic.Bool
+	t                   *testing.T
+	clock               *testClock
+	daytonaF            *daytonaFake
+	daytonaS            *httptest.Server
+	prov                *providerSide
+	provS               *httptest.Server
+	provDown            atomic.Bool
 	dropCreateResponses atomic.Int32
-	brok               *brokerSide
-	brokDown           atomic.Bool
-	brokerKey          *ecdsa.PrivateKey
-	private            struct {
+	brok                *brokerSide
+	brokDown            atomic.Bool
+	brokerKey           *ecdsa.PrivateKey
+	private             struct {
 		ownerKey  *ecdsa.PrivateKey
 		ownerAddr string
 		userKey   *ecdsa.PrivateKey
@@ -385,12 +387,12 @@ type env struct {
 		provFront *httptest.Server
 		brokFront *httptest.Server
 	}
-	rate     appauth.Rate
-	provStops sync.Map
-	mu       sync.Mutex
+	rate          appauth.Rate
+	provStops     sync.Map
+	mu            sync.Mutex
 	providerCalls []providerCall
-	usageReports []string
-	usageAnswers []string
+	usageReports  []string
+	usageAnswers  []string
 }
 
 func (e *env) note(format string, args ...any) {
@@ -490,12 +492,29 @@ func (e *env) startProvider() {
 		e.mu.Lock()
 		e.providerCalls = append(e.providerCalls, providerCall{
 			Method: c.Request.Method, Path: c.Request.URL.Path,
-			AppID: c.GetString("app_id"), Payload: func() string { v, _ := c.Get("app_payload"); if b, ok := v.(json.RawMessage); ok { return string(b) } else { return fmt.Sprintf("%T %v", v, v) } }(),
+			AppID: c.GetString("app_id"), Payload: func() string {
+				v, _ := c.Get("app_payload")
+				if b, ok := v.(json.RawMessage); ok {
+					return string(b)
+				} else {
+					return fmt.Sprintf("%T %v", v, v)
+				}
+			}(),
 			Status: c.Writer.Status(),
 		})
 		e.mu.Unlock()
 	})
 	h.Register(api)
+	engine.GET("/api/snapshots", func(c *gin.Context) {
+		e.daytonaF.mu.Lock()
+		snaps := make([]daytona.Snapshot, 0, len(e.daytonaF.snapshots))
+		for _, sn := range e.daytonaF.snapshots {
+			snaps = append(snaps, sn)
+		}
+		e.daytonaF.mu.Unlock()
+		sort.Slice(snaps, func(i, j int) bool { return snaps[i].Name < snaps[j].Name })
+		c.JSON(http.StatusOK, snaps)
+	})
 	engine.GET("/api/info", func(c *gin.Context) {
 		r := h.Account.Rate
 		c.JSON(http.StatusOK, gin.H{
@@ -503,8 +522,8 @@ func (e *env) startProvider() {
 			"account": gin.H{
 				"broker_app_id": brokerApp,
 				"rate": gin.H{
-					"cpu_ksec_micros":  r.CPUKSecMicros,
-					"mem_gb_ksec_micros": r.MemGBKSecMicros,
+					"cpu_ksec_micros":     r.CPUKSecMicros,
+					"mem_gb_ksec_micros":  r.MemGBKSecMicros,
 					"disk_gb_kmin_micros": r.DiskGBKMinMicros,
 				},
 			},

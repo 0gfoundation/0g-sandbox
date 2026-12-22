@@ -56,11 +56,11 @@ func TestS1Listing(t *testing.T) {
 
 func TestS2HappyPath(t *testing.T) {
 	e := readyEnv(t)
-	create := map[string]any{"cpu": 2, "mem_gb": 4, "disk_gb": 10}
+	create := map[string]any{"snapshot": "snap-1", "name": "agent-1", "env": map[string]string{"K": "v"}, "labels": map[string]string{"team": "x"}}
 	raw, _ := json.Marshal(create)
 	code, body := e.userDo(t, http.MethodPost, "/api/sandbox", raw)
 	if code != http.StatusOK {
-		t.Skipf("DISAGREE: user create via the broker got %d %s: the provider's snapshot-only create policy (internal/proxy/createpolicy.go) refuses the broker's forwarded body, which per the contract is the user's body minus provider_app_id/providers/max_rate and must carry cpu/mem_gb/disk_gb (draft 10 sections 2 and 6)", code, body)
+		t.Fatalf("user create via the broker: %d %s", code, body)
 	}
 	var resp struct {
 		ID            string       `json:"id"`
@@ -76,6 +76,13 @@ func TestS2HappyPath(t *testing.T) {
 	if resp.Rate != e.rate {
 		t.Fatalf("locked rate = %+v, want %+v", resp.Rate, e.rate)
 	}
+	labels := e.daytonaF.labels(resp.ID)
+	for k, v := range map[string]string{"daytona-owner": "acct:" + acctID, "0g-billing": "account", "0g-principal": principalID, "0g-rate": "1000:2000:3000", "team": "x"} {
+		if labels[k] != v {
+			t.Fatalf("label %s = %q, want %q (all labels: %v)", k, labels[k], v, labels)
+		}
+	}
+	e.runFor(time.Minute)
 	threeMinuteBilling(t, e, resp.ID)
 }
 
