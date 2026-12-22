@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -154,8 +153,11 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 		return nil, fmt.Errorf("acctbroker: /api/info status %d", resp.StatusCode)
 	}
 	var body providerInfoBody
-	dec := json.NewDecoder(resp.Body)
-	if err := dec.Decode(&body); err != nil {
+	raw, err := readLimitedBody(resp.Body, infoBodyLimit)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
 	}
 	return &ProviderInfo{
@@ -197,7 +199,7 @@ func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("acctbroker: /api/snapshots status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := readLimitedBody(resp.Body, snapshotBodyLimit)
 	if err != nil {
 		return nil, err
 	}
