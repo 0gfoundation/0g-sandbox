@@ -534,7 +534,11 @@ func (h *Handler) accountList(c *gin.Context) {
 	want := "acct:" + p.AccountID
 	var out []daytona.Sandbox
 	for _, s := range sandboxes {
-		if s.Labels[ownerLabel] == want && billingmode.IsAccount(s.Labels) {
+		recordOwns := false
+		if rec, rerr := h.Account.Ledger.Get(c.Request.Context(), s.ID); rerr == nil {
+			recordOwns = rec.AccountID == p.AccountID
+		}
+		if billingmode.IsAccountSandbox(s.Labels, recordOwns) && (s.Labels[ownerLabel] == want || recordOwns) {
 			out = append(out, s)
 		}
 	}
@@ -552,7 +556,11 @@ func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, 
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return p, false
 	}
-	if !billingmode.IsAccount(sb.Labels) || sb.Labels[ownerLabel] != "acct:"+p.AccountID {
+	recordOwns := false
+	if rec, rerr := h.Account.Ledger.Get(c.Request.Context(), id); rerr == nil {
+		recordOwns = rec.AccountID == p.AccountID
+	}
+	if !billingmode.IsAccountSandbox(sb.Labels, recordOwns) || sb.Labels[ownerLabel] != "acct:"+p.AccountID && !recordOwns {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return p, false
 	}
@@ -607,7 +615,15 @@ func (h *Handler) accountStart(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
 		return
 	}
-	order, found, orderErr := h.Account.Ledger.OrderState(c.Request.Context(), sb.Labels[orderLabel])
+	storedRate := sb.Labels[rateLabel]
+	orderKey := sb.Labels[orderLabel]
+	if rec, rerr := h.Account.Ledger.Get(c.Request.Context(), id); rerr == nil {
+		storedRate = rec.Rate
+		if orderKey == "" {
+			orderKey = rec.OrderID
+		}
+	}
+	order, found, orderErr := h.Account.Ledger.OrderState(c.Request.Context(), orderKey)
 	if orderErr != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
 		return
@@ -620,8 +636,8 @@ func (h *Handler) accountStart(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
 		return
 	}
-	if p.Rate == nil || p.Rate.String() != sb.Labels[rateLabel] {
-		stored := parseRateLabel(sb.Labels[rateLabel])
+	if p.Rate == nil || p.Rate.String() != storedRate {
+		stored := parseRateLabel(storedRate)
 		h.answerAccountRateConflict(c, stored)
 		return
 	}

@@ -665,7 +665,7 @@ func main() {
 		proxyHandler.Account.Orders = sampler.Orders
 		sampler.Lookup = dtona
 		sampler.QueueStop = func(stopCtx context.Context, sandboxID, reason string) error {
-			return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+			return settler.QueueAccountStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
 		}
 		go sampler.Run(ctx)
 		go acctusage.NewReporter(acctusage.ReporterDeps{
@@ -675,7 +675,7 @@ func main() {
 			Mock:         os.Getenv("MOCK_TEE") == "true",
 			Alerter:      alerter,
 			QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
-				return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+				return settler.QueueAccountStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
 			},
 			TLSPins: func(pinCtx context.Context) ([]string, error) {
 				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
@@ -1137,7 +1137,13 @@ return 0`)
 
 func ownedMarkerValues(sig settler.StopSignal) []interface{} {
 	if sig.Token == "" {
+		if sig.StopOnly {
+			return []interface{}{sig.Reason, sig.Reason + "|account"}
+		}
 		return []interface{}{sig.Reason}
+	}
+	if sig.StopOnly {
+		return []interface{}{sig.Reason + "|" + sig.Token + "|account", sig.Reason + "|" + sig.Token}
 	}
 	return []interface{}{sig.Reason + "|" + sig.Token}
 }
@@ -1219,7 +1225,11 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue
 			}
-			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, sig.SandboxID)
+			if sig.StopOnly {
+				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
+				continue
+			}
+			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, rdb, sig.SandboxID)
 			if acctErr != nil {
 				if stopLabelFails.add(sig.SandboxID) >= labelDecisionMaxTries {
 					log.Error("stop handler: could not decide account vs chain after every try; giving up and removing the stop marker",
@@ -1353,7 +1363,7 @@ const (
 // Transient lookup errors classify as active so the preserve-on-failure path
 // keeps the retry state. State comparison is case-insensitive to match the
 // shutdown path and proxy.
-func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client, id string) (bool, error) {
+func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client, rdb *redis.Client, id string) (bool, error) {
 	if !accountRoute {
 		return false, nil
 	}
@@ -1367,7 +1377,7 @@ func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client
 				return false, ctx.Err()
 			}
 		}
-		acct, err = isAccountRouteSandbox(ctx, dtona, id)
+		acct, err = isAccountRouteSandbox(ctx, dtona, rdb, id)
 		if err == nil {
 			return acct, nil
 		}
@@ -1375,12 +1385,12 @@ func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client
 	return false, err
 }
 
-func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, id string) (bool, error) {
+func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, rdb *redis.Client, id string) (bool, error) {
 	sb, err := dtona.GetSandbox(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	return billingmode.IsAccount(sb.Labels), nil
+	return billingmode.IsAccountSandbox(sb.Labels, acctusage.NewLedger(rdb).HasRecord(ctx, id)), nil
 }
 
 func handleSandboxList(dtona *daytona.Client) gin.HandlerFunc {

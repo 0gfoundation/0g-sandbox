@@ -338,7 +338,7 @@ func (r *Reporter) accountSandboxSet(ctx context.Context, sbs []daytona.Sandbox)
 	}
 	out := make(map[string]bool, len(sbs))
 	for _, sb := range sbs {
-		if billingmode.IsAccount(sb.Labels) || open[sb.ID] {
+		if billingmode.IsAccountSandbox(sb.Labels, open[sb.ID]) {
 			out[sb.ID] = true
 		}
 	}

@@ -143,6 +143,11 @@ func NewLedger(rdb *redis.Client) *Ledger { return &Ledger{rdb: rdb} }
 
 func ledgerKey(sid string) string { return ledgerKeyPrefix + sid }
 
+func (l *Ledger) HasRecord(ctx context.Context, sandboxID string) bool {
+	n, err := l.rdb.Exists(ctx, ledgerKey(sandboxID)).Result()
+	return err == nil && n == 1
+}
+
 func (l *Ledger) Create(ctx context.Context, rec Record) error {
 	if rec.SandboxID == "" {
 		return fmt.Errorf("sandbox id required")

@@ -32,3 +32,7 @@ func IsAccount(labels map[string]string) bool {
 	}
 	return strings.HasPrefix(value(labels, OwnerLabel), OwnerPrefix)
 }
+
+func IsAccountSandbox(labels map[string]string, ledgerRecord bool) bool {
+	return IsAccount(labels) || ledgerRecord
+}

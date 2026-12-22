@@ -19,13 +19,19 @@ func TestTheUserOfAnUnlabelledSandboxWithAnOpenRecordCanUseIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	startPayload := basePayload()
+	startPayload["rate"] = accountTestRate
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/sandbox/sb-rec"},
 		{http.MethodPost, "/api/sandbox/sb-rec/stop"},
 		{http.MethodPost, "/api/sandbox/sb-rec/start"},
 		{http.MethodDelete, "/api/sandbox/sb-rec"},
 	} {
-		if w := f.do(t, tc.method, tc.path, nil, basePayload()); w.Code < 200 || w.Code >= 300 {
+		p := basePayload()
+		if tc.path == "/api/sandbox/sb-rec/start" {
+			p = startPayload
+		}
+		if w := f.do(t, tc.method, tc.path, nil, p); w.Code < 200 || w.Code >= 300 {
 			t.Errorf("%s %s: its own user must reach it, got %d %s", tc.method, tc.path, w.Code, w.Body.String())
 		}
 	}

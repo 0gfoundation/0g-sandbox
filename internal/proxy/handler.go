@@ -298,7 +298,7 @@ func (h *Handler) isAccountSandbox(ctx context.Context, sandboxID string) bool {
 	if err != nil {
 		return false
 	}
-	return billingmode.IsAccount(sb.Labels)
+	return billingmode.IsAccountSandbox(sb.Labels, h.Account != nil && h.Account.Ledger.HasRecord(ctx, sandboxID))
 }
 
 // Register mounts all routes. authMiddleware should already be applied to the group.
