@@ -84,3 +84,37 @@ func TestRunStopHandler_AnAccountMarkerSurvivesARestartBetweenStopAndArchive(t *
 		t.Fatal("an account stop recovered from its marker must never archive the sandbox")
 	}
 }
+
+func TestRunStopHandler_AWalletSandboxWithoutARecordIsArchivedAsBefore(t *testing.T) {
+	rdb := newTestRedis(t)
+	mock := newMockDaytona(t)
+	bg := context.Background()
+	if err := rdb.Set(bg, "stop:sandbox:sb-chain", "insufficient_balance|tok", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	defer cancel()
+	stopCh := make(chan settler.StopSignal, 4)
+	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
+	stopCh <- settler.StopSignal{SandboxID: "sb-chain", Reason: "insufficient_balance", Token: "tok"}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if n, _ := rdb.Exists(bg, "stop:sandbox:sb-chain").Result(); n == 0 {
+			mock.mu.Lock()
+			mockArchived := mock.archived["sb-chain"]
+			mockStopped := false
+			for _, id := range mock.stopped {
+				if id == "sb-chain" {
+					mockStopped = true
+				}
+			}
+			mock.mu.Unlock()
+			if !mockArchived || !mockStopped {
+				t.Fatalf("a wallet sandbox without a record is stopped and archived as before, got archived=%v stopped=%v", mockArchived, mockStopped)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the wallet sandbox's stop never finished")
+}
