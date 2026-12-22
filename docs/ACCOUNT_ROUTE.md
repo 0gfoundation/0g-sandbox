@@ -188,7 +188,9 @@ gone (`acctusage_missing_unconfirmed` keeps firing every six hours):
     decision, changes nothing, then or later.
   - **Record.** An allowed retire is stored as an intent (order, sandbox, reason,
     wallet, force, whether a stop is due, time) before anything else changes. When
-    that fails the answer is 503: repeat the request.
+    the store does not confirm it the answer is 503, and the retire may still be
+    carried out within 15 seconds: look at `GET /api/account/orders` first, then
+    repeat the request.
   - **Finish.** When the sandbox may still exist (only with force) a stop, never
     an archive, is queued first and the answer says `"stop_queued":true`. Then the
     record closes through the sampler's one closing path: one `closed` item for

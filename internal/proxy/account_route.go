@@ -156,7 +156,7 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 		case errors.Is(err, acctusage.ErrLockBusy):
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sampler busy"})
 		case errors.Is(err, acctusage.ErrRetireNotRecorded):
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: the retire could not be recorded; repeat it"})
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: the store did not confirm the retire; it may still be carried out within 15 seconds, so look at GET /api/account/orders before anything else, then repeat it"})
 		default:
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "the retire is recorded but not finished yet; it is finished on its own, or repeat it"})
 		}
