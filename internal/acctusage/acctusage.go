@@ -648,7 +648,7 @@ func (s *Sampler) flushGapAlerts(ctx context.Context, pending []gapAlert) {
 			}
 		}
 		s.alerter.Notify(ctx, kind, alert.SeverityWarning, items[0].title,
-			map[string]any{"count": len(items), "orders": orders, "rule": items[0].fields["rule"], "windows": windows})
+			map[string]any{"count": len(items), "order": orders[0], "orders": orders, "rule": items[0].fields["rule"], "windows": windows})
 	}
 }
 
@@ -782,8 +782,8 @@ func (s *Sampler) confirmMissing(ctx context.Context, recs []*Record, present ma
 			defer wg.Done()
 			lctx, cancel := context.WithTimeout(ctx, confirmationLookupTimeout)
 			defer cancel()
-			_, err := s.Lookup.GetSandbox(lctx, id)
-			if err != nil && errors.Is(err, daytona.ErrNotFound) {
+			sb, err := s.Lookup.GetSandbox(lctx, id)
+			if err != nil && errors.Is(err, daytona.ErrNotFound) || err == nil && sb != nil && sb.ID != id {
 				mu.Lock()
 				gone[id] = true
 				mu.Unlock()
@@ -1089,8 +1089,10 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 		return nil, ErrLookupUnavailable
 	}
 	now = s.clock.Now().Unix()
-	if sb != nil && strings.EqualFold(sb.State, "destroyed") {
-		sb = nil
+	if sb != nil {
+		if sb.ID != rec.SandboxID || strings.EqualFold(sb.State, "destroyed") {
+			sb = nil
+		}
 	}
 	win := now - now%WindowSeconds
 	if win <= rec.AckedWindow {
