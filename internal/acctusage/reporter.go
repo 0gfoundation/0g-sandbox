@@ -20,6 +20,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
+	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"go.uber.org/zap"
 
 	"github.com/redis/go-redis/v9"
@@ -272,10 +273,15 @@ func (r *Reporter) staleSweep(ctx context.Context) int {
 		r.deps.Log.Error("acctusage: stale sweep could not list sandboxes", zap.Error(err))
 		return 0
 	}
+	accountIDs, err := r.accountSandboxSet(ctx, sbs)
+	if err != nil {
+		r.deps.Log.Error("acctusage: stale sweep could not read the ledger", zap.Error(err))
+		return 0
+	}
 	stopped := 0
 	now := r.deps.Now().Unix()
 	for _, sb := range sbs {
-		if !strings.EqualFold(sb.State, "started") || !billingmode.IsAccount(sb.Labels) {
+		if !strings.EqualFold(sb.State, "started") || !accountIDs[sb.ID] {
 			continue
 		}
 		if queued, ok := r.staleQueued[sb.ID]; ok && now-queued < 300 {
@@ -319,9 +325,23 @@ func (r *Reporter) accountSandboxes(ctx context.Context) (map[string]bool, error
 	if err != nil {
 		return nil, err
 	}
+	return r.accountSandboxSet(ctx, sbs)
+}
+
+func (r *Reporter) accountSandboxSet(ctx context.Context, sbs []daytona.Sandbox) (map[string]bool, error) {
+	recs, err := r.deps.Ledger.Records(ctx)
+	if err != nil {
+		return nil, err
+	}
+	open := make(map[string]bool, len(recs))
+	for _, rec := range recs {
+		if !rec.Closed {
+			open[rec.SandboxID] = true
+		}
+	}
 	out := make(map[string]bool, len(sbs))
 	for _, sb := range sbs {
-		if billingmode.IsAccount(sb.Labels) {
+		if billingmode.IsAccount(sb.Labels) || open[sb.ID] {
 			out[sb.ID] = true
 		}
 	}
