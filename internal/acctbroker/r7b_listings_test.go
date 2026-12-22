@@ -224,3 +224,46 @@ func TestR7bRefreshNoteCountsDuplicatesAndTruncation(t *testing.T) {
 	}
 	t.Fatal("prov-b is missing from the public listings")
 }
+
+func TestR7bMoreThan500ActiveSnapshotsKeepTheFirst500ByName(t *testing.T) {
+	f := newR7bListingsFixture(t)
+	entries := `[{"name":"snap-560","state":"active","cpu":2,"mem":4,"disk":10}`
+	for i := 0; i < 560; i++ {
+		entries += fmt.Sprintf(`,{"name":"snap-%03d","state":"active","cpu":1,"mem":1,"disk":1}`, i)
+	}
+	entries += `]`
+	f.srvB.snaps.Store(entries)
+	if err := f.br.RefreshListings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := f.store.AllProviderSnapshots(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps["prov-b"]) != 500 {
+		t.Fatalf("kept %d snapshots, want the first 500 by name", len(snaps["prov-b"]))
+	}
+	for _, name := range []string{"snap-500", "snap-550", "snap-560"} {
+		if _, has := snaps["prov-b"][name]; has {
+			t.Fatalf("%s was kept past the first 500 by name", name)
+		}
+	}
+	if _, has := snaps["prov-b"]["snap-498"]; !has {
+		t.Fatal("snap-498 was truncated although it is within the first 500 by name")
+	}
+}
+
+func TestR7bASlowSnapshotListSuspendsOnlyThatListing(t *testing.T) {
+	f := newR7bListingsFixture(t)
+	f.br.InfoClient = &HTTPInfoClient{}
+	f.srvB.slowList.Store(true)
+	f.srvA.rate.Store(111)
+	f.srvC.rate.Store(333)
+	rates := r7bRefreshedRates(t, f)
+	if rates["prov-b_state"] != 1 {
+		t.Fatalf("the slow listing was not suspended: %v", rates)
+	}
+	if rates["prov-a"] != 111 || rates["prov-c"] != 333 {
+		t.Fatalf("the slow list froze the pass for its neighbours: %v", rates)
+	}
+}

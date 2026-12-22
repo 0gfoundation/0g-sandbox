@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type r7bVerdictAccount struct {
@@ -91,5 +94,64 @@ func TestR7bRefresherDoesNotStarveHealthyTriples(t *testing.T) {
 	}
 	if len(stale) > 0 {
 		t.Fatalf("%d healthy triples were not re-read within 5 minutes: %v", len(stale), stale[:5])
+	}
+}
+
+func TestR7bEachRefreshPassLogsItsMetrics(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenSQLite(dir + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		keyID := fmt.Sprintf("key-met-%d", i)
+		if err := store.CreateOrder(context.Background(), &Order{ID: fmt.Sprintf("ord-met-%d", i),
+			ProviderAppID: "prov-1", SandboxID: fmt.Sprintf("sbx-met-%d", i),
+			AccountID: "acc-met", PrincipalID: "pr-1", KeyID: keyID,
+			CPU: 1, MemGB: 1, DiskGB: 1, State: OrderOpen,
+			CreatedAt: 1700000000, UpdatedAt: 1700000000, OpenedAt: 1700000000}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-met",
+			PrincipalID: "pr-1", KeyID: keyID, Serve: true, RefreshedAt: 1700000000}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core, logs := observer.New(zap.InfoLevel)
+	undo := zap.ReplaceGlobals(zap.New(core))
+	defer undo()
+	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
+		Registry: "0x1234567890123456789012345678901234567890",
+		Accounts: &r7bVerdictAccount{},
+		Now:      func() time.Time { return time.Unix(1700000900, 0) }}
+	if err := br.RefreshOpenOrderTriples(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	metricLine := ""
+	wanted := map[string]bool{"due": false, "read": false, "failed": false, "oldest_age_secs": false}
+	for _, e := range logs.All() {
+		got := map[string]bool{}
+		for _, f := range e.Context {
+			got[f.Key] = true
+		}
+		all := true
+		for k := range wanted {
+			if !got[k] {
+				all = false
+			}
+		}
+		if all {
+			metricLine = e.Message
+			for k := range wanted {
+				wanted[k] = got[k]
+			}
+		}
+	}
+	if metricLine == "" {
+		t.Fatalf("no pass logged a metric line with due, read, failed and oldest age: %d entries", logs.Len())
 	}
 }
