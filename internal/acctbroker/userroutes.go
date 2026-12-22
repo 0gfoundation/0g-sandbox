@@ -370,6 +370,14 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			merged["rate"] = cand.Rate
 			merged["size"] = map[string]any{"cpu": cand.CPU, "mem_gb": cand.MemGB, "disk_gb": cand.DiskGB}
 			merged["hourly_micros"] = appauth.HourlyCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
+			if req.Sealed {
+				if cert, ok := sealAttestation(respBody); ok {
+					merged["env"] = map[string]any{"SANDBOX_SEAL_ATTESTATION": cert}
+				} else {
+					zap.L().Warn("a sealed create was answered without a container key certificate",
+						zap.String("provider", cand.AppID), zap.String("order", orderID))
+				}
+			}
 			return writeJSON(http.StatusOK, merged), http.StatusOK
 		}
 		if status == http.StatusConflict {
@@ -435,6 +443,24 @@ func decodeAs[T any](raw json.RawMessage) (any, bool) {
 		return nil, false
 	}
 	return v, true
+}
+
+func sealAttestation(body []byte) (string, bool) {
+	var fields struct {
+		Env map[string]json.RawMessage `json:"env"`
+	}
+	if err := json.Unmarshal(body, &fields); err != nil || fields.Env == nil {
+		return "", false
+	}
+	raw, ok := fields.Env["SANDBOX_SEAL_ATTESTATION"]
+	if !ok || string(bytes.TrimSpace(raw)) == "null" {
+		return "", false
+	}
+	var cert string
+	if err := json.Unmarshal(raw, &cert); err != nil || cert == "" {
+		return "", false
+	}
+	return cert, true
 }
 
 func sandboxFields(body []byte) map[string]any {

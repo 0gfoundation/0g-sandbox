@@ -96,9 +96,10 @@ Answers to know about:
 
 - `409 no_provider`: no candidate advertises the snapshot (or none at the requested `size`); the body carries how many providers each exclusion rule removed, including the snapshot rule.
 - `409 size_mismatch`: the provider's create response (Daytona's sandbox object; the broker reads `id`, `cpu`, `memory` in GB and `disk` in GB) differs from the order's size. The broker queues that sandbox's delete, abandons the order and answers with both sizes (`sandbox` and `order`).
+- The sealed create answer carries one variable of the provider's `env` and only for a create with `"sealed": true`: `SANDBOX_SEAL_ATTESTATION`, the provider-signed certificate of the container key, passed when it is a string and dropped otherwise. The attestor reads it from this answer and refuses to provision a container without it. No other variable of `env` reaches the user, a log or the store, and the get and list answers carry no `env` at all. A sealed create whose provider answer has no string certificate is still a success for the user; the broker logs one warning naming the provider and the order.
 
 ## Storage
 
 One SQLite database (`modernc.org/sqlite`, pure Go) behind a single `Store` interface, with tables for listings, orders, usage windows keyed `(provider app id, sandbox id, window_start)`, the account outbox and account states. Every write that carries money or an order runs in a transaction.
 
-A provider's answer for a sandbox is passed on field by field: `id`, `name`, `state`, `snapshot`, `cpu`, `memory`, `disk`, `labels`, `preview_urls`, `createdAt`, `updatedAt`, each only when it has the type Daytona gives it. Once a provider has answered a create with an id and the order's size, the user's answer is 200.
+A provider's answer for a sandbox is passed on field by field: `id`, `name`, `state`, `snapshot`, `cpu`, `memory`, `disk`, `labels`, `preview_urls`, `createdAt`, `updatedAt`, each only when it has the type Daytona gives it, plus — on the create answer of a sealed create only — the `env` variable `SANDBOX_SEAL_ATTESTATION` above. Once a provider has answered a create with an id and the order's size, the user's answer is 200.
