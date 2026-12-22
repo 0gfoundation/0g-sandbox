@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,6 +81,9 @@ func TestAppMiddlewareResolveFailureAnswers503WithoutDetail(t *testing.T) {
 
 func TestAppMiddlewareResolveFailureLogsDetailOncePerMinute(t *testing.T) {
 	buf := captureStdLog(t)
+	appAuthLogMu.Lock()
+	appAuthLogLast = map[string]time.Time{}
+	appAuthLogMu.Unlock()
 	key := newAppKey(t)
 	r, _ := appTestEngine(t, rpcFailingResolver{}, trustBroker)
 	for i := 0; i < 10; i++ {
@@ -100,6 +104,35 @@ func TestAppMiddlewareResolveFailureLogsDetailOncePerMinute(t *testing.T) {
 	}
 	if lines != 1 {
 		t.Errorf("ten failed lookups must log the detail exactly once, got %d lines in:\n%s", lines, buf.String())
+	}
+}
+
+func TestAppMiddlewareResolveFailureConcurrentRequestsOneLogLine(t *testing.T) {
+	buf := captureStdLog(t)
+	appAuthLogMu.Lock()
+	appAuthLogLast = map[string]time.Time{}
+	appAuthLogMu.Unlock()
+	key := newAppKey(t)
+	r, _ := appTestEngine(t, rpcFailingResolver{}, trustBroker)
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hdr := mustSign(t, key, "broker", "provider-app", http.MethodPost, "/api/x", nil, nil, fixedAppNow)
+			w := doApp(t, r, appReq{http.MethodPost, "/api/x", nil, hdr})
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("concurrent request must answer 503, got %d %s", w.Code, w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), rpcSecret) {
+				t.Errorf("concurrent request leaked the resolver detail: %s", w.Body.String())
+			}
+		}()
+	}
+	wg.Wait()
+	lines := strings.Count(buf.String(), rpcSecret)
+	if lines != 1 {
+		t.Errorf("ten concurrent failed lookups must log the detail exactly once, got %d lines in:\n%s", lines, buf.String())
 	}
 }
 
