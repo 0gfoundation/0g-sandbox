@@ -405,6 +405,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 	}
 	gone := s.confirmMissing(ctx, recs, raw)
 	adopted := s.adoptOrphans(ctx, present, now)
+	var gapAlerts []gapAlert
 	for _, rec := range recs {
 		now = s.clock.Now().Unix()
 		win = now - now%WindowSeconds
@@ -455,14 +456,18 @@ func (s *Sampler) Tick(ctx context.Context) error {
 					if missingRule {
 						runningAcross = false
 						s.log.Warn("acctusage: a sandbox reappeared after a missing-and-unconfirmed gap of more than five minutes; the gap is billed as not running", zap.String("sandbox", rec.SandboxID), zap.Int64("gap_secs", gapSecs), zap.Int64("windows", windows))
-						s.alerter.Notify(ctx, alert.Kind("acctusage_reappearance_gap"), alert.SeverityWarning,
-							"acctusage: a gap of more than five minutes was billed as not running: the sandbox was missing and unconfirmed through it",
-							map[string]any{"order": rec.OrderID, "sandbox": rec.SandboxID, "gap_secs": gapSecs, "rule": "missing_unconfirmed", "windows": windows})
+						gapAlerts = append(gapAlerts, gapAlert{
+							kind:   alert.Kind("acctusage_reappearance_gap"),
+							title:  "acctusage: a gap of more than five minutes was billed as not running: the sandbox was missing and unconfirmed through it",
+							fields: map[string]any{"order": rec.OrderID, "sandbox": rec.SandboxID, "gap_secs": gapSecs, "rule": "missing_unconfirmed", "windows": windows},
+						})
 					} else {
 						s.log.Warn("acctusage: windows were filled for a gap of more than five minutes and billed per contract section 5", zap.String("sandbox", rec.SandboxID), zap.Int64("gap_secs", gapSecs), zap.Int64("windows", windows))
-						s.alerter.Notify(ctx, alert.Kind("acctusage_gap_filled"), alert.SeverityWarning,
-							"acctusage: windows were filled for a gap of more than five minutes and billed per contract section 5",
-							map[string]any{"order": rec.OrderID, "sandbox": rec.SandboxID, "gap_secs": gapSecs, "rule": "contract_section_5", "windows": windows})
+						gapAlerts = append(gapAlerts, gapAlert{
+							kind:   alert.Kind("acctusage_gap_filled"),
+							title:  "acctusage: windows were filled for a gap of more than five minutes and billed per contract section 5",
+							fields: map[string]any{"order": rec.OrderID, "sandbox": rec.SandboxID, "gap_secs": gapSecs, "rule": "contract_section_5", "windows": windows},
+						})
 					}
 				}
 				s.fillGapWindows(ctx, rec, rec.LastWindow, win, runningAcross, true)
@@ -478,7 +483,45 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 	}
 	finNow := s.clock.Now().Unix()
+	s.flushGapAlerts(ctx, gapAlerts)
 	return s.purge(ctx, finNow-int64(WindowHold.Seconds()))
+}
+
+type gapAlert struct {
+	kind   alert.Kind
+	title  string
+	fields map[string]any
+}
+
+func (s *Sampler) flushGapAlerts(ctx context.Context, pending []gapAlert) {
+	if len(pending) == 0 {
+		return
+	}
+	byKind := map[alert.Kind][]gapAlert{}
+	var kinds []alert.Kind
+	for _, p := range pending {
+		if _, ok := byKind[p.kind]; !ok {
+			kinds = append(kinds, p.kind)
+		}
+		byKind[p.kind] = append(byKind[p.kind], p)
+	}
+	for _, kind := range kinds {
+		items := byKind[kind]
+		if len(items) == 1 {
+			s.alerter.Notify(ctx, kind, alert.SeverityWarning, items[0].title, items[0].fields)
+			continue
+		}
+		orders := make([]string, 0, 10)
+		windows := int64(0)
+		for _, it := range items {
+			windows += it.fields["windows"].(int64)
+			if len(orders) < 10 {
+				orders = append(orders, it.fields["order"].(string))
+			}
+		}
+		s.alerter.Notify(ctx, kind, alert.SeverityWarning, items[0].title,
+			map[string]any{"count": len(items), "orders": orders, "rule": items[0].fields["rule"], "windows": windows})
+	}
 }
 
 func (s *Sampler) adoptOrphans(ctx context.Context, present map[string]daytona.Sandbox, now int64) map[string]bool {
