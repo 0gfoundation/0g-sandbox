@@ -136,7 +136,7 @@ func TestB3NoLookupInsideARequestAfterTheFirst(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("report %d: %d", i, code)
 		}
-		if elapsed > 200*time.Millisecond {
+		if elapsed >= res.delay {
 			t.Fatalf("report %d waited in the request for a lookup: %s", i, elapsed)
 		}
 	}
