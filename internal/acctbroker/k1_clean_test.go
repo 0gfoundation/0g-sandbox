@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 var errK1Killed = errors.New("killed between statements")
@@ -238,17 +239,64 @@ func TestTheCleanupPassKeepsWhatMustStayAndTotalsTheDays(t *testing.T) {
 	}
 }
 
-func TestAReportOfAMinuteOlderThanTheItemAgeIsRefused(t *testing.T) {
-	f := newUsageFixture(t)
-	raw, _ := json.Marshal(UsageReport{WindowStart: k1Now - 7200, WindowEnd: k1Now - 7140, Items: []UsageItem{
-		{SandboxID: "sbx-1", OrderID: "ord-1", AccountID: "acc-1", CPU: 1, MemGB: 1, DiskGB: 1, RunSecs: 60, Present: true},
+func k1ReportMinute(t *testing.T, br *Broker, windowStart int64) int {
+	t.Helper()
+	raw, _ := json.Marshal(UsageReport{WindowStart: windowStart, WindowEnd: windowStart + 60, Items: []UsageItem{
+		{SandboxID: "sbx-1", OrderID: "ord-1", AccountID: "acc-1", CPU: 2, MemGB: 4, DiskGB: 10, RunSecs: 60, Present: true},
 	}})
-	code, _, _, _, err := f.br.HandleUsage(context.Background(), "prov-1", raw)
+	code, _, _, _, err := br.HandleUsage(context.Background(), "prov-1", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code != 400 {
-		t.Fatalf("a report of a minute %d old was accepted with %d; a deleted minute can never be re-charged", 7200, code)
+	return code
+}
+
+func TestAReportOfAMinuteOlderThanTheItemAgeIsRefused(t *testing.T) {
+	f := newUsageFixture(t)
+	if _, err := f.store.db.Exec(`UPDATE listings SET first_listed_at=1`); err != nil {
+		t.Fatal(err)
+	}
+	if code := k1ReportMinute(t, f.br, k1Now-3600); code != 200 {
+		t.Fatalf("a minute of an hour ago answered %d, want 200", code)
+	}
+	if code := k1ReportMinute(t, f.br, k1Now-3660); code != 400 {
+		t.Fatalf("a minute older than an hour answered %d, want 400: a deleted minute could be charged again", code)
+	}
+}
+
+func TestWhatWasChargedReachesTheDayWhenItsMinutesGo(t *testing.T) {
+	f := newUsageFixture(t)
+	account := &r4P7Account{}
+	f.br.Accounts = account
+	for _, ago := range []int64{180, 120, 60} {
+		if code := k1ReportMinute(t, f.br, k1Now-ago); code != 200 {
+			t.Fatalf("report answered %d", code)
+		}
+	}
+	if err := f.br.DrainOutbox(context.Background(), 1000); err != nil {
+		t.Fatal(err)
+	}
+	want := k1Totals{minutes: 2}
+	for _, it := range account.seen {
+		if it.WindowStart != k1Now-60 {
+			want.accountMicros += it.AmountMicros
+			want.providerMicros += it.ProviderMicros
+		}
+	}
+	if want.accountMicros == 0 {
+		t.Fatal("the account was charged nothing")
+	}
+	f.br.Now = func() time.Time { return time.Unix(k1Now+31*86400, 0) }
+	if err := f.br.CleanOldRows(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var got k1Totals
+	if err := f.store.db.QueryRow(`SELECT COALESCE(SUM(minutes),0), COALESCE(SUM(account_micros),0), COALESCE(SUM(provider_micros),0) FROM usage_days`).
+		Scan(&got.minutes, &got.accountMicros, &got.providerMicros); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("after a month the day holds %+v of the minutes that were charged, want %+v", got, want)
 	}
 }
 
