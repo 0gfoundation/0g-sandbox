@@ -305,6 +305,11 @@ func listingsWorld(t *testing.T) string {
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
+		if note != "" {
+			if err := store.SetListingRefreshNote(context.Background(), appID, note); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	seed("prov-1", acctbroker.ListingListed, rated, "", false)
 	seed("prov-2", acctbroker.ListingListed, cheaper, "", true)
@@ -336,7 +341,7 @@ func TestTheUserCommandLineListsWhatABrokerOffers(t *testing.T) {
 	want := []string{
 		"prov-1  s-small  1 cpu  2 GB mem  10 GB disk  $0.0198 per hour",
 		"prov-1  s-base  2 cpu  4 GB mem  10 GB disk  $0.0378 per hour",
-		"prov-2  s-big  4 cpu  8 GB mem  50 GB disk  $0.0666 per hour  sealed only",
+		"prov-2  s-big  4 cpu  8 GB mem  50 GB disk  $0.0738 per hour  sealed only",
 		"prov-3  suspended: the registry lookup failed",
 	}
 	for i, line := range want {

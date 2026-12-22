@@ -97,6 +97,8 @@ func main() {
 		runSSHAccess(os.Args[2:])
 	case "providers":
 		runProviders(os.Args[2:])
+	case "listings":
+		runListings(os.Args[2:])
 	case "snapshots":
 		runListSnapshots(os.Args[2:])
 	case "grant":
@@ -115,7 +117,7 @@ func main() {
 func printUsage() {
 	fmt.Fprintln(os.Stderr, "usage: user <subcommand> [flags]")
 	fmt.Fprintln(os.Stderr, "  chain:  balance | deposit | acknowledge")
-	fmt.Fprintln(os.Stderr, "  api:    providers | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots | grant | grants | revoke-grant")
+	fmt.Fprintln(os.Stderr, "  api:    providers | listings | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots | grant | grants | revoke-grant")
 }
 
 // ── Shared chain flags ───────────────────────────────────────────────────────
@@ -944,6 +946,44 @@ func runSSHAccess(args []string) {
 		fmt.Fprintf(os.Stderr, "Token expires: %s\n", result.ExpiresAt)
 	}
 	fmt.Fprintf(os.Stderr, "Password: %s\n", result.Token)
+}
+
+func runListings(args []string) {
+	fs := flag.NewFlagSet("listings", flag.ExitOnError)
+	apiURL, tlsPin := addAPIFlags(fs)
+	jsonOut := fs.Bool("json", false, "Print the answer of the broker as it is")
+	_ = fs.Parse(args)
+
+	client := userHTTPClient(*tlsPin, otherWait)
+
+	req, err := http.NewRequest(http.MethodGet, *apiURL+"/v1/listings", nil)
+	if err != nil {
+		fatalf("build request: %v", err)
+	}
+
+	resp := sendRequest(client, req, "listings")
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		fatalf("this address is not an account broker: it does not offer /v1/listings")
+	}
+	respBody := readBody("listings", resp)
+
+	if *jsonOut {
+		fmt.Println(string(respBody))
+		return
+	}
+	lines, err := listingsLines(respBody)
+	if err != nil {
+		fmt.Println(string(respBody))
+		return
+	}
+	if len(lines) == 0 {
+		fmt.Println("No listings.")
+		return
+	}
+	for _, line := range lines {
+		fmt.Println(line)
+	}
 }
 
 // runListSnapshots lists available Daytona snapshots.
