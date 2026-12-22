@@ -162,7 +162,7 @@ func TestCreateForwardsUserBodyMinusBrokerFields(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	code, body := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, func(b map[string]any) {
-		delete(b, "image")
+		delete(b, "name")
 		b["provider_app_id"] = "prov-1"
 	}), nil)
 	if code != http.StatusOK {
@@ -172,8 +172,8 @@ func TestCreateForwardsUserBodyMinusBrokerFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(lastCreateBodyOf(f)), &got); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := got["image"]; ok {
-		t.Fatalf("provider body carries image the user did not send: %s", lastCreateBodyOf(f))
+	if _, ok := got["name"]; ok {
+		t.Fatalf("provider body carries a name the user did not send: %s", lastCreateBodyOf(f))
 	}
 	if _, ok := got["provider_app_id"]; ok {
 		t.Fatalf("provider body carries provider_app_id: %s", lastCreateBodyOf(f))
@@ -184,7 +184,7 @@ func TestCreateForwardsUserBodyMinusBrokerFields(t *testing.T) {
 	if _, ok := got["max_rate"]; ok {
 		t.Fatalf("provider body carries max_rate: %s", lastCreateBodyOf(f))
 	}
-	if got["cpu"] != float64(2) || got["mem_gb"] != float64(4) || got["disk_gb"] != float64(10) {
+	if got["snapshot"] != "agentdna-base" {
 		t.Fatalf("provider body = %s", lastCreateBodyOf(f))
 	}
 }
@@ -205,7 +205,7 @@ func TestCreateTimeoutLeavesPlacingAndReaperSettles(t *testing.T) {
 	if len(orders) != 1 || orders[0].State != OrderPlacing {
 		t.Fatalf("timed-out order state = %+v", orders)
 	}
-	sg.resps = append(sg.resps, scriptResp{status: 200, body: `{"id":"sbx-late","cpu":2,"mem_gb":4,"disk_gb":10}`})
+	sg.resps = append(sg.resps, scriptResp{status: 200, body: `{"id":"sbx-late","cpu":2,"memory":4,"disk":10}`})
 	now = now.Add(90 * time.Second)
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)

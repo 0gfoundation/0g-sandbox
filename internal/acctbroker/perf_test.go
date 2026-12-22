@@ -123,6 +123,10 @@ func (perfInfo) FetchInfo(ctx context.Context, url string, pins []string) (*Prov
 	return perfInfoOf(ctx, url, pins)
 }
 
+func (perfInfo) FetchSnapshots(ctx context.Context, url string, pins []string) ([]SnapshotSize, error) {
+	return []SnapshotSize{{Name: "agentdna-base", State: "active", CPU: 2, MemGB: 4, DiskGB: 10}}, nil
+}
+
 func TestReportQueryBudgetAndTime(t *testing.T) {
 	store, br, _, _, _, _ := newPerfFixture(t, false)
 	windowStart := time.Now().Unix()/60*60 - 60

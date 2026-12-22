@@ -79,85 +79,140 @@ type fakeProviderServer struct {
 	answerCpuDelta int64
 	owner          string
 	pins           []string
+	rate           appauth.Rate
+	snapshots      atomic.Value
+	snapshotHits   atomic.Int64
+}
+
+const defaultProviderSnapshots = `[{"name":"agentdna-base","state":"active","cpu":2,"mem":4,"disk":10}]`
+
+type fakeSnapshotEntry struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	CPU   int64  `json:"cpu"`
+	Mem   int64  `json:"mem"`
+	Disk  int64  `json:"disk"`
+}
+
+func (p *fakeProviderServer) activeSnapshot(t *testing.T, name string) (fakeSnapshotEntry, bool) {
+	t.Helper()
+	raw, _ := p.snapshots.Load().(string)
+	list := []fakeSnapshotEntry{}
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		var wrapped struct {
+			Items []fakeSnapshotEntry `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(raw), &wrapped); err != nil {
+			t.Fatalf("fake provider snapshots: %v", err)
+		}
+		list = wrapped.Items
+	}
+	for _, s := range list {
+		if s.Name == name && s.State == "active" {
+			return s, true
+		}
+	}
+	return fakeSnapshotEntry{}, false
 }
 
 func testProviderHandler(p *fakeProviderServer, resolver appauth.Resolver, nonces appauth.NonceStore, t *testing.T) http.Handler {
 	ownAppID := p.appID
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		_, _, err := appauth.Verify(cloneReq(r, body), ownAppID, func(string) bool { return true }, resolver, nonces, time.Now())
-		if err != nil {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
 		switch r.URL.Path {
-		case "/api/sandbox":
-			if r.Method != http.MethodPost {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			p.creates.Add(1)
-			p.lastCreateBody.Store(string(body))
-			if p.failMode == "rate_mismatch" && p.failN.Add(-1) >= 0 {
-				w.WriteHeader(http.StatusConflict)
-				w.Write([]byte(`{"error":"rate_mismatch","rate":{"cpu_ksec_micros":1,"mem_gb_ksec_micros":2,"disk_gb_kmin_micros":3}}`))
-				return
-			}
-			if p.failMode == "503" {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			if p.failMode == "400" {
-				w.WriteHeader(http.StatusBadRequest)
-				w.Write([]byte(`{"error":"boom"}`))
-				return
-			}
-			if p.failMode == "garbage_create" {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(`not-json`))
-				return
-			}
-			var req map[string]any
-			json.Unmarshal(body, &req)
-			cpu, _ := req["cpu"].(float64)
-			mem, _ := req["mem_gb"].(float64)
-			disk, _ := req["disk_gb"].(float64)
-			id := fmt.Sprintf("sbx-%s-%d", p.appID, p.creates.Load())
-			w.Write([]byte(fmt.Sprintf(`{"id":%q,"cpu":%d,"mem_gb":%d,"disk_gb":%d,"state":"started"}`, id, int(cpu)+int(p.answerCpuDelta), int(mem), int(disk))))
-		case "/api/sandbox/list-all":
-			w.WriteHeader(http.StatusForbidden)
+		case "/api/info":
+			w.Write([]byte(fmt.Sprintf(`{"sealed_only":false,"account":{"broker_app_id":"broker-1","rate":{"cpu_ksec_micros":%d,"mem_gb_ksec_micros":%d,"disk_gb_kmin_micros":%d}}}`,
+				p.rate.CPUKSecMicros, p.rate.MemGBKSecMicros, p.rate.DiskGBKMinMicros)))
+		case "/api/snapshots":
+			p.snapshotHits.Add(1)
+			raw, _ := p.snapshots.Load().(string)
+			w.Write([]byte(raw))
 		default:
-			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodDelete {
-				p.deletes.Add(1)
-				if p.failMode == "delete_503" {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(`{}`))
-				return
-			}
-			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodGet && p.failMode == "garbage_get" {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(`not-json`))
-				return
-			}
-			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {
-				if p.failMode == "empty_action" {
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(`{}`))
-				return
-			}
-			if strings.HasPrefix(r.URL.Path, "/api/sandbox/") {
-				w.Write([]byte(`{"id":"x","state":"started"}`))
-				return
-			}
-			w.WriteHeader(http.StatusForbidden)
+			fakeProviderSandboxRoute(p, resolver, nonces, t, ownAppID, w, r)
 		}
 	})
+}
+
+func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, nonces appauth.NonceStore, t *testing.T, ownAppID string, w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	_, _, err := appauth.Verify(cloneReq(r, body), ownAppID, func(string) bool { return true }, resolver, nonces, time.Now())
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.URL.Path == "/api/sandbox" && r.Method == http.MethodPost {
+		p.creates.Add(1)
+		p.lastCreateBody.Store(string(body))
+		if p.failMode == "rate_mismatch" && p.failN.Add(-1) >= 0 {
+			w.WriteHeader(http.StatusConflict)
+			w.Write([]byte(`{"error":"rate_mismatch","rate":{"cpu_ksec_micros":1,"mem_gb_ksec_micros":2,"disk_gb_kmin_micros":3}}`))
+			return
+		}
+		if p.failMode == "503" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if p.failMode == "400" {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"boom"}`))
+			return
+		}
+		if p.failMode == "garbage_create" {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`not-json`))
+			return
+		}
+		var req map[string]any
+		json.Unmarshal(body, &req)
+		snapName, _ := req["snapshot"].(string)
+		snap, ok := p.activeSnapshot(t, snapName)
+		if snapName == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"custom sandbox resources are not supported; create from a snapshot instead"}`))
+			return
+		}
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(fmt.Sprintf(`{"error":"unknown snapshot %q"}`, snapName)))
+			return
+		}
+		id := fmt.Sprintf("sbx-%s-%d", p.appID, p.creates.Load())
+		w.Write([]byte(fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base"}`,
+			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk)))
+		return
+	}
+	if r.URL.Path == "/api/sandbox/list-all" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodDelete {
+		p.deletes.Add(1)
+		if p.failMode == "delete_503" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`))
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodGet && p.failMode == "garbage_get" {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`not-json`))
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {
+		if p.failMode == "empty_action" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{}`))
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") {
+		w.Write([]byte(`{"id":"x","state":"started"}`))
+		return
+	}
+	w.WriteHeader(http.StatusForbidden)
 }
 
 func cloneReq(r *http.Request, body []byte) *http.Request {
@@ -167,16 +222,18 @@ func cloneReq(r *http.Request, body []byte) *http.Request {
 }
 
 type userFixture struct {
-	t        *testing.T
-	store    *SQLiteStore
-	br       *Broker
-	key      *ecdsa.PrivateKey
-	addr     string
-	prov1    *fakeProviderServer
-	prov2    *fakeProviderServer
-	srv1     *httptest.Server
-	srv2     *httptest.Server
-	accounts *stubAccount
+	t         *testing.T
+	store     *SQLiteStore
+	br        *Broker
+	key       *ecdsa.PrivateKey
+	addr      string
+	prov1     *fakeProviderServer
+	prov2     *fakeProviderServer
+	srv1      *httptest.Server
+	srv2      *httptest.Server
+	accounts  *stubAccount
+	ownerKey  *ecdsa.PrivateKey
+	ownerAddr common.Address
 }
 
 func newUserFixture(t *testing.T) *userFixture {
@@ -194,8 +251,10 @@ func newUserFixture(t *testing.T) *userFixture {
 		t.Fatal(err)
 	}
 	addr := crypto.PubkeyToAddress(key.PublicKey)
-	prov1 := &fakeProviderServer{appID: "prov-1"}
-	prov2 := &fakeProviderServer{appID: "prov-2"}
+	prov1 := &fakeProviderServer{appID: "prov-1", rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}
+	prov2 := &fakeProviderServer{appID: "prov-2", rate: appauth.Rate{CPUKSecMicros: 500, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}
+	prov1.snapshots.Store(defaultProviderSnapshots)
+	prov2.snapshots.Store(defaultProviderSnapshots)
 	brokerKey, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +288,8 @@ func newUserFixture(t *testing.T) *userFixture {
 		userNonces:    newTestNonceStore(),
 		orderIDs:      func() string { return fmt.Sprintf("ord-%d", orderSeq.Add(1)) },
 	}
-	return &userFixture{t: t, store: store, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts}
+	return &userFixture{t: t, store: store, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts,
+		ownerKey: otherOwnerKey(), ownerAddr: crypto.PubkeyToAddress(otherOwnerKey().PublicKey)}
 }
 
 var orderSeq atomic.Int64
@@ -244,8 +304,9 @@ func (f *userFixture) addListings() {
 	now := f.br.Now()
 	mk := func(appID, url string, rate appauth.Rate, sealed bool) {
 		owner, _ := crypto.GenerateKey()
+		_ = owner
 		l := &Listing{AppID: appID, URL: url, Registry: f.br.Registry, ChainID: f.br.ChainID,
-			Owner: strings.ToLower(crypto.PubkeyToAddress(owner.PublicKey).Hex()), Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(),
+			Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(),
 			State: ListingListed, Rate: rate, SealedOnly: sealed, BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			f.t.Fatal(err)
@@ -253,6 +314,29 @@ func (f *userFixture) addListings() {
 	}
 	mk("prov-1", f.srv1.URL, appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, false)
 	mk("prov-2", f.srv2.URL, appauth.Rate{CPUKSecMicros: 500, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, false)
+	f.refreshProviderViews()
+}
+
+func (f *userFixture) refreshProviderViews() {
+	f.t.Helper()
+	provSigner, _ := crypto.GenerateKey()
+	otherSigner, _ := crypto.GenerateKey()
+	resolver, err := appauth.NewStaticResolver("prov-1=" + crypto.PubkeyToAddress(provSigner.PublicKey).Hex() +
+		",prov-2=" + crypto.PubkeyToAddress(otherSigner.PublicKey).Hex())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.br.Resolver = resolver
+	f.br.OwnerReader = &fakeRegistry{owners: map[string]common.Address{
+		"prov-1": f.ownerAddr,
+		"prov-2": f.ownerAddr,
+	}}
+	if f.br.InfoClient == nil {
+		f.br.InfoClient = &HTTPInfoClient{Client: &http.Client{Timeout: 5 * time.Second}}
+	}
+	if err := f.br.RefreshListings(context.Background()); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *userFixture) signUserReq(t *testing.T, method, path string, body []byte, key *ecdsa.PrivateKey) map[string]string {
@@ -307,7 +391,7 @@ func (f *userFixture) call(t *testing.T, method, path string, body []byte, hdr m
 }
 
 func createBody(f *userFixture, mutate func(map[string]any)) []byte {
-	b := map[string]any{"cpu": 2, "mem_gb": 4, "disk_gb": 10, "image": "ubuntu"}
+	b := map[string]any{"snapshot": "agentdna-base", "name": "agent-1"}
 	if mutate != nil {
 		mutate(b)
 	}
@@ -698,4 +782,14 @@ func (s *testNonceStore) Use(ctx context.Context, nonce string, until time.Time)
 	}
 	s.seen[nonce] = true
 	return true, nil
+}
+
+var otherOwnerKeyCache *ecdsa.PrivateKey
+
+func otherOwnerKey() *ecdsa.PrivateKey {
+	if otherOwnerKeyCache == nil {
+		k, _ := crypto.GenerateKey()
+		otherOwnerKeyCache = k
+	}
+	return otherOwnerKeyCache
 }

@@ -26,6 +26,7 @@ type ProviderInfo struct {
 
 type InfoClient interface {
 	FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error)
+	FetchSnapshots(ctx context.Context, url string, pins []string) ([]SnapshotSize, error)
 }
 
 type OwnerReader interface {
@@ -150,8 +151,11 @@ type Broker struct {
 	feedStuckMu      sync.Mutex
 	feedStuckSince   map[string]time.Time
 	feedStuckAlerted map[string]bool
+	feedApplied      map[string]bool
 	heldAlertsMu     sync.Mutex
 	heldAlerts       map[string]int64
+	deleteInflightMu sync.Mutex
+	deleteInflight   map[int64]bool
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

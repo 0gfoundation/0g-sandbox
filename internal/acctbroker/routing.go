@@ -54,24 +54,38 @@ func checkedPrecheckCost(cpu, memGB, diskGB int64, rate *appauth.Rate) (int64, b
 	return checkedMinutesCost(cpu, memGB, diskGB, 10, rate)
 }
 
-func hourlyScore(r createRequest, rate appauth.Rate) int64 {
-	total, ok := checkedMinutesCost(r.CPU, r.MemGB, r.DiskGB, 60, &rate)
+func hourlyScore(cpu, memGB, diskGB int64, rate appauth.Rate) int64 {
+	total, ok := checkedMinutesCost(cpu, memGB, diskGB, 60, &rate)
 	if !ok {
 		return math.MaxInt64
 	}
 	return total
 }
 
+type sizeRequest struct {
+	CPU    int64 `json:"cpu"`
+	MemGB  int64 `json:"mem_gb"`
+	DiskGB int64 `json:"disk_gb"`
+}
+
 type createRequest struct {
-	CPU           int64         `json:"cpu"`
-	MemGB         int64         `json:"mem_gb"`
-	DiskGB        int64         `json:"disk_gb"`
-	Image         string        `json:"image"`
+	Snapshot      string        `json:"snapshot"`
+	Size          *sizeRequest  `json:"size"`
 	Sealed        bool          `json:"sealed"`
-	Registry      string        `json:"registry"`
 	ProviderAppID string        `json:"provider_app_id"`
 	Providers     []string      `json:"providers"`
 	MaxRate       *appauth.Rate `json:"max_rate"`
+}
+
+type candidate struct {
+	Listing
+	CPU    int64
+	MemGB  int64
+	DiskGB int64
+}
+
+func (c *candidate) matchesSize() bool {
+	return validSize(c.CPU, c.MemGB, c.DiskGB)
 }
 
 type exclusionCounts struct {
@@ -79,9 +93,10 @@ type exclusionCounts struct {
 	Sealed    int64 `json:"sealed"`
 	Providers int64 `json:"providers"`
 	MaxRate   int64 `json:"max_rate"`
+	Snapshot  int64 `json:"snapshot"`
 }
 
-func (b *Broker) candidates(ctx context.Context, r createRequest) ([]Listing, exclusionCounts) {
+func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[string]map[string]SnapshotSize) ([]candidate, exclusionCounts) {
 	listings, err := b.Store.ListListings(ctx)
 	counts := exclusionCounts{}
 	if err != nil {
@@ -91,7 +106,7 @@ func (b *Broker) candidates(ctx context.Context, r createRequest) ([]Listing, ex
 	for _, p := range r.Providers {
 		provSet[p] = true
 	}
-	var out []Listing
+	var out []candidate
 	for _, l := range listings {
 		if l.State != ListingListed {
 			counts.NotListed++
@@ -116,13 +131,29 @@ func (b *Broker) candidates(ctx context.Context, r createRequest) ([]Listing, ex
 			counts.MaxRate++
 			continue
 		}
-		out = append(out, l)
+		sz, ok := snaps[l.AppID][r.Snapshot]
+		if !ok {
+			counts.Snapshot++
+			continue
+		}
+		cand := candidate{Listing: l, CPU: sz.CPU, MemGB: sz.MemGB, DiskGB: sz.DiskGB}
+		if !cand.matchesSize() {
+			counts.Snapshot++
+			continue
+		}
+		if r.Size != nil && (sz.CPU != r.Size.CPU || sz.MemGB != r.Size.MemGB || sz.DiskGB != r.Size.DiskGB) {
+			counts.Snapshot++
+			continue
+		}
+		out = append(out, cand)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		return hourlyScore(r, out[i].Rate) < hourlyScore(r, out[j].Rate)
+		return hourlyScore(out[i].CPU, out[i].MemGB, out[i].DiskGB, out[i].Rate) <
+			hourlyScore(out[j].CPU, out[j].MemGB, out[j].DiskGB, out[j].Rate)
 	})
 	for i := 1; i < len(out); i++ {
-		if hourlyScore(r, out[i-1].Rate) == hourlyScore(r, out[i].Rate) {
+		if hourlyScore(out[i-1].CPU, out[i-1].MemGB, out[i-1].DiskGB, out[i-1].Rate) ==
+			hourlyScore(out[i].CPU, out[i].MemGB, out[i].DiskGB, out[i].Rate) {
 			if rand.Intn(2) == 0 {
 				out[i-1], out[i] = out[i], out[i-1]
 			}

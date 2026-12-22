@@ -39,21 +39,33 @@ func (l *deleteLimiter) acquire(provider string) {
 	ch <- struct{}{}
 }
 
+func (l *deleteLimiter) acquireUntil(provider string, deadline time.Time) bool {
+	l.mu.Lock()
+	ch, ok := l.slots[provider]
+	if !ok {
+		ch = make(chan struct{}, perProviderInflight)
+		l.slots[provider] = ch
+	}
+	l.mu.Unlock()
+	for {
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return false
+		}
+		select {
+		case ch <- struct{}{}:
+			return true
+		case <-time.After(wait):
+			return false
+		}
+	}
+}
+
 func (l *deleteLimiter) release(provider string) {
 	l.mu.Lock()
 	ch := l.slots[provider]
 	l.mu.Unlock()
 	<-ch
-}
-
-func (b *Broker) enqueueDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte) {
-	if sandboxID == "" {
-		return
-	}
-	if err := b.Store.EnqueueProviderDelete(ctx, orderID, providerAppID, sandboxID, payload, b.Now().Unix()); err != nil {
-		zap.L().Error("could not queue a provider delete",
-			zap.String("order", orderID), zap.String("sandbox", sandboxID), zap.Error(err))
-	}
 }
 
 func deleteBackoff(attempts int64) int64 {
@@ -74,6 +86,11 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 		return err
 	}
 	limiter := newDeleteLimiter()
+	deadline := b.PassDeadline
+	if deadline <= 0 {
+		deadline = 50 * time.Second
+	}
+	passDeadline := time.Now().Add(deadline)
 	var wg sync.WaitGroup
 	for i := range rows {
 		row := rows[i]
@@ -85,11 +102,18 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		limiter.acquire(row.ProviderAppID)
+		if !b.claimDeleteInflight(row.ID) {
+			continue
+		}
+		if !limiter.acquireUntil(row.ProviderAppID, passDeadline) {
+			b.releaseDeleteInflight(row.ID)
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer limiter.release(row.ProviderAppID)
+			defer b.releaseDeleteInflight(row.ID)
 			b.tryProviderDelete(ctx, listing, &row, payload)
 		}()
 	}
@@ -98,10 +122,6 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 		wg.Wait()
 		close(done)
 	}()
-	deadline := b.PassDeadline
-	if deadline <= 0 {
-		deadline = 50 * time.Second
-	}
 	select {
 	case <-done:
 	case <-ctx.Done():
@@ -112,11 +132,31 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 	return nil
 }
 
+func (b *Broker) claimDeleteInflight(id int64) bool {
+	b.deleteInflightMu.Lock()
+	defer b.deleteInflightMu.Unlock()
+	if b.deleteInflight == nil {
+		b.deleteInflight = map[int64]bool{}
+	}
+	if b.deleteInflight[id] {
+		return false
+	}
+	b.deleteInflight[id] = true
+	return true
+}
+
+func (b *Broker) releaseDeleteInflight(id int64) {
+	b.deleteInflightMu.Lock()
+	defer b.deleteInflightMu.Unlock()
+	delete(b.deleteInflight, id)
+}
+
 func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *ProviderDelete, payload []byte) {
+	saveCtx := context.WithoutCancel(ctx)
 	now := b.Now().Unix()
 	status, _, err := b.ProviderGateway.Forward(ctx, listing, http.MethodDelete, "/api/sandbox/"+row.SandboxID, nil, payload)
 	if err == nil && status >= 200 && status < 300 || err == nil && status == http.StatusNotFound {
-		if err := b.Store.FinishProviderDelete(ctx, row.ID); err != nil {
+		if err := b.Store.FinishProviderDelete(saveCtx, row.ID); err != nil {
 			zap.L().Warn("could not mark a provider delete done", zap.Int64("id", row.ID), zap.Error(err))
 		}
 		return
@@ -125,12 +165,12 @@ func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *P
 	if b.Now().Sub(time.Unix(row.CreatedAt, 0)) > deleteGiveUpAfter {
 		b.alertNow(alert.KindProviderDeleteGaveUp, "provider delete kept failing for 24h; kept listed",
 			map[string]any{"order": row.OrderID, "provider": row.ProviderAppID, "sandbox": row.SandboxID})
-		if err := b.Store.NotifyProviderDeleteAlerted(ctx, row.ID); err != nil {
+		if err := b.Store.NotifyProviderDeleteAlerted(saveCtx, row.ID); err != nil {
 			zap.L().Warn("could not flag a provider delete as alerted", zap.Int64("id", row.ID), zap.Error(err))
 		}
 		return
 	}
-	if err := b.Store.SaveProviderDeleteAttempt(ctx, row.ID, attempts, b.Now().Unix()+deleteBackoff(attempts)); err != nil {
+	if err := b.Store.SaveProviderDeleteAttempt(saveCtx, row.ID, attempts, b.Now().Unix()+deleteBackoff(attempts)); err != nil {
 		zap.L().Warn("could not schedule the next provider delete try", zap.Int64("id", row.ID), zap.Error(err))
 	}
 	_ = now

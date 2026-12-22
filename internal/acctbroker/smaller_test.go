@@ -34,6 +34,20 @@ func (s *failingForwardStore) AbandonPlacing(ctx context.Context, orderID string
 	return s.SQLiteStore.AbandonPlacing(ctx, orderID, now)
 }
 
+func (s *failingForwardStore) AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error {
+	if s.forwardErr != nil {
+		return s.forwardErr
+	}
+	return s.SQLiteStore.AbandonPlacingWithDelete(ctx, orderID, now, providerAppID, sandboxID, payload)
+}
+
+func (s *failingForwardStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	if s.forwardErr != nil {
+		return s.forwardErr
+	}
+	return s.SQLiteStore.CloseOrderWithDelete(ctx, orderID, providerAppID, sandboxID, payload, now)
+}
+
 func TestClosedItemClosesOrderInSameTransaction(t *testing.T) {
 	f := newUsageFixture(t)
 	inner := f.store
@@ -133,7 +147,7 @@ func TestUsageSnapshotLoadsOnlyNamedOrders(t *testing.T) {
 	if err := f.store.CreateOrder(context.Background(), openOrder("ord-extra", "prov-1", "sbx-extra", "acc-9", "pr-9", "key-9")); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := f.store.UsageSnapshot(context.Background(), "prov-1", 1799999940, []string{"ord-1"})
+	snap, err := f.store.UsageSnapshot(context.Background(), "prov-1", 1799999940, []string{"ord-1"}, []string{"sbx-1"})
 	if err != nil {
 		t.Fatal(err)
 	}

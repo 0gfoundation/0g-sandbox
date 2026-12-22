@@ -196,7 +196,7 @@ func TestUsageReportChecksWindow(t *testing.T) {
 
 func TestUsageItemAfterClosed(t *testing.T) {
 	f := newUsageFixture(t)
-	if err := f.store.SetOrderForward(context.Background(), "ord-1", OrderClosed, 1799999940-60); err != nil {
+	if err := f.store.SetOrderForward(context.Background(), "ord-1", OrderClosed, 1799999940-180); err != nil {
 		t.Fatal(err)
 	}
 	_, _, code, answers := f.report(t, nil)

@@ -45,7 +45,7 @@ func TestR4EmptyProviderBodyOnStopAnswers200WithBrokerView(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
-	code, body := f.call(t, "POST", "/api/sandbox", []byte(`{"cpu":2,"mem_gb":4,"disk_gb":10,"image":"img","provider_app_id":"prov-1"}`), nil)
+	code, body := f.call(t, "POST", "/api/sandbox", []byte(`{"snapshot":"agentdna-base","name":"agent-1","provider_app_id":"prov-1"}`), nil)
 	if code != 200 {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -87,7 +87,7 @@ func TestR4ReaperAbandonsBeforeItQueuesTheDelete(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	forward := map[string]any{"cpu": 2, "mem_gb": 4, "disk_gb": 10, "image": "img"}
+	forward := map[string]any{"snapshot": "agentdna-base", "name": "agent-1"}
 	fwdJSON, _ := json.Marshal(forward)
 	payload, _ := json.Marshal(map[string]any{"account_id": "acc-1", "principal_id": "pr-1", "key_id": "key-1", "order_id": orderID})
 	if err := f.store.SavePlacingForward(context.Background(), orderID, "prov-1", fwdJSON, payload, now-120); err != nil {
@@ -344,7 +344,7 @@ func TestR4AnyUsableKeyOfAnAccountMayStartItsSandbox(t *testing.T) {
 	addrB := strings.ToLower(crypto.PubkeyToAddress(keyB.PublicKey).Hex())
 	f.accounts.keys[addrB] = Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: addrB, Products: []string{"sandbox"}}
 	f.accounts.verdicts["acc-1/pr-1/"+addrB] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1"}}}
-	code, body := f.call(t, "POST", "/api/sandbox", []byte(`{"cpu":2,"mem_gb":4,"disk_gb":10,"image":"img","provider_app_id":"prov-1"}`), nil)
+	code, body := f.call(t, "POST", "/api/sandbox", []byte(`{"snapshot":"agentdna-base","name":"agent-1","provider_app_id":"prov-1"}`), nil)
 	if code != 200 {
 		t.Fatalf("create: %d %s", code, body)
 	}

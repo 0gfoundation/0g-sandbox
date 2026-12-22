@@ -123,6 +123,8 @@ var migrations = []string{
 	)`,
 	`ALTER TABLE usage_windows ADD COLUMN answered_stop INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE usage_windows ADD COLUMN stop_capped INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE usage_windows ADD COLUMN item_closed INTEGER NOT NULL DEFAULT 0`,
 	`CREATE TABLE IF NOT EXISTS feed_state (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		cursor TEXT NOT NULL DEFAULT ''
@@ -172,6 +174,14 @@ var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS order_work_claims (
 		order_id TEXT PRIMARY KEY,
 		held_until INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS provider_snapshots (
+		provider_app_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		cpu INTEGER NOT NULL,
+		mem_gb INTEGER NOT NULL,
+		disk_gb INTEGER NOT NULL,
+		PRIMARY KEY (provider_app_id, name)
 	)`,
 	`CREATE TABLE IF NOT EXISTS provider_deletes (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -306,6 +316,48 @@ func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 		return nil, err
 	}
 	return o, nil
+}
+
+func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) error {
+	if len(snaps) > 500 {
+		snaps = snaps[:500]
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, appID); err != nil {
+		return err
+	}
+	for _, sn := range snaps {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb) VALUES (?,?,?,?,?)`,
+			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT provider_app_id,name,cpu,mem_gb,disk_gb FROM provider_snapshots`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]SnapshotSize{}
+	for rows.Next() {
+		var appID string
+		var sn SnapshotSize
+		if err := rows.Scan(&appID, &sn.Name, &sn.CPU, &sn.MemGB, &sn.DiskGB); err != nil {
+			return nil, err
+		}
+		if out[appID] == nil {
+			out[appID] = map[string]SnapshotSize{}
+		}
+		out[appID][sn.Name] = sn
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLiteStore) CreateOrder(ctx context.Context, o *Order) error {
@@ -569,7 +621,33 @@ func (s *SQLiteStore) OrderTriples(ctx context.Context, accountID string) ([]Tri
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT account_id, principal_id, key_id FROM orders WHERE state=? AND principal_id=?`,
+		string(OrderOpen), principalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TripleVerdict
+	for rows.Next() {
+		tv := TripleVerdict{}
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
+			return nil, err
+		}
+		out = append(out, tv)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now int64) error {
+	return s.abandonPlacingTx(ctx, orderID, now, "", "", nil)
+}
+
+func (s *SQLiteStore) AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error {
+	return s.abandonPlacingTx(ctx, orderID, now, providerAppID, sandboxID, payload)
+}
+
+func (s *SQLiteStore) abandonPlacingTx(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -585,6 +663,9 @@ func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now in
 	}
 	if !StateMovesForward(OrderState(current), OrderAbandoned) {
 		return ErrBackwardState
+	}
+	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
+		return err
 	}
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
@@ -602,12 +683,27 @@ func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now in
 	return tx.Commit()
 }
 
+func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	if sandboxID == "" {
+		return nil
+	}
+	s.queries.Add(1)
+	_, err := tx.ExecContext(ctx, `INSERT INTO provider_deletes
+		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
+		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
+		(SELECT 1 FROM provider_deletes WHERE order_id=?)`,
+		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
+		orderID)
+	return wrapUnique(err)
+}
+
 func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {
-	rows, err := s.query(ctx, `SELECT DISTINCT tv.account_id, tv.principal_id, tv.key_id
+	rows, err := s.query(ctx, `SELECT DISTINCT tv.account_id, tv.principal_id, tv.key_id, tv.refreshed_at
 		FROM orders o
 		JOIN triple_verdicts tv
 		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
-		WHERE o.state=? AND o.opened_at<=?`, string(OrderOpen), openedBefore)
+		WHERE o.state=? AND o.opened_at<=?
+		ORDER BY tv.refreshed_at ASC`, string(OrderOpen), openedBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -615,7 +711,7 @@ func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) 
 	var out []TripleVerdict
 	for rows.Next() {
 		tv := TripleVerdict{}
-		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &tv.RefreshedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, tv)
@@ -679,6 +775,34 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 	q += ` WHERE id=? AND state=?`
 	args = append(args, id, current)
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+		return wrapUnique(err)
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current string
+	err = tx.QueryRowContext(ctx, `SELECT state FROM orders WHERE id=?`, orderID).Scan(&current)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if !StateMovesForward(OrderState(current), OrderClosed) {
+		return ErrBackwardState
+	}
+	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
+		return err
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
+		string(OrderClosed), now, now, orderID, current); err != nil {
 		return wrapUnique(err)
 	}
 	return tx.Commit()
@@ -813,37 +937,56 @@ type windowRow struct {
 	AccountItems  []byte
 	CloseOrderID  string
 	CloseAt       int64
+	ItemClosed    bool
 	StopOrderID   string
 	RunSecs       int64
 	AnsweredStop  bool
 	CappedRunSecs bool
 	AlertStopCap  bool
+	StopCapped    bool
 }
 
-func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error) {
+func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error) {
 	s.queries.Add(1)
 	placeholders := " AND 0"
 	args := []any{providerAppID}
+	orderIDArgs := []any{}
+	sandboxPlaceholders := ""
+	sandboxArgs := []any{}
+	if len(sandboxIDs) > 0 {
+		ph := make([]string, len(sandboxIDs))
+		for i, id := range sandboxIDs {
+			ph[i] = "?"
+			sandboxArgs = append(sandboxArgs, id)
+		}
+		sandboxPlaceholders = " AND sandbox_id IN (" + strings.Join(ph, ",") + ")"
+	}
 	if len(orderIDs) > 0 {
 		ph := make([]string, len(orderIDs))
 		for i, id := range orderIDs {
 			ph[i] = "?"
 			args = append(args, id)
+			orderIDArgs = append(orderIDArgs, id)
 		}
 		placeholders = " AND id IN (" + strings.Join(ph, ",") + ")"
 	}
 	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count FROM orders WHERE provider_app_id=?` + placeholders + `
 UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=? AND window_start=?
-UNION ALL SELECT 3, account_id, principal_id, key_id, serve, reason, refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts
+UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts tv WHERE EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=?` + placeholders + ` AND o.account_id=tv.account_id AND o.principal_id=tv.principal_id AND o.key_id=tv.key_id)
 UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM listings WHERE app_id=?
-UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0`
+UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0
+UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=?` + sandboxPlaceholders + ` AND item_closed=1`
 	args = append(args, providerAppID, windowStart, providerAppID)
+	args = append(args, orderIDArgs...)
+	args = append(args, providerAppID)
+	args = append(args, providerAppID)
+	args = append(args, sandboxArgs...)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	snap := &snapshot{windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{}, keyUnusable: map[string]bool{}}
+	snap := &snapshot{windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{}, keyUnusable: map[string]bool{}, closedAccepted: map[string]bool{}}
 	for rows.Next() {
 		var tag int64
 		var pad [18]any
@@ -897,6 +1040,8 @@ UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
 			snap.firstListedAt = &first
 		case 5:
 			snap.keyUnusable[anyToString(pad[0])] = true
+		case 6:
+			snap.closedAccepted[anyToString(pad[0])] = true
 		}
 	}
 	return snap, rows.Err()
@@ -961,14 +1106,14 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 		return nil, err
 	}
 	values := make([]string, 0, len(rowsIn))
-	args := make([]any, 0, len(rowsIn)*8)
+	args := make([]any, 0, len(rowsIn)*9)
 	for _, r := range rowsIn {
-		values = append(values, "(?,?,?,?,?,?,?,?,strftime('%s','now'))")
+		values = append(values, "(?,?,?,?,?,?,?,?,?,?,strftime('%s','now'))")
 		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems,
-			boolInt(r.AnsweredStop), r.RunSecs)
+			boolInt(r.AnsweredStop), r.RunSecs, boolInt(r.StopCapped), boolInt(r.ItemClosed))
 	}
 	stmtW := `INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,received_at)
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,stop_capped,item_closed,received_at)
 		VALUES ` + strings.Join(values, ",")
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, stmtW, args...); err != nil {
@@ -997,19 +1142,31 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 	return rowsIn, nil
 }
 
-func (s *SQLiteStore) stopRunCount(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string, windowStart int64) (int64, error) {
+func (s *SQLiteStore) stopRunCount(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string) (int64, error) {
 	s.queries.Add(1)
 	var count int64
-	err := tx.QueryRowContext(ctx, `SELECT CASE
-		WHEN EXISTS (SELECT 1 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3 AND answered_stop=0)
-		THEN (?3 - (SELECT window_start + 60 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3 AND answered_stop=0 ORDER BY window_start DESC LIMIT 1)) / 60
-		WHEN EXISTS (SELECT 1 FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3)
-		THEN (?3 - (SELECT MIN(window_start) FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id=?2 AND window_start<?3)) / 60
-		ELSE 0 END`, providerAppID, sandboxID, windowStart).Scan(&count)
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_windows w
+		WHERE w.provider_app_id=?1 AND w.sandbox_id=?2
+		AND w.answered_stop=1 AND w.run_secs>0
+		AND w.window_start > COALESCE((SELECT MAX(c.window_start) FROM usage_windows c
+			WHERE c.provider_app_id=?1 AND c.sandbox_id=?2 AND c.answered_stop=0), -1)`,
+		providerAppID, sandboxID).Scan(&count)
 	if count < 0 {
 		count = 0
 	}
 	return count, err
+}
+
+func (s *SQLiteStore) stopCapAlerted(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string) (bool, error) {
+	s.queries.Add(1)
+	row := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM usage_windows w
+		WHERE w.provider_app_id=?1 AND w.sandbox_id=?2 AND w.stop_capped=1
+		AND w.window_start > COALESCE((SELECT MAX(c.window_start) FROM usage_windows c
+			WHERE c.provider_app_id=?1 AND c.sandbox_id=?2 AND c.answered_stop=0), -1))`,
+		providerAppID, sandboxID)
+	var alerted bool
+	err := row.Scan(&alerted)
+	return alerted, err
 }
 
 func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, providerAppID string, rowsIn []windowRow) error {
@@ -1018,12 +1175,20 @@ func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, provide
 		if r.StopOrderID == "" || !r.AnsweredStop || r.RunSecs <= 0 {
 			continue
 		}
-		count, err := s.stopRunCount(ctx, tx, providerAppID, r.SandboxID, r.WindowStart)
+		count, err := s.stopRunCount(ctx, tx, providerAppID, r.SandboxID)
 		if err != nil {
 			return err
 		}
 		if count < stopRunCap {
 			continue
+		}
+		r.StopCapped = true
+		alerted, err := s.stopCapAlerted(ctx, tx, providerAppID, r.SandboxID)
+		if err != nil {
+			return err
+		}
+		if !alerted {
+			r.AlertStopCap = true
 		}
 		var items []AccountItem
 		if len(r.AccountItems) > 0 {
@@ -1043,8 +1208,6 @@ func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, provide
 			return err
 		}
 		r.AccountItems = keptJSON
-		r.CappedRunSecs = true
-		r.AlertStopCap = count == stopRunCap
 	}
 	return nil
 }

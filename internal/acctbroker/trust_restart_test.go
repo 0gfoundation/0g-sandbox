@@ -175,7 +175,7 @@ func TestDelistedProviderGetsNoNewOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.delist()
-	cands, counts := f.br.candidates(context.Background(), createRequest{CPU: 2, MemGB: 4, DiskGB: 10})
+	cands, counts := f.br.candidates(context.Background(), createRequest{Snapshot: "agentdna-base"}, nil)
 	if len(cands) != 0 {
 		t.Fatalf("delisted provider still a candidate: %+v", cands)
 	}

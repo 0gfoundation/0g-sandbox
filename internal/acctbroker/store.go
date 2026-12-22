@@ -8,6 +8,14 @@ import (
 
 type ListingState string
 
+type SnapshotSize struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	CPU    int64  `json:"cpu"`
+	MemGB  int64  `json:"mem"`
+	DiskGB int64  `json:"disk"`
+}
+
 const (
 	ListingPending   ListingState = "pending"
 	ListingListed    ListingState = "listed"
@@ -174,6 +182,8 @@ type Store interface {
 	GetListing(ctx context.Context, appID string) (*Listing, error)
 	ListListings(ctx context.Context) ([]Listing, error)
 	ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error)
+	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) error
+	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error
 	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate) error
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
@@ -193,7 +203,7 @@ type Store interface {
 	NotifyProviderDeleteAlerted(ctx context.Context, id int64) error
 	ProviderDeletePayload(ctx context.Context, id int64) ([]byte, error)
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
-	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs []string) (*snapshot, error)
+	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error)
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
 	PendingOutboxAccounts(ctx context.Context) ([]string, error)
@@ -203,7 +213,10 @@ type Store interface {
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
 	OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error)
+	OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error
+	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
+	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool) error
 	FeedCursor(ctx context.Context) (string, error)

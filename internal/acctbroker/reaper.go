@@ -76,12 +76,11 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 	json.Unmarshal(respBody, &pr)
 	switch {
 	case status == http.StatusOK && pr.ID != "":
-		if err := b.Store.AbandonPlacing(ctx, pf.OrderID, now.Unix()); err != nil {
-			zap.L().Warn("reaper could not abandon order; the delete is not queued", zap.String("order", pf.OrderID), zap.Error(err))
+		if err := b.Store.AbandonPlacingWithDelete(ctx, pf.OrderID, now.Unix(), pf.ProviderAppID, pr.ID, pf.Payload); err != nil {
+			zap.L().Warn("reaper could not abandon order and queue its delete", zap.String("order", pf.OrderID), zap.Error(err))
 			b.Store.ReleaseOrderWork(ctx, pf.OrderID)
 			return
 		}
-		b.enqueueDelete(ctx, pf.OrderID, pf.ProviderAppID, pr.ID, pf.Payload)
 	case status == http.StatusNotFound:
 		b.abandonPlacing(ctx, pf.OrderID, now)
 	case status == http.StatusConflict && pr.Error == "order_closed":

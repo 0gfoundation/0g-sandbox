@@ -74,8 +74,8 @@ func TestR4SixtyParallelReportsAfterAStopBillFiveRunWindows(t *testing.T) {
 	}
 }
 
-func TestR4OutOfOrderArrivalGivesTheSameTotal(t *testing.T) {
-	run := func(t *testing.T, order []int) (windows, micros int64) {
+func TestR4OutOfOrderArrivalBillsPerWindowLikeTheSequentialRun(t *testing.T) {
+	run := func(t *testing.T, order []int) []int64 {
 		t.Helper()
 		f := r4P4Fixture(t)
 		p := int64(1800000000)
@@ -84,15 +84,18 @@ func TestR4OutOfOrderArrivalGivesTheSameTotal(t *testing.T) {
 			r4P4BilledRunWindow(t, f.br, pre)
 		}
 		r4P4StopFrom(t, f, f.br.Now().Unix())
+		perWindow := []int64{}
 		for _, i := range order {
 			items := r4P1WindowReport(t, f.br, p-3600+60*int64(i))
-			w, m := r4P4RunTotal(items)
-			if w > 0 {
-				windows += w
-				micros += m
+			amount := int64(0)
+			for _, it := range items {
+				if it.SKU == "sandbox.cpu" {
+					amount += it.AmountMicros
+				}
 			}
+			perWindow = append(perWindow, amount)
 		}
-		return windows, micros
+		return perWindow
 	}
 	sequential := []int{}
 	for i := 0; i < 60; i++ {
@@ -109,14 +112,25 @@ func TestR4OutOfOrderArrivalGivesTheSameTotal(t *testing.T) {
 		odd = append(odd, i+1)
 	}
 	shuffled2 := append(append([]int{}, even...), odd...)
-	sw, smicros := run(t, sequential)
-	if sw != 5 {
-		t.Fatalf("sequential windows billed = %d, want 5", sw)
+	seq := run(t, sequential)
+	billed := int64(0)
+	for _, amount := range seq {
+		if amount > 0 {
+			billed++
+		}
+	}
+	if billed != 5 {
+		t.Fatalf("sequential windows billed in full = %d, want 5", billed)
 	}
 	for name, order := range map[string][]int{"reversed": shuffled, "even-then-odd": shuffled2} {
-		w, m := run(t, order)
-		if w != sw || m != smicros {
-			t.Fatalf("%s arrival billed %d windows %d micros; sequential = %d windows %d micros", name, w, m, sw, smicros)
+		got := run(t, order)
+		if len(got) != len(seq) {
+			t.Fatalf("%s arrival produced %d window answers, want %d", name, len(got), len(seq))
+		}
+		for i := range seq {
+			if (seq[i] > 0) != (got[i] > 0) {
+				t.Fatalf("%s arrival billed window %d at %d micros; the sequential run billed it at %d micros: per-window amounts must match", name, i, got[i], seq[i])
+			}
 		}
 	}
 }

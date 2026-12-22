@@ -28,12 +28,15 @@ type storedTriple struct {
 	refreshedAt int64
 }
 
+const closedOrderWindowGraceSecs = 120
+
 type snapshot struct {
-	orders        []Order
-	windows       map[string]StoredWindow
-	triples       map[[3]string]storedTriple
-	keyUnusable   map[string]bool
-	firstListedAt *int64
+	orders         []Order
+	windows        map[string]StoredWindow
+	triples        map[[3]string]storedTriple
+	keyUnusable    map[string]bool
+	closedAccepted map[string]bool
+	firstListedAt  *int64
 }
 
 func eventID(providerAppID, sandboxID, sku string, windowStart int64) string {
@@ -98,7 +101,11 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			namedOrderIDs = append(namedOrderIDs, report.Items[i].OrderID)
 		}
 	}
-	snap, err := b.Store.UsageSnapshot(ctx, providerAppID, report.WindowStart, namedOrderIDs)
+	sandboxIDs := make([]string, 0, len(seen))
+	for id := range seen {
+		sandboxIDs = append(sandboxIDs, id)
+	}
+	snap, err := b.Store.UsageSnapshot(ctx, providerAppID, report.WindowStart, namedOrderIDs, sandboxIDs)
 	if err != nil {
 		return http.StatusInternalServerError, nil, nil, nil, err
 	}
@@ -117,6 +124,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		if stored, ok := snap.windows[item.SandboxID]; ok {
 			answers[item.SandboxID] = stored.Answer()
 			if string(stored.ItemJSON) != string(itemJSON) {
+				b.alertWarn(alert.KindIdempotencyConflict, "usage idempotency conflict: different numbers for the same window",
+					map[string]any{"provider": providerAppID, "sandbox": item.SandboxID,
+						"window_start": report.WindowStart})
 				zap.L().Warn("usage idempotency conflict: different numbers for the same window",
 					zap.String("provider", providerAppID), zap.String("sandbox", item.SandboxID),
 					zap.Int64("window_start", report.WindowStart))
@@ -129,7 +139,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		switch {
 		case order == nil || order.SandboxID == "" || item.SandboxID == "" || order.OpenedAt > report.WindowEnd:
 			answer = ItemAnswer{Verdict: "stop", Reason: "unknown_order"}
-		case (order.ClosedAt > 0 && order.ClosedAt <= report.WindowStart) || order.State == OrderAbandoned || order.State == OrderPlacing:
+		case (order.State == OrderAbandoned || order.State == OrderPlacing) ||
+			(order.ClosedAt > 0 && (snap.closedAccepted[item.SandboxID] ||
+				report.WindowStart > order.ClosedAt+closedOrderWindowGraceSecs)):
 			answer = ItemAnswer{Verdict: "stop", Reason: "order_closed"}
 		case order.CPU != item.CPU || order.MemGB != item.MemGB || order.DiskGB != item.DiskGB:
 			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
@@ -150,15 +162,18 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		itemsJSON, _ := json.Marshal(items)
 		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
 			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON, RunSecs: item.RunSecs}
-		if order != nil && answer.Verdict == "stop" {
+		if answer.Verdict == "stop" {
 			row.AnsweredStop = true
-			if billable {
+			if billable && order != nil {
 				row.StopOrderID = order.ID
 			}
 		}
 		if item.Closed && billable && order != nil && order.State == OrderOpen {
 			row.CloseOrderID = order.ID
 			row.CloseAt = report.WindowEnd
+		}
+		if item.Closed && billable && order != nil {
+			row.ItemClosed = true
 		}
 		newWindows = append(newWindows, row)
 	}
