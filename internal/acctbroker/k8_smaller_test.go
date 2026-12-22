@@ -214,8 +214,8 @@ func TestK8PinnedClientReusedUntilPinsChange(t *testing.T) {
 		t.Fatal("the same pin set did not reuse the pinned client")
 	}
 	tr := c1.Transport.(*http.Transport)
-	if tr.IdleConnTimeout != 90*time.Second {
-		t.Fatalf("pinned transport idle timeout = %s, want 90s", tr.IdleConnTimeout)
+	if tr.IdleConnTimeout != gatewayIdleConnTimeout {
+		t.Fatalf("pinned transport idle timeout = %s, want %s", tr.IdleConnTimeout, gatewayIdleConnTimeout)
 	}
 	c3, err3 := gw.pinnedClient("prov-1", []string{strings.Repeat("cd", 32)})
 	if err3 != nil {
