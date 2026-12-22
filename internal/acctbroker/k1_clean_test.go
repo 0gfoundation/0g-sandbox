@@ -1,0 +1,394 @@
+package acctbroker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"path/filepath"
+	"testing"
+)
+
+var errK1Killed = errors.New("killed between statements")
+
+const k1Now = int64(1800000000)
+
+type k1Status string
+
+const (
+	k1Pending  k1Status = "pending"
+	k1Settled  k1Status = "settled"
+	k1Refused  k1Status = "refused"
+	k1NoOutbox k1Status = "sent_none"
+)
+
+func k1OpenStore(t *testing.T) (string, *SQLiteStore) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "clean.db")
+	store, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	return path, store
+}
+
+func k1InsertWindow(t *testing.T, s *SQLiteStore, provider, sandbox, account string, ws int64, status k1Status, amounts [][2]int64, itemClosed bool) {
+	t.Helper()
+	ctx := context.Background()
+	items := []AccountItem{}
+	for _, a := range amounts {
+		items = append(items, AccountItem{
+			EventID:        fmt.Sprintf("%s-%d-%d", sandbox, ws, a[0]),
+			WindowStart:    ws,
+			WindowEnd:      ws + 60,
+			AccountID:      account,
+			PrincipalID:    "pr",
+			KeyID:          "key",
+			SKU:            "sandbox.cpu",
+			QuantityMicros: a[0],
+			RateMicros:     1,
+			AmountMicros:   a[0],
+			ProviderMicros: a[1],
+			ProviderID:     provider,
+			Resource:       sandbox,
+		})
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,item_closed,charged)
+		VALUES (?,?,?,?,?,?,?,?,?)`,
+		provider, sandbox, ws, []byte(`{}`), []byte(`{}`), raw, k1Now, k1BoolInt(itemClosed), k1BoolInt(status == k1Settled)); err != nil {
+		t.Fatal(err)
+	}
+	switch status {
+	case k1NoOutbox:
+	case k1Pending:
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO account_outbox
+			(provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
+			VALUES (?,?,?,?,?,?)`, provider, sandbox, ws, account, raw, ws); err != nil {
+			t.Fatal(err)
+		}
+	case k1Settled:
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO account_outbox
+			(provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)
+			VALUES (?,?,?,?,?,?,?)`, provider, sandbox, ws, account, raw, ws, ws+60); err != nil {
+			t.Fatal(err)
+		}
+	case k1Refused:
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO account_outbox
+			(provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,never_resend)
+			VALUES (?,?,?,?,?,?,1)`, provider, sandbox, ws, account, raw, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func k1BoolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+type k1Totals struct {
+	minutes, accountMicros, providerMicros int64
+}
+
+func k1ChargedEver(t *testing.T, s *SQLiteStore) map[string]k1Totals {
+	t.Helper()
+	out := map[string]k1Totals{}
+	add := func(p, acc string, tt k1Totals) {
+		key := p + "/" + acc
+		cur := out[key]
+		cur.minutes += tt.minutes
+		cur.accountMicros += tt.accountMicros
+		cur.providerMicros += tt.providerMicros
+		out[key] = cur
+	}
+	rows, err := s.db.Query(`SELECT provider_app_id, account_id, minutes, account_micros, provider_micros FROM usage_days`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var p, acc string
+		var tt k1Totals
+		if err := rows.Scan(&p, &acc, &tt.minutes, &tt.accountMicros, &tt.providerMicros); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		add(p, acc, tt)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	wrows, err := s.db.Query(`SELECT provider_app_id, account_items FROM usage_windows WHERE charged=1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wrows.Close()
+	for wrows.Next() {
+		var p string
+		var raw []byte
+		if err := wrows.Scan(&p, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var items []AccountItem
+		if len(raw) > 0 && string(raw) != "[]" && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &items); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(items) == 0 {
+			continue
+		}
+		tt := k1Totals{minutes: 1}
+		for _, it := range items {
+			tt.accountMicros += it.AmountMicros
+			tt.providerMicros += it.ProviderMicros
+		}
+		add(p, items[0].AccountID, tt)
+	}
+	if err := wrows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func k1Count(t *testing.T, s *SQLiteStore, query string, args ...any) int64 {
+	t.Helper()
+	var n int64
+	if err := s.db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestTheCleanupPassKeepsWhatMustStayAndTotalsTheDays(t *testing.T) {
+	_, s := k1OpenStore(t)
+	old := k1Now - 40*86400
+	old2 := k1Now - 39*86400
+	ctx := context.Background()
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO orders
+		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at)
+		VALUES ('ord-open','prov-1','sbx-open','acc-1','pr','key',1,1,1,1,1,1,'open',1,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	k1InsertWindow(t, s, "prov-1", "sbx-open", "acc-1", old, k1Settled, [][2]int64{{500, 400}}, false)
+	k1InsertWindow(t, s, "prov-1", "sbx-open", "acc-1", old2, k1Settled, [][2]int64{{700, 600}}, false)
+	k1InsertWindow(t, s, "prov-1", "sbx-pend", "acc-1", old, k1Pending, [][2]int64{{100, 90}}, false)
+	k1InsertWindow(t, s, "prov-1", "sbx-ref", "acc-1", old, k1Refused, [][2]int64{{200, 180}}, false)
+	k1InsertWindow(t, s, "prov-1", "sbx-closed", "acc-1", old, k1Settled, [][2]int64{{300, 250}}, true)
+	k1InsertWindow(t, s, "prov-1", "sbx-gone", "acc-2", old, k1Settled, [][2]int64{{900, 800}}, false)
+	k1InsertWindow(t, s, "prov-1", "sbx-new", "acc-2", k1Now-86400, k1Settled, [][2]int64{{60, 50}}, false)
+
+	if _, err := s.CleanOldRows(ctx, 30, k1Now); err != nil {
+		t.Fatal(err)
+	}
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE sandbox_id='sbx-gone'`); got != 0 {
+		t.Fatalf("settled old window not deleted: %d", got)
+	}
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE sandbox_id='sbx-open' AND window_start=?`, old); got != 0 {
+		t.Fatal("a minute that is not the newest of an open order was kept")
+	}
+	for _, sbx := range []string{"sbx-open", "sbx-pend", "sbx-closed", "sbx-new"} {
+		if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE sandbox_id=?`, sbx); got != 1 {
+			t.Fatalf("%s: %d windows left, want 1", sbx, got)
+		}
+	}
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM account_outbox WHERE sandbox_id='sbx-pend'`); got != 1 {
+		t.Fatal("the outbox row of a pending window was deleted")
+	}
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM account_outbox WHERE sandbox_id='sbx-ref'`); got != 0 {
+		t.Fatal("a refused outbox row older than the keep window was kept")
+	}
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM account_outbox WHERE sandbox_id='sbx-closed'`); got != 0 {
+		t.Fatal("a sent outbox row older than three days was kept")
+	}
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM account_outbox WHERE sandbox_id='sbx-new'`); got != 1 {
+		t.Fatal("a recently sent outbox row was deleted")
+	}
+	var rows int64
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM usage_days`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 {
+		t.Fatalf("usage_days rows = %d, want one per account", rows)
+	}
+	var minutes, amt, prov int64
+	if err := s.db.QueryRow(`SELECT minutes, account_micros, provider_micros FROM usage_days WHERE account_id='acc-2'`).Scan(&minutes, &amt, &prov); err != nil {
+		t.Fatal(err)
+	}
+	if minutes != 1 || amt != 900 || prov != 800 {
+		t.Fatalf("acc-2 day row = %d/%d/%d, want 1/900/800", minutes, amt, prov)
+	}
+	if err := s.db.QueryRow(`SELECT minutes, account_micros, provider_micros FROM usage_days WHERE account_id='acc-1'`).Scan(&minutes, &amt, &prov); err != nil {
+		t.Fatal(err)
+	}
+	if minutes != 1 || amt != 500 || prov != 400 {
+		t.Fatalf("acc-1 day row = %d/%d/%d, want the deleted older minute 1/500/400", minutes, amt, prov)
+	}
+}
+
+func TestTheCleanupPassQueryUsesTheMinuteIndex(t *testing.T) {
+	_, s := k1OpenStore(t)
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+oldWindowsQuery,
+		"prov-1", k1Now-30*86400, string(OrderOpen), string(OrderPlacing), cleanBatchRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	detail := ""
+	for rows.Next() {
+		var id, parent, notused int64
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail != "" {
+			break
+		}
+	}
+	if detail == "" {
+		t.Fatal("no plan detail")
+	}
+	t.Log(detail)
+}
+
+func TestAReportOfAMinuteOlderThanTheItemAgeIsRefused(t *testing.T) {
+	f := newUsageFixture(t)
+	raw, _ := json.Marshal(UsageReport{WindowStart: k1Now - 7200, WindowEnd: k1Now - 7140, Items: []UsageItem{
+		{SandboxID: "sbx-1", OrderID: "ord-1", AccountID: "acc-1", CPU: 1, MemGB: 1, DiskGB: 1, RunSecs: 60, Present: true},
+	}})
+	code, _, _, _, err := f.br.HandleUsage(context.Background(), "prov-1", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 400 {
+		t.Fatalf("a report of a minute %d old was accepted with %d; a deleted minute can never be re-charged", 7200, code)
+	}
+}
+
+func TestTotalsSurviveAKillBetweenEveryBatch(t *testing.T) {
+	_, s := k1OpenStore(t)
+	rng := rand.New(rand.NewSource(31))
+	keepDays := 30
+	totalCharged := map[string]k1Totals{}
+	for i := 0; i < 60; i++ {
+		provider := "prov-1"
+		sbx := fmt.Sprintf("sbx-r-%02d", i)
+		acc := "acc-1"
+		if i%3 == 0 {
+			acc = "acc-2"
+		}
+		ws := k1Now - int64(rng.Intn(90*24*60))*60
+		amt := [][2]int64{{int64(rng.Intn(5000)) + 1, int64(rng.Intn(4000))}}
+		var status k1Status
+		switch rng.Intn(4) {
+		case 0:
+			status = k1Pending
+		case 1, 2:
+			status = k1Settled
+		default:
+			status = k1Refused
+		}
+		itemClosed := rng.Intn(10) == 0
+		k1InsertWindow(t, s, provider, sbx, acc, ws, status, amt, itemClosed)
+		if status == k1Settled {
+			tt := totalCharged[acc]
+			tt.minutes++
+			tt.accountMicros += amt[0][0]
+			tt.providerMicros += amt[0][1]
+			totalCharged[acc] = tt
+		}
+	}
+
+	killed := 0
+	s.cleanHook = func() error { return nil }
+	oldBatch := cleanBatchRows
+	cleanBatchRows = 5
+	t.Cleanup(func() { cleanBatchRows = oldBatch })
+	for k := 1; k <= 80; k++ {
+		s.cleanHook = func() error {
+			killed++
+			if killed >= k {
+				return errK1Killed
+			}
+			return nil
+		}
+		_, err := s.CleanOldRows(context.Background(), keepDays, k1Now)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errK1Killed) {
+			t.Fatalf("pass %d: %v", k, err)
+		}
+		k1AssertCharged(t, s, totalCharged)
+	}
+	if killed == 0 {
+		t.Fatal("the pass never hit the kill hook")
+	}
+	s.cleanHook = nil
+	if _, err := s.CleanOldRows(context.Background(), keepDays, k1Now); err != nil {
+		t.Fatal(err)
+	}
+	k1AssertCharged(t, s, totalCharged)
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_days`); got == 0 {
+		t.Fatal("the random windows left nothing to delete; the pass deleted nothing")
+	}
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE window_start < ? AND item_closed=0
+		AND NOT EXISTS (SELECT 1 FROM account_outbox o WHERE o.provider_app_id=usage_windows.provider_app_id
+			AND o.sandbox_id=usage_windows.sandbox_id AND o.window_start=usage_windows.window_start AND o.sent_at=0 AND o.never_resend=0)`,
+		k1Now-int64(keepDays)*86400); got != 0 {
+		t.Fatalf("%d old deletable minutes left after a full pass", got)
+	}
+}
+
+func k1AssertCharged(t *testing.T, s *SQLiteStore, charged map[string]k1Totals) {
+	t.Helper()
+	got := k1ChargedEver(t, s)
+	for acc, want := range charged {
+		if got["prov-1/"+acc] != want {
+			t.Fatalf("account %s: everything ever charged = %+v, usage_days plus the windows left = %+v",
+				acc, want, got["prov-1/"+acc])
+		}
+	}
+}
+
+func TestAnOldDatabaseWithoutUsageDaysOpensAndIsCleaned(t *testing.T) {
+	path, s := k1OpenStore(t)
+	old := k1Now - 40*86400
+	k1InsertWindow(t, s, "prov-1", "sbx-a", "acc-1", old, k1Settled, [][2]int64{{400, 300}}, false)
+	k1InsertWindow(t, s, "prov-1", "sbx-b", "acc-1", k1Now-60, k1Settled, [][2]int64{{50, 40}}, false)
+	if _, err := s.db.Exec(`DROP TABLE usage_days`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fresh.Close() })
+	if err := fresh.Migrate(); err != nil {
+		t.Fatalf("an old database does not migrate: %v", err)
+	}
+	if _, err := fresh.CleanOldRows(context.Background(), 30, k1Now); err != nil {
+		t.Fatalf("an old database is not cleaned: %v", err)
+	}
+	var minutes, amt, prov int64
+	if err := fresh.db.QueryRow(`SELECT minutes, account_micros, provider_micros FROM usage_days`).Scan(&minutes, &amt, &prov); err != nil {
+		t.Fatal(err)
+	}
+	if minutes != 1 || amt != 400 || prov != 300 {
+		t.Fatalf("the deleted minute did not reach usage_days: minutes=%d amt=%d prov=%d", minutes, amt, prov)
+	}
+}

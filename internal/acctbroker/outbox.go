@@ -539,6 +539,17 @@ func keysOf(m map[string]bool) []string {
 	return out
 }
 
+const usageKeepDaysDefault = 30
+
+func (b *Broker) CleanOldRows(ctx context.Context) error {
+	days := b.UsageKeepDays
+	if days <= 0 {
+		days = usageKeepDaysDefault
+	}
+	_, err := b.Store.CleanOldRows(ctx, days, b.Now().Unix())
+	return err
+}
+
 func (b *Broker) ReclaimCheck(ctx context.Context, accountID string) (bool, error) {
 	return b.Accounts.ReclaimCheck(ctx, accountID)
 }

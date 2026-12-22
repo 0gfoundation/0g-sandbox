@@ -251,6 +251,7 @@ type Store interface {
 	KeyUnusable(ctx context.Context, keyID string) (bool, error)
 	FeedCursor(ctx context.Context) (string, error)
 	SetFeedCursor(ctx context.Context, cursor string) error
+	CleanOldRows(ctx context.Context, usageKeepDays int, now int64) (int64, error)
 }
 
 type QueryCounter interface {

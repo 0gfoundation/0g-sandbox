@@ -47,7 +47,7 @@ func newHistoryStore(t *testing.T, minutes, others int) *historyStore {
 			INSERT INTO usage_windows (provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs)
 			SELECT o.provider_app_id, o.sandbox_id, 1700000000+n.i*60, '{}', '{}', '[]', 1, 60 FROM n, orders o`, minutes},
 		{`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)
-			SELECT w.provider_app_id, w.sandbox_id, w.window_start, o.account_id, '[]', 1, 1
+			SELECT w.provider_app_id, w.sandbox_id, w.window_start, o.account_id, '[]', w.window_start, w.window_start+60
 			FROM usage_windows w JOIN orders o ON o.sandbox_id=w.sandbox_id WHERE ?>0`, minutes},
 		{`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
 			INSERT INTO orders (id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at)
@@ -122,6 +122,10 @@ func TestAMinuteCostsTheSameHoweverLongTheHistory(t *testing.T) {
 		}},
 		{"look for creates left unanswered", func(h *historyStore) error {
 			_, err := h.StuckPlacingOrders(ctx, 2, 2, 100)
+			return err
+		}},
+		{"a cleanup pass with nothing to delete", func(h *historyStore) error {
+			_, err := h.CleanOldRows(ctx, 30, h.next)
 			return err
 		}},
 		{"open an order", func(h *historyStore) error {

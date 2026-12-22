@@ -150,7 +150,7 @@ func prodEnv(sock, dbPath, accounts string) map[string]string {
 
 func withEnv(t *testing.T, env map[string]string) func(string) string {
 	t.Helper()
-	for _, k := range []string{"BROKER_APP_ID", "BACKEND_APP_NAME", "BACKEND_TAPP_SOCKET", "RPC_URL", "TAPP_REGISTRY", "CHAIN_ID", "DB_PATH", "ACCOUNT_FAKE_FILE", "PORT", "MOCK_TEE", "MOCK_APP_PRIVATE_KEY", "MOCK_PROVIDER_PRIVATE_KEY", "APP_SIGNERS"} {
+	for _, k := range []string{"BROKER_APP_ID", "BACKEND_APP_NAME", "BACKEND_TAPP_SOCKET", "RPC_URL", "TAPP_REGISTRY", "CHAIN_ID", "DB_PATH", "ACCOUNT_FAKE_FILE", "PORT", "MOCK_TEE", "MOCK_APP_PRIVATE_KEY", "MOCK_PROVIDER_PRIVATE_KEY", "APP_SIGNERS", "USAGE_KEEP_DAYS"} {
 		t.Setenv(k, "")
 	}
 	for k, v := range env {
@@ -239,6 +239,8 @@ func TestStartupErrorsNameTheSetting(t *testing.T) {
 		{"registry missing", func(e map[string]string) { e["TAPP_REGISTRY"] = "" }, "TAPP_REGISTRY"},
 		{"mock tee on mainnet", func(e map[string]string) { e["CHAIN_ID"] = "16661"; e["MOCK_TEE"] = "true" }, "MOCK_TEE"},
 		{"account fake file on mainnet", func(e map[string]string) { e["CHAIN_ID"] = "16661" }, "ACCOUNT_FAKE_FILE"},
+		{"usage keep days not a whole number", func(e map[string]string) { e["USAGE_KEEP_DAYS"] = "7.5" }, "USAGE_KEEP_DAYS"},
+		{"usage keep days below seven", func(e map[string]string) { e["USAGE_KEEP_DAYS"] = "6" }, "USAGE_KEEP_DAYS"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -280,6 +282,9 @@ func TestStartupMockModeServesPlainHTTP(t *testing.T) {
 	if app.srv.TLSConfig != nil {
 		t.Fatal("mock mode must serve plain HTTP")
 	}
+	if app.broker.UsageKeepDays != 30 {
+		t.Fatalf("default USAGE_KEEP_DAYS = %d, want 30", app.broker.UsageKeepDays)
+	}
 	serveApp(t, app)
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1%s/healthz", portOf(t, app.addr)))
 	if err != nil {
@@ -288,6 +293,32 @@ func TestStartupMockModeServesPlainHTTP(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("http healthz status %d", resp.StatusCode)
+	}
+}
+
+func TestUsageKeepDaysSettingIsAccepted(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"BROKER_APP_ID":        "broker-1",
+		"DB_PATH":              filepath.Join(t.TempDir(), "db.sqlite"),
+		"ACCOUNT_FAKE_FILE":    accountFakeFile(t),
+		"MOCK_TEE":             "true",
+		"MOCK_APP_PRIVATE_KEY": hexOf(crypto.FromECDSA(key)),
+		"APP_SIGNERS":          "prov-1=0x0000000000000000000000000000000000000001",
+		"PORT":                 "0",
+		"USAGE_KEEP_DAYS":      "45",
+	}
+	getenv := withEnv(t, env)
+	core, _ := observer.New(zap.InfoLevel)
+	app, err := startupBroker(context.Background(), zap.New(core), getenv)
+	if err != nil {
+		t.Fatalf("startup with USAGE_KEEP_DAYS=45: %v", err)
+	}
+	if app.broker.UsageKeepDays != 45 {
+		t.Fatalf("USAGE_KEEP_DAYS = %d, want 45", app.broker.UsageKeepDays)
 	}
 }
 

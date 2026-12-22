@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
 
@@ -30,8 +31,224 @@ func (e SandboxTakenError) Error() string {
 }
 
 type SQLiteStore struct {
-	db      *sql.DB
-	queries atomic.Int64
+	db        *sql.DB
+	queries   atomic.Int64
+	cleanHook func() error
+}
+
+const outboxSentKeepSecs = 3 * 86400
+
+var (
+	cleanBatchRows  = 500
+	cleanPassBudget = 2 * time.Second
+)
+
+const oldWindowsQuery = `SELECT w.sandbox_id, w.window_start, w.account_items, w.charged
+	FROM usage_windows AS w INDEXED BY usage_windows_minute
+	WHERE w.provider_app_id=? AND w.window_start<? AND w.item_closed=0
+	AND NOT EXISTS (SELECT 1 FROM account_outbox p WHERE p.provider_app_id=w.provider_app_id
+		AND p.sandbox_id=w.sandbox_id AND p.window_start=w.window_start AND p.sent_at=0 AND p.never_resend=0)
+	AND NOT EXISTS (SELECT 1 FROM orders od WHERE od.provider_app_id=w.provider_app_id
+		AND od.sandbox_id=w.sandbox_id AND od.state IN (?, ?)
+		AND w.window_start=(SELECT MAX(x.window_start) FROM usage_windows x
+			WHERE x.provider_app_id=od.provider_app_id AND x.sandbox_id=od.sandbox_id))
+	ORDER BY w.window_start LIMIT ?`
+
+func (s *SQLiteStore) CleanOldRows(ctx context.Context, usageKeepDays int, now int64) (int64, error) {
+	deadline := time.Now().Add(cleanPassBudget)
+	cutoff := now - int64(usageKeepDays)*86400
+	providers := []string{}
+	prows, err := s.query(ctx, `SELECT DISTINCT provider_app_id FROM usage_windows INDEXED BY usage_windows_age WHERE window_start<?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	for prows.Next() {
+		var p string
+		if err := prows.Scan(&p); err != nil {
+			prows.Close()
+			return 0, err
+		}
+		providers = append(providers, p)
+	}
+	prows.Close()
+	if err := prows.Err(); err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, p := range providers {
+		for {
+			done, berr := s.step(ctx, deadline, func() (int64, error) {
+				return s.cleanWindowBatch(ctx, p, cutoff)
+			})
+			total += done
+			if berr != nil {
+				return total, berr
+			}
+			if !moreBatches(done) {
+				break
+			}
+		}
+	}
+	for {
+		done, berr := s.step(ctx, deadline, func() (int64, error) {
+			return s.cleanOutboxBatch(ctx, cutoff, now)
+		})
+		total += done
+		if berr != nil {
+			return total, berr
+		}
+		if !moreBatches(done) {
+			break
+		}
+	}
+	return total, nil
+}
+
+func moreBatches(done int64) bool {
+	return done >= int64(cleanBatchRows)
+}
+
+func (s *SQLiteStore) step(ctx context.Context, deadline time.Time, batch func() (int64, error)) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if s.cleanHook != nil {
+		if err := s.cleanHook(); err != nil {
+			return 0, err
+		}
+	}
+	if time.Now().After(deadline) {
+		return 0, nil
+	}
+	return batch()
+}
+
+func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cutoff int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, oldWindowsQuery, provider, cutoff, string(OrderOpen), string(OrderPlacing), cleanBatchRows)
+	if err != nil {
+		return 0, err
+	}
+	type oldWindow struct {
+		sandboxID string
+		window    int64
+		items     []AccountItem
+		charged   bool
+	}
+	var batch []oldWindow
+	for rows.Next() {
+		var w oldWindow
+		var itemsJSON []byte
+		var charged int64
+		if err := rows.Scan(&w.sandboxID, &w.window, &itemsJSON, &charged); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		w.charged = charged != 0
+		if len(itemsJSON) > 0 && string(itemsJSON) != "[]" && string(itemsJSON) != "null" {
+			if err := json.Unmarshal(itemsJSON, &w.items); err != nil {
+				rows.Close()
+				return 0, err
+			}
+		}
+		batch = append(batch, w)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	dayTotals := map[[3]string]dayTotal{}
+	for _, w := range batch {
+		if w.charged && len(w.items) > 0 {
+			key := [3]string{provider, w.items[0].AccountID, time.Unix(w.window, 0).UTC().Format("2006-01-02")}
+			t := dayTotals[key]
+			t.minutes++
+			for _, it := range w.items {
+				t.accountMicros += it.AmountMicros
+				t.providerMicros += it.ProviderMicros
+			}
+			dayTotals[key] = t
+		}
+	}
+	for key, t := range dayTotals {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO usage_days (provider_app_id,account_id,day,minutes,account_micros,provider_micros)
+			VALUES (?,?,?,?,?,?)
+			ON CONFLICT(provider_app_id,account_id,day) DO UPDATE SET
+			minutes=minutes+excluded.minutes,
+			account_micros=account_micros+excluded.account_micros,
+			provider_micros=provider_micros+excluded.provider_micros`,
+			key[0], key[1], key[2], t.minutes, t.accountMicros, t.providerMicros); err != nil {
+			return 0, err
+		}
+	}
+	for _, w := range batch {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM usage_windows WHERE provider_app_id=? AND sandbox_id=? AND window_start=?`,
+			provider, w.sandboxID, w.window); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(len(batch)), nil
+}
+
+type dayTotal struct {
+	minutes, accountMicros, providerMicros int64
+}
+
+func (s *SQLiteStore) cleanOutboxBatch(ctx context.Context, cutoff, now int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	s.queries.Add(1)
+	rows, err := tx.QueryContext(ctx, `SELECT seq FROM account_outbox WHERE
+		(sent_at>0 AND sent_at<?)
+		OR (never_resend=1 AND created_at<? AND NOT EXISTS (SELECT 1 FROM usage_windows w
+			WHERE w.provider_app_id=account_outbox.provider_app_id
+			AND w.sandbox_id=account_outbox.sandbox_id
+			AND w.window_start=account_outbox.window_start)) LIMIT ?`,
+		now-outboxSentKeepSecs, cutoff, cleanBatchRows)
+	if err != nil {
+		return 0, err
+	}
+	var seqs []int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		seqs = append(seqs, seq)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(seqs) > 0 {
+		ph := make([]string, len(seqs))
+		args := make([]any, len(seqs))
+		for i, v := range seqs {
+			ph[i] = "?"
+			args[i] = v
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM account_outbox WHERE seq IN (`+strings.Join(ph, ",")+`)`, args...); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(len(seqs)), nil
 }
 
 func OpenSQLite(path string) (*SQLiteStore, error) {
@@ -236,10 +453,26 @@ var migrations = []string{
 	// These tables keep every minute, order and delete: without an index each
 	// report and each pass would read the whole history.
 	`CREATE INDEX IF NOT EXISTS usage_windows_minute ON usage_windows(provider_app_id, window_start)`,
+	`CREATE INDEX IF NOT EXISTS usage_windows_age ON usage_windows(window_start)`,
 	`CREATE INDEX IF NOT EXISTS usage_windows_item_closed ON usage_windows(provider_app_id, sandbox_id) WHERE item_closed=1`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_pending ON account_outbox(account_id, seq) WHERE sent_at=0 AND never_resend=0`,
 	`CREATE INDEX IF NOT EXISTS orders_state ON orders(state, provider_app_id)`,
 	`CREATE INDEX IF NOT EXISTS provider_deletes_due ON provider_deletes(next_try_at) WHERE done=0 AND alerted=0`,
+	`CREATE TABLE IF NOT EXISTS usage_days (
+		provider_app_id TEXT NOT NULL,
+		account_id TEXT NOT NULL,
+		day TEXT NOT NULL,
+		minutes INTEGER NOT NULL DEFAULT 0,
+		account_micros INTEGER NOT NULL DEFAULT 0,
+		provider_micros INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (provider_app_id, account_id, day)
+	)`,
+	`CREATE INDEX IF NOT EXISTS account_outbox_sent_age ON account_outbox(sent_at) WHERE sent_at>0`,
+	`CREATE INDEX IF NOT EXISTS account_outbox_refused_age ON account_outbox(created_at) WHERE never_resend=1`,
+	`ALTER TABLE usage_windows ADD COLUMN charged INTEGER NOT NULL DEFAULT 0`,
+	`UPDATE usage_windows SET charged=1 WHERE charged=0 AND EXISTS
+		(SELECT 1 FROM account_outbox o WHERE o.provider_app_id=usage_windows.provider_app_id
+			AND o.sandbox_id=usage_windows.sandbox_id AND o.window_start=usage_windows.window_start AND o.sent_at>0)`,
 }
 
 func (s *SQLiteStore) Migrate() error {
@@ -866,6 +1099,19 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []i
 		}
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, group.query+` IN (`+strings.Join(ph, ",")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	if len(sent) > 0 {
+		ph := make([]string, len(sent))
+		args := make([]any, len(sent))
+		for i, v := range sent {
+			ph[i] = "?"
+			args[i] = v
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_windows SET charged=1 WHERE (provider_app_id,sandbox_id,window_start) IN
+			(SELECT provider_app_id,sandbox_id,window_start FROM account_outbox WHERE seq IN (`+strings.Join(ph, ",")+`))`, args...); err != nil {
 			return err
 		}
 	}

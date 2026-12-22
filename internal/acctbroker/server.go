@@ -179,6 +179,7 @@ type Broker struct {
 	Alerter            alert.Alerter
 	PassDeadline       time.Duration
 	MaxItemAge         int64
+	UsageKeepDays      int
 	Now                func() time.Time
 	Key                *ecdsa.PrivateKey
 	SignerAddress      common.Address

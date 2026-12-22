@@ -122,6 +122,7 @@ func main() {
 	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "triples", func(c context.Context) error { return broker.RefreshOpenOrderTriples(c) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "cleanup", func(c context.Context) error { return broker.CleanOldRows(c) }, &passWG)
 	stopWarn := startMockWarnLoop(ctx, log, mockTeeSet(os.Getenv), time.Minute)
 	defer stopWarn()
 
@@ -273,6 +274,10 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	if fakePath == "" {
 		return nil, errors.New("ACCOUNT_FAKE_FILE is required this round")
 	}
+	usageKeepDays, err := parseUsageKeepDays(envOrFunc(getenv, "USAGE_KEEP_DAYS", "30"))
+	if err != nil {
+		return nil, err
+	}
 	accounts, err := accountfake.Load(fakePath)
 	if err != nil {
 		return nil, err
@@ -293,6 +298,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		accounts,
 		time.Now,
 	)
+	broker.UsageKeepDays = usageKeepDays
 	broker.SetKeys(key, signerAddress)
 	broker.SetAlerter(alerter)
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
@@ -435,6 +441,16 @@ func mockModeStartupError(mockTee bool, chainID int64) error {
 		return errors.New("MOCK_TEE is not allowed on mainnet (CHAIN_ID 16661)")
 	}
 	return nil
+}
+
+const usageKeepDaysMin = 7
+
+func parseUsageKeepDays(raw string) (int, error) {
+	days, err := strconv.Atoi(raw)
+	if err != nil || days < usageKeepDaysMin {
+		return 0, fmt.Errorf("bad USAGE_KEEP_DAYS %q: a whole number of at least %d days", raw, usageKeepDaysMin)
+	}
+	return days, nil
 }
 
 func startMockWarnLoop(ctx context.Context, log *zap.Logger, mockTee bool, interval time.Duration) func() {
