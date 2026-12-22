@@ -50,6 +50,18 @@ func envOrFunc(getenv func(string) string, key, dflt string) string {
 
 var loopAlerter alert.Alerter
 
+var startupCallTimeout = 30 * time.Second
+
+func startupCall(ctx context.Context, log *zap.Logger, name string, fn func(context.Context) error) error {
+	log.Info(name)
+	callCtx, cancel := context.WithTimeout(ctx, startupCallTimeout)
+	defer cancel()
+	if err := fn(callCtx); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
 type brokerApp struct {
 	broker         *acctbroker.Broker
 	srv            *http.Server
@@ -167,8 +179,12 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	var signerAddress common.Address
 	var certPEMKey tls.Certificate
 	if mockTee {
-		appKey, err := tee.Get(ctx)
-		if err != nil {
+		var appKey *tee.AppKey
+		if err := startupCall(ctx, log, "asking tapp for the app key", func(c context.Context) error {
+			var e error
+			appKey, e = tee.Get(c)
+			return e
+		}); err != nil {
 			return nil, err
 		}
 		key, err = crypto.HexToECDSA(appKey.PrivateKeyHex)
@@ -191,8 +207,12 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		if registry == "" {
 			return nil, errors.New("TAPP_REGISTRY is required in production")
 		}
-		pk, err := tee.GetProviderKey(ctx)
-		if err != nil {
+		var pk *tee.ProviderKey
+		if err := startupCall(ctx, log, "asking tapp for the app key", func(c context.Context) error {
+			var e error
+			pk, e = tee.GetProviderKey(c)
+			return e
+		}); err != nil {
 			return nil, err
 		}
 		key, err = crypto.HexToECDSA(pk.PrivateKeyHex)
@@ -200,8 +220,11 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 			return nil, err
 		}
 		signerAddress = pk.Address
-		certPEMKey, err = tee.AppTLSCertificate(ctx, appID)
-		if err != nil {
+		if err := startupCall(ctx, log, "asking tapp for the app TLS certificate", func(c context.Context) error {
+			var e error
+			certPEMKey, e = tee.AppTLSCertificate(c, appID)
+			return e
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -234,8 +257,11 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	var owners acctbroker.OwnerReader
 	var dialer *acctbroker.ChainOwnerReader
 	if rpcURL != "" && registry != "" {
-		dialer, err = acctbroker.NewChainOwnerReader(rpcURL, registry)
-		if err != nil {
+		if err := startupCall(ctx, log, "dialing the chain", func(c context.Context) error {
+			var e error
+			dialer, e = acctbroker.NewChainOwnerReader(c, rpcURL, registry)
+			return e
+		}); err != nil {
 			return nil, err
 		}
 		owners = dialer
