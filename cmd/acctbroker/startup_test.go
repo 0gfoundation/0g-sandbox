@@ -20,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/tee/tapp_service"
 	"github.com/ethereum/go-ethereum/crypto"
 	"go.uber.org/zap"
@@ -328,4 +330,72 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+type cmdAlertRecorder struct {
+	alerts []struct {
+		kind alert.Kind
+		severity alert.Severity
+	}
+}
+
+func (r *cmdAlertRecorder) Notify(ctx context.Context, kind alert.Kind, severity alert.Severity, message string, details map[string]any) {
+	r.alerts = append(r.alerts, struct {
+		kind alert.Kind
+		severity alert.Severity
+	}{kind, severity})
+}
+
+type cmdPanicGateway struct{}
+
+func (g cmdPanicGateway) Forward(ctx context.Context, l *acctbroker.Listing, method, pathAndQuery string, body, payload []byte) (int, []byte, error) {
+	panic("gateway panic")
+}
+
+func TestStartupPipesTheBrokerLogsToTheLogger(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"BROKER_APP_ID":        "broker-1",
+		"DB_PATH":              filepath.Join(t.TempDir(), "db.sqlite"),
+		"ACCOUNT_FAKE_FILE":    accountFakeFile(t),
+		"MOCK_TEE":             "true",
+		"MOCK_APP_PRIVATE_KEY": hexOf(crypto.FromECDSA(key)),
+		"APP_SIGNERS":          "prov-1=0x0000000000000000000000000000000000000001",
+		"PORT":                 "0",
+	}
+	getenv := withEnv(t, env)
+	core, logs := observer.New(zap.ErrorLevel)
+	app, err := startupBroker(context.Background(), zap.New(core), getenv)
+	if err != nil {
+		t.Fatalf("startup: %v", err)
+	}
+	t.Cleanup(func() { zap.ReplaceGlobals(zap.NewNop()) })
+	serveApp(t, app)
+
+	now := time.Now()
+	l := &acctbroker.Listing{AppID: "prov-1", URL: "https://prov.invalid", Registry: app.broker.Registry,
+		ChainID: app.broker.ChainID, Owner: "0xowner", Nonce: "n1",
+		ExpiresAt: now.Add(time.Hour).Unix(), State: acctbroker.ListingListed, SealedOnly: false,
+		BrokerAppID: "broker-1", CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+	if err := app.store.UpsertListing(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.store.CreateOrder(context.Background(), &acctbroker.Order{ID: "ord-c1", ProviderAppID: "prov-1",
+		SandboxID: "sbx-c1", AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "k-1", CPU: 1, MemGB: 1, DiskGB: 1,
+		State: acctbroker.OrderOpen, CreatedAt: now.Unix(), UpdatedAt: now.Unix(), OpenedAt: now.Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.store.EnqueueProviderDelete(context.Background(), "ord-c1", "prov-1", "sbx-c1", []byte(`{}`), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	app.broker.SetGateway(cmdPanicGateway{})
+	if err := app.broker.ProcessProviderDeletes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := logs.FilterMessage("a provider delete worker panicked").Len(); n == 0 {
+		t.Fatal("no line from internal/acctbroker reached the logger; the broker's own package logs are dropped")
+	}
 }
