@@ -29,13 +29,6 @@ const (
 	ackedKeyPrefix        = "acct:ack:"
 )
 
-var ackedRaiseScript = redis.NewScript(`
-local v = redis.call('GET', KEYS[1])
-if not v or tonumber(v) < tonumber(ARGV[1]) then
-	redis.call('SET', KEYS[1], ARGV[1])
-end
-return redis.call('GET', KEYS[1])`)
-
 type ReportItem struct {
 	SandboxID string `json:"sandbox_id"`
 	OrderID   string `json:"order_id"`
@@ -390,11 +383,9 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	answerBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
 		for _, w := range finalWindows {
-			if err := r.deps.Ledger.MoveQueuedAside(ctx, w); err != nil {
-				r.deps.Log.Error("acctusage: could not move a refused window aside", zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
-			}
-			if err := r.deps.Ledger.AsideWindow(ctx, w.SandboxID, w.Start); err != nil {
-				r.deps.Log.Error("acctusage: could not mark a refused window aside", zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
+			if err := r.deps.Ledger.SettleAside(ctx, w); err != nil {
+				r.deps.Log.Error("acctusage: could not set a refused window aside; it is sent again", zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
+				return err
 			}
 		}
 		r.deps.Log.Error("acctusage: report refused by the broker; moved aside", zap.Int("status", resp.StatusCode), zap.Int("windows", len(windows)))
@@ -421,13 +412,10 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 		}
 	}
 	for _, w := range finalWindows {
-		if err := r.deps.Ledger.MarkWindowAcked(ctx, w); err != nil {
-			r.deps.Log.Error("acctusage: could not record the acknowledgement; the window stays queued",
+		if err := r.deps.Ledger.SettleAck(ctx, w); err != nil {
+			r.deps.Log.Error("acctusage: could not record the acknowledgement; the window is sent again",
 				zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
-			continue
-		}
-		if err := r.deps.Ledger.RemoveQueued(ctx, w); err != nil {
-			r.deps.Log.Error("acctusage: the acknowledged window could not be removed", zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
+			return err
 		}
 	}
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
@@ -509,27 +497,8 @@ func (l *Ledger) OldestQueuedStart(ctx context.Context) (int64, bool, error) {
 	return start, true, nil
 }
 
-func (l *Ledger) MarkWindowAcked(ctx context.Context, w Window) error {
-	return ackedRaiseScript.Run(ctx, l.rdb, []string{ackedKeyPrefix + w.SandboxID}, w.Start).Err()
-}
-
-func (l *Ledger) RemoveQueued(ctx context.Context, w Window) error {
-	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
-	pipe := l.rdb.Pipeline()
-	pipe.Del(ctx, windowKey(w.SandboxID, w.Start))
-	pipe.ZRem(ctx, windowQueueKey, member)
-	pipe.ZRem(ctx, windowIndexKey, member)
-	_, err := pipe.Exec(ctx)
-	return err
-}
-
-func (l *Ledger) MoveQueuedAside(ctx context.Context, w Window) error {
-	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
-	return l.rdb.ZRem(ctx, windowQueueKey, member).Err()
-}
-
 func (l *Ledger) RetireRecord(ctx context.Context, sandboxID string) error {
-	pipe := l.rdb.Pipeline()
+	pipe := l.rdb.TxPipeline()
 	pipe.Del(ctx, ledgerKey(sandboxID))
 	pipe.Del(ctx, ackedKeyPrefix+sandboxID)
 	pipe.Del(ctx, handoverKeyPrefix+sandboxID)

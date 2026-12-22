@@ -18,7 +18,7 @@ func TestSamplerRepairsAMissingOrInFlightOrderKey(t *testing.T) {
 		if err := f.sampler.Tick(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		order, ok := f.ledger.GetOrderState(context.Background(), "o-sb-rep")
+		order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb-rep")
 		if !ok || order.State != "created" || order.SandboxID != "sb-rep" {
 			t.Fatalf("a listed account sandbox whose order key is missing must get it repaired to created, got %+v %v", order, ok)
 		}
@@ -37,7 +37,7 @@ func TestSamplerRepairsAMissingOrInFlightOrderKey(t *testing.T) {
 		if err := f.sampler.Tick(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		order, ok := f.ledger.GetOrderState(context.Background(), "o-ift")
+		order, ok, _ := f.ledger.OrderState(context.Background(), "o-ift")
 		if !ok || order.State != "created" || order.SandboxID != "ift" {
 			t.Fatalf("a listed account sandbox whose order key is stuck in flight must get it repaired to created, got %+v %v", order, ok)
 		}

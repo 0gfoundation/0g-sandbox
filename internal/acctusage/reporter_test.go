@@ -735,26 +735,39 @@ func TestReport400RetiresClosedRecordMovedAside(t *testing.T) {
 	}
 }
 
-func TestSetAsideWindowExpiryAlertsAndRetires(t *testing.T) {
+func TestARefusedCloseIsStatedOnceMoreAndThenGivenUp(t *testing.T) {
 	f := newReporterFixture(t, "http://unused")
 	alerter := &recordingAlerter{}
 	sampler := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
 	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
 		t.Fatal(err)
 	}
-	w := seededWindow("sb-gone", anchor, 60, true)
-	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
-		t.Fatal(err)
-	}
+	sampler.Lookup = goneGetter
 	f.lister.frames = [][]daytona.Sandbox{{}}
 	f.clock.t = anchor
 	if err := sampler.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.ledger.MoveQueuedAside(context.Background(), w); err != nil {
+	first, err := f.ledger.QueuedWindows(context.Background(), 0, anchor)
+	if err != nil || len(first) != 1 || !first[0].Closed {
+		t.Fatalf("the vanished sandbox must be closed, got %+v %v", first, err)
+	}
+	if err := f.ledger.SettleAside(context.Background(), first[0]); err != nil {
 		t.Fatal(err)
 	}
-	f.clock.t = anchor + 7*3600
+	const later = anchor + 7*3600
+	f.clock.t = later
+	if err := sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := f.ledger.QueuedWindows(context.Background(), 0, later)
+	if err != nil || len(ws) != 1 || ws[0].Start != later || !ws[0].Closed || ws[0].Present || ws[0].RunSecs != 0 {
+		t.Fatalf("a refused close must be stated once more in the current minute with nothing to bill, got %+v %v", ws, err)
+	}
+	if err := f.ledger.SettleAside(context.Background(), ws[0]); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = later + 15
 	if err := sampler.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -769,7 +782,7 @@ func TestSetAsideWindowExpiryAlertsAndRetires(t *testing.T) {
 		t.Errorf("an expired set-aside window must raise the dropped-windows alert, got %v", got)
 	}
 	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
-		t.Error("a closed record whose last window expired as set-aside must be retired")
+		t.Error("a close refused twice must be given up")
 	}
 }
 

@@ -23,7 +23,7 @@ func TestAckedWindowAndClosedSurviveWritesFromBothSides(t *testing.T) {
 			t.Fatalf("records: %v %v", recs, err)
 		}
 		w := seededWindow("sb", anchor, 45, false)
-		if err := ledger.MarkWindowAcked(context.Background(), w); err != nil {
+		if err := ledger.SettleAck(context.Background(), w); err != nil {
 			t.Fatal(err)
 		}
 		recs[0].LastWindow = anchor
@@ -56,7 +56,7 @@ func TestAckedWindowAndClosedSurviveWritesFromBothSides(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := seededWindow("sb", anchor, 60, false)
-		if err := ledger.MarkWindowAcked(context.Background(), w); err != nil {
+		if err := ledger.SettleAck(context.Background(), w); err != nil {
 			t.Fatal(err)
 		}
 		rec, err := ledger.Get(context.Background(), "sb")
@@ -104,8 +104,8 @@ func TestAFailingAckWriteKeepsTheWindowQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.clock.t = anchor + 120
-	if err := f.reporter.ReportOnce(context.Background()); err != nil {
-		t.Fatalf("the report cycle itself must succeed: %v", err)
+	if err := f.reporter.ReportOnce(context.Background()); err == nil {
+		t.Fatal("a cycle that could not record an acknowledgement must say so")
 	}
 	ws, err := f.ledger.QueuedWindows(context.Background(), 0, anchor+60)
 	if err != nil || len(ws) != 1 {

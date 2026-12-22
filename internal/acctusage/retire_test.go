@@ -44,7 +44,7 @@ func TestRetireClosesAMissingUnconfirmedRecord(t *testing.T) {
 	if !w.Closed || w.RunSecs != 0 {
 		t.Fatalf("retire must write one closed item with no run seconds in the current window, got %+v", w)
 	}
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
 		t.Fatalf("retire must close the order key, got %+v %v", order, ok)
 	}
 	if f.ledger.HasDeleteIntent(context.Background(), "sb") {

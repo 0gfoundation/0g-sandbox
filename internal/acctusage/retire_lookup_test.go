@@ -78,7 +78,7 @@ func TestRetireForceQueuesAStopAndClosesTheRecord(t *testing.T) {
 	if len(got) != 1 || got[0] != "sb|order_closed" {
 		t.Fatalf("a forced retire must queue exactly one stop for the sandbox, got %v", got)
 	}
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
 		t.Fatalf("the order key must be closed after a forced retire, got %+v %v", order, ok)
 	}
 	ev := alerter.first(alert.Kind("acctusage_order_retired"))
@@ -129,7 +129,7 @@ func TestRetireLookupErrorLeavesTheRecordUntouched(t *testing.T) {
 	if gerr != nil || rec.Closed {
 		t.Fatalf("a failed lookup must leave the record open, got %+v %v", rec, gerr)
 	}
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State == "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State == "closed" {
 		t.Fatalf("a failed lookup must leave the order open, got %+v %v", order, ok)
 	}
 	if alerter.first(alert.Kind("acctusage_order_retired")) != nil {

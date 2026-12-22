@@ -54,7 +54,8 @@ create, `rate` on start). The routes served:
 - `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`,
   `DELETE /api/sandbox/:id` — only for the caller's own account sandboxes;
   every other route on the account plane answers 403 (labels, toolbox,
-  ssh-access, exec, passthrough, ensure-billing).
+  ssh-access, exec, passthrough, ensure-billing). When the labels do not
+  decide and the ledger record cannot be read, the answer is 503, not 403.
 
 Wallet users never see account sandboxes: they answer as a sandbox the caller
 does not own, and they are excluded from wallet lists, chain billing, the
@@ -100,7 +101,21 @@ Windows are
 sent to `POST <ACCOUNT_BROKER_URL>/v1/usage` oldest first, one request per minute
 window, signed with the provider key; a non-200 leaves the window queued.
 Unsent windows are kept for 6 hours and then dropped with an error log and an
-alert. A `stop` verdict from the broker stops that one sandbox; account-route
+alert.
+
+A close outlives its window: when the broker refuses it (400 or 422), or when
+it is still unsent after those 6 hours, the close is stated again in the
+current minute with `run_secs` 0 and `present` false. Refused a second time it
+is given up and the record ends.
+
+A minute and its ledger record are written by one script, and so are an
+acknowledgement or a refusal and the window's removal from the queue, so a
+crash or a failing Redis leaves both or neither. A read that fails is never
+taken for a missing value: the report, or that record's sample, ends with the
+error and is tried again on the next cycle. The other records are still
+sampled; after three failures in a row the tick stops until the next one.
+
+A `stop` verdict from the broker stops that one sandbox; account-route
 stops are stop only — the stop handler never archives an account sandbox.
 
 ## Redis keys added
@@ -111,10 +126,11 @@ stops are stop only — the stop handler never archives an account sandbox.
 | `acct:ledger:idx` | ZSET of ledger record ids by creation time. |
 | `acct:win:<sandboxID>:<window>` | One sampled minute of one sandbox. |
 | `acct:win:idx`, `acct:win:q` | ZSET indexes of windows; `q` holds the unsent ones. |
-| `acctorder:<orderID>` | `inflight`, the sandbox id, or `closed`. |
+| `acctorder:<orderID>` | `inflight`, the sandbox id, or `closed`. A closed key is kept for 30 days after its sandbox was last listed. |
 | `acct:report:last_ok` | Unix time of the last successful usage report (drives the stale rule). |
-| `acct:hand:<sandboxID>` | The start of the last window handed to a report (`AddWindow` refuses starts at or below it). |
-| `acct:aside:<sandboxID>` | The start of the last window moved aside after a broker refusal. |
+| `acct:hand:<sandboxID>` | The start of the last window handed to a report; a later write at or below it is refused. |
+| `acct:ack:<sandboxID>` | The start of the last window the broker acknowledged. |
+| `acct:aside:<sandboxID>` | The start of the last window moved aside after a broker refusal. These three marks expire after 7 days without a change. |
 | `acct:retint:<orderID>` | A retire whose request was cut off midway, finished by the request or a tick. |
 | `auth:appnonce:<nonce>` | Seen app-request nonces (separate from the wallet store). |
 | `identity:broker:<chain>:<registry>:<appID>:instance` | The broker app's pinned registration instance. |

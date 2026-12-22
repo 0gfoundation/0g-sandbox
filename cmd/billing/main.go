@@ -1390,7 +1390,11 @@ func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, rdb *redi
 	if err != nil {
 		return false, err
 	}
-	return billingmode.IsAccountSandbox(sb.Labels, acctusage.NewLedger(rdb).HasRecord(ctx, id)), nil
+	recorded, err := acctusage.NewLedger(rdb).HasRecord(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return billingmode.IsAccountSandbox(sb.Labels, recorded), nil
 }
 
 func handleSandboxList(dtona *daytona.Client) gin.HandlerFunc {

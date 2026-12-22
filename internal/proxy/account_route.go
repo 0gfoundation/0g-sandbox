@@ -140,7 +140,11 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 		return
 	}
 	retireCtx := c.Request.Context()
-	order, orderKnown := h.Account.Ledger.GetOrderState(retireCtx, orderID)
+	order, orderKnown, oerr := h.Account.Ledger.OrderState(retireCtx, orderID)
+	if oerr != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
+		return
+	}
 	if orderKnown && order.State == orderStateClosed {
 		c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
 		return
@@ -557,8 +561,12 @@ func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, 
 		return p, false
 	}
 	recordOwns := false
-	if rec, rerr := h.Account.Ledger.Get(c.Request.Context(), id); rerr == nil {
+	rec, rerr := h.Account.Ledger.Get(c.Request.Context(), id)
+	if rerr == nil {
 		recordOwns = rec.AccountID == p.AccountID
+	} else if !acctusage.Absent(rerr) && !billingmode.IsAccount(sb.Labels) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
+		return p, false
 	}
 	if !billingmode.IsAccountSandbox(sb.Labels, recordOwns) || sb.Labels[ownerLabel] != "acct:"+p.AccountID && !recordOwns {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})

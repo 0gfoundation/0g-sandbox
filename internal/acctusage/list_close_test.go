@@ -41,7 +41,7 @@ func TestMissingLiveSandboxKeepsItsLastSample(t *testing.T) {
 	if err != nil || rec.Closed {
 		t.Fatalf("a sandbox missing from one list while it is alive must keep its record open: %+v %v", rec, err)
 	}
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); ok && order.State == "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); ok && order.State == "closed" {
 		t.Fatal("no order may be closed while the sandbox is not confirmed gone")
 	}
 	runTicks(t, f, []int64{anchor + 30}, [][]daytona.Sandbox{{acct("sb", "started")}})
@@ -68,7 +68,7 @@ func TestMissingSandboxClosesOnlyWhenConfirmedGone(t *testing.T) {
 		if !w.Closed {
 			t.Fatalf("the window of the 404 must carry the closed item: %+v", w)
 		}
-		if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
+		if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
 			t.Fatalf("the order key must be closed, got %+v %v", order, ok)
 		}
 	})

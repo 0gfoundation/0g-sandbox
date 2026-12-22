@@ -25,7 +25,7 @@ func TestRetireTreatsADestroyedSandboxAsGone(t *testing.T) {
 	if res.Record == nil || !res.Record.Closed {
 		t.Fatalf("the retire must close the record, got %+v", res)
 	}
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
 		t.Fatalf("the retire must close the order key, got %+v %v", order, ok)
 	}
 }

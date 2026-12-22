@@ -82,8 +82,8 @@ func assertTheFailedStepLeftItsEffectMissing(t *testing.T, rf *resumeFixture, st
 			t.Fatal("the armed record save must be the one that failed, not a later step")
 		}
 	case "order key":
-		if order, ok := rf.ledger.GetOrderState(bg, "o-sb"); ok && order.State == "closed" {
-			t.Fatal("the armed order key write must be the one that failed, not a later step")
+		if order, ok, err := rf.ledger.OrderState(bg, "o-sb"); err != nil || ok && order.State == "closed" {
+			t.Fatalf("the armed order key write must be the one that failed, not a later step: %+v %v", order, err)
 		}
 	case "intent clear":
 		if !rf.ledger.HasDeleteIntent(bg, "sb") {
@@ -91,9 +91,10 @@ func assertTheFailedStepLeftItsEffectMissing(t *testing.T, rf *resumeFixture, st
 		}
 	}
 }
+
 func assertOrderComplete(t *testing.T, f *fixture) {
 	t.Helper()
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
 		t.Fatalf("the close must end with the order key closed, got %+v %v", order, ok)
 	}
 	if f.ledger.HasDeleteIntent(context.Background(), "sb") {
@@ -234,8 +235,8 @@ func TestADeleteIntentCloseResumesOnTheNextTick(t *testing.T) {
 			arm := armFailOnce(rf, step.cmd, step.key)
 			arm()
 			f.clock.t = anchor + 15
-			if err := f.sampler.Tick(context.Background()); err != nil {
-				t.Fatalf("tick observing the delete intent: %v", err)
+			if err := f.sampler.Tick(context.Background()); err == nil {
+				t.Fatalf("a close failing at %s must fail the tick", step.name)
 			}
 			f.clock.t = anchor + 75
 			if err := f.sampler.Tick(context.Background()); err != nil {
@@ -254,7 +255,7 @@ func TestADeleteIntentCloseResumesOnTheNextTick(t *testing.T) {
 			if closed != 1 {
 				t.Fatalf("the resumed delete-intent close must leave exactly one closed window, got %d", closed)
 			}
-			if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
+			if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
 				t.Fatalf("the resumed delete-intent close must close the order key, got %+v %v", order, ok)
 			}
 			if f.ledger.HasDeleteIntent(context.Background(), "sb") {

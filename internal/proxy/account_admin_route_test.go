@@ -220,7 +220,7 @@ func TestAdminRetireClosesAStuckRecord(t *testing.T) {
 	if err != nil || !rec.Closed {
 		t.Fatalf("the record must be closed after retire, got %+v %v", rec, err)
 	}
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-stuck"); !ok || order.State != "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-stuck"); !ok || order.State != "closed" {
 		t.Fatalf("the order key must be closed after retire, got %+v %v", order, ok)
 	}
 	now := time.Now().Unix()

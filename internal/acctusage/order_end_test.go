@@ -2,6 +2,7 @@ package acctusage
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -97,8 +98,8 @@ func TestEveryEndingClosesTheOrderAndRetiresTheRecord(t *testing.T) {
 	}
 }
 
-func TestExpiryOfTheLastUnsentWindowClosesTheOrderAndRetiresTheRecord(t *testing.T) {
-	_, f, sampler := newOrderEndHarness(t)
+func TestACloseUnsentForSixHoursIsStatedAgainAndDelivered(t *testing.T) {
+	fb, f, sampler := newOrderEndHarness(t)
 	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
 		t.Fatal(err)
 	}
@@ -107,9 +108,26 @@ func TestExpiryOfTheLastUnsentWindowClosesTheOrderAndRetiresTheRecord(t *testing
 	runTicks(t, ticks, []int64{anchor + 60, anchor + 75}, [][]daytona.Sandbox{})
 	assertOrderEnded(t, f, "o-sb", "sb", anchor+60)
 
-	f.clock.t = anchor + 7*3600
-	if err := sampler.Tick(context.Background()); err != nil {
+	const later = anchor + 7*3600
+	runTicks(t, ticks, []int64{later, later + 15}, [][]daytona.Sandbox{})
+	if _, err := f.ledger.Get(context.Background(), "sb"); err != nil {
+		t.Fatalf("a close the broker never saw must keep its record: %v", err)
+	}
+	f.clock.t = later + 65
+	if err := f.reporter.ReportOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	calls := fb.calls()
+	if len(calls) != 1 {
+		t.Fatalf("only the restated close may be sent after six hours, saw %d reports", len(calls))
+	}
+	var body reportBody
+	if err := json.Unmarshal(calls[0].body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 1 || body.WindowStart != later || !body.Items[0].Closed || body.Items[0].Present || body.Items[0].RunSecs != 0 {
+		t.Fatalf("the close must be stated in the current minute with nothing to bill, got %+v", body)
+	}
+	runTicks(t, ticks, []int64{later + 75}, [][]daytona.Sandbox{})
 	assertRecordRetired(t, f, "sb")
 }
