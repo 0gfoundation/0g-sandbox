@@ -25,8 +25,8 @@ func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyI
 		return err
 	}
 	if unusable {
-		if _, kerr := b.readKeyUsability(ctx, keyID); kerr != nil && !errors.Is(kerr, ErrKeyUnknown) {
-			return kerr
+		if err := b.refreshKeyUsability(ctx, keyID); err != nil {
+			return err
 		}
 	}
 	v, err := b.Accounts.Verdict(ctx, accountID, principalID, keyID)
@@ -43,18 +43,25 @@ func (b *Broker) readKeyUsability(ctx context.Context, address string) (Key, err
 	readAt := b.Now().Unix()
 	key, err := b.Accounts.LookupKey(ctx, address)
 	if err != nil {
-		if errors.Is(err, ErrKeyUnknown) {
-			if serr := b.Store.SetKeyUsable(ctx, address, false, readAt); serr != nil {
-				return key, serr
-			}
-		}
 		return key, err
 	}
 	usable := keyUsableNow(key, b.Now().Unix())
-	if serr := b.Store.SetKeyUsable(ctx, key.KeyID, usable, readAt); serr != nil {
-		return key, serr
+	if usable {
+		marked, err := b.Store.KeyUnusable(ctx, key.KeyID)
+		if err != nil || !marked {
+			return key, err
+		}
 	}
-	return key, nil
+	return key, b.Store.SetKeyUsable(ctx, key.KeyID, usable, readAt)
+}
+
+func (b *Broker) refreshKeyUsability(ctx context.Context, keyID string) error {
+	readAt := b.Now().Unix()
+	_, err := b.readKeyUsability(ctx, keyID)
+	if errors.Is(err, ErrKeyUnknown) {
+		return b.Store.SetKeyUsable(ctx, keyID, false, readAt)
+	}
+	return err
 }
 
 func (b *Broker) namedTriples(ctx context.Context, ev AccountEvent) ([]TripleVerdict, error) {
@@ -123,11 +130,7 @@ func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
 		if ev.KeyID == "" {
 			return nil
 		}
-		_, err := b.readKeyUsability(ctx, ev.KeyID)
-		if err != nil && !errors.Is(err, ErrKeyUnknown) {
-			return err
-		}
-		return nil
+		return b.refreshKeyUsability(ctx, ev.KeyID)
 	}
 	return nil
 }

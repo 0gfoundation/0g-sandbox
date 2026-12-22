@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 func d1SuspendThenMark(t *testing.T, f *userFixture) *Order {
@@ -190,5 +192,31 @@ func TestD1ATransientReadErrorChangesNothing(t *testing.T) {
 	}
 	if unusable {
 		t.Fatal("a transient account error must not change the mark")
+	}
+}
+
+func TestD1RequestsStoreNothingForAKeyThatIsUsableOrUnknown(t *testing.T) {
+	f := newUserFixture(t)
+	f.addListings()
+	if code, body := f.call(t, http.MethodGet, "/api/sandbox", nil, nil); code != http.StatusOK {
+		t.Fatalf("list: %d %s", code, body)
+	}
+	f.accounts.lookupHook = func(string) (Key, error) { return Key{}, ErrKeyUnknown }
+	for i := 0; i < 3; i++ {
+		stranger, err := crypto.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hdr := f.signUserReq(t, http.MethodGet, "/api/sandbox", []byte{}, stranger)
+		if code, _ := f.call(t, http.MethodGet, "/api/sandbox", []byte{}, hdr); code < 400 {
+			t.Fatalf("a wallet the account service does not know must be refused, got %d", code)
+		}
+	}
+	var rows int
+	if err := f.store.db.QueryRow(`SELECT COUNT(*) FROM key_states`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("anyone can sign a request: it must not grow the database, got %d rows", rows)
 	}
 }
