@@ -77,6 +77,7 @@ type fakeProviderServer struct {
 	deletes        atomic.Int64
 	lastCreateBody atomic.Value
 	answerCpuDelta int64
+	answerExtra    int
 	oneShotStatus  int
 	owner          string
 	pins           []string
@@ -185,8 +186,8 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 			return
 		}
 		id := fmt.Sprintf("sbx-%s-%d", p.appID, p.creates.Load())
-		w.Write([]byte(fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base"}`,
-			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk)))
+		w.Write([]byte(fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base","filler":"%s"}`,
+			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk, strings.Repeat("x", p.answerExtra))))
 		return
 	}
 	if r.URL.Path == "/api/sandbox/list-all" {
