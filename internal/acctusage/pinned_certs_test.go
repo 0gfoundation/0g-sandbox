@@ -58,7 +58,7 @@ func newPinBroker(t *testing.T, serve tls.Certificate) *pinBroker {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"sandboxes":{}}`))
 	}))
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{serve}}
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{serve}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	fb.srv = srv
