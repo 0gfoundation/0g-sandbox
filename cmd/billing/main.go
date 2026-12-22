@@ -661,6 +661,8 @@ func main() {
 	if cfg.Account.BrokerAppID != "" {
 		acctLedger := acctusage.NewLedger(rdb)
 		sampler := acctusage.NewSampler(acctLedger, dtona, wallClock{}, log.Named("acctusage"), alerter)
+		proxyHandler.Account.Retire = sampler.RetireOrder
+		proxyHandler.Account.Orders = sampler.Orders
 		sampler.Lookup = dtona
 		sampler.QueueStop = func(stopCtx context.Context, sandboxID, reason string) error {
 			return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
@@ -1219,14 +1221,23 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				if stopLabelFails.add(sig.SandboxID) >= labelDecisionMaxTries {
 					log.Error("stop handler: could not decide account vs chain after every try; giving up and removing the stop marker",
 						zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
+					markerOutcome := "the stop marker store errored; the marker state is unknown"
 					if n, err := stopMarkerDelIfOwned.Run(ctx, rdb,
 						[]string{"stop:sandbox:" + sig.SandboxID},
-						ownedMarkerValues(sig)...).Int(); err != nil || n != 1 {
+						ownedMarkerValues(sig)...).Int(); err != nil {
+						log.Error("stop handler: the stop marker store errored on the give-up delete",
+							zap.String("sandbox", sig.SandboxID), zap.Error(err))
+					} else if n == 1 {
+						markerOutcome = "the stop marker was removed so the next stop signal starts afresh"
+						log.Info("stop handler: the stop marker was removed on give-up",
+							zap.String("sandbox", sig.SandboxID))
+					} else {
+						markerOutcome = "the stop marker was left in place because it belongs to a newer signal"
 						log.Error("stop handler: the stop marker belongs to a newer signal; leaving it in place",
-							zap.String("sandbox", sig.SandboxID), zap.Int64("removed", int64(n)), zap.Error(err))
+							zap.String("sandbox", sig.SandboxID), zap.Int64("removed", int64(n)))
 					}
 					alerter.Notify(ctx, alert.Kind("stop_label_decision_gave_up"), alert.SeverityCritical,
-						"Stop handler: the account decision failed ten times in a row; the stop marker was removed so the next stop signal starts afresh",
+						"Stop handler: the account decision failed ten times in a row; "+markerOutcome,
 						map[string]any{"sandbox": sig.SandboxID, "reason": sig.Reason})
 					stopLabelFails.reset(sig.SandboxID)
 					continue

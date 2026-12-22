@@ -61,13 +61,30 @@ route.
 
 A sampler lists Daytona sandboxes every 15 seconds (one list call per tick)
 and records, per account sandbox and per whole minute, the seconds it was in
-state `started`. When the provider was down for part of a window, the window
-gets 60 or 0 seconds depending on whether the sandbox was started before and
-after; a sandbox missing from the list is closed only on a positive confirmation:
-a 404 on its own lookup, or a delete the provider itself forwarded for it.
-Nothing is sampled for it meanwhile, so a close can be late and bills no run
-time for the gap; a sandbox missing and unconfirmed for 10 minutes raises an
-alert. Windows are
+state `started`. A sandbox missing from the list is closed only on a positive
+confirmation: a 404 on its own lookup, or a delete the provider itself
+forwarded for it. Nothing is sampled for it meanwhile, so a close can be
+late and bills no run time for the gap.
+
+Two rules fill the windows a gap leaves (contract section 5):
+
+- The record itself stores `missing_since` when the sandbox is absent from a
+  successful list (cleared when it is listed again), so the mark survives a
+  provider restart, a Redis outage or a sampler restart. When a gap of more
+  than five minutes was one during which the record was missing and
+  unconfirmed for over five minutes, its windows are billed as not running.
+- Every other gap — a provider outage, a Redis outage, a failing Daytona
+  list — follows contract section 5: `run_secs` = 60 for each gap window if
+  the last sample before and the first after both saw the sandbox
+  `started`, else 0.
+
+Whenever windows are filled for a gap longer than five minutes exactly one
+alert says which rule was applied and how many windows it filled:
+`acctusage_reappearance_gap` for the missing-and-unconfirmed rule,
+`acctusage_gap_filled` for the contract rule. A sandbox missing and
+unconfirmed that repeats fires `acctusage_missing_unconfirmed` again every
+six hours naming the order, the sandbox and how long it has been missing.
+Windows are
 sent to `POST <ACCOUNT_BROKER_URL>/v1/usage` oldest first, one request per minute
 window, signed with the provider key; a non-200 leaves the window queued.
 Unsent windows are kept for 6 hours and then dropped with an error log and an
@@ -86,3 +103,60 @@ stops are stop only — the stop handler never archives an account sandbox.
 | `acct:report:last_ok` | Unix time of the last successful usage report (drives the stale rule). |
 | `auth:appnonce:<nonce>` | Seen app-request nonces (separate from the wallet store). |
 | `identity:broker:<chain>:<registry>:<appID>:instance` | The broker app's pinned registration instance. |
+
+The shared stop marker `stop:sandbox:<sandboxID>` also changes in this PR: its value
+is now `reason|token`, not a bare reason. The token lets a give-up delete only the
+marker its own signal chain owns.
+
+### Rollback note
+
+A rollback to a build from before this PR must first let pending stops drain (an
+empty `stop:sandbox:*`): an old build reads the whole `reason|token` value as the
+reason, so a `disk_over_size|<token>` stop would be treated as an unknown, non-keep
+reason and archived — copying a disk-over-size sandbox's filesystem into the
+registry and MinIO — instead of only stopping it.
+
+## When something is stuck
+
+Two admin routes give the operator a way out when a record can never be confirmed
+gone (`acctusage_missing_unconfirmed` keeps firing every six hours):
+
+- `GET /api/account/orders` — wallet-signed, admin only. Lists ledger records with
+  order, sandbox, account, order-key state, last sample time and missing-since
+  (when a sandbox is absent from Daytona's list), newest first, at most 500; the
+  body carries `"truncated":true` when more exist. Both routes answer 404 when
+  `BROKER_APP_ID` is unset.
+- `POST /api/account/orders/:order_id/retire` — wallet-signed, admin only. The
+  signature must be request-bound (action `POST:/api/account/orders/<order>/retire`,
+  `body_sha256`, resource id = the order) and must name this provider, whatever
+  `AUTH_STRICT` says. Body: `{"reason":"…", "force":false}`. Retire looks the
+  sandbox up by id: a 404 retires the order; any other lookup answer refuses
+  with 409 `sandbox_exists` carrying the sandbox's state; a lookup error
+  answers 503 and changes nothing. With `"force":true` a stop (stop only) is
+  queued for the sandbox before the record is closed, and the audit entry and
+  the response say so (`"stop_queued":true`). Refused with 409 if the order is
+  already closed; it closes the record through the sampler's one closing path
+  (one `closed` item with `run_secs` 0 in the current window, the order key
+  `closed`, the delete intent cleared) and answers 500, writing no audit entry,
+  when the close itself fails. Retire runs under the sampler's one mutex (the
+  route waits at most 20 s and answers 503 `sampler busy` if the tick is
+  mid-flight), and answers 404 when this provider runs without the account
+  route's sampler. The reason goes to the audit log (`GET /api/audit-log`), and
+  the record leaves the ledger once the broker acknowledges the closed window.
+
+Alerts this route raises, and what each means:
+
+| Alert | Meaning |
+|---|---|
+| `acctusage_missing_unconfirmed` | An order's sandbox is missing from Daytona's list and its lookup never answers 404. Names the order, the sandbox and how long it has been missing; repeats every six hours; retire the order once you know it is gone. |
+| `acctusage_order_retired` | An operator retired a stuck order through the admin route. |
+| `acctusage_reappearance_gap` | Windows were filled for a gap over five minutes during which the record was missing and unconfirmed; the gap is billed as not running. Says the window count. |
+| `acctusage_gap_filled` | Windows were filled for a gap over five minutes under contract section 5 (run_secs 60 when started on both sides, else 0). Says the window count. |
+| `acctusage_closed_order_listed` | A closed order's sandbox is still listed ten minutes after closing; the sampler queues a stop. |
+| `acctusage_adoption_failed` | A listed account sandbox has broken labels and no ledger record; it could not be adopted. |
+| `acctusage_unsent_window_aged` | The oldest unsent usage window is over thirty minutes old. |
+| `acctusage_report_refused` | The broker refused a usage report (4xx); the windows were moved aside. |
+| `acctusage_provider_stale` | Usage reports have failed past `ACCOUNT_MAX_STALE_SECS`; started account sandboxes were stopped. |
+| `acctusage_provider_recovered` | The provider is reporting again after a stale episode. |
+| `acctusage_windows_dropped` | Aged windows were dropped after the aside expiry. |
+| `stop_label_decision_gave_up` | The stop handler could not decide account vs chain ten times in a row; the alert says whether the marker was removed, left to a newer signal, or the store errored. |

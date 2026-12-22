@@ -356,6 +356,9 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 
 	// ── Admin-only: local Redis billing audit log (created/stopped/auto_stopped/settled) ──
 	rg.GET("/audit-log", h.handleAuditLog)
+
+	rg.GET("/account/orders", h.accountOrdersList)
+	rg.POST("/account/orders/:order_id/retire", h.accountOrderRetire)
 }
 
 // RegisterPublic mounts endpoints that don't need wallet auth — typically
