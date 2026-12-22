@@ -25,6 +25,7 @@ func TestTheUserCommandLineWorksWithTheBroker(t *testing.T) {
 		{args: []string{"stop", "--id", "sbx-e2e"}, says: "Stopped"},
 		{args: []string{"start", "--id", "sbx-e2e"}, says: "sbx-e2e"},
 		{args: []string{"delete", "--id", "sbx-e2e"}, says: "Deleted"},
+		{args: []string{"list"}, says: "No sandboxes."},
 	} {
 		args := append(step.args, "--api", w.url, "--key", hex.EncodeToString(crypto.FromECDSA(w.userKey)))
 		out, err := exec.Command(bin, args...).CombinedOutput()

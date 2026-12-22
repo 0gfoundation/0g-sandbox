@@ -667,26 +667,22 @@ func TestListShowsOnlyCallerAccountSandboxes(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("list: %d %s", code, body)
 	}
-	var resp struct {
-		Sandboxes []map[string]any `json:"sandboxes"`
-	}
+	var resp []map[string]any
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Sandboxes) != 1 {
-		t.Fatalf("sandboxes = %v", resp.Sandboxes)
+	if len(resp) != 1 {
+		t.Fatalf("sandboxes = %v", resp)
 	}
 	secondKey := otherKeyPriv()
 	code2, body2 := f.call(t, http.MethodGet, "/api/sandbox", nil, f.signUserReq(t, http.MethodGet, "/api/sandbox", nil, secondKey))
 	if code2 != http.StatusOK {
 		t.Fatalf("list acc-2: %d %s", code2, body2)
 	}
-	var resp2 struct {
-		Sandboxes []map[string]any `json:"sandboxes"`
-	}
+	var resp2 []map[string]any
 	json.Unmarshal(body2, &resp2)
 	found := false
-	for _, s := range resp2.Sandboxes {
+	for _, s := range resp2 {
 		if s["id"] == "sbx-other" {
 			found = true
 		}
@@ -711,11 +707,9 @@ func TestTwoUsersOneAccountShareVisibility(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("second user list: %d %s", code, body)
 	}
-	var resp struct {
-		Sandboxes []map[string]any `json:"sandboxes"`
-	}
+	var resp []map[string]any
 	json.Unmarshal(body, &resp)
-	if len(resp.Sandboxes) != 1 {
+	if len(resp) != 1 {
 		t.Fatalf("second user sees no sandboxes: %s", body)
 	}
 }
