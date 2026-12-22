@@ -10,7 +10,7 @@ import (
 const r7DaytonaSandbox = `{"id":"sbx-1","name":"agent-7","state":"started","labels":{"daytona-owner":"acct:acc-1","0g-sealed":"true"},"cpu":2,"memory":4,"disk":10,"snapshot":"agentdna-base"}`
 
 func TestR7SandboxBodyWithDaytonaShapesIsParsed(t *testing.T) {
-	out, ok := parsedJSONBody([]byte(r7DaytonaSandbox))
+	out, _, ok := parsedJSONBody(200, []byte(r7DaytonaSandbox))
 	if !ok {
 		t.Fatalf("a Daytona sandbox object was refused")
 	}
@@ -29,7 +29,7 @@ func TestR7SandboxBodyWithDaytonaShapesIsParsed(t *testing.T) {
 
 func TestR7SandboxBodyDropsAWronglyTypedFieldOnly(t *testing.T) {
 	body := `{"id":"sbx-1","state":"started","cpu":2,"memory":4,"disk":10,"snapshot":{"id":"s"},"labels":"oops","unknown_field":"leak"}`
-	out, ok := parsedJSONBody([]byte(body))
+	out, _, ok := parsedJSONBody(200, []byte(body))
 	if !ok {
 		t.Fatalf("one wrongly typed field refused the whole body")
 	}

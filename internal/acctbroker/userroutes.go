@@ -103,34 +103,55 @@ type userContext struct {
 	verdict Verdict
 }
 
+func userErrorBody(status int, code string, extra map[string]any) []byte {
+	if extra == nil {
+		extra = map[string]any{}
+	}
+	extra["error"] = code
+	return writeJSON(status, extra)
+}
+
+func writeUserError(w http.ResponseWriter, status int, code string, extra map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(userErrorBody(status, code, extra))
+}
+
 func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit int64) (*userContext, []byte, bool) {
 	body, err := readAllLimit(r, bodyLimit)
 	if err != nil {
 		if errors.Is(err, errBodyTooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
 			return nil, nil, false
 		}
-		w.WriteHeader(http.StatusBadRequest)
+		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 		return nil, nil, false
 	}
 	addr, _, err := b.AuthenticateUser(r, body)
 	if errors.Is(err, appauth.ErrMixedAuth) {
-		w.WriteHeader(http.StatusBadRequest)
+		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 		return nil, nil, false
 	}
 	if err != nil {
-		w.WriteHeader(http.StatusUnauthorized)
+		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
 		return nil, nil, false
 	}
 	address := strings.ToLower(addr.Hex())
 	key, err := b.readKeyUsability(r.Context(), address)
 	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		if errors.Is(err, errKeyMarkUnwritten) {
+			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+			return nil, nil, false
+		}
+		if errors.Is(err, ErrKeyUnknown) {
+			writeUserError(w, http.StatusForbidden, "unknown_key", nil)
+			return nil, nil, false
+		}
+		writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 		return nil, nil, false
 	}
-	now := b.Now().Unix()
-	if !keyUsableNow(key, now) {
-		w.WriteHeader(http.StatusForbidden)
+	if !keyUsableNow(key, b.Now().Unix()) {
+		writeUserError(w, http.StatusForbidden, "key_not_usable", nil)
 		return nil, nil, false
 	}
 	return &userContext{address: address, key: key}, body, true
@@ -142,6 +163,9 @@ func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, status := b.handleCreate(r.Context(), uc, body)
+	if status >= 400 {
+		w.Header().Set("Content-Type", "application/json")
+	}
 	w.WriteHeader(status)
 	w.Write(resp)
 }
@@ -251,14 +275,14 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	}
 	req, forwardBody, unknown, err := splitCreateBody(body)
 	if err != nil {
-		return statusBody(http.StatusBadRequest), http.StatusBadRequest
+		return userErrorBody(http.StatusBadRequest, "bad_request", nil), http.StatusBadRequest
 	}
 	if unknown != "" {
 		return writeJSON(http.StatusBadRequest, map[string]any{"error": "field is not accepted in a create", "field": unknown}), http.StatusBadRequest
 	}
 	verdict, err := b.Accounts.Verdict(ctx, uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
 	if err != nil {
-		return statusBody(http.StatusServiceUnavailable), http.StatusServiceUnavailable
+		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
 	}
 	b.seedTripleVerdict(ctx, uc.key, verdict)
 	if !verdict.Serve {
@@ -267,7 +291,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	now := b.Now().Unix()
 	snaps, err := b.Store.AllProviderSnapshots(ctx)
 	if err != nil {
-		return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 	}
 	cands, counts := b.candidates(ctx, req, snaps)
 	if len(cands) == 0 {
@@ -307,12 +331,12 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			CreatedAt: now, UpdatedAt: now,
 		}
 		if err := b.Store.CreateOrder(ctx, order); err != nil {
-			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
 		sentAt := b.Now().Unix()
 		held, err := b.Store.ClaimOrderWork(ctx, orderID, sentAt+int64(orderClaimSpan/time.Second), sentAt)
 		if err != nil || !held {
-			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"account_id":   uc.key.AccountID,
@@ -322,7 +346,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			"rate":         cand.Rate,
 		})
 		if err := b.Store.SavePlacingForward(ctx, orderID, cand.AppID, forwardBody, payload, sentAt); err != nil {
-			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodPost, "/api/sandbox", forwardBody, payload)
 		if err != nil {
@@ -376,9 +400,9 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 					b.Store.ReleaseOrderWork(saveCtx, orderID)
 					b.alertWarn(alert.KindSandboxIdReused, "a create answer named a sandbox id another order holds",
 						map[string]any{"order": orderID, "held_order": taken.OrderID, "sandbox": pr.ID, "provider": cand.AppID})
-					return writeJSON(http.StatusBadGateway, map[string]any{"error": "create_failed"}), http.StatusBadGateway
+					return userErrorBody(http.StatusBadGateway, "create_failed", nil), http.StatusBadGateway
 				}
-				return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+				return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 			}
 			b.Store.ReleaseOrderWork(ctx, orderID)
 			merged := sandboxFields(respBody)
@@ -421,10 +445,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		if status == http.StatusServiceUnavailable || (status == http.StatusConflict && isRateMismatch(respBody)) {
 			continue
 		}
-		if out, ok := parsedJSONBody(respBody); ok {
+		if out, _, ok := parsedJSONBody(status, respBody); ok {
 			return out, status
 		}
-		return statusBody(http.StatusBadGateway), http.StatusBadGateway
+		return userErrorBody(http.StatusBadGateway, "create_failed", nil), http.StatusBadGateway
 	}
 	if tried == nil {
 		tried = []createTry{}
@@ -500,26 +524,46 @@ func sandboxFields(body []byte) map[string]any {
 	return out
 }
 
-func parsedJSONBody(body []byte) ([]byte, bool) {
+func parsedJSONBody(status int, body []byte) ([]byte, bool, bool) {
 	var probe struct {
-		Error string `json:"error"`
+		Error   json.RawMessage `json:"error"`
+		Message json.RawMessage `json:"message"`
 	}
-	if err := json.Unmarshal(body, &probe); err == nil && probe.Error != "" {
-		errMsg := probe.Error
-		if len(errMsg) > 300 {
-			errMsg = errMsg[:300]
+	if json.Unmarshal(body, &probe) == nil {
+		text := jsonTextValue(probe.Message)
+		errText := jsonTextValue(probe.Error)
+		errorIndicated := status >= 400 || errText != ""
+		if text != "" && errorIndicated {
+			return writeJSON(0, map[string]any{"error": cleanProviderText(text, 300)}), true, true
 		}
-		return writeJSON(0, map[string]any{"error": errMsg}), true
+		if errorIndicated {
+			if errText != "" {
+				return writeJSON(0, map[string]any{"error": cleanProviderText(errText, 300)}), true, true
+			}
+			return writeJSON(0, map[string]any{"error": "provider_error"}), true, true
+		}
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	out, err := json.Marshal(sandboxFields(body))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
-	return out, true
+	return out, false, true
+}
+
+func jsonTextValue(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil || s == "" {
+		return ""
+	}
+	return s
 }
 
 func brokerOrderView(order *Order) []byte {
@@ -576,12 +620,16 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
 	if err != nil {
-		w.WriteHeader(http.StatusNotFound)
+		if errors.Is(err, ErrNotFound) {
+			writeUserError(w, http.StatusNotFound, "not_found", nil)
+			return
+		}
+		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
 	}
 	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)
 	if err != nil {
-		w.WriteHeader(http.StatusBadGateway)
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
 	}
 	var payload map[string]any
@@ -603,21 +651,19 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		orderKey := Key{AccountID: order.AccountID, PrincipalID: order.PrincipalID, KeyID: order.KeyID}
 		verdict, err := b.Accounts.Verdict(r.Context(), orderKey.AccountID, orderKey.PrincipalID, orderKey.KeyID)
 		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
 		}
 		b.seedTripleVerdict(r.Context(), orderKey, verdict)
 		if !verdict.Serve {
-			w.WriteHeader(http.StatusForbidden)
-			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}))
+			writeUserError(w, http.StatusForbidden, "verdict", map[string]any{"reason": verdict.Reason})
 			return
 		}
 		if unusable, err := b.Store.KeyUnusable(r.Context(), orderKey.KeyID); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
+			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
 		} else if unusable {
-			w.WriteHeader(http.StatusForbidden)
-			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "key_unusable", "reason": "key_unusable"}))
+			writeUserError(w, http.StatusForbidden, "key_unusable", nil)
 			return
 		}
 		cost, costOK := checkedPrecheckCost(order.CPU, order.MemGB, order.DiskGB, &order.Rate)
@@ -630,8 +676,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !covered {
-			w.WriteHeader(http.StatusForbidden)
-			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "insufficient_balance"}))
+			writeUserError(w, http.StatusForbidden, "insufficient_balance", nil)
 			return
 		}
 		payload["rate"] = order.Rate
@@ -659,10 +704,10 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		w.WriteHeader(http.StatusBadGateway)
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
 	}
-	out, ok := parsedJSONBody(respBody)
+	out, errAnswer, ok := parsedJSONBody(status, respBody)
 	if !ok {
 		if r.Method != http.MethodGet && status >= 200 && status < 300 {
 			fresh, ferr := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
@@ -675,11 +720,11 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		w.WriteHeader(http.StatusBadGateway)
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
 	}
-	var errProbe map[string]json.RawMessage
-	if json.Unmarshal(respBody, &errProbe) == nil && string(bytes.TrimSpace(errProbe["error"])) != "" && errProbe["error"] != nil {
+	if errAnswer || status >= 400 {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		w.Write(out)
 		return
@@ -692,6 +737,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		w.Write(writeJSON(0, merged))
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(out)
 }

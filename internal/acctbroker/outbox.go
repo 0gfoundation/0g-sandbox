@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -39,6 +40,8 @@ func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyI
 	})
 }
 
+var errKeyMarkUnwritten = errors.New("acctbroker: the key mark could not be stored")
+
 func (b *Broker) readKeyUsability(ctx context.Context, address string) (Key, error) {
 	readAt := b.Now().Unix()
 	key, err := b.Accounts.LookupKey(ctx, address)
@@ -48,11 +51,17 @@ func (b *Broker) readKeyUsability(ctx context.Context, address string) (Key, err
 	usable := keyUsableNow(key, b.Now().Unix())
 	if usable {
 		marked, err := b.Store.KeyUnusable(ctx, key.KeyID)
-		if err != nil || !marked {
-			return key, err
+		if err != nil {
+			return key, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+		}
+		if !marked {
+			return key, nil
 		}
 	}
-	return key, b.Store.SetKeyUsable(ctx, key.KeyID, usable, readAt)
+	if err := b.Store.SetKeyUsable(ctx, key.KeyID, usable, readAt); err != nil {
+		return key, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+	}
+	return key, nil
 }
 
 func (b *Broker) refreshKeyUsability(ctx context.Context, keyID string) error {

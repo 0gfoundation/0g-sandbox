@@ -14,7 +14,7 @@ import (
 )
 
 func TestR4ErrorBodiesAreTruncatedObjectsOnly(t *testing.T) {
-	out, ok := parsedJSONBody([]byte(`{"error":"boom","secret":"keep"}`))
+	out, _, ok := parsedJSONBody(400, []byte(`{"error":"boom","secret":"keep"}`))
 	if !ok {
 		t.Fatal("an error body is an answer")
 	}
@@ -29,7 +29,7 @@ func TestR4ErrorBodiesAreTruncatedObjectsOnly(t *testing.T) {
 		t.Fatalf("error = %v, want boom", m["error"])
 	}
 	long := strings.Repeat("x", 400)
-	out, ok = parsedJSONBody([]byte(`{"error":"` + long + `"}`))
+	out, _, ok = parsedJSONBody(400, []byte(`{"error":"` + long + `"}`))
 	if !ok {
 		t.Fatal("long error body not an answer")
 	}

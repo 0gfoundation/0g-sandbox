@@ -24,7 +24,7 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 	}
 	orders, err := b.Store.ListOrdersByAccount(r.Context(), uc.key.AccountID, OrderOpen)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{
@@ -42,6 +42,7 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 		sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
 		out = append(out, sb)
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.Write(writeJSON(http.StatusOK, out))
 }
 
