@@ -457,8 +457,7 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 	}
 	defer tx.Rollback()
 	var heldBy string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE sandbox_id=? AND id!=? AND state IN (?,?,?) LIMIT 1`,
-		sandboxID, id, string(OrderOpen), string(OrderClosed), string(OrderAbandoned)).Scan(&heldBy)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE sandbox_id=? AND id!=? LIMIT 1`, sandboxID, id).Scan(&heldBy)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -479,13 +478,6 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 		return n == 1, err
 	}()
 	if err != nil {
-		if errors.Is(err, ErrUniqueViolation) {
-			var hb string
-			if qerr := tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE sandbox_id=? AND id!=? LIMIT 1`,
-				sandboxID, id).Scan(&hb); qerr == nil && hb != "" {
-				return SandboxTakenError{OrderID: hb}
-			}
-		}
 		return err
 	}
 	if !updated {
@@ -786,9 +778,11 @@ func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, 
 	_, err := tx.ExecContext(ctx, `INSERT INTO provider_deletes
 		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
-		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)`,
+		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)
+		AND NOT EXISTS
+		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
-		orderID, sandboxID)
+		orderID, sandboxID, providerAppID, sandboxID, string(OrderOpen), orderID)
 	return wrapUnique(err)
 }
 

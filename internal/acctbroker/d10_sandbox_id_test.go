@@ -61,17 +61,15 @@ func TestD10CreateAnswerNamingAHeldSandboxIDIsRefused(t *testing.T) {
 		heldState OrderState
 		heldAt    string
 		createAt  string
-	}{{
-		heldState: OrderOpen, heldAt: "prov-1", createAt: "prov-2",
-	}, {
-		heldState: OrderClosed, heldAt: "prov-1", createAt: "prov-2",
-	}, {
-		heldState: OrderAbandoned, heldAt: "prov-1", createAt: "prov-2",
-	}, {
-		heldState: OrderOpen, heldAt: "prov-2", createAt: "prov-2",
-	}, {
-		heldState: OrderAbandoned, heldAt: "prov-2", createAt: "prov-2",
-	}} {
+		deletes   int64
+	}{
+		{heldState: OrderOpen, heldAt: "prov-1", createAt: "prov-2", deletes: 1},
+		{heldState: OrderClosed, heldAt: "prov-1", createAt: "prov-2", deletes: 1},
+		{heldState: OrderAbandoned, heldAt: "prov-1", createAt: "prov-2", deletes: 1},
+		{heldState: OrderClosed, heldAt: "prov-2", createAt: "prov-2", deletes: 1},
+		{heldState: OrderAbandoned, heldAt: "prov-2", createAt: "prov-2", deletes: 1},
+		{heldState: OrderOpen, heldAt: "prov-2", createAt: "prov-2", deletes: 0},
+	} {
 		f := newUserFixture(t)
 		f.addListings()
 		f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
@@ -91,15 +89,14 @@ func TestD10CreateAnswerNamingAHeldSandboxIDIsRefused(t *testing.T) {
 		if parsed["error"] != "create_failed" {
 			t.Fatalf("error = %v, want create_failed", parsed["error"])
 		}
-		holds := 0
-		for _, p := range []*fakeProviderServer{f.prov1, f.prov2} {
-			holds += int(p.deletes.Load())
+		if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
+			t.Fatal(err)
 		}
-		if holds != 1 {
-			t.Fatalf("%s at %s: %d provider deletes, want 1", tc.heldState, tc.heldAt, holds)
+		if got := creating.deletes.Load(); got != tc.deletes {
+			t.Fatalf("%s at %s: deletes to the answering provider = %d, want %d", tc.heldState, tc.heldAt, got, tc.deletes)
 		}
-		if creating.deletes.Load() != 1 {
-			t.Fatalf("%s at %s: deletes to the answering provider = %d, want 1", tc.heldState, tc.heldAt, creating.deletes.Load())
+		if all := f.prov1.deletes.Load() + f.prov2.deletes.Load(); all != tc.deletes {
+			t.Fatalf("%s at %s: %d deletes at all providers, want %d", tc.heldState, tc.heldAt, all, tc.deletes)
 		}
 		alerts := rec.ofKind(alert.KindSandboxIdReused)
 		if len(alerts) != 1 {

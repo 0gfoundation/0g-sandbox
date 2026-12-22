@@ -355,16 +355,12 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, cand.CPU, cand.MemGB, cand.DiskGB, cand.Rate); err != nil {
 				var taken SandboxTakenError
 				if errors.As(err, &taken) {
-					delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
-					queueSandbox := ""
-					if delErr != nil || (delStatus < 200 || delStatus >= 300) && delStatus != http.StatusNotFound {
-						queueSandbox = pr.ID
-					}
-					if cerr := b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, queueSandbox, payload); cerr != nil {
+					saveCtx := context.WithoutCancel(ctx)
+					if cerr := b.Store.AbandonPlacingWithDelete(saveCtx, orderID, now, cand.AppID, pr.ID, payload); cerr != nil {
 						zap.L().Warn("could not abandon the order of a reused sandbox id; the reaper settles it",
 							zap.String("order", orderID), zap.Error(cerr))
 					}
-					b.Store.ReleaseOrderWork(ctx, orderID)
+					b.Store.ReleaseOrderWork(saveCtx, orderID)
 					b.alertWarn(alert.KindSandboxIdReused, "a create answer named a sandbox id another order holds",
 						map[string]any{"order": orderID, "held_order": taken.OrderID, "sandbox": pr.ID, "provider": cand.AppID})
 					return writeJSON(http.StatusBadGateway, map[string]any{"error": "create_failed"}), http.StatusBadGateway
