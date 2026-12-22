@@ -84,6 +84,7 @@ type fakeProviderServer struct {
 	rate           appauth.Rate
 	snapshots      atomic.Value
 	snapshotHits   atomic.Int64
+	answerEnv      atomic.Value
 }
 
 const defaultProviderSnapshots = `[{"name":"agentdna-base","state":"active","cpu":2,"mem":4,"disk":10}]`
@@ -186,8 +187,13 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 			return
 		}
 		id := fmt.Sprintf("sbx-%s-%d", p.appID, p.creates.Load())
-		w.Write([]byte(fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base","filler":"%s"}`,
-			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk, strings.Repeat("x", p.answerExtra))))
+		answer := fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base","filler":"%s"`,
+			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk, strings.Repeat("x", p.answerExtra))
+		if extraEnv, ok := p.answerEnv.Load().(string); ok && extraEnv != "" {
+			answer += `,"env":` + extraEnv
+		}
+		answer += `}`
+		w.Write([]byte(answer))
 		return
 	}
 	if r.URL.Path == "/api/sandbox/list-all" {
