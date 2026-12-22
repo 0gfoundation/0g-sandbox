@@ -84,6 +84,8 @@ type fakeProviderServer struct {
 	answerExtra    int
 	oneShotStatus  int
 	forcedID       atomic.Value
+	actionGate     atomic.Value
+	gateWaiting    atomic.Int64
 	owner          string
 	pins           []string
 	rate           appauth.Rate
@@ -224,6 +226,10 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {
+		if gate, ok := p.actionGate.Load().(chan struct{}); ok {
+			p.gateWaiting.Add(1)
+			<-gate
+		}
 		if p.failMode == "empty_action" {
 			w.WriteHeader(http.StatusOK)
 			return
