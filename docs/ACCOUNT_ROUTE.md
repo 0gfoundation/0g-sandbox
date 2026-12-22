@@ -37,6 +37,21 @@ In `MOCK_TEE=true` all combinations load.
 The three prices also appear in `GET /api/info` as
 `account.rate` (with `account.broker_app_id`) when `BROKER_APP_ID` is set.
 
+## Restarting the provider, and switching the account route off
+
+- **An orderly stop archives every running sandbox**, account and wallet alike,
+  because the containers do not outlive the node's runner. The order stays open:
+  the run minutes end, the disk is billed on, and the user starts the sandbox
+  again.
+- **Before `BROKER_APP_ID` is emptied, or an image from before the account route
+  is started, no account sandbox may be left.** Without the route nothing
+  samples, reports or deletes them: they would stay on the node, unbilled, and
+  only an admin wallet could remove them. So delist the provider, have the
+  sandboxes deleted through the broker, and wait until
+  `GET /api/account/orders` lists nothing: a record goes when the broker has
+  taken its last item. Let the `stop:sandbox:*` keys drain too; the older image
+  does not read their format.
+
 ## What the account route serves
 
 App-signed requests from `BROKER_APP_ID` carry a payload with
