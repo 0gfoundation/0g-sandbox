@@ -624,6 +624,10 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
+			if r.Method == http.MethodDelete {
+				b.answerPendingDelete(w, r.Context(), uc.key.AccountID, id)
+				return
+			}
 			writeUserError(w, http.StatusNotFound, "not_found", nil)
 			return
 		}
@@ -698,26 +702,15 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.Method == http.MethodDelete {
+		b.serveUserDelete(w, r, uc, id, order, listing, payloadJSON)
+		return
+	}
 	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
 	saveCtx := context.WithoutCancel(r.Context())
 	if refused := errors.Is(err, ErrRequestUnsent) || err == nil && (status < 200 || status >= 300); moved && refused {
 		if rerr := b.Store.RestoreOrderOwner(saveCtx, order, uc.key, b.Now().Unix()); rerr != nil {
 			zap.L().Warn("could not move the order back after a refused start", zap.String("order", order.ID), zap.Error(rerr))
-		}
-	}
-	if r.Method == http.MethodDelete {
-		confirmed := err == nil && (status >= 200 && status < 300 || status == http.StatusNotFound)
-		queueSandbox := ""
-		if !confirmed {
-			queueSandbox = id
-		}
-		if cerr := b.Store.CloseOrderWithDelete(saveCtx, order.ID, order.ProviderAppID, queueSandbox, payloadJSON, b.Now().Unix()); cerr != nil {
-			zap.L().Warn("could not close the order and queue its delete", zap.String("order", order.ID), zap.Error(cerr))
-		}
-		if !confirmed {
-			w.WriteHeader(http.StatusAccepted)
-			w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
-			return
 		}
 	}
 	if err != nil {
@@ -762,6 +755,69 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(out)
+}
+
+func (b *Broker) answerPendingDelete(w http.ResponseWriter, ctx context.Context, accountID, id string) {
+	pending, err := b.Store.PendingDeleteForAccount(ctx, accountID, id)
+	if err == nil && pending {
+		w.WriteHeader(http.StatusAccepted)
+		w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
+		return
+	}
+	writeUserError(w, http.StatusNotFound, "not_found", nil)
+}
+
+func (b *Broker) serveUserDelete(w http.ResponseWriter, r *http.Request, uc *userContext, id string, order *Order, listing *Listing, payloadJSON []byte) {
+	saveCtx := context.WithoutCancel(r.Context())
+	rowID, _, cerr := b.Store.CloseOrderWithDelete(saveCtx, order.ID, order.ProviderAppID, order.SandboxID, payloadJSON, b.Now().Unix())
+	if cerr != nil {
+		if errors.Is(cerr, ErrBackwardState) {
+			b.answerPendingDelete(w, r.Context(), uc.key.AccountID, id)
+			return
+		}
+		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		return
+	}
+	if rowID > 0 && b.claimDeleteInflight(rowID) {
+		defer b.releaseDeleteInflight(rowID)
+		status, respBody, err := b.sendProviderDelete(r.Context(), listing, order.SandboxID, payloadJSON)
+		if err == nil && (status >= 200 && status < 300 || status == http.StatusNotFound) {
+			if ferr := b.Store.FinishProviderDelete(saveCtx, rowID); ferr != nil {
+				zap.L().Warn("could not mark a provider delete done", zap.Int64("id", rowID), zap.Error(ferr))
+			}
+			b.answerConfirmedDelete(w, r.Context(), uc.key.AccountID, id, order, status, respBody)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusAccepted)
+	w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
+}
+
+func (b *Broker) answerConfirmedDelete(w http.ResponseWriter, ctx context.Context, accountID, id string, order *Order, status int, respBody []byte) {
+	out, errAnswer, ok := parsedJSONBody(status, respBody)
+	if !ok {
+		if status >= 200 && status < 300 {
+			fresh, ferr := b.Store.GetOrder(ctx, order.ID)
+			if ferr == nil && fresh.SandboxID != "" {
+				w.WriteHeader(http.StatusOK)
+				w.Write(brokerOrderView(fresh))
+				return
+			}
+		}
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
+		return
+	}
+	if errAnswer || status >= 400 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		w.Write(out)
+		return
+	}
+	merged := sandboxFields(respBody)
+	merged["id"] = id
+	merged["cpu"], merged["memory"], merged["disk"] = order.CPU, order.MemGB, order.DiskGB
+	w.WriteHeader(status)
+	w.Write(writeJSON(0, merged))
 }
 
 func (b *Broker) findOrderForAccount(ctx context.Context, accountID, sandboxID string) (*Order, error) {

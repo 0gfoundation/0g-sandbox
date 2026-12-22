@@ -188,6 +188,10 @@ func (b *Broker) releaseDeleteInflight(id int64) {
 	delete(b.deleteInflight, id)
 }
 
+func (b *Broker) sendProviderDelete(ctx context.Context, listing *Listing, sandboxID string, payload []byte) (int, []byte, error) {
+	return b.ProviderGateway.Forward(ctx, listing, http.MethodDelete, "/api/sandbox/"+url.PathEscape(sandboxID), nil, payload)
+}
+
 func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *ProviderDelete, payload []byte) {
 	saveCtx := context.WithoutCancel(ctx)
 	heldBy, err := b.Store.OpenOrderHoldingSandbox(ctx, row.ProviderAppID, row.SandboxID, row.OrderID)
@@ -204,7 +208,7 @@ func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *P
 		return
 	}
 	now := b.Now().Unix()
-	status, _, err := b.ProviderGateway.Forward(ctx, listing, http.MethodDelete, "/api/sandbox/"+url.PathEscape(row.SandboxID), nil, payload)
+	status, _, err := b.sendProviderDelete(ctx, listing, row.SandboxID, payload)
 	if err == nil && status >= 200 && status < 300 || err == nil && status == http.StatusNotFound {
 		if err := b.Store.FinishProviderDelete(saveCtx, row.ID); err != nil {
 			zap.L().Warn("could not mark a provider delete done", zap.Int64("id", row.ID), zap.Error(err))

@@ -13,8 +13,8 @@ import (
 
 type d23FailClose struct{ Store }
 
-func (d23FailClose) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
-	return errors.New("disk full")
+func (d23FailClose) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error) {
+	return 0, 0, errors.New("disk full")
 }
 
 func d23OpenOrder(t *testing.T, s Store, id string) *Order {
@@ -77,6 +77,8 @@ func TestDeleteIsSavedBeforeItIsSentAndNothingIsBilledAfterIt(t *testing.T) {
 		return 200, []byte(`{}`), nil
 	}}
 	f.br.ProviderGateway = gw
+	clock := &clockBox{t: f.br.Now()}
+	f.br.Now = clock.Now
 	done := make(chan int, 1)
 	go func() {
 		code, _ := f.call(t, http.MethodDelete, "/api/sandbox/sbx-1", nil, nil)
@@ -89,8 +91,9 @@ func TestDeleteIsSavedBeforeItIsSentAndNothingIsBilledAfterIt(t *testing.T) {
 	if rows := d23DeleteRows(t, f.store); len(rows) != 1 {
 		t.Fatalf("while the provider hangs the delete is not queued: %+v", rows)
 	}
+	clock.advance(4 * time.Minute)
 	raw, _ := json.Marshal(map[string]any{
-		"window_start": 1800000000 - 60, "window_end": 1800000000,
+		"window_start": 1800000180, "window_end": 1800000240,
 		"items": []map[string]any{{
 			"sandbox_id": "sbx-1", "order_id": "ord-1", "account_id": "acc-1",
 			"cpu": 2, "mem_gb": 4, "disk_gb": 10, "run_secs": 60, "present": true, "closed": false,
@@ -179,16 +182,17 @@ func TestDeleteTwoAtOnceMakeOneCall(t *testing.T) {
 		code, _ := f.call(t, http.MethodDelete, "/api/sandbox/sbx-1", nil, nil)
 		second <- code
 	}()
-	close(release)
-	for _, ch := range []chan int{first, second} {
-		select {
-		case code := <-ch:
-			if code != http.StatusOK && code != http.StatusAccepted {
-				t.Fatalf("a twin delete answered %d, want 200 or 202", code)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("a twin delete never returned")
+	select {
+	case code := <-second:
+		if code != http.StatusAccepted {
+			t.Fatalf("the twin delete answered %d, want 202 deleting", code)
 		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the twin delete never returned")
+	}
+	close(release)
+	if code := <-first; code != http.StatusOK {
+		t.Fatalf("the user's delete was answered %d, want 200", code)
 	}
 	if got := gw.deletesTo("prov-1"); got != 1 {
 		t.Fatalf("two deletes at once made %d provider calls, want 1", got)
@@ -275,7 +279,7 @@ func TestDeleteAWriteWithoutACallIsSentByTheNextPass(t *testing.T) {
 	}
 	gw := &b9Gateway{script: func(c b9Call) (int, []byte, error) { return 200, []byte(`{}`), nil }}
 	f.br.ProviderGateway = gw
-	if err := f.store.CloseOrderWithDelete(context.Background(), "ord-1", "prov-1", "sbx-1", []byte(`{}`), f.br.Now().Unix()); err != nil {
+	if _, _, err := f.store.CloseOrderWithDelete(context.Background(), "ord-1", "prov-1", "sbx-1", []byte(`{}`), f.br.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if got := gw.deletesTo("prov-1"); got != 0 {

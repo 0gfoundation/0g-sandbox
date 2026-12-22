@@ -802,7 +802,7 @@ func (s *SQLiteStore) abandonPlacingTx(ctx context.Context, orderID string, now 
 			retainID = sandboxID
 		}
 	}
-	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
+	if _, _, err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
 		return err
 	}
 	s.queries.Add(1)
@@ -827,9 +827,9 @@ func (s *SQLiteStore) abandonPlacingTx(ctx context.Context, orderID string, now 
 	return nil
 }
 
-func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error) {
 	if sandboxID == "" {
-		return nil
+		return 0, 0, nil
 	}
 	s.queries.Add(1)
 	_, err := tx.ExecContext(ctx, `INSERT INTO provider_deletes
@@ -840,7 +840,27 @@ func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, 
 		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
 		orderID, sandboxID, providerAppID, sandboxID, string(OrderOpen), orderID)
-	return wrapUnique(err)
+	if err != nil {
+		return 0, 0, wrapUnique(err)
+	}
+	var id, attempts int64
+	qerr := tx.QueryRowContext(ctx, `SELECT id, attempts FROM provider_deletes
+		WHERE order_id=? AND provider_app_id=? AND sandbox_id=? AND done=0 LIMIT 1`,
+		orderID, providerAppID, sandboxID).Scan(&id, &attempts)
+	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+		return 0, 0, qerr
+	}
+	return id, attempts, nil
+}
+
+func (s *SQLiteStore) PendingDeleteForAccount(ctx context.Context, accountID, sandboxID string) (bool, error) {
+	rows, err := s.query(ctx, `SELECT 1 FROM provider_deletes pd JOIN orders o ON o.id = pd.order_id
+		WHERE pd.done=0 AND pd.sandbox_id=? AND o.account_id=? LIMIT 1`, sandboxID, accountID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	return rows.Next(), rows.Err()
 }
 
 func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {
@@ -953,42 +973,43 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 	return nil
 }
 
-func (s *SQLiteStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+func (s *SQLiteStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	defer tx.Rollback()
 	var current string
 	err = tx.QueryRowContext(ctx, `SELECT state FROM orders WHERE id=?`, orderID).Scan(&current)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+			return 0, 0, ErrNotFound
 		}
-		return err
+		return 0, 0, err
 	}
 	if !StateMovesForward(OrderState(current), OrderClosed) {
-		return ErrBackwardState
+		return 0, 0, ErrBackwardState
 	}
-	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
-		return err
+	rowID, attempts, err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now)
+	if err != nil {
+		return 0, 0, err
 	}
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
 		string(OrderClosed), now, now, orderID, current); err != nil {
-		return wrapUnique(err)
+		return 0, 0, wrapUnique(err)
 	}
-	deleted, err := s.deletePlacingForwardTx(ctx, tx, orderID)
-	if err != nil {
-		return err
+	deleted, derr := s.deletePlacingForwardTx(ctx, tx, orderID)
+	if derr != nil {
+		return 0, 0, derr
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return 0, 0, err
 	}
 	if deleted > 0 {
 		s.checkpointWAL(ctx)
 	}
-	return nil
+	return rowID, attempts, nil
 }
 
 func (s *SQLiteStore) SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error {

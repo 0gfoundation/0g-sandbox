@@ -222,7 +222,8 @@ type Store interface {
 	OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error
 	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
-	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
+	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error)
+	PendingDeleteForAccount(ctx context.Context, accountID, sandboxID string) (bool, error)
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error
 	KeyUnusable(ctx context.Context, keyID string) (bool, error)
