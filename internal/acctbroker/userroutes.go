@@ -652,16 +652,13 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"principal_id": uc.key.PrincipalID,
 		"key_id":       uc.key.KeyID,
 	}
-	var startVerdict Verdict
-	var startAsked bool
-	if strings.HasSuffix(forwardPath, "/start") {
-		startAsked = true
+	start := strings.HasSuffix(forwardPath, "/start")
+	if start {
 		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
 		if err != nil {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
 		}
-		startVerdict = verdict
 		b.seedTripleVerdict(r.Context(), uc.key, verdict)
 		if !verdict.Serve {
 			writeUserError(w, http.StatusForbidden, "verdict", map[string]any{"reason": verdict.Reason})
@@ -694,8 +691,21 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	if fwdBody == nil {
 		fwdBody = []byte{}
 	}
+	moved := false
+	if start {
+		tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
+		if moved, err = b.Store.MoveOrderOwner(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, tv); err != nil {
+			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+			return
+		}
+	}
 	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
 	saveCtx := context.WithoutCancel(r.Context())
+	if refused := errors.Is(err, ErrRequestUnsent) || err == nil && (status < 200 || status >= 300); moved && refused {
+		if rerr := b.Store.RestoreOrderOwner(saveCtx, order, uc.key, b.Now().Unix()); rerr != nil {
+			zap.L().Warn("could not move the order back after a refused start", zap.String("order", order.ID), zap.Error(rerr))
+		}
+	}
 	if r.Method == http.MethodDelete {
 		confirmed := err == nil && (status >= 200 && status < 300 || status == http.StatusNotFound)
 		queueSandbox := ""
@@ -709,14 +719,6 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusAccepted)
 			w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
 			return
-		}
-	}
-	if startAsked && err == nil && status >= 200 && status < 300 {
-		tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID,
-			Serve: startVerdict.Serve, Reason: startVerdict.Reason, RefreshedAt: b.Now().Unix()}
-		if _, merr := b.Store.MoveOrderOwner(saveCtx, order.ID, uc.key.PrincipalID, uc.key.KeyID, tv); merr != nil {
-			zap.L().Warn("could not move the order to the starter's principal and key",
-				zap.String("order", order.ID), zap.Error(merr))
 		}
 	}
 	if err != nil {

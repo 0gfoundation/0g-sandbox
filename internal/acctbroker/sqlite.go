@@ -528,6 +528,12 @@ func (s *SQLiteStore) MoveOrderOwner(ctx context.Context, orderID, principalID, 
 	return n == 1, nil
 }
 
+func (s *SQLiteStore) RestoreOrderOwner(ctx context.Context, order *Order, from Key, now int64) error {
+	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?, key_id=?, updated_at=? WHERE id=? AND principal_id=? AND key_id=?`,
+		order.PrincipalID, order.KeyID, now, order.ID, from.PrincipalID, from.KeyID)
+	return err
+}
+
 func (s *SQLiteStore) GetOrder(ctx context.Context, id string) (*Order, error) {
 	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE id=?`, id)
 	if err != nil {

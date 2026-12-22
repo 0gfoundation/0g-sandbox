@@ -205,7 +205,7 @@ func TestD11ReportDuringAStartIsChargedOnceToOneOfTheTwo(t *testing.T) {
 		t.Fatalf("the window was charged %d items, want 3 (one per sku), principals %v", len(items), principals)
 	}
 	for _, it := range items {
-		if it.PrincipalID != order.PrincipalID {
+		if it.PrincipalID != items[0].PrincipalID {
 			t.Fatalf("the concurrent window was charged to %s, want exactly one principal", it.PrincipalID)
 		}
 	}
