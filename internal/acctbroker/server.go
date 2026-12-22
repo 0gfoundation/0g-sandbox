@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -152,6 +153,7 @@ type Broker struct {
 	feedCursor       string
 	insecureListings bool
 	refreshBackoff   refreshBackoff
+	refreshDeficit   atomic.Int64
 	reportLocks      sync.Map
 	feedStuckMu      sync.Mutex
 	feedStuckSince   map[string]time.Time

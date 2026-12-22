@@ -62,7 +62,7 @@ func TestR7bRefresherDoesNotStarveHealthyTriples(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c := &clockBox{t: time.Unix(1700000000, 0)}
+	c := &clockBox{t: time.Unix(1700000000+600, 0)}
 	br := &Broker{
 		Store: store, AppID: "broker-1", ChainID: 16602,
 		Registry: "0x1234567890123456789012345678901234567890",
