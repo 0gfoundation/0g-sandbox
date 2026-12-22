@@ -44,11 +44,15 @@ func (f *fakeResolver) Resolve(ctx context.Context, appID string) (common.Addres
 
 type fakeRegistry struct {
 	owners map[string]common.Address
+	errs   map[string]error
 	calls  atomic.Int64
 }
 
 func (f *fakeRegistry) AppOwner(ctx context.Context, appID string) (common.Address, error) {
 	f.calls.Add(1)
+	if err, ok := f.errs[appID]; ok {
+		return common.Address{}, err
+	}
 	addr, ok := f.owners[appID]
 	if !ok {
 		return common.Address{}, errors.New("unknown app")
