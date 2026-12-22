@@ -497,6 +497,37 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 	return nil
 }
 
+func (s *SQLiteStore) MoveOrderOwner(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, updated_at=? WHERE id=? AND state=?`,
+		principalID, keyID, tv.RefreshedAt, orderID, string(OrderOpen))
+	if err != nil {
+		return false, wrapUnique(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 1 {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
+			VALUES (?,?,?,?,?,?)
+			ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
+			serve=excluded.serve, reason=excluded.reason, refreshed_at=excluded.refreshed_at`,
+			tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.RefreshedAt); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 func (s *SQLiteStore) GetOrder(ctx context.Context, id string) (*Order, error) {
 	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE id=?`, id)
 	if err != nil {

@@ -652,19 +652,22 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"principal_id": uc.key.PrincipalID,
 		"key_id":       uc.key.KeyID,
 	}
+	var startVerdict Verdict
+	var startAsked bool
 	if strings.HasSuffix(forwardPath, "/start") {
-		orderKey := Key{AccountID: order.AccountID, PrincipalID: order.PrincipalID, KeyID: order.KeyID}
-		verdict, err := b.Accounts.Verdict(r.Context(), orderKey.AccountID, orderKey.PrincipalID, orderKey.KeyID)
+		startAsked = true
+		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
 		if err != nil {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
 		}
-		b.seedTripleVerdict(r.Context(), orderKey, verdict)
+		startVerdict = verdict
+		b.seedTripleVerdict(r.Context(), uc.key, verdict)
 		if !verdict.Serve {
 			writeUserError(w, http.StatusForbidden, "verdict", map[string]any{"reason": verdict.Reason})
 			return
 		}
-		if unusable, err := b.Store.KeyUnusable(r.Context(), orderKey.KeyID); err != nil {
+		if unusable, err := b.Store.KeyUnusable(r.Context(), uc.key.KeyID); err != nil {
 			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
 		} else if unusable {
@@ -706,6 +709,14 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusAccepted)
 			w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
 			return
+		}
+	}
+	if startAsked && err == nil && status >= 200 && status < 300 {
+		tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID,
+			Serve: startVerdict.Serve, Reason: startVerdict.Reason, RefreshedAt: b.Now().Unix()}
+		if _, merr := b.Store.MoveOrderOwner(saveCtx, order.ID, uc.key.PrincipalID, uc.key.KeyID, tv); merr != nil {
+			zap.L().Warn("could not move the order to the starter's principal and key",
+				zap.String("order", order.ID), zap.Error(merr))
 		}
 	}
 	if err != nil {
