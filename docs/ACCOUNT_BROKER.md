@@ -51,7 +51,9 @@ Every other route answers 403 `not_offered`: the account route has no way into a
    }
    ```
 
-   `0xUSER` is the address of the user's key; the key's id is its address.
+   `0xUSER` is the address of the user's key; the key's id is its address. Once a balance is
+   used up the fake answers like the account service: `stop`, reason `no_funds`. Balances are
+   kept in memory, so a restart starts them again from the file.
 
 2. Start the broker:
 

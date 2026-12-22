@@ -133,7 +133,7 @@ func TestClientSuspendedAndExpiredKeys(t *testing.T) {
 		"0xsusp": {AccountID: "acc-1", PrincipalID: "pr-1", Products: []string{"sandbox"}, Suspended: true},
 		"0xexp":  {AccountID: "acc-2", PrincipalID: "pr-2", Products: []string{"sandbox"}, ExpiresAt: now - 1},
 		"0xfine": {AccountID: "acc-3", PrincipalID: "pr-3", Products: []string{"sandbox"}, ExpiresAt: now + 3600},
-	}}, func() int64 { return now })
+	}, Balances: map[string]int64{"acc-3": 1}}, func() int64 { return now })
 	ctx := context.Background()
 	k, err := c.LookupKey(ctx, "0xsusp")
 	if err != nil || !k.Suspended {
