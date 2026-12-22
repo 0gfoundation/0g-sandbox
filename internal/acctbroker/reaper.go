@@ -123,14 +123,16 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 }
 
 func retryableReapAnswer(status int, errorCode string) bool {
+	if status < 400 || status >= 500 {
+		return true
+	}
 	switch status {
-	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable,
-		http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout,
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout,
 		http.StatusTooEarly, http.StatusTooManyRequests:
 		return true
 	}
-	if status == http.StatusConflict && errorCode == "order_in_progress" {
-		return true
+	if status == http.StatusConflict {
+		return errorCode == "order_in_progress"
 	}
 	return false
 }
