@@ -16,7 +16,6 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
-	"github.com/0gfoundation/0g-sandbox/internal/events"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -140,20 +139,40 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "a non-empty reason is required"})
 		return
 	}
-	res, err := h.Account.Retire(c.Request.Context(), orderID, body.Reason, body.Force)
+	retireCtx := c.Request.Context()
+	order, orderKnown := h.Account.Ledger.GetOrderState(retireCtx, orderID)
+	if orderKnown && order.State == orderStateClosed {
+		c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
+		return
+	}
+	if in, ierr := h.Account.Ledger.GetRetireIntent(retireCtx, orderID); ierr == nil && in == nil {
+		if serr := h.Account.Ledger.StoreRetireIntent(retireCtx, acctusage.RetireIntent{
+			OrderID: orderID, Reason: body.Reason, Wallet: c.GetString("wallet_address"),
+			Force: body.Force, Time: time.Now().Unix(),
+		}); serr != nil {
+			h.log.Error("account route: the retire intent could not be stored", zap.String("order", orderID), zap.Error(serr))
+		}
+	}
+	res, err := h.Account.Retire(retireCtx, orderID, body.Reason, body.Force)
 	if err != nil {
 		var exists *acctusage.SandboxExistsError
 		switch {
 		case errors.Is(err, acctusage.ErrOrderNotFound):
+			_ = h.Account.Ledger.ClearRetireIntent(retireCtx, orderID)
 			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
 			return
 		case errors.Is(err, acctusage.ErrOrderClosed):
+			_ = h.Account.Ledger.ClearRetireIntent(retireCtx, orderID)
 			c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
 			return
 		case errors.As(err, &exists):
+			_ = h.Account.Ledger.ClearRetireIntent(retireCtx, orderID)
 			c.JSON(http.StatusConflict, gin.H{"error": "sandbox_exists", "state": exists.State})
 			return
 		case errors.Is(err, acctusage.ErrLookupUnavailable):
+			if !body.Force {
+				_ = h.Account.Ledger.ClearRetireIntent(retireCtx, orderID)
+			}
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
 			return
 		case errors.Is(err, acctusage.ErrLockBusy):
@@ -163,17 +182,6 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "retire failed"})
 			return
 		}
-	}
-	reason := body.Reason
-	if res.StopQueued {
-		reason += "; forced retire: a stop was queued for the sandbox"
-	}
-	pushErr := events.Push(c.Request.Context(), h.rdb, events.Event{
-		Type: events.TypeOrderRetired, Message: reason,
-		SandboxID: res.Record.SandboxID, User: c.GetString("wallet_address"), OrderID: orderID,
-	})
-	if pushErr != nil {
-		h.log.Error("account route: the retire reason could not reach the audit log", zap.Error(pushErr))
 	}
 	c.JSON(http.StatusOK, gin.H{"order_id": orderID, "sandbox_id": res.Record.SandboxID, "state": "retired", "stop_queued": res.StopQueued})
 }

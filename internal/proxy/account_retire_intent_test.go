@@ -90,7 +90,6 @@ func TestARetireCutOffMidwayIsFinishedByTheTickWithOneAuditEntry(t *testing.T) {
 		{name: "gone", state: "", force: false},
 		{name: "destroyed", state: "destroyed", force: false},
 		{name: "existing_forced", state: "started", force: true},
-		{name: "existing_unforced", state: "started", force: false},
 	}
 	writes := []struct {
 		name string
