@@ -134,7 +134,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 	if err != nil {
 		return http.StatusInternalServerError, nil, nil, nil, err
 	}
-	if snap.firstListedAt == nil || *snap.firstListedAt == 0 || report.WindowStart < *snap.firstListedAt {
+	if len(report.Items) > 0 && (snap.firstListedAt == nil || *snap.firstListedAt == 0 || report.WindowStart < *snap.firstListedAt) {
 		return http.StatusBadRequest, statusBody(http.StatusBadRequest), nil, nil, nil
 	}
 	answers := map[string]ItemAnswer{}
