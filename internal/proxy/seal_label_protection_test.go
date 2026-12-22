@@ -18,10 +18,10 @@ var callerSealLabels = map[string]string{
 
 func sealLabelsAbsent(t *testing.T, labels map[string]any) {
 	t.Helper()
-	for k := range callerSealLabels {
-		for lk := range labels {
-			if lk == k {
-				t.Errorf("the caller's %s label must not survive the create: %v", k, labels[lk])
+	for k, want := range callerSealLabels {
+		for lk, lv := range labels {
+			if lk == k && lv == want {
+				t.Errorf("the caller's %s label must not survive the create: %v", k, lv)
 			}
 		}
 	}

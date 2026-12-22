@@ -25,6 +25,8 @@ const (
 var protectedLabelKeys = []string{
 	ownerLabel,
 	sealedLabel,
+	sealIDLabel,
+	imageLabel,
 	billingLabel,
 	principalLabel,
 	keyLabel,
@@ -101,7 +103,8 @@ func InjectOwner(body []byte, walletAddr string) ([]byte, error) {
 		labels = make(map[string]any)
 	}
 	for k := range labels {
-		if isAccountProtectedLabel(k) {
+		if isAccountProtectedLabel(k) || strings.EqualFold(k, sealedLabel) ||
+			strings.EqualFold(k, sealIDLabel) || strings.EqualFold(k, imageLabel) {
 			delete(labels, k)
 		}
 	}
