@@ -114,6 +114,12 @@ func (r *recording) createPaths() []string {
 	return append([]string(nil), r.paths...)
 }
 
+func (r *recording) clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.paths = nil
+}
+
 func recordingProvider(t *testing.T) (*httptest.Server, *recording) {
 	t.Helper()
 	rec := &recording{bodies: map[string]string{}}
@@ -214,6 +220,7 @@ func TestCreateSendsExactlyTheFieldsItsFlagsName(t *testing.T) {
 		{"--size", "2,4"},
 		{"--size", "0,4,10"},
 	} {
+		rec.clear()
 		out, err := runUser(t, append(append([]string{}, base...), bad...)...)
 		if err == nil {
 			t.Fatalf("create with %v was accepted: %s", bad, out)

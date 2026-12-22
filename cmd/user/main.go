@@ -518,12 +518,30 @@ func runCreate(args []string) {
 	sealed := fs.Bool("sealed", false, "Create a sealed sandbox (blocks SSH and toolbox access)")
 	sealID := fs.String("seal-id", "", "Optional caller-chosen seal_id (64 hex chars); random if unset")
 	ports := fs.String("ports", "", "Comma-separated ports to expose publicly (e.g. 8080,3000); others require auth. Empty = all ports public")
+	providerApp := fs.String("provider-app", "", "Create on this provider app id only (through an account broker)")
+	providers := fs.String("providers", "", "Comma-separated provider app ids the broker may choose from")
+	maxHourlyUSD := fs.String("max-hourly-usd", "", "Refuse a sandbox above this price per hour in US dollars (e.g. 0.1)")
+	size := fs.String("size", "", "The exact size of the sandbox: cpu,mem_gb,disk_gb (e.g. 2,4,10)")
 	var envArgs multiString
 	fs.Var(&envArgs, "env", "Env var KEY=VAL injected into container; repeatable")
 	_ = fs.Parse(args)
 
 	if *snapshot == "" {
 		fatalf("--snapshot is required (custom cpu/memory is not supported; pick a snapshot from `list-snapshots`)")
+	}
+
+	var maxHourlyMicros int64
+	if *maxHourlyUSD != "" {
+		var err error
+		maxHourlyMicros, err = parseHourlyMicros(*maxHourlyUSD)
+		if err != nil {
+			fatalf("--max-hourly-usd: %v", err)
+		}
+	}
+	if *size != "" {
+		if _, _, _, err := parseSizeSpec(*size); err != nil {
+			fatalf("--size: %v", err)
+		}
 	}
 
 	privKey := mustLoadKey(*keyHex)
@@ -541,6 +559,28 @@ func runCreate(args []string) {
 	}
 	if *sealID != "" {
 		body["seal_id"] = *sealID
+	}
+	if *providerApp != "" {
+		body["provider_app_id"] = *providerApp
+	}
+	if *providers != "" {
+		var allowed []string
+		for _, p := range strings.Split(*providers, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				allowed = append(allowed, p)
+			}
+		}
+		if len(allowed) == 0 {
+			fatalf("--providers must name at least one provider app id")
+		}
+		body["providers"] = allowed
+	}
+	if *maxHourlyUSD != "" {
+		body["max_hourly_micros"] = maxHourlyMicros
+	}
+	if *size != "" {
+		cpu, mem, disk, _ := parseSizeSpec(*size)
+		body["size"] = map[string]any{"cpu": cpu, "mem_gb": mem, "disk_gb": disk}
 	}
 	if *ports != "" {
 		var portList []int
@@ -579,6 +619,9 @@ func runCreate(args []string) {
 
 	respBody := readBody("create sandbox", sendRequest(client, req, "create sandbox"))
 
+	if summary, ok := createSummary(respBody); ok {
+		fmt.Println(summary)
+	}
 	var result map[string]any
 	json.Unmarshal(respBody, &result) //nolint:errcheck
 	fmt.Printf("Created sandbox: %s\n", prettyJSON(result))
@@ -672,7 +715,13 @@ func runDelete(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	readBody("delete sandbox", sendRequest(client, req, "delete sandbox"))
+	resp := sendRequest(client, req, "delete sandbox")
+	if resp.StatusCode == http.StatusAccepted {
+		resp.Body.Close()
+		fmt.Printf("Deleting sandbox %s: the provider has not confirmed it yet\n", *id)
+		return
+	}
+	readBody("delete sandbox", resp)
 	fmt.Printf("Deleted sandbox %s\n", *id)
 }
 
