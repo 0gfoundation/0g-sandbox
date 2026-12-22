@@ -101,7 +101,7 @@ func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
 			return err
 		}
 		usable := err == nil && keyUsableNow(key, b.Now().Unix())
-		return b.Store.SetKeyUsable(ctx, ev.KeyID, usable)
+		return b.Store.SetKeyUsable(ctx, ev.KeyID, usable, b.Now().Unix())
 	}
 	return nil
 }
