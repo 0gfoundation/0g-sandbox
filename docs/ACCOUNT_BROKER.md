@@ -88,6 +88,7 @@ A provider creates sandboxes from snapshots only (`internal/proxy/createpolicy.g
 - `provider_app_id` (optional): use this provider only.
 - `providers` (optional) `["app-id",…]`: choose among these providers.
 - `max_rate` (optional): a ceiling per rate field.
+- `max_hourly_micros` (optional): excludes candidates whose cost per hour for the order's size is above it. The create answer carries the order's `size`, the locked `rate` and `hourly_micros`, and `GET /v1/listings` shows each provider's snapshots with their size and `hourly_micros`, so the user sees what a sandbox costs before paying.
 
 At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider holds the provider fields above and none of the broker's.
 

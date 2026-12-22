@@ -95,6 +95,7 @@ type exclusionCounts struct {
 	Providers int64 `json:"providers"`
 	MaxRate   int64 `json:"max_rate"`
 	Snapshot  int64 `json:"snapshot"`
+	MaxHourly int64 `json:"max_hourly"`
 }
 
 func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[string]map[string]SnapshotSize) ([]candidate, exclusionCounts) {
@@ -144,6 +145,10 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 		}
 		if r.Size != nil && (sz.CPU != r.Size.CPU || sz.MemGB != r.Size.MemGB || sz.DiskGB != r.Size.DiskGB) {
 			counts.Snapshot++
+			continue
+		}
+		if r.MaxHourlyMicros > 0 && appauth.HourlyCost(sz.CPU, sz.MemGB, sz.DiskGB, &l.Rate) > r.MaxHourlyMicros {
+			counts.MaxHourly++
 			continue
 		}
 		out = append(out, cand)

@@ -357,6 +357,8 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			merged["cpu"], merged["memory"], merged["disk"] = cand.CPU, cand.MemGB, cand.DiskGB
 			merged["provider_app_id"] = cand.AppID
 			merged["rate"] = cand.Rate
+			merged["size"] = map[string]any{"cpu": cand.CPU, "mem_gb": cand.MemGB, "disk_gb": cand.DiskGB}
+			merged["hourly_micros"] = appauth.HourlyCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
 			return writeJSON(http.StatusOK, merged), http.StatusOK
 		}
 		if status == http.StatusConflict {

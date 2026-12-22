@@ -319,19 +319,37 @@ func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	snaps, err := b.Store.AllProviderSnapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	type publicSnapshot struct {
+		Name         string `json:"name"`
+		CPU          int64  `json:"cpu"`
+		MemGB        int64  `json:"mem_gb"`
+		DiskGB       int64  `json:"disk_gb"`
+		HourlyMicros int64  `json:"hourly_micros"`
+	}
 	type publicListing struct {
-		AppID       string       `json:"app_id"`
-		URL         string       `json:"url"`
-		State       string       `json:"state"`
-		Rate        appauth.Rate `json:"rate"`
-		SealedOnly  bool         `json:"sealed_only"`
-		RefreshNote string       `json:"refresh_note"`
+		AppID       string           `json:"app_id"`
+		URL         string           `json:"url"`
+		State       string           `json:"state"`
+		Rate        appauth.Rate     `json:"rate"`
+		SealedOnly  bool             `json:"sealed_only"`
+		RefreshNote string           `json:"refresh_note"`
+		Snapshots   []publicSnapshot `json:"snapshots"`
 	}
 	out := []publicListing{}
 	for _, l := range listings {
-		if l.State == ListingListed {
-			out = append(out, publicListing{AppID: l.AppID, URL: l.URL, State: string(l.State), Rate: l.Rate, SealedOnly: l.SealedOnly, RefreshNote: l.RefreshNote})
+		if l.State != ListingListed {
+			continue
 		}
+		entry := publicListing{AppID: l.AppID, URL: l.URL, State: string(l.State), Rate: l.Rate, SealedOnly: l.SealedOnly, RefreshNote: l.RefreshNote}
+		for _, sn := range snaps[l.AppID] {
+			entry.Snapshots = append(entry.Snapshots, publicSnapshot{Name: sn.Name, CPU: sn.CPU, MemGB: sn.MemGB, DiskGB: sn.DiskGB,
+				HourlyMicros: appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate)})
+		}
+		out = append(out, entry)
 	}
 	return writeJSON(http.StatusOK, map[string]any{"listings": out}), nil
 }
