@@ -524,36 +524,6 @@ func isRateMismatch(respBody []byte) bool {
 	return conflict.Error == "rate_mismatch"
 }
 
-func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
-	uc, _, ok := b.authenticate(w, r, userBodyLimit)
-	if !ok {
-		return
-	}
-	orders, err := b.Store.ListOrdersByAccount(r.Context(), uc.key.AccountID)
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	type sbx struct {
-		ID            string       `json:"id"`
-		ProviderAppID string       `json:"provider_app_id"`
-		State         string       `json:"state"`
-		CPU           int64        `json:"cpu"`
-		MemGB         int64        `json:"mem_gb"`
-		DiskGB        int64        `json:"disk_gb"`
-		Rate          appauth.Rate `json:"rate"`
-	}
-	out := []sbx{}
-	for _, o := range orders {
-		if o.SandboxID == "" {
-			continue
-		}
-		out = append(out, sbx{ID: o.SandboxID, ProviderAppID: o.ProviderAppID, State: string(o.State),
-			CPU: o.CPU, MemGB: o.MemGB, DiskGB: o.DiskGB, Rate: o.Rate})
-	}
-	w.Write(writeJSON(http.StatusOK, map[string]any{"sandboxes": out}))
-}
-
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	uc, body, ok := b.authenticate(w, r, userBodyLimit)
 	if !ok {
@@ -683,12 +653,12 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Broker) findOrderForAccount(ctx context.Context, accountID, sandboxID string) (*Order, error) {
-	orders, err := b.Store.ListOrdersByAccount(ctx, accountID)
+	orders, err := b.Store.ListOrdersByAccount(ctx, accountID, OrderOpen)
 	if err != nil {
 		return nil, err
 	}
 	for i := range orders {
-		if orders[i].SandboxID == sandboxID && orders[i].State == OrderOpen {
+		if orders[i].SandboxID == sandboxID {
 			return &orders[i], nil
 		}
 	}

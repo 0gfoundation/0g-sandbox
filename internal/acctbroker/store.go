@@ -191,7 +191,7 @@ type Store interface {
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
-	ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error)
+	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
 	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error
 	ListPlacingForwards(ctx context.Context) ([]PlacingForward, error)

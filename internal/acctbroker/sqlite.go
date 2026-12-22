@@ -139,6 +139,7 @@ var migrations = []string{
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS orders_provider_sandbox ON orders(provider_app_id, sandbox_id) WHERE sandbox_id != ''`,
 	`CREATE INDEX IF NOT EXISTS orders_sandbox_reuse ON orders(sandbox_id) WHERE sandbox_id != ''`,
+	`CREATE INDEX IF NOT EXISTS orders_account ON orders(account_id, state)`,
 	`CREATE TABLE IF NOT EXISTS usage_windows (
 		provider_app_id TEXT NOT NULL,
 		sandbox_id TEXT NOT NULL,
@@ -520,8 +521,15 @@ func (s *SQLiteStore) FindOrderBySandbox(ctx context.Context, providerAppID, san
 	return scanOrder(rows)
 }
 
-func (s *SQLiteStore) ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error) {
-	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE account_id=? ORDER BY created_at`, accountID)
+func (s *SQLiteStore) ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error) {
+	where, args := `account_id=?`, []any{accountID}
+	if len(states) > 0 {
+		where += ` AND state IN (?` + strings.Repeat(`,?`, len(states)-1) + `)`
+		for _, st := range states {
+			args = append(args, string(st))
+		}
+	}
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE `+where+` ORDER BY created_at`, args...)
 	if err != nil {
 		return nil, err
 	}
