@@ -27,6 +27,8 @@ ENTRYPOINT ["./broker"]
 # ── acctbroker ─────────────────────────────────────────────────────────────────
 FROM alpine:3.19 AS acctbroker
 RUN apk add --no-cache ca-certificates tzdata
+RUN mkdir -p /data && chown -R nobody:nogroup /data
+ENV DB_PATH=/data/acctbroker.db
 WORKDIR /app
 COPY --from=builder /app/acctbroker .
 USER nobody

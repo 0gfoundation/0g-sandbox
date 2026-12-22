@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +20,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -73,6 +76,9 @@ func (a *brokerApp) CloseStores() error {
 }
 
 func (a *brokerApp) serve() error {
+	if a.tlsOn {
+		return a.srv.ServeTLS(a.listener, "", "")
+	}
 	return a.srv.Serve(a.listener)
 }
 
@@ -139,22 +145,58 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	dbPath := envOrFunc(getenv, "DB_PATH", "./acctbroker.db")
 	mockTee := mockTeeSet(getenv)
 
-	appKey, err := tee.Get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	key, err := crypto.HexToECDSA(appKey.PrivateKeyHex)
-	if err != nil {
-		return nil, fmt.Errorf("bad app private key: %w", err)
-	}
-	signerAddress := crypto.PubkeyToAddress(key.PublicKey)
-
 	chainID, err := strconv.ParseInt(envOrFunc(getenv, "CHAIN_ID", "16602"), 10, 64)
 	if err != nil {
 		return nil, fmt.Errorf("bad CHAIN_ID: %w", err)
 	}
 	if err := mockModeStartupError(mockTee, chainID); err != nil {
 		return nil, err
+	}
+	if chainID == 16661 && envOrFunc(getenv, "ACCOUNT_FAKE_FILE", "") != "" {
+		return nil, errors.New("ACCOUNT_FAKE_FILE is not allowed on mainnet (CHAIN_ID 16661)")
+	}
+
+	var key *ecdsa.PrivateKey
+	var signerAddress common.Address
+	var certPEMKey tls.Certificate
+	if mockTee {
+		appKey, err := tee.Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		key, err = crypto.HexToECDSA(appKey.PrivateKeyHex)
+		if err != nil {
+			return nil, fmt.Errorf("bad MOCK_APP_PRIVATE_KEY: %w", err)
+		}
+		signerAddress = crypto.PubkeyToAddress(key.PublicKey)
+	} else {
+		if backendName := envOrFunc(getenv, "BACKEND_APP_NAME", ""); backendName != appID {
+			return nil, errors.New("BACKEND_APP_NAME must equal BROKER_APP_ID in production")
+		}
+		if envOrFunc(getenv, "BACKEND_TAPP_SOCKET", "") == "" {
+			return nil, errors.New("BACKEND_TAPP_SOCKET is required in production")
+		}
+		rpcURL := envOrFunc(getenv, "RPC_URL", "")
+		if rpcURL == "" {
+			return nil, errors.New("RPC_URL is required in production")
+		}
+		registry := envOrFunc(getenv, "TAPP_REGISTRY", "")
+		if registry == "" {
+			return nil, errors.New("TAPP_REGISTRY is required in production")
+		}
+		pk, err := tee.GetProviderKey(ctx)
+		if err != nil {
+			return nil, err
+		}
+		key, err = crypto.HexToECDSA(pk.PrivateKeyHex)
+		if err != nil {
+			return nil, err
+		}
+		signerAddress = pk.Address
+		certPEMKey, err = tee.AppTLSCertificate(ctx, appID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	registry := envOrFunc(getenv, "TAPP_REGISTRY", "")
 	rpcURL := envOrFunc(getenv, "RPC_URL", "")
@@ -232,12 +274,22 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		return nil, err
 	}
 
-	srv := &http.Server{Addr: ":" + port, Handler: broker.Handler()}
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           broker.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	if !mockTee {
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certPEMKey}}
+	}
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		return nil, err
 	}
-	return &brokerApp{broker: broker, srv: srv, listener: ln, addr: ln.Addr().String(), store: store, dialer: dialer}, nil
+	return &brokerApp{broker: broker, srv: srv, listener: ln, addr: ln.Addr().String(), store: store, dialer: dialer, tlsOn: !mockTee}, nil
 }
 
 type passTracker struct {
