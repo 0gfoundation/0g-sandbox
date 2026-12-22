@@ -439,7 +439,9 @@ func TestUnsentWindowAtSevenHoursAlertsOnce(t *testing.T) {
 func TestReporterRetiresRecordAfterClosedWindowAck(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)
-	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
+	rec := seeded("sb-gone")
+	rec.Closed = true
+	if err := f.ledger.Create(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-gone", anchor, 30, true)); err != nil {
@@ -701,7 +703,9 @@ func TestReport401RetriesEveryWindowInOrder(t *testing.T) {
 func TestReport400RetiresClosedRecordMovedAside(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)
-	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
+	rec := seeded("sb-gone")
+	rec.Closed = true
+	if err := f.ledger.Create(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-gone", anchor, 30, true)); err != nil {
