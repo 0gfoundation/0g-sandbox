@@ -276,7 +276,7 @@ func TestAReportOfAMinuteOlderThanTheItemAgeIsRefused(t *testing.T) {
 	}
 }
 
-func TestTotalsSurviveAKillBetweenEveryBatch(t *testing.T) {
+func TestTotalsSurviveAKillBetweenEveryStatement(t *testing.T) {
 	_, s := k1OpenStore(t)
 	rng := rand.New(rand.NewSource(31))
 	keepDays := 30
@@ -315,7 +315,7 @@ func TestTotalsSurviveAKillBetweenEveryBatch(t *testing.T) {
 	oldBatch := cleanBatchRows
 	cleanBatchRows = 5
 	t.Cleanup(func() { cleanBatchRows = oldBatch })
-	for k := 1; k <= 80; k++ {
+	for k := 1; k <= 600; k++ {
 		s.cleanHook = func() error {
 			killed++
 			if killed >= k {

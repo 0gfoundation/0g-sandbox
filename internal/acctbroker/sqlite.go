@@ -104,6 +104,13 @@ func (s *SQLiteStore) CleanOldRows(ctx context.Context, usageKeepDays int, now i
 	return total, nil
 }
 
+func (s *SQLiteStore) cleanStatement() error {
+	if s.cleanHook != nil {
+		return s.cleanHook()
+	}
+	return nil
+}
+
 func moreBatches(done int64) bool {
 	return done >= int64(cleanBatchRows)
 }
@@ -124,11 +131,17 @@ func (s *SQLiteStore) step(ctx context.Context, deadline time.Time, batch func()
 }
 
 func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cutoff int64) (int64, error) {
+	if err := s.cleanStatement(); err != nil {
+		return 0, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := s.cleanStatement(); err != nil {
+		return 0, err
+	}
 	rows, err := tx.QueryContext(ctx, oldWindowsQuery, provider, cutoff, string(OrderOpen), string(OrderPlacing), cleanBatchRows)
 	if err != nil {
 		return 0, err
@@ -175,6 +188,9 @@ func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cut
 		}
 	}
 	for key, t := range dayTotals {
+		if err := s.cleanStatement(); err != nil {
+			return 0, err
+		}
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO usage_days (provider_app_id,account_id,day,minutes,account_micros,provider_micros)
 			VALUES (?,?,?,?,?,?)
@@ -187,6 +203,9 @@ func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cut
 		}
 	}
 	for _, w := range batch {
+		if err := s.cleanStatement(); err != nil {
+			return 0, err
+		}
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, `DELETE FROM usage_windows WHERE provider_app_id=? AND sandbox_id=? AND window_start=?`,
 			provider, w.sandboxID, w.window); err != nil {
@@ -204,11 +223,17 @@ type dayTotal struct {
 }
 
 func (s *SQLiteStore) cleanOutboxBatch(ctx context.Context, cutoff, now int64) (int64, error) {
+	if err := s.cleanStatement(); err != nil {
+		return 0, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := s.cleanStatement(); err != nil {
+		return 0, err
+	}
 	s.queries.Add(1)
 	rows, err := tx.QueryContext(ctx, `SELECT seq FROM account_outbox WHERE
 		(sent_at>0 AND sent_at<?)
@@ -234,6 +259,9 @@ func (s *SQLiteStore) cleanOutboxBatch(ctx context.Context, cutoff, now int64) (
 		return 0, err
 	}
 	if len(seqs) > 0 {
+		if err := s.cleanStatement(); err != nil {
+			return 0, err
+		}
 		ph := make([]string, len(seqs))
 		args := make([]any, len(seqs))
 		for i, v := range seqs {
