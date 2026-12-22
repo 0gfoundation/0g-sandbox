@@ -6,20 +6,26 @@ This round the account service is an in-process fake (`internal/acctbroker/accou
 
 ## Environment
 
-| Variable | Meaning | Default |
-|---|---|---|
-| `BROKER_APP_ID` | this broker's tapp app id (required) | — |
-| `PORT` | HTTP port | `8080` |
-| `DB_PATH` | SQLite database file on the app's volume | `./acctbroker.db` |
-| `RPC_URL` | chain RPC for `TappRegistry.getAppInfo` | — |
-| `TAPP_REGISTRY` | TappRegistry contract address | — |
-| `CHAIN_ID` | chain id | `16602` |
-| `ACCOUNT_FAKE_FILE` | JSON file backing the fake account client (required this round) | — |
-| `MOCK_TEE` | `true` for local development: signing key from `MOCK_APP_PRIVATE_KEY`, resolver from `APP_SIGNERS`, TLS pins not enforced, no chain reads required at boot | — |
-| `MOCK_APP_PRIVATE_KEY` | secp256k1 private key in hex, used when `MOCK_TEE=true` | — |
-| `APP_SIGNERS` | `<app id>=<address>,…` static app signers, honoured only with `MOCK_TEE=true` | — |
+Everything the program reads.
 
-In production the signing key is the tapp socket app signer (`internal/tee`), and the resolver is the tapp app-identity discovery (`internal/tee`, `ResolveAppIdentity`) with a per-app lease.
+| Variable | What it is for | Default | In production |
+|---|---|---|---|
+| `BROKER_APP_ID` | this broker's tapp app id; providers name it in their own `BROKER_APP_ID` | — | required |
+| `BACKEND_APP_NAME` | the app id the tapp daemon runs this process under | — | required, equal to `BROKER_APP_ID` |
+| `BACKEND_TAPP_SOCKET` | the tapp daemon's socket, `/run/tapp/tapp.sock`: the signing key, the TLS certificate and other apps' identities come from it | — | required |
+| `CHAIN_ID` | chain of the registry | `16602` | `16661` is mainnet |
+| `RPC_URL` | chain RPC, only read: who owns a provider's app (`TappRegistry.getAppInfo`) | — | required |
+| `TAPP_REGISTRY` | TappRegistry contract; a listing must name the same one | — | required |
+| `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below) | — | required while there is no account service; refused on mainnet, so this version does not run there |
+| `DB_PATH` | the SQLite file | `./acctbroker.db`; `/data/acctbroker.db` in the image | on a volume |
+| `PORT` | the port the program listens on | `8080` | serves TLS |
+| `ALERT_WEBHOOK_URL` | webhook for alerts | empty: alerts are only logged | recommended |
+| `ALERT_DEDUP_WINDOW_SECS` | how long the same alert is held back | `300` | |
+| `MOCK_TEE` | development: the key from `MOCK_APP_PRIVATE_KEY`, identities from `APP_SIGNERS`, plain HTTP, no TLS pins. **Any** value switches it on, `false` too | empty | leave it empty; refused on mainnet |
+| `MOCK_APP_PRIVATE_KEY` | with `MOCK_TEE`: the signing key, hex | — | never |
+| `APP_SIGNERS` | with `MOCK_TEE`: `<app id>=<address>,…` | — | never |
+
+A required setting that is missing stops the start with a message that names it. In production the signing key is the app's key from the KMS, not the node's, and the TLS certificate is the app's attested one: both stay the same after a restart and on another machine.
 
 ## Routes
 
@@ -108,116 +114,77 @@ A provider's answer for a sandbox is passed on field by field: `id`, `name`, `st
 
 ## Deploy as a tapp app
 
-This section is for an operator deploying `cmd/acctbroker` for the first time. Production means: no `MOCK_TEE`, a tapp socket, a chain RPC, and a TLS certificate the tapp daemon issues for the registered app id.
-
-### Environment variables
-
-Everything the broker process reads (`cmd/acctbroker`, `internal/acctbroker`, `internal/appauth`, `internal/tee` for the key and certificate). `internal/config` has a family of `BROKER_*` bindings (`BROKER_PORT`, `BROKER_MONITOR_INTERVAL_SEC`, …) — those belong to `cmd/broker`, a different binary; the account broker reads none of them.
-
-| Variable | What it is for | Production | Missing / bad value |
-|---|---|---|---|
-| `BROKER_APP_ID` | this broker's tapp app id; identifies it to providers and in listings | required | startup fails: `BROKER_APP_ID is required` |
-| `PORT` | HTTP port the broker serves | optional | defaults to `8080` |
-| `DB_PATH` | SQLite database file; keep it on the `/data` volume | optional | defaults to `./acctbroker.db` in the working directory |
-| `CHAIN_ID` | chain id of the registry | optional | defaults to `16602` (testnet); `16661` is mainnet; an unparsable value fails startup |
-| `ACCOUNT_FAKE_FILE` | JSON file backing the in-process account fake | required this round | startup fails: `ACCOUNT_FAKE_FILE is required this round`; refused outright on mainnet (`CHAIN_ID=16661`) |
-| `MOCK_TEE` | local development mode: key from `MOCK_APP_PRIVATE_KEY`, resolver from `APP_SIGNERS`, no TLS pins, insecure listings | never | refused on mainnet; without it production identity is required |
-| `MOCK_APP_PRIVATE_KEY` | broker signing key in hex, used only with `MOCK_TEE` | never | with `MOCK_TEE` set, startup fails if it is empty or not a 32-byte hex key |
-| `APP_SIGNERS` | `<app id>=<address>,…` static identity resolver, only with `MOCK_TEE` | never | an unparsable value fails startup with `bad APP_SIGNERS` |
-| `RPC_URL` | chain RPC for `TappRegistry.getAppInfo` (listing owner checks) | required | startup fails in production; in mock mode listings answer 502 without it |
-| `TAPP_REGISTRY` | TappRegistry contract address; also checked against each listing's `registry` field | required | startup fails in production; in mock mode listings answer 502 without it |
-| `BACKEND_APP_NAME` | the app id the tapp daemon knows this process by | required | startup fails unless it equals `BROKER_APP_ID` |
-| `BACKEND_TAPP_SOCKET` | unix socket of the tapp daemon (e.g. `/run/tapp/tapp.sock`); takes precedence over IP/port | required | startup fails in production; the daemon is then reached at `BACKEND_TAPP_IP`:`BACKEND_TAPP_PORT` (defaults `127.0.0.1:50051`) if a socket is not set |
-| `BACKEND_TAPP_IP` | tapp daemon host when no socket is set | optional | defaults to `127.0.0.1` |
-| `BACKEND_TAPP_PORT` | tapp daemon port when no socket is set | optional | defaults to `50051` |
-| `ALERT_WEBHOOK_URL` | webhook for operator alerts (stuck orders, panics, usage gaps) | recommended | alerts go to logs only |
-| `ALERT_DEDUP_WINDOW_SECS` | how long identical alerts are suppressed | optional | defaults to `300`; a negative or unparsable value silently falls back to `300` |
-| `MOCK_APP_ETH_ADDRESS` | informational only; the broker derives the signer address from the key | never | unused |
-
-With `MOCK_TEE=true` nothing chain-related is required at boot: the signer key comes from `MOCK_APP_PRIVATE_KEY`, app identities from `APP_SIGNERS`, provider URLs are not validated and TLS pins are not enforced. That mode exists for development and cannot run on mainnet.
-
 ### Compose service
-
-The tapp socket is `root:root 0660`, so the container user must be in group 0 to read it. The database is the only record of open orders and of usage not charged yet, so it lives on a volume of its own with scheduled snapshots, and exactly one broker instance runs against it at a time.
 
 ```yaml
 services:
-  acctbroker:
-    image: <the acctbroker image>
+  broker:
+    image: <the image of the Dockerfile target acctbroker, by digest>
     restart: unless-stopped
-    user: "1000:1000"
     group_add: ["0"]
+    ports:
+      - "<public port>:8443"
     environment:
-      BROKER_APP_ID: "<this broker's app id>"
-      BACKEND_APP_NAME: "<same app id>"
-      BACKEND_TAPP_SOCKET: "/run/tapp/tapp.sock"
-      RPC_URL: "<chain rpc url>"
-      TAPP_REGISTRY: "<TappRegistry address>"
+      BROKER_APP_ID: <this broker's app id>
+      BACKEND_APP_NAME: <the same app id>
+      BACKEND_TAPP_SOCKET: /run/tapp/tapp.sock
       CHAIN_ID: "16602"
-      PORT: "8080"
-      DB_PATH: "/data/acctbroker.db"
-      ACCOUNT_FAKE_FILE: "/secrets/account.json"
-      ALERT_WEBHOOK_URL: "<optional webhook>"
+      RPC_URL: <chain RPC>
+      TAPP_REGISTRY: <TappRegistry address>
+      ACCOUNT_FAKE_FILE: /etc/account/fake.json
+      ALERT_WEBHOOK_URL: <webhook, or empty>
+      PORT: "8443"
     volumes:
       - /run/tapp/tapp.sock:/run/tapp/tapp.sock
-      - broker-data:/data
+      - ./account:/etc/account:ro
+      - broker_data:/data
 
 volumes:
-  broker-data:
+  broker_data:
 ```
 
-- `/data` holds the SQLite database: the only record of open orders and of usage reported but not yet charged. Its disk needs scheduled snapshots; after a restore from a snapshot, the minutes between the snapshot and the crash are gone (usage re-reported by providers closes most of that gap; orders that were `placing` are re-created or given up by the reaper).
-- One broker at a time per database. Two instances on the same file would race on orders and outbox writes; SQLite locking alone does not make that safe.
-- The public port serves the attested TLS certificate itself (issued by the tapp daemon for the registered app id, loaded at startup). No TLS-terminating proxy may sit in front of it: providers pin the broker's TLS key, and a proxy's certificate breaks that pin. Publish the broker's port directly.
+- **Group 0.** The tapp socket is `root:root 0660` and the image runs as `nobody`, which owns `/data`. Set no other `user`.
+- **The port serves the app's attested TLS certificate itself.** Callers pin the key that scan reports for the app, so no proxy that ends TLS may sit in front of it. A browser shows a warning, because no public authority signed the certificate.
+- **`/data` is the only record** of open orders, locked prices and usage that is not charged yet. Put it on a disk with scheduled snapshots. After a restore everything since the snapshot is gone: usage that was confirmed in that time is not reported again, and the providers are told to stop the sandboxes created in that time, because the broker does not know their orders.
+- **One instance.** Two brokers under one app id place and charge from two databases that know nothing of each other. Replace a machine, never add one.
 
 ### First deployment, in order
 
-1. Run the compose service on a tapp server with `BACKEND_TAPP_SOCKET` set. Wait for `GET /healthz` to answer `ok`.
-2. Register the app in TappRegistry (owner = the address that will sign provider listings, if that is the same operator). The broker's app id in `BROKER_APP_ID`/`BACKEND_APP_NAME` must be the registered one.
-3. Wait until scan verifies the app. The tapp daemon issues the TLS certificate and the app identity (signer, pins) only for a verified registration; until then the broker cannot serve providers.
-4. Give the providers this broker's app id and public URL: on the provider side set `BROKER_APP_ID` to this broker's app id and `ACCOUNT_BROKER_URL` to `https://<this broker's public host>` (see `docs/ACCOUNT_ROUTE.md` on the provider). Without both, the provider accepts no account sandboxes and reports no usage.
-5. Each provider's owner lists the provider (below). A listing shows up in the public `GET /v1/listings` once it passes the checks.
+1. Start it with `tapp-cli start-app --register-onchain`. That measures the files, registers the app in TappRegistry and then starts it. Registration comes first: the key and the certificate are handed out only to a registered app, and without them the program does not start.
+2. Wait until scan shows the app as verified. `GET /api/info` answers with the app id and the signer, which must be the app signer that scan shows.
+3. Point each provider at it with the provider's own settings (`docs/ACCOUNT_ROUTE.md`): `BROKER_APP_ID` = this broker's app id, `ACCOUNT_BROKER_URL` = `https://<host>:<public port>`, and its three prices `PRICE_USD_*`. The provider's log says `report accepted` within two minutes.
+4. The owner of each provider's app lists it (below).
 
 ### Listing a provider
 
-`POST /v1/listings`, body exactly the contract §4 JSON, header `X-Owner-Signature` = EIP-191 signature of the exact body bytes by the provider app's current TappRegistry owner. The owner is read from the chain at submit, and again on every refresh.
+The body is the JSON of the listing, the header `X-Owner-Signature` the EIP-191 signature of exactly those bytes by the current owner of the provider's app in TappRegistry. The file must not end with a newline (`jq -j`): the shell drops it before signing, `curl` sends it, and the signature no longer fits.
 
 ```sh
-EXPIRES=$(($(date +%s) + 3600))
-jq -nc --arg app "<provider app id>" --argjson expires "$EXPIRES" \
-   --arg nonce "$(head -c16 /dev/urandom | xxd -p)" \
-   --arg registry "<TappRegistry address>" --arg url "https://<provider public host>" \
-   '{app_id:$app, chain_id:16602, expires_at:$expires, nonce:$nonce,
-     payout:"", registry:$registry, type:"0g-sandbox-listing-v1", url:$url}' > listing.json
+jq -ncj --arg app "$PROVIDER_APP_ID" --arg url "$PROVIDER_URL" --arg registry "$TAPP_REGISTRY" \
+  --argjson chain "$CHAIN_ID" --argjson expires "$(($(date +%s) + 3600))" --arg nonce "$(openssl rand -hex 16)" \
+  '{app_id:$app, chain_id:$chain, expires_at:$expires, nonce:$nonce, payout:"", registry:$registry, type:"0g-sandbox-listing-v1", url:$url}' > listing.json
+SIG=$(cast wallet sign --private-key "$OWNER_KEY" "$(cat listing.json)")
+curl -sk -o /dev/null -w '%{http_code}\n' -X POST "$BROKER_URL/v1/listings" -H "X-Owner-Signature: $SIG" --data-binary @listing.json
 ```
 
-Sign the exact file bytes (no trailing newline — `jq -c` writes none, do not edit the file after signing):
+An empty `payout` means the owner's address. `--ledger` instead of `--private-key` signs with a hardware wallet.
+
+| Answer | Meaning |
+|---|---|
+| `200` | taken; `GET /v1/listings` shows the provider with its prices and snapshots. A price below 0 or above 10^9 shows it as `suspended` |
+| `400` | another `type`, chain or registry than this broker's; a `url` that is not `https` with a public host; `expires_at` in the past or more than 24 hours away; a nonce that was used |
+| `401` | not signed by the app's current owner, or not over these bytes |
+| `403` | the provider's `/api/info` names another broker: its `BROKER_APP_ID` is not this one |
+| `502` | the chain, scan or the provider did not answer, or the provider's TLS key is not the one scan reports; try again |
+
+To take a provider off the list, its owner signs the same JSON with the type `0g-sandbox-delisting-v1` and a new nonce:
 
 ```sh
-cast wallet sign --private-key <owner private key> "$(cat listing.json)"
+jq -ncj --arg app "$PROVIDER_APP_ID" --arg registry "$TAPP_REGISTRY" \
+  --argjson chain "$CHAIN_ID" --argjson expires "$(($(date +%s) + 3600))" --arg nonce "$(openssl rand -hex 16)" \
+  '{app_id:$app, chain_id:$chain, expires_at:$expires, nonce:$nonce, payout:"", registry:$registry, type:"0g-sandbox-delisting-v1", url:""}' > delisting.json
+SIG=$(cast wallet sign --private-key "$OWNER_KEY" "$(cat delisting.json)")
+curl -sk -o /dev/null -w '%{http_code}\n' -X DELETE "$BROKER_URL/v1/listings/$PROVIDER_APP_ID" -H "X-Owner-Signature: $SIG" --data-binary @delisting.json
 ```
 
-Submit:
-
-```sh
-curl -X POST "https://<broker public host>/v1/listings" \
-  -H "Content-Type: application/json" \
-  -H "X-Owner-Signature: <the signature>" \
-  --data-binary @listing.json
-```
-
-- `200` — the provider is listed and trusted; `GET /v1/listings` (public, no signature) shows it with its rate.
-- `400` — bad body: wrong `type`, a `registry`/`chain_id` that is not this broker's, an `expires_at` in the past or more than 24 h away, or a nonce already used (replaying the same body answers 400).
-- `401` — the signature does not recover to the app's current TappRegistry owner.
-- `502` — the chain read of the owner, the identity lookup, or the provider's `/api/info` failed; try again.
-
-Delisting: same scheme with `type` `0g-sandbox-delisting-v1` and a fresh nonce, sent as
-
-```sh
-curl -X DELETE "https://<broker public host>/v1/listings/<provider app id>" \
-  -H "Content-Type: application/json" \
-  -H "X-Owner-Signature: <the signature>" \
-  --data-binary @delisting.json
-```
-
-A removed or suspended listing leaves the trusted set at once; its open orders stay billable until closed.
+It gets no new sandboxes from then on; those that run stay billed until they are closed.
