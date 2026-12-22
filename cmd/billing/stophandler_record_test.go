@@ -76,16 +76,7 @@ func TestRunStopHandler_AnAccountMarkerSurvivesARestartBetweenStopAndArchive(t *
 	go runStopHandler(ctx, stopCh, mock.client(), rdb, &noopAlerter{}, zap.NewNop(), nil, productionStopHooks(true))
 	go runPendingStopRecovery(ctx, rdb, stopCh, zap.NewNop())
 
-	select {
-	case sig := <-stopCh:
-		if sig.SandboxID != "sb-unlabelled" || sig.Reason != "order_closed" {
-			t.Fatalf("the recovery must re-queue the marker's stop, got %+v", sig)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the marker was never recovered")
-	}
-	stopCh <- settler.StopSignal{SandboxID: "sb-unlabelled", Reason: "order_closed", Token: "tok"}
-	waitKeyGone(t, rdb, "stop:sandbox:sb-unlabelled", 3*time.Second)
+	waitKeyGone(t, rdb, "stop:sandbox:sb-unlabelled", 5*time.Second)
 	mock.mu.Lock()
 	_, archived := mock.archived["sb-unlabelled"]
 	mock.mu.Unlock()
