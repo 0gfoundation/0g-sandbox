@@ -30,10 +30,14 @@ type stubAccount struct {
 	lookups      atomic.Int64
 	verdictCalls atomic.Int64
 	failFor      atomic.Int64
+	lookupHook   func(string) (Key, error)
 }
 
 func (s *stubAccount) LookupKey(ctx context.Context, address string) (Key, error) {
 	s.lookups.Add(1)
+	if s.lookupHook != nil {
+		return s.lookupHook(address)
+	}
 	if s.failFor.Load() > 0 {
 		return Key{}, errors.New("account down")
 	}
