@@ -3,7 +3,7 @@
 Phase 1 account serving: the 0G broker (a tapp app) places sandboxes on this
 provider for a 0G Account, and the provider reports each account sandbox's
 usage to the broker every minute instead of writing on-chain vouchers. The
-wallet (chain) path is unchanged.
+wallet (chain) path keeps its routes, its prices and its settlement.
 
 ## When it is on
 
