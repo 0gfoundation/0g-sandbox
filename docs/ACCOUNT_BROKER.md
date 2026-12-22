@@ -171,7 +171,7 @@ An empty `payout` means the owner's address. `--ledger` instead of `--private-ke
 
 | Answer | Meaning |
 |---|---|
-| `200` | taken; `GET /v1/listings` shows the provider with its prices and snapshots. A price below 0 or above 10^9 shows it as `suspended` |
+| `200` | taken; `GET /v1/listings` shows the provider with its prices and snapshots. A provider with a price below 0 or above 10^9 is taken too, but gets no sandboxes until the price is in range |
 | `400` | another `type`, chain or registry than this broker's; a `url` that is not `https` with a public host; `expires_at` in the past or more than 24 hours away; a nonce that was used |
 | `401` | not signed by the app's current owner, or not over these bytes |
 | `403` | the provider's `/api/info` names another broker: its `BROKER_APP_ID` is not this one |
