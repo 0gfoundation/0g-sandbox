@@ -43,12 +43,12 @@ type Listing struct {
 	ExpiresAt     int64
 	State         ListingState
 	Rate          appauth.Rate
-	SealedOnly   bool
-	BrokerAppID  string
+	SealedOnly    bool
+	BrokerAppID   string
 	FirstListedAt int64
-	CreatedAt    int64
-	UpdatedAt    int64
-	RefreshNote  string
+	CreatedAt     int64
+	UpdatedAt     int64
+	RefreshNote   string
 }
 
 type Order struct {

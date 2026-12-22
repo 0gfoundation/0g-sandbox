@@ -81,11 +81,11 @@ func b9Rate100() appauth.Rate {
 }
 
 type b9SlowProvider struct {
-	mu     sync.Mutex
+	mu      sync.Mutex
 	creates atomic.Int64
 	deletes atomic.Int64
-	delay  time.Duration
-	sbxID  string
+	delay   time.Duration
+	sbxID   string
 }
 
 func (p *b9SlowProvider) handler() http.Handler {
@@ -448,7 +448,7 @@ func TestB9TheReapersPassReturnsWhileItsCreateRuns(t *testing.T) {
 		return <-released, []byte(`{"id":"sbx-reaped","cpu":2,"memory":4,"disk":10}`), nil
 	}
 	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
+		Registry:        "0x1234567890123456789012345678901234567890",
 		ProviderGateway: gw, Now: cl.Now, PassDeadline: 100 * time.Millisecond}
 	now := cl.Now()
 	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "http://prov1.invalid",
@@ -526,7 +526,7 @@ func TestB9TheReaperDeletesTheForeignSandboxKeepsTheOrdersOwn(t *testing.T) {
 		return <-released, []byte(`{"id":"sbx-reaped","cpu":2,"memory":4,"disk":10}`), nil
 	}
 	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
+		Registry:        "0x1234567890123456789012345678901234567890",
 		ProviderGateway: gw, Now: cl.Now, PassDeadline: 2 * time.Second}
 	now := cl.Now()
 	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "http://prov1.invalid",

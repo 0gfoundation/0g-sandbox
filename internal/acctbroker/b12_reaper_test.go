@@ -32,7 +32,7 @@ func b12Row(t *testing.T, status int, body string, err error, want string) {
 		return status, []byte(body), nil
 	}
 	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
+		Registry:        "0x1234567890123456789012345678901234567890",
 		ProviderGateway: gw, Now: cl.Now}
 	now := cl.Now()
 	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "http://prov1.invalid",
@@ -49,9 +49,9 @@ func b12Row(t *testing.T, status int, body string, err error, want string) {
 	if err := store.SavePlacingForward(context.Background(), "ord-t", "prov-1", []byte(`{}`), []byte(`{}`), now.Add(-4*time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	listing, err := store.GetListing(context.Background(), "prov-1")
-	if err != nil {
-		t.Fatal(err)
+	listing, lerr := store.GetListing(context.Background(), "prov-1")
+	if lerr != nil {
+		t.Fatal(lerr)
 	}
 	pf := PlacingForward{OrderID: "ord-t", ProviderAppID: "prov-1", ForwardBody: []byte(`{}`), Payload: []byte(`{}`), UpdatedAt: now.Add(-4 * time.Minute).Unix()}
 	br.reapOnePlacing(context.Background(), listing, pf, now)

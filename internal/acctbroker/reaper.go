@@ -98,15 +98,14 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 		Error string `json:"error"`
 	}
 	json.Unmarshal(respBody, &pr)
+	defer b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 	switch {
 	case status >= 200 && status < 300 && pr.ID != "":
 		fresh, err := b.Store.GetOrder(saveCtx, pf.OrderID)
 		if err != nil {
-			b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 			return
 		}
 		if fresh.SandboxID == pr.ID {
-			b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 			return
 		}
 		if fresh.State == OrderPlacing {
@@ -116,17 +115,24 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 		} else if err := b.Store.EnqueueProviderDelete(saveCtx, pf.OrderID, pf.ProviderAppID, pr.ID, pf.Payload, now.Unix()); err != nil {
 			zap.L().Warn("reaper could not queue the delete of a foreign sandbox", zap.String("order", pf.OrderID), zap.String("sandbox", pr.ID), zap.Error(err))
 		}
-		b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
-	case status == http.StatusNotFound:
+	case (status >= 200 && status < 300 && pr.ID == "") || retryableReapAnswer(status, pr.Error):
+		b.Store.SavePlacingForward(saveCtx, pf.OrderID, pf.ProviderAppID, pf.ForwardBody, pf.Payload, b.Now().Add(deleteRetrySamePeriod).Unix())
+	default:
 		b.abandonPlacing(saveCtx, pf.OrderID, now)
-	case status == http.StatusConflict && pr.Error == "order_closed":
-		b.abandonPlacing(saveCtx, pf.OrderID, now)
-	case status == http.StatusConflict && (pr.Error == "order_in_progress" || pr.Error == "rate_mismatch"):
-		b.retryPlacingForward(saveCtx, pf)
-	case status == http.StatusInternalServerError || status == http.StatusUnauthorized ||
-		status == http.StatusForbidden || status == http.StatusServiceUnavailable:
-		b.retryPlacingForward(saveCtx, pf)
 	}
+}
+
+func retryableReapAnswer(status int, errorCode string) bool {
+	switch status {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable,
+		http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout,
+		http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	if status == http.StatusConflict && errorCode == "order_in_progress" {
+		return true
+	}
+	return false
 }
 
 func (b *Broker) retryPlacingForward(saveCtx context.Context, pf PlacingForward) {
