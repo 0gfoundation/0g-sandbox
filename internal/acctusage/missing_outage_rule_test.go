@@ -42,6 +42,36 @@ func TestAnOutageBetweenTheMarkAndTheReappearanceBillsAsRunning(t *testing.T) {
 	}
 }
 
+func TestAbsenceListsExactlyFiveMinutesApartDoNotProveAbsence(t *testing.T) {
+	down := false
+	lister := &togglingLister{errList: func() bool { return down }}
+	f, alerter := newGapFixture(t, stateGetter{err: errors.New("daytona GetSandbox sb: dial tcp: connection refused")}, lister)
+	if err := f.ledger.Create(context.Background(), seeded("sb")); err != nil {
+		t.Fatal(err)
+	}
+	tickIgnoringErrors(t, f, anchor, []daytona.Sandbox{acct("sb", "started")})
+	tickIgnoringErrors(t, f, anchor+15, []daytona.Sandbox{})
+	tickIgnoringErrors(t, f, anchor+315, []daytona.Sandbox{})
+	down = true
+	for _, ts := range []int64{anchor + 375, anchor + 480, anchor + 600} {
+		tickIgnoringErrors(t, f, ts, nil)
+	}
+	down = false
+	tickIgnoringErrors(t, f, anchor+660, []daytona.Sandbox{acct("sb", "started")})
+
+	for start := anchor + 60; start <= anchor+600; start += WindowSeconds {
+		if w := mustWindow(t, f, start); w.RunSecs != WindowSeconds {
+			t.Fatalf("absence lists exactly five minutes apart do not prove absence; window %d must bill its run time, got %+v", start, w)
+		}
+	}
+	if n := alerter.count(alert.Kind("acctusage_reappearance_gap")); n != 0 {
+		t.Fatalf("an unproven absence must not raise the reappearance alert, got %d", n)
+	}
+	if n := alerter.count(alert.Kind("acctusage_gap_filled")); n != 1 {
+		t.Fatalf("the gap must be billed under the contract rule with its alert, got %d", n)
+	}
+}
+
 func TestOneMoreAbsenceListShortOfFiveMinutesStillBillsAsRunning(t *testing.T) {
 	down := false
 	lister := &togglingLister{errList: func() bool { return down }}
