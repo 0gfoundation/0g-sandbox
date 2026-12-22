@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +19,41 @@ import (
 
 type ProviderGateway interface {
 	Forward(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte) (int, []byte, error)
+}
+
+var (
+	createCallLimit  = 15 * time.Second
+	actionCallLimit  = 15 * time.Second
+	otherCallLimit   = 15 * time.Second
+	connectCallLimit = 10 * time.Second
+	reaperQuietAfter = 60 * time.Second
+	orderClaimSpan   = 90 * time.Second
+)
+
+var (
+	ErrRequestUnsent     = errors.New("acctbroker: the provider request could not be sent")
+	ErrRequestUnanswered = errors.New("acctbroker: the provider request was sent and not answered")
+)
+
+func callLimitFor(method, pathAndQuery string) time.Duration {
+	p := pathAndQuery
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	if method == http.MethodPost && p == "/api/sandbox" {
+		return createCallLimit
+	}
+	if strings.HasPrefix(p, "/api/sandbox/") {
+		switch {
+		case method == http.MethodDelete:
+			return actionCallLimit
+		case method == http.MethodPost && strings.HasSuffix(p, "/start"),
+			method == http.MethodPost && strings.HasSuffix(p, "/stop"),
+			method == http.MethodPost && strings.HasSuffix(p, "/archive"):
+			return actionCallLimit
+		}
+	}
+	return otherCallLimit
 }
 
 type GatewayClient struct {
@@ -31,8 +69,9 @@ type GatewayClient struct {
 }
 
 func NewGateway(key *ecdsa.PrivateKey, appID string, pinned bool) *GatewayClient {
+	tr := &http.Transport{TLSHandshakeTimeout: connectCallLimit}
 	return &GatewayClient{key: key, appID: appID, pinned: pinned,
-		client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: noRedirect}}
+		client: &http.Client{Transport: tr, CheckRedirect: noRedirect}}
 }
 
 func (g *GatewayClient) SetPinSource(fn func(ctx context.Context, appID string) ([]string, error)) {
@@ -55,10 +94,11 @@ func (g *GatewayClient) pinnedClient(appID string, pins []string) *http.Client {
 	}
 	tr := pinnedTransport(pins)
 	tr.IdleConnTimeout = 90 * time.Second
+	tr.TLSHandshakeTimeout = connectCallLimit
 	if g.dialOverride != nil {
 		tr.DialContext = g.dialOverride
 	}
-	c := &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: noRedirect}
+	c := &http.Client{Transport: tr, CheckRedirect: noRedirect}
 	g.pinnedClients[appID] = c
 	g.pinnedConns[appID] = key
 	return c
@@ -86,7 +126,11 @@ func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, p
 	if err != nil {
 		return 0, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, listing.URL+pathAndQuery, bytes.NewReader(body))
+	wrote := false
+	trace := httptrace.ClientTrace{WroteHeaders: func() { wrote = true }}
+	callCtx, cancel := context.WithTimeout(httptrace.WithClientTrace(ctx, &trace), callLimitFor(method, pathAndQuery))
+	defer cancel()
+	req, err := http.NewRequestWithContext(callCtx, method, listing.URL+pathAndQuery, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -95,7 +139,13 @@ func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, p
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		if errors.Is(err, context.DeadlineExceeded) && !wrote {
+			return 0, nil, fmt.Errorf("%w: %v", ErrRequestUnsent, err)
+		}
+		if !wrote {
+			return 0, nil, fmt.Errorf("%w: %v", ErrRequestUnsent, err)
+		}
+		return 0, nil, fmt.Errorf("%w: %v", ErrRequestUnanswered, err)
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, providerAnswerLimit+1))

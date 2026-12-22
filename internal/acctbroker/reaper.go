@@ -26,7 +26,7 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for _, pf := range pend {
 		pf := pf
-		if pf.UpdatedAt > now.Add(-60*time.Second).Unix() {
+		if pf.UpdatedAt > now.Add(-reaperQuietAfter).Unix() {
 			continue
 		}
 		listing, err := b.Store.GetListing(ctx, pf.ProviderAppID)
@@ -54,7 +54,7 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 }
 
 func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf PlacingForward, now time.Time) {
-	held, err := b.Store.ClaimOrderWork(ctx, pf.OrderID, now.Add(2*time.Minute).Unix(), now.Unix())
+	held, err := b.Store.ClaimOrderWork(ctx, pf.OrderID, now.Add(orderClaimSpan).Unix(), now.Unix())
 	if err != nil || !held {
 		return
 	}

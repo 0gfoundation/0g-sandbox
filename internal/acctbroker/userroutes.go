@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"go.uber.org/zap"
@@ -299,7 +300,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 		}
 		sentAt := b.Now().Unix()
-		held, err := b.Store.ClaimOrderWork(ctx, orderID, sentAt+90, sentAt)
+		held, err := b.Store.ClaimOrderWork(ctx, orderID, sentAt+int64(orderClaimSpan/time.Second), sentAt)
 		if err != nil || !held {
 			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 		}
