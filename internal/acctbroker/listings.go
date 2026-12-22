@@ -500,6 +500,9 @@ func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 			continue
 		}
 		for _, sn := range snaps[l.AppID] {
+			if !validSize(sn.CPU, sn.MemGB, sn.DiskGB) {
+				continue
+			}
 			entry.Snapshots = append(entry.Snapshots, publicSnapshot{Name: sn.Name, CPU: sn.CPU, MemGB: sn.MemGB, DiskGB: sn.DiskGB,
 				HourlyMicros: appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate)})
 		}
