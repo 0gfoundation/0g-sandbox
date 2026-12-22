@@ -11,11 +11,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -51,14 +53,36 @@ func brokerTLSCert(t *testing.T) (tls.Certificate, string) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, hex.EncodeToString(sum[:])
 }
 
+var userCLIDir string
+
+var buildUserCLI = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "user-cli")
+	if err != nil {
+		return "", err
+	}
+	userCLIDir = dir
+	bin := filepath.Join(dir, "user")
+	if out, err := exec.Command("go", "build", "-o", bin, "../user").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build the command line: %w\n%s", err, out)
+	}
+	return bin, nil
+})
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if userCLIDir != "" {
+		os.RemoveAll(userCLIDir)
+	}
+	os.Exit(code)
+}
+
 func runUser(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "user")
-	if out, err := exec.Command("go", "build", "-o", bin, "../user").CombinedOutput(); err != nil {
-		t.Fatalf("build the command line: %v\n%s", err, out)
+	bin, err := buildUserCLI()
+	if err != nil {
+		t.Fatal(err)
 	}
-	cmd := exec.Command(bin, args...)
-	out, err := cmd.CombinedOutput()
+	out, err := exec.Command(bin, args...).CombinedOutput()
 	return string(out), err
 }
 
@@ -186,11 +210,11 @@ func TestCreateSendsExactlyTheFieldsItsFlagsName(t *testing.T) {
 	}
 
 	for name, args := range map[string][]string{
-		"provider-app":      {"--provider-app", "app-9"},
-		"providers":         {"--providers", "a"},
-		"max-hourly":        {"--max-hourly-usd", "1.5"},
-		"size":              {"--size", "1,2,3"},
-		"no-broker-fields":  {},
+		"provider-app":     {"--provider-app", "app-9"},
+		"providers":        {"--providers", "a"},
+		"max-hourly":       {"--max-hourly-usd", "1.5"},
+		"size":             {"--size", "1,2,3"},
+		"no-broker-fields": {},
 	} {
 		out, err := runUser(t, append(append([]string{}, base...), args...)...)
 		if err != nil {
@@ -235,7 +259,6 @@ func TestCreateSendsExactlyTheFieldsItsFlagsName(t *testing.T) {
 		}
 	}
 }
-
 
 func TestTheUserCommandLinePrintsWhatABrokerCreateChose(t *testing.T) {
 	w := newWorld(t)
@@ -447,14 +470,8 @@ func TestListingsAgainstAProviderSaysItIsNotABroker(t *testing.T) {
 	}
 }
 
-
-
 func TestTheUserCommandLineWorksWithTheBroker(t *testing.T) {
 	w := newWorld(t)
-	bin := filepath.Join(t.TempDir(), "user")
-	if out, err := exec.Command("go", "build", "-o", bin, "../user").CombinedOutput(); err != nil {
-		t.Fatalf("build the command line: %v\n%s", err, out)
-	}
 	for _, step := range []struct {
 		args []string
 		says string
@@ -467,8 +484,8 @@ func TestTheUserCommandLineWorksWithTheBroker(t *testing.T) {
 		{args: []string{"list"}, says: "No sandboxes."},
 	} {
 		args := append(step.args, "--api", w.url, "--key", hex.EncodeToString(crypto.FromECDSA(w.userKey)))
-		out, err := exec.Command(bin, args...).CombinedOutput()
-		if err != nil || !strings.Contains(string(out), step.says) {
+		out, err := runUser(t, args...)
+		if err != nil || !strings.Contains(out, step.says) {
 			t.Fatalf("user %s: %v\n%s", step.args[0], err, out)
 		}
 	}
