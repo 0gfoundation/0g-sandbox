@@ -255,7 +255,7 @@ func (r *Reporter) report(ctx context.Context) error {
 			break
 		}
 	}
-	heartbeat := (now - WindowSeconds) - (now-WindowSeconds)%WindowSeconds
+	heartbeat := (now - 2*WindowSeconds) - (now-2*WindowSeconds)%WindowSeconds
 	if sendErr == nil && len(groups) == 0 && heartbeat >= 0 {
 		if err := r.sendGroup(ctx, httpClient, heartbeat, nil, accountIDs); err != nil {
 			sendErr = err

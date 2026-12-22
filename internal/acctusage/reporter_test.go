@@ -520,7 +520,9 @@ func TestReportHeartbeatEveryWindow(t *testing.T) {
 		if err := json.Unmarshal(c.body, &body); err != nil {
 			t.Fatal(err)
 		}
-		if int64(body["window_start"].(float64)) != anchor+int64(i)*60 {
+		at := anchor + 60 + int64(i)*60
+		want := at - at%60 - 120
+		if int64(body["window_start"].(float64)) != want {
 			t.Errorf("heartbeat %d window_start: %v", i, body["window_start"])
 		}
 		items, ok := body["items"].([]any)
