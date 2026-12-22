@@ -143,6 +143,8 @@ An error a provider answered keeps its status: `error` is the text of its `messa
 
 One SQLite database (`modernc.org/sqlite`, pure Go) behind a single `Store` interface, with tables for listings, orders, usage windows keyed `(provider app id, sandbox id, window_start)`, the account outbox and account states. Every write that carries money or an order runs in a transaction.
 
+Nothing in the file is deleted yet: it grows by about 60 MB per running sandbox and month. What a report, a pass or a create reads does not grow with it (`TestAMinuteCostsTheSameHoweverLongTheHistory`).
+
 A provider's answer for a sandbox is passed on field by field: `id`, `name`, `state`, `snapshot`, `cpu`, `memory`, `disk`, `labels`, `preview_urls`, `createdAt`, `updatedAt`, each only when it has the type Daytona gives it, plus — on the create answer of a sealed create only — the `env` variable `SANDBOX_SEAL_ATTESTATION` above. Once a provider has answered a create with an id and the order's size, the user's answer is 200.
 
 ## Deploy as a tapp app
