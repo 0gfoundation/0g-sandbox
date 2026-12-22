@@ -437,6 +437,38 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		freeOrder()
 	}
 
+	if _, requestedPorts, _ := parsePublicPorts(modified); requestedPorts && result.StatusCode >= 200 && result.StatusCode < 300 {
+		decorated, supported, derr := decoratePublicPorts(respBytes)
+		if derr == nil && !supported {
+			id := extractID(respBytes)
+			if id != "" {
+				ctx := context.WithoutCancel(c.Request.Context())
+				if merr := h.Account.Ledger.MarkDeleteIntent(ctx, id); merr != nil {
+					h.log.Error("acctusage: mark delete intent after dropped publicPorts", zap.String("id", id), zap.Error(merr))
+				}
+				delReq := httptest.NewRequest(http.MethodDelete, "/api/sandbox/"+id, nil).WithContext(ctx)
+				h.rp.ServeHTTP(httptest.NewRecorder(), delReq)
+				led.SandboxID = id
+				led.State = orderStateClosed
+				led.ClosedAt = time.Now().Unix()
+				ledBytes, _ := json.Marshal(led)
+				setCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				if err := h.rdb.Set(setCtx, orderKey, string(ledBytes), 0).Err(); err != nil {
+					h.log.Error("acctusage: order key write after dropped publicPorts", zap.String("id", id), zap.Error(err))
+				}
+				cancel()
+				h.log.Error("publicPorts requested but Daytona backend dropped the field — fork images not deployed?", zap.String("id", id))
+				c.JSON(http.StatusBadGateway, gin.H{
+					"error": "publicPorts is not supported by this provider's Daytona backend; the sandbox was not started",
+				})
+				return
+			}
+		}
+		if derr == nil {
+			respBytes = decorated
+		}
+	}
+
 	for k, vs := range result.Header {
 		if strings.EqualFold(k, "Content-Length") {
 			continue
