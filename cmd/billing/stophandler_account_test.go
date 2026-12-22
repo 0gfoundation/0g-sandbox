@@ -143,14 +143,15 @@ func TestRunStopHandler_LookupRecoversSameRunArchivesChain(t *testing.T) {
 		_, archived := mock.archived["sb-chain"]
 		mock.mu.Unlock()
 		if archived {
-			if n, _ := rdb.Exists(bg, "stop:sandbox:sb-chain").Result(); n != 0 {
-				t.Fatal("the archived chain sandbox must have its marker cleared")
+			if n, _ := rdb.Exists(bg, "stop:sandbox:sb-chain").Result(); n == 0 {
+				return
 			}
-			return
+			time.Sleep(10 * time.Millisecond)
+			continue
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("a chain sandbox whose lookup recovers must be archived in the same handler run")
+	t.Fatal("a chain sandbox whose lookup recovers must be archived and its marker cleared in the same handler run")
 }
 
 func TestRunStopHandler_PersistentLookupErrorKeepsMarkerAndNeverArchives(t *testing.T) {
