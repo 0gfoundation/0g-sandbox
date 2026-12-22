@@ -26,6 +26,14 @@ provider answers every app-signed request with 401 and behaves as before.
 Non-integer or negative price values, and a negative `ACCOUNT_MAX_STALE_SECS`,
 refuse to start the process.
 
+With `BROKER_APP_ID` set, outside `MOCK_TEE` the account route cannot work
+without the rest of the production identity, so the process refuses to start
+naming the setting: `PROVIDER_KEY_SOURCE` must be `kms` (the broker cannot
+verify a local key's signature), `TLS_ENABLED` must be true (the broker cannot
+pin this provider's TLS key), and `BACKEND_TAPP_SOCKET` must be set (app
+identity discovery and the app TLS certificate both need the tapp daemon).
+In `MOCK_TEE=true` all combinations load.
+
 The three prices also appear in `GET /api/info` as
 `account.rate` (with `account.broker_app_id`) when `BROKER_APP_ID` is set.
 

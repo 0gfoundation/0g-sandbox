@@ -24,8 +24,7 @@ func TestAccountPrices(t *testing.T) {
 		}
 	})
 	t.Run("broker set", func(t *testing.T) {
-		setRequiredEnv(t)
-		t.Setenv("BROKER_APP_ID", "the-broker")
+		prodAccountEnv(t)
 		t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
 		t.Setenv("PRICE_USD_CPU_KSEC_MICROS", "1000")
 		t.Setenv("PRICE_USD_MEM_GB_KSEC_MICROS", "2000")
@@ -82,8 +81,7 @@ func TestAccountPrices(t *testing.T) {
 
 func TestAccountBrokerURL(t *testing.T) {
 	t.Run("account variables only keep the legacy hooks off", func(t *testing.T) {
-		setRequiredEnv(t)
-		t.Setenv("BROKER_APP_ID", "the-broker")
+		prodAccountEnv(t)
 		t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
 		cfg, err := Load()
 		if err != nil {
@@ -118,9 +116,8 @@ func TestAccountBrokerURL(t *testing.T) {
 		}
 	})
 	t.Run("both URLs stay separate", func(t *testing.T) {
-		setRequiredEnv(t)
+		prodAccountEnv(t)
 		t.Setenv("BROKER_URL", "https://legacy.example")
-		t.Setenv("BROKER_APP_ID", "the-broker")
 		t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
 		cfg, err := Load()
 		if err != nil {
@@ -134,9 +131,7 @@ func TestAccountBrokerURL(t *testing.T) {
 
 func TestAccountBrokerURLScheme(t *testing.T) {
 	t.Run("http refused outside mock mode", func(t *testing.T) {
-		setRequiredEnv(t)
-		t.Setenv("MOCK_TEE", "")
-		t.Setenv("BROKER_APP_ID", "the-broker")
+		prodAccountEnv(t)
 		t.Setenv("ACCOUNT_BROKER_URL", "http://broker.example")
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "https") {
 			t.Fatalf("an http ACCOUNT_BROKER_URL must be refused outside mock mode, got %v", err)
@@ -152,9 +147,7 @@ func TestAccountBrokerURLScheme(t *testing.T) {
 		}
 	})
 	t.Run("https accepted", func(t *testing.T) {
-		setRequiredEnv(t)
-		t.Setenv("MOCK_TEE", "")
-		t.Setenv("BROKER_APP_ID", "the-broker")
+		prodAccountEnv(t)
 		t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
 		if _, err := Load(); err != nil {
 			t.Fatalf("https must be accepted, got %v", err)
