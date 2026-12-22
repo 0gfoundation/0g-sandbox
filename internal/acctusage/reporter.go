@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -450,30 +447,17 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	if r.client != nil && r.clientPins == key {
 		return r.client, nil
 	}
+	tlsCfg, err := appauth.PinnedTLSConfig(pins)
+	if err != nil {
+		return nil, err
+	}
 	if r.client != nil {
 		r.client.CloseIdleConnections()
 	}
-	allowed := map[string]bool{}
-	for _, p := range pins {
-		allowed[strings.ToLower(p)] = true
-	}
 	transport := &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12,
-			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-				for _, raw := range rawCerts {
-					cert, err := x509.ParseCertificate(raw)
-					if err != nil {
-						continue
-					}
-					spki := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-					if allowed[fmt.Sprintf("%x", spki)] {
-						return nil
-					}
-				}
-				return errNoPin
-			},
-		},
+		DialContext:      (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+		TLSClientConfig:  tlsCfg,
+		ForceAttemptHTTP2: true,
 	}
 	r.client = &http.Client{Transport: transport, Timeout: 2 * time.Minute}
 	r.clientPins = key

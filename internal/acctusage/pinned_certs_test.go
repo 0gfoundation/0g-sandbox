@@ -45,7 +45,7 @@ func selfSignedCert(t *testing.T, name string) (tls.Certificate, string) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, hex.EncodeToString(sum[:])
 }
 
-func newPinBroker(t *testing.T, serve tls.Certificate, pin string) *pinBroker {
+func newPinBroker(t *testing.T, serve tls.Certificate) *pinBroker {
 	t.Helper()
 	fb := &pinBroker{}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +81,7 @@ func reporterOverPins(t *testing.T, url string, pins func(context.Context) []str
 
 func TestAReportReachesASelfSignedBrokerWhoseKeyIsPinned(t *testing.T) {
 	serve, pin := selfSignedCert(t, "the-broker")
-	fb := newPinBroker(t, serve, pin)
+	fb := newPinBroker(t, serve)
 	f := reporterOverPins(t, fb.srv.URL, func(context.Context) []string { return []string{pin} })
 	w := seededWindow("sb-1", anchor, 60, false)
 	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
@@ -98,11 +98,11 @@ func TestAReportReachesASelfSignedBrokerWhoseKeyIsPinned(t *testing.T) {
 }
 
 func TestNoReportReachesAServerWhoseOwnKeyDiffersButAppendsThePinnedCertificate(t *testing.T) {
-	pinned, _ := selfSignedCert(t, "the-broker")
-	own, ownPin := selfSignedCert(t, "someone-else")
+	pinned, pin := selfSignedCert(t, "the-broker")
+	own, _ := selfSignedCert(t, "someone-else")
 	chain := tls.Certificate{Certificate: [][]byte{own.Certificate[0], pinned.Certificate[0]}, PrivateKey: own.PrivateKey}
-	fb := newPinBroker(t, chain, ownPin)
-	f := reporterOverPins(t, fb.srv.URL, func(context.Context) []string { return []string{ownPin} })
+	fb := newPinBroker(t, chain)
+	f := reporterOverPins(t, fb.srv.URL, func(context.Context) []string { return []string{pin} })
 	w := seededWindow("sb-1", anchor, 60, false)
 	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
 		t.Fatal(err)
