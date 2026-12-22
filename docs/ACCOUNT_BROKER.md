@@ -4,6 +4,12 @@
 
 This round the account service is an in-process fake (`internal/acctbroker/accountfake`) driven by a JSON file. When a real account client exists it implements the same `AccountClient` interface in `internal/acctbroker`.
 
+## For users
+
+Users reach this broker with `cmd/user`, exactly as they reach a provider: the same `create`, `list`, `start`, `stop` and `delete` commands, with `--api` pointing at the broker. What differs — pinning the broker's TLS key, choosing between providers, limiting the price, reading the price list, and what the error codes mean — is documented in [CLI.md](CLI.md): `listings`, the new `create` flags, `--tls-pin` and a worked example against a broker.
+
+The TLS pin a user needs for `--tls-pin` (or `USER_TLS_PIN`) is the SHA-256 of the TLS key of the broker's app id, from the scan: the broker serves the app's own attested TLS certificate, which no public authority signed, and the tool refuses the connection until the user names that key.
+
 ## Environment
 
 Everything the program reads.

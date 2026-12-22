@@ -555,7 +555,18 @@ Proceed? [y/N]: y
 ### API subcommands
 
 These call the billing proxy over HTTP using EIP-191 signed requests.
-All require `--api` (the 0G Sandbox service URL) and the user's private key.
+All require `--api` — the URL of a provider **or** of an account broker — and
+the user's private key (`listings` needs no key).
+
+Every subcommand that takes `--api` also takes `--tls-pin` (or the
+`USER_TLS_PIN` environment variable): the SHA-256 of the server's TLS public
+key (SPKI), hex, with or without `0x`, several pins separated by commas.
+A deployed account broker serves its own attested TLS certificate, which no
+public authority signed: name its key with `--tls-pin` — the value comes from
+the scan, as the TLS key of the broker's app id — or the connection is
+refused. A wrong pin is refused with `the server's TLS key is not the pinned
+one`. Without the flag the certificate is checked against the public
+authorities as usual; the check is never skipped.
 
 Authentication uses three HTTP headers injected automatically by the CLI:
 
@@ -569,7 +580,8 @@ Authentication uses three HTTP headers injected automatically by the CLI:
 
 #### `create`
 
-Create a new sandbox. Requires sufficient on-chain balance and prior `acknowledge`.
+Create a new sandbox. Against a provider this requires sufficient on-chain
+balance and prior `acknowledge`; against an account broker the 0G account pays.
 
 ```bash
 go run ./cmd/user/ create \
@@ -577,24 +589,33 @@ go run ./cmd/user/ create \
   [--key       <hex>] \
   [--snapshot  <snapshot-name>] \
   [--name      <display-name>] \
-  [--class     small|medium|large] \
-  [--cpu       <cores>] \
-  [--memory    <gb>] \
-  [--disk      <gb>]
+  [--provider-app <broker-app-id>] \
+  [--providers <a,b,…>] \
+  [--max-hourly-usd <decimal>] \
+  [--size <cpu,mem_gb,disk_gb>]
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--api` | `http://localhost:8080` | 0G Sandbox service URL |
+| `--api` | `http://localhost:8080` | 0G Sandbox service URL (a provider or an account broker) |
 | `--key` | `USER_KEY` env | User private key |
+| `--tls-pin` | `USER_TLS_PIN` env | SHA-256 of the server's TLS public key (see API subcommands) |
 | `--snapshot` | — | Snapshot name to use as the sandbox base |
 | `--name` | — | Sandbox display name |
+| `--provider-app` | — | Account broker only: create on this provider app id |
+| `--providers` | — | Account broker only: provider app ids the broker may choose from, comma-separated |
+| `--max-hourly-usd` | — | Account broker only: refuse a sandbox that costs more than this per hour, in US dollars; exact to six decimals (`0.1` = 100000 micro-dollars). Zero, negative, or finer values are refused before anything is sent |
+| `--size` | — | Account broker only: the exact size the sandbox must have, `cpu,mem_gb,disk_gb` (e.g. `2,4,10`) |
 | `--class` | — | Preset resource class: `small`, `medium`, or `large` |
 | `--cpu` | — | CPU cores (overrides `--class`) |
 | `--memory` | — | Memory in GB (overrides `--class`) |
 | `--disk` | — | Disk in GB (overrides `--class`) |
 | `--sealed` | `false` | Create a sealed sandbox: injects TEE attestation, blocks SSH and toolbox access |
 | `--ports` | — | Comma-separated public port allowlist (e.g. `8080,3000`). Only these ports are publicly reachable; all others require preview auth. Empty = all ports public. Max 16; system ports 22222/2280/33333 rejected; immutable after create; sealed sandboxes must include 8080 |
+
+Each broker flag sends exactly its own field: a flag that is not given sends
+nothing. A create answered by a broker prints, before the JSON, one line with
+what it chose: `Provider <id>, $0.0829 per hour`.
 
 **Example**
 
@@ -692,6 +713,69 @@ go run ./cmd/user/ snapshots \
   --api  <0g-sandbox-url> \
   [--key <hex>]
 ```
+
+---
+
+#### `listings`
+
+The price list of an account broker (`GET /v1/listings`, key not needed —
+that is what a create against a broker costs before paying). One line per
+provider and snapshot, cheapest first, with the price per hour the broker
+locked in; a provider that offers only sealed sandboxes says `sealed only`,
+and a suspended provider gets one line with its reason and no price. Pointed
+at a provider (404/403) it says that the address is not an account broker.
+
+```bash
+go run ./cmd/user/ listings \
+  --api  <broker-url> \
+  [--json]
+```
+
+```
+prov-1  s-small  1 cpu  2 GB mem  10 GB disk  $0.0198 per hour
+prov-1  s-base  2 cpu  4 GB mem  10 GB disk  $0.0378 per hour
+prov-2  s-big  4 cpu  8 GB mem  50 GB disk  $0.0738 per hour  sealed only
+prov-3  suspended: the registry lookup failed
+```
+
+`--json` prints the answer of the broker as it is.
+
+---
+
+#### A worked example against a broker
+
+```bash
+# The pin is the SHA-256 of the broker's TLS key, from the scan of the
+# broker's app id; a broker serves its own attested certificate.
+export USER_TLS_PIN=0x<sha-256-of-the-brokers-tls-key>
+export USER_KEY=0x<your-0g-account-key>
+
+BROKER=https://broker.example.org
+
+# 1. What does it offer? No key needed.
+go run ./cmd/user/ listings --api $BROKER
+
+# 2. Create through whichever provider is cheapest, but never above
+#    $0.20 per hour, on the snapshot s-base.
+go run ./cmd/user/ create --api $BROKER --snapshot s-base \
+  --max-hourly-usd 0.20
+# Provider prov-1, $0.0378 per hour
+# Created sandbox: { "id": "sbx-7", … }
+
+# 3. Lifecyle as against a provider; a delete the provider did not
+#    confirm yet says so.
+go run ./cmd/user/ list --api $BROKER
+go run ./cmd/user/ stop --api $BROKER --id sbx-7
+go run ./cmd/user/ start --api $BROKER --id sbx-7
+go run ./cmd/user/ delete --api $BROKER --id sbx-7
+# Deleting sandbox sbx-7: the provider has not confirmed it yet
+```
+
+Errors answer in plain sentences: `unauthorized` says to check the clock and
+that `--api` is the right server, `no_provider` says how many providers each
+exclusion removed, `create_unanswered` says to look at `list` in a few minutes
+before creating again (a sandbox that still appears is removed by the broker),
+and `account_unavailable` is the one worth a retry.
 
 ---
 
