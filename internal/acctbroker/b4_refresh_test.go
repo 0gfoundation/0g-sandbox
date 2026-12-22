@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -288,7 +287,7 @@ func TestB4DefiniteAnswersSuspendAtOnce(t *testing.T) {
 
 func TestB4UnverifiedAppSuspendsAtOnce(t *testing.T) {
 	f := newB4Fixture(t, "prov-a")
-	f.reg.errs = map[string]error{"prov-a": errors.New("tapp answers NotFound")}
+	f.reg.errs = map[string]error{"prov-a": fmt.Errorf("tapp answers: %w", ErrAppNotVerified)}
 	f.refresh()
 	l := f.listing("prov-a")
 	if l.State != ListingSuspended {
@@ -370,6 +369,26 @@ func TestB4AHangingProviderDoesNotDelayTheOthers(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("a hanging provider delayed the others for %s", time.Since(start))
+}
+
+func TestB4AHangingProviderDoesNotHoldThePassLongerThanItsCap(t *testing.T) {
+	setLimit(t, &listingWorkerTimeout, 300*time.Millisecond)
+	f := newB4Fixture(t, "prov-a", "prov-b")
+	f.srvs["prov-a"].hangListed.Store(true)
+	start := time.Now()
+	f.refresh()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("a hanging provider held the pass for %s beyond its worker cap", elapsed)
+	}
+	if state := f.listing("prov-b").State; state != ListingListed {
+		t.Fatalf("prov-b state = %s, want listed", state)
+	}
+	for i := 0; i < 2; i++ {
+		f.refresh()
+		if state := f.listing("prov-a").State; state != ListingListed {
+			t.Fatalf("prov-a state after hang %d = %s, want listed while under the streak", i+1, state)
+		}
+	}
 }
 
 func TestB4ADelistingDuringThePassSurvives(t *testing.T) {

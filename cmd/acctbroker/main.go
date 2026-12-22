@@ -349,8 +349,18 @@ func recoverPass(log *zap.Logger, name string, body func()) {
 	body()
 }
 
+var (
+	listingRefreshEvery = 10 * time.Minute
+	listingRetryEvery   = time.Minute
+)
+
 func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg *passTracker) {
-	t := time.NewTicker(10 * time.Minute)
+	go runListingPass(ctx, log, listingRefreshEvery, "listings", b.RefreshListings, wg)
+	go runListingPass(ctx, log, listingRetryEvery, "listing-retry", b.RefreshFailingListings, wg)
+}
+
+func runListingPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
@@ -360,9 +370,9 @@ func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg 
 			if !wg.begin() {
 				return
 			}
-			recoverPass(log, "listings", func() {
-				if err := b.RefreshListings(ctx); err != nil {
-					log.Warn("listing refresh failed", zap.Error(err))
+			recoverPass(log, name, func() {
+				if err := pass(ctx); err != nil {
+					log.Warn("listing pass failed", zap.String("pass", name), zap.Error(err))
 				}
 			})
 			wg.end()

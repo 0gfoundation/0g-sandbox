@@ -189,6 +189,9 @@ type Broker struct {
 	insecureListings bool
 	refreshBackoff   refreshBackoff
 	refreshDeficit   atomic.Int64
+	listingFailMu    sync.Mutex
+	listingFails     map[string]int
+	listingInFlight  sync.Map
 	reportLocks      sync.Map
 	feedStuckMu      sync.Mutex
 	feedStuckSince   map[string]time.Time

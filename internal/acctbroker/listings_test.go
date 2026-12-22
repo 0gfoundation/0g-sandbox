@@ -274,7 +274,7 @@ func TestSubmitListingRefusesChainIDMismatch(t *testing.T) {
 	assertCode(t, body, http.StatusBadRequest)
 }
 
-func TestRefreshSuspendsOnResolverFailureAndRelists(t *testing.T) {
+func TestRefreshKeepsAResolverFailureListedThenSuspendsAndRelists(t *testing.T) {
 	f := newListingFixture(t)
 	body := f.submit("prov-1", nil, nil)
 	assertCode(t, body, http.StatusOK)
@@ -284,8 +284,20 @@ func TestRefreshSuspendsOnResolverFailureAndRelists(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := f.store.GetListing(context.Background(), "prov-1")
+	if l.State != ListingListed {
+		t.Fatalf("state after one resolver failure = %s", l.State)
+	}
+	for i := 0; i < 2; i++ {
+		if err := f.br.RefreshListings(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, _ = f.store.GetListing(context.Background(), "prov-1")
 	if l.State != ListingSuspended {
-		t.Fatalf("state after resolver failure = %s", l.State)
+		t.Fatalf("state after the third resolver failure = %s", l.State)
+	}
+	if l.RefreshNote != "resolver failed" {
+		t.Fatalf("suspend note = %q", l.RefreshNote)
 	}
 	res.fail = false
 	if err := f.br.RefreshListings(context.Background()); err != nil {
@@ -297,17 +309,23 @@ func TestRefreshSuspendsOnResolverFailureAndRelists(t *testing.T) {
 	}
 }
 
-func TestRefreshSuspendsOnInfoFailure(t *testing.T) {
+func TestRefreshKeepsAnInfoFailureListedThenSuspends(t *testing.T) {
 	f := newListingFixture(t)
 	body := f.submit("prov-1", nil, nil)
 	assertCode(t, body, http.StatusOK)
 	f.br.InfoClient.(*fakeInfo).fail = true
-	if err := f.br.RefreshListings(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	l, _ := f.store.GetListing(context.Background(), "prov-1")
-	if l.State != ListingSuspended {
-		t.Fatalf("state after info failure = %s", l.State)
+	for i := 0; i < 3; i++ {
+		if err := f.br.RefreshListings(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		l, _ := f.store.GetListing(context.Background(), "prov-1")
+		want := ListingListed
+		if i == 2 {
+			want = ListingSuspended
+		}
+		if l.State != want {
+			t.Fatalf("state after info failure %d = %s, want %s", i+1, l.State, want)
+		}
 	}
 }
 

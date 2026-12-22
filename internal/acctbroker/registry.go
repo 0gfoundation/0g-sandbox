@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -36,12 +37,22 @@ func NewChainOwnerReader(rpcURL, registryAddress string) (*ChainOwnerReader, err
 	return &ChainOwnerReader{client: client, tapp: tapp}, nil
 }
 
+var ErrAppNotVerified = errors.New("acctbroker: the app is not verified")
+
 func (c *ChainOwnerReader) AppOwner(ctx context.Context, appID string) (common.Address, error) {
 	info, err := c.tapp.GetAppInfo(&bind.CallOpts{Context: ctx}, appID)
 	if err != nil {
+		if isChainNotFound(err) {
+			return common.Address{}, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
+		}
 		return common.Address{}, fmt.Errorf("tapp.GetAppInfo: %w", err)
 	}
 	return info.Owner, nil
+}
+
+func isChainNotFound(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "execution reverted") || strings.Contains(msg, "revert")
 }
 
 func (c *ChainOwnerReader) Close() error {
