@@ -81,6 +81,7 @@ type OrderWindow struct {
 	SandboxID     string
 	WindowStart   int64
 	RunSecs       int64
+	RanSince      bool
 }
 
 type UsageItem struct {
@@ -208,10 +209,9 @@ type Store interface {
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
-	MoveOrderOwner(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict) (bool, error)
-	MarkOrderStarted(ctx context.Context, orderID string, startedAt int64) error
+	StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict) (bool, error)
 	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
-	RestoreOrderOwner(ctx context.Context, order *Order, from Key, now int64) error
+	UndoStart(ctx context.Context, before *Order, startedAt, now int64) error
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
 	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error

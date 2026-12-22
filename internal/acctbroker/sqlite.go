@@ -574,7 +574,7 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 	}
 	defer tx.Rollback()
 	var heldBy string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE sandbox_id=? AND id!=? LIMIT 1`, sandboxID, id).Scan(&heldBy)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE sandbox_id=? AND sandbox_id != '' AND id!=? LIMIT 1`, sandboxID, id).Scan(&heldBy)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -613,14 +613,14 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 	return nil
 }
 
-func (s *SQLiteStore) MoveOrderOwner(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict) (bool, error) {
+func (s *SQLiteStore) StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, updated_at=? WHERE id=? AND state=?`,
-		principalID, keyID, tv.RefreshedAt, orderID, string(OrderOpen))
+	res, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, started_at=?, updated_at=? WHERE id=? AND state=?`,
+		principalID, keyID, startedAt, tv.RefreshedAt, orderID, string(OrderOpen))
 	if err != nil {
 		return false, wrapUnique(err)
 	}
@@ -644,37 +644,22 @@ func (s *SQLiteStore) MoveOrderOwner(ctx context.Context, orderID, principalID, 
 	return n == 1, nil
 }
 
-func (s *SQLiteStore) RestoreOrderOwner(ctx context.Context, order *Order, from Key, now int64) error {
-	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?, key_id=?, updated_at=? WHERE id=? AND principal_id=? AND key_id=?`,
-		order.PrincipalID, order.KeyID, now, order.ID, from.PrincipalID, from.KeyID)
+func (s *SQLiteStore) UndoStart(ctx context.Context, before *Order, startedAt, now int64) error {
+	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?, key_id=?, started_at=?, updated_at=? WHERE id=? AND started_at=?`,
+		before.PrincipalID, before.KeyID, before.StartedAt, now, before.ID, startedAt)
 	return err
 }
 
-func (s *SQLiteStore) MarkOrderStarted(ctx context.Context, orderID string, startedAt int64) error {
-	s.queries.Add(1)
-	res, err := s.db.ExecContext(ctx, `UPDATE orders SET started_at=?, updated_at=? WHERE id=? AND state=?`,
-		startedAt, startedAt, orderID, string(OrderOpen))
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return ErrBackwardState
-	}
-	return nil
-}
-
 func (s *SQLiteStore) NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error) {
-	rows, err := s.query(ctx, `SELECT o.provider_app_id, o.sandbox_id, w.window_start, w.run_secs
+	rows, err := s.query(ctx, `SELECT o.provider_app_id, o.sandbox_id, w.window_start, w.run_secs,
+		EXISTS (SELECT 1 FROM usage_windows r WHERE r.provider_app_id = o.provider_app_id AND r.sandbox_id = o.sandbox_id AND r.run_secs > 0
+			AND r.window_start > MAX(o.started_at, o.created_at) - 60 AND r.window_start <= MAX(o.started_at, o.created_at) + ?)
 		FROM orders o JOIN usage_windows w
 		ON w.provider_app_id = o.provider_app_id AND w.sandbox_id = o.sandbox_id
 		WHERE o.account_id = ? AND o.state IN (?, ?)
 		AND w.window_start = (SELECT MAX(x.window_start) FROM usage_windows x
 			WHERE x.provider_app_id = o.provider_app_id AND x.sandbox_id = o.sandbox_id)`,
-		accountID, string(OrderPlacing), string(OrderOpen))
+		comingUpSecs, accountID, string(OrderPlacing), string(OrderOpen))
 	if err != nil {
 		return nil, err
 	}
@@ -682,7 +667,7 @@ func (s *SQLiteStore) NewestOrderWindowsByAccount(ctx context.Context, accountID
 	out := map[OrderWindowKey]OrderWindow{}
 	for rows.Next() {
 		var w OrderWindow
-		if err := rows.Scan(&w.ProviderAppID, &w.SandboxID, &w.WindowStart, &w.RunSecs); err != nil {
+		if err := rows.Scan(&w.ProviderAppID, &w.SandboxID, &w.WindowStart, &w.RunSecs, &w.RanSince); err != nil {
 			return nil, err
 		}
 		out[OrderWindowKey{ProviderAppID: w.ProviderAppID, SandboxID: w.SandboxID}] = w
@@ -703,7 +688,7 @@ func (s *SQLiteStore) GetOrder(ctx context.Context, id string) (*Order, error) {
 }
 
 func (s *SQLiteStore) FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error) {
-	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE provider_app_id=? AND sandbox_id=?`, providerAppID, sandboxID)
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE provider_app_id=? AND sandbox_id=? AND sandbox_id != ''`, providerAppID, sandboxID)
 	if err != nil {
 		return nil, err
 	}
@@ -799,7 +784,8 @@ func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEnt
 }
 
 func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context) ([]string, error) {
-	rows, err := s.query(ctx, `SELECT DISTINCT account_id FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id != ''`)
+	rows, err := s.query(ctx, `SELECT account_id FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id != ''
+		GROUP BY account_id ORDER BY MIN(seq)`)
 	if err != nil {
 		return nil, err
 	}
@@ -949,7 +935,7 @@ func (s *SQLiteStore) abandonPlacingTx(ctx context.Context, orderID string, now 
 	retainID := ""
 	if sandboxID != "" && providerAppID != "" {
 		var clash string
-		qerr := tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE provider_app_id=? AND sandbox_id=? AND id!=? LIMIT 1`,
+		qerr := tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE provider_app_id=? AND sandbox_id=? AND sandbox_id != '' AND id!=? LIMIT 1`,
 			providerAppID, sandboxID, orderID).Scan(&clash)
 		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
 			return qerr
@@ -993,7 +979,7 @@ func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, 
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
 		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)
 		AND NOT EXISTS
-		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=?)`,
+		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND sandbox_id != '' AND state=? AND id!=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
 		orderID, sandboxID, providerAppID, sandboxID, string(OrderOpen), orderID)
 	if err != nil {
@@ -1201,14 +1187,14 @@ func (s *SQLiteStore) EnqueueProviderDelete(ctx context.Context, orderID, provid
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
 		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)
 		AND NOT EXISTS
-		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=?)`,
+		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND sandbox_id != '' AND state=? AND id!=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
 		orderID, sandboxID, providerAppID, sandboxID, string(OrderOpen), orderID)
 	return wrapUnique(err)
 }
 
 func (s *SQLiteStore) OpenOrderHoldingSandbox(ctx context.Context, providerAppID, sandboxID, exceptOrderID string) (string, error) {
-	rows, err := s.query(ctx, `SELECT id FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=? LIMIT 1`,
+	rows, err := s.query(ctx, `SELECT id FROM orders WHERE provider_app_id=? AND sandbox_id=? AND sandbox_id != '' AND state=? AND id!=? LIMIT 1`,
 		providerAppID, sandboxID, string(OrderOpen), exceptOrderID)
 	if err != nil {
 		return "", err

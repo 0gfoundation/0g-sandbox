@@ -36,7 +36,8 @@ func TestAStartThatWasRefusedLeavesTheBillWhereItWas(t *testing.T) {
 		starter bool
 	}{
 		{"refused", func() (int, []byte, error) { return http.StatusConflict, []byte(`{"error":"busy"}`), nil }, false},
-		{"failed at the provider", func() (int, []byte, error) { return http.StatusInternalServerError, []byte(`{}`), nil }, false},
+		{"failed at the provider", func() (int, []byte, error) { return http.StatusInternalServerError, []byte(`{}`), nil }, true},
+		{"not ready", func() (int, []byte, error) { return http.StatusServiceUnavailable, []byte(`{}`), nil }, false},
 		{"never sent", func() (int, []byte, error) { return 0, nil, ErrRequestUnsent }, false},
 		{"not answered", func() (int, []byte, error) { return 0, nil, ErrRequestUnanswered }, true},
 	} {

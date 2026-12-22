@@ -603,6 +603,15 @@ func cleanProviderText(s string, limit int) string {
 	return string(runes)
 }
 
+// A 5xx other than 503, like no answer at all, can hide a start that the runtime
+// accepted: then its sender stays the payer.
+func startRefused(status int, err error) bool {
+	if err != nil {
+		return errors.Is(err, ErrRequestUnsent)
+	}
+	return status == http.StatusServiceUnavailable || status/100 != 2 && status < 500
+}
+
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	uc, body, ok := b.authenticate(w, r, userBodyLimit)
 	if !ok {
@@ -644,7 +653,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"key_id":       uc.key.KeyID,
 	}
 	start := strings.HasSuffix(forwardPath, "/start")
-	moved := false
+	started, startedAt, before := false, int64(0), order
 	if start {
 		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
 		if err != nil {
@@ -671,24 +680,25 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
 			}
-			if err := b.Store.MarkOrderStarted(r.Context(), order.ID, b.Now().Unix()); err != nil {
+			fresh, err := b.Store.GetOrder(r.Context(), order.ID)
+			if err != nil {
 				return cover, err
 			}
+			before, startedAt = fresh, max(b.Now().Unix(), fresh.StartedAt+1)
 			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
-			var err error
-			moved, err = b.Store.MoveOrderOwner(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, tv)
+			started, err = b.Store.StartOrder(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, startedAt, tv)
 			return cover, err
 		}()
-		if errors.Is(err, ErrBackwardState) {
-			writeUserError(w, http.StatusNotFound, "not_found", nil)
-			return
-		}
 		if err != nil {
 			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
 		}
 		if cover.Short {
 			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalanceExtra(cover))
+			return
+		}
+		if !started {
+			writeUserError(w, http.StatusNotFound, "not_found", nil)
 			return
 		}
 	}
@@ -703,9 +713,9 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	}
 	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
 	saveCtx := context.WithoutCancel(r.Context())
-	if refused := errors.Is(err, ErrRequestUnsent) || err == nil && (status < 200 || status >= 300); moved && refused {
-		if rerr := b.Store.RestoreOrderOwner(saveCtx, order, uc.key, b.Now().Unix()); rerr != nil {
-			zap.L().Warn("could not move the order back after a refused start", zap.String("order", order.ID), zap.Error(rerr))
+	if started && startRefused(status, err) {
+		if uerr := b.Store.UndoStart(saveCtx, before, startedAt, b.Now().Unix()); uerr != nil {
+			zap.L().Warn("could not take back a refused start", zap.String("order", order.ID), zap.Error(uerr))
 		}
 	}
 	if err != nil {

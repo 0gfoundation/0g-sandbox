@@ -14,6 +14,7 @@ type historyStore struct {
 	*SQLiteStore
 	orderIDs, sandboxIDs []string
 	next                 int64
+	opened               int
 }
 
 func newHistoryStore(t *testing.T, minutes, others int) *historyStore {
@@ -121,6 +122,24 @@ func TestAMinuteCostsTheSameHoweverLongTheHistory(t *testing.T) {
 		}},
 		{"look for creates left unanswered", func(h *historyStore) error {
 			_, err := h.StuckPlacingOrders(ctx, 2, 2, 100)
+			return err
+		}},
+		{"open an order", func(h *historyStore) error {
+			h.opened++
+			id := fmt.Sprintf("new-%d", h.opened)
+			o := &Order{ID: id, ProviderAppID: "prov-1", AccountID: "acc-1", PrincipalID: "pr", KeyID: "key", CPU: 2, MemGB: 4, DiskGB: 10,
+				Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1}, State: OrderPlacing, CreatedAt: 1, UpdatedAt: 1}
+			if err := h.CreateOrder(ctx, o); err != nil {
+				return err
+			}
+			return h.SetOrderOpen(ctx, id, id, o.CPU, o.MemGB, o.DiskGB, o.Rate)
+		}},
+		{"find an order by its sandbox", func(h *historyStore) error {
+			_, err := h.FindOrderBySandbox(ctx, "prov-1", "sbx-1")
+			return err
+		}},
+		{"look who else holds a sandbox", func(h *historyStore) error {
+			_, err := h.OpenOrderHoldingSandbox(ctx, "prov-1", "sbx-1", "order-1")
 			return err
 		}},
 		{"list deletes that are due", func(h *historyStore) error {

@@ -42,11 +42,17 @@ type coverResult struct {
 	Err    error
 }
 
-func orderAtRest(o *Order, w OrderWindow, hasWindow bool) bool {
-	if !hasWindow {
+// A sandbox that is being created or restored reports minutes without a run
+// second for a while. It counts as running until it has run once since its last
+// start, or until nothing came of that start for this long.
+const comingUpSecs = 1800
+
+func orderAtRest(o *Order, w OrderWindow, now int64) bool {
+	since := max(o.StartedAt, o.CreatedAt)
+	if w.RunSecs != 0 || w.WindowStart <= since {
 		return false
 	}
-	return w.RunSecs == 0 && w.WindowStart > o.StartedAt
+	return w.RanSince || now-since > comingUpSecs
 }
 
 func scopeCountsScope(sc Scope, o *Order) bool {
@@ -88,7 +94,7 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 			}
 			if o.State == OrderOpen {
 				key := OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}
-				if w, ok := windows[key]; ok && orderAtRest(o, w, true) {
+				if w, ok := windows[key]; ok && orderAtRest(o, w, b.Now().Unix()) {
 					continue
 				}
 			}

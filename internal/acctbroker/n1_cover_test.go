@@ -108,8 +108,13 @@ func n1Call(t *testing.T, f *userFixture, key *ecdsa.PrivateKey, method, path st
 
 func n1RestWindow(t *testing.T, f *userFixture, provider, sandbox string, windowStart int64) {
 	t.Helper()
+	n1Window(t, f, provider, sandbox, windowStart, 0)
+}
+
+func n1Window(t *testing.T, f *userFixture, provider, sandbox string, windowStart, runSecs int64) {
+	t.Helper()
 	row := windowRow{SandboxID: sandbox, WindowStart: windowStart,
-		ItemJSON: []byte(`{}`), AnswerJSON: []byte(`{"verdict":"continue"}`), AccountItems: []byte(`[]`), RunSecs: 0}
+		ItemJSON: []byte(`{}`), AnswerJSON: []byte(`{"verdict":"continue"}`), AccountItems: []byte(`[]`), RunSecs: runSecs}
 	if _, err := f.store.InsertUsageWindowsBatch(context.Background(), provider, []windowRow{row}); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +197,7 @@ func TestN1SecondCreateIsRefusedWhileTheFirstRuns(t *testing.T) {
 	if code3 != http.StatusOK {
 		t.Fatalf("stop: %d %s", code3, body3)
 	}
+	n1Window(t, f, "prov-1", sbx, f.br.Now().Unix(), 30)
 	n1RestWindow(t, f, "prov-1", sbx, f.br.Now().Unix()+60)
 	code4, body4 := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, nil), nil)
 	if code4 != http.StatusOK {
@@ -337,6 +343,7 @@ func TestN1StartOfTheOnlySandboxIsNotCountedTwice(t *testing.T) {
 	if code4 != http.StatusForbidden {
 		t.Fatalf("a create while the restarted sandbox runs: %d %s", code4, body4)
 	}
+	n1Window(t, f, "prov-1", sbx, f.br.Now().Unix()+60, 30)
 	n1RestWindow(t, f, "prov-1", sbx, f.br.Now().Unix()+120)
 	code5, body5 := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, nil), nil)
 	if code5 != http.StatusOK {
