@@ -18,7 +18,7 @@ func TestRetireTreatsADestroyedSandboxAsGone(t *testing.T) {
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
 	f.clock.t = anchor + 700
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "already destroyed", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "already destroyed"})
 	if err != nil {
 		t.Fatalf("a sandbox Daytona still returns in a destroyed state counts as gone, got %v", err)
 	}

@@ -31,7 +31,7 @@ func TestRetireClosesAMissingUnconfirmedRecord(t *testing.T) {
 	runTicks(t, f, []int64{anchor + 15, anchor + 615}, [][]daytona.Sandbox{{}, {}})
 	f.clock.t = anchor + 700
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck since tuesday", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck since tuesday"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestRetireClosesAMissingUnconfirmedRecord(t *testing.T) {
 func TestRetireRefusesAnUnknownOrder(t *testing.T) {
 	f := newFixture(t)
 	f.sampler = samplerWithAlerter(t, f, &detailAlerter{}, brokenGetter)
-	if _, err := f.sampler.RetireOrder(context.Background(), "o-nobody", "gone", false); !errors.Is(err, ErrOrderNotFound) {
+	if _, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-nobody", Reason: "gone"}); !errors.Is(err, ErrOrderNotFound) {
 		t.Fatalf("retire of an unknown order must be refused, got %v", err)
 	}
 }
@@ -94,7 +94,7 @@ func TestRetireRefusesAnAlreadyClosedOrder(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor, anchor + 15}, [][]daytona.Sandbox{{}, {}})
 	f.clock.t = anchor + 30
-	if _, err := f.sampler.RetireOrder(context.Background(), "o-sb", "again", false); !errors.Is(err, ErrOrderClosed) {
+	if _, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "again"}); !errors.Is(err, ErrOrderClosed) {
 		t.Fatalf("retire of an already closed order must be refused, got %v", err)
 	}
 }

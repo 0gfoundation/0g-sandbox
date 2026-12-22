@@ -25,7 +25,7 @@ func TestForcedRetireTreatsAFailingLookupAsAnExistingSandbox(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{labellessRunning("sb")}})
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", true)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck", Force: true})
 	if err != nil {
 		t.Fatalf("a forced retire must get past a failing lookup, got %v", err)
 	}
@@ -72,7 +72,7 @@ func TestUnforcedRetireKeepsRefusingAFailingLookup(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{labellessRunning("sb")}})
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck"})
 	if !errors.Is(err, ErrLookupUnavailable) {
 		t.Fatalf("without force a failing lookup must keep answering ErrLookupUnavailable, got %v %v", res, err)
 	}

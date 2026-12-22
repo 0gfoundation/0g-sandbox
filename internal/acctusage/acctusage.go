@@ -1014,12 +1014,21 @@ type OrderView struct {
 	Closed       bool   `json:"closed"`
 }
 
+type RetireRequest struct {
+	OrderID string
+	Reason  string
+	Wallet  string
+	Force   bool
+}
+
 type RetireIntent struct {
-	OrderID string `json:"order_id"`
-	Reason  string `json:"reason"`
-	Wallet  string `json:"wallet"`
-	Force   bool   `json:"force"`
-	Time    int64  `json:"time"`
+	OrderID   string `json:"order_id"`
+	SandboxID string `json:"sandbox_id"`
+	Reason    string `json:"reason"`
+	Wallet    string `json:"wallet"`
+	Force     bool   `json:"force"`
+	Stop      bool   `json:"stop"`
+	Time      int64  `json:"time"`
 }
 
 func (l *Ledger) StoreRetireIntent(ctx context.Context, in RetireIntent) error {
@@ -1045,8 +1054,8 @@ func (l *Ledger) GetRetireIntent(ctx context.Context, orderID string) (*RetireIn
 	return &in, nil
 }
 
-func (l *Ledger) ClearRetireIntent(ctx context.Context, orderID string) error {
-	return l.rdb.Del(ctx, retireIntentKeyPrefix+orderID).Err()
+func (l *Ledger) recordRetire(ctx context.Context, orderID string, e events.Event) error {
+	return events.PushOnce(ctx, l.rdb, retireIntentKeyPrefix+orderID, e)
 }
 
 func (l *Ledger) ListRetireIntentOrders(ctx context.Context) ([]string, error) {
@@ -1068,10 +1077,6 @@ func (l *Ledger) ListRetireIntentOrders(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (l *Ledger) PushAudit(ctx context.Context, e events.Event) error {
-	return events.Push(ctx, l.rdb, e)
-}
-
 type RetireResult struct {
 	Record     *Record
 	StopQueued bool
@@ -1085,141 +1090,158 @@ var ErrLookupUnavailable = errors.New("acctusage: sandbox lookup unavailable")
 
 var ErrLockBusy = errors.New("acctusage: the sampler is busy")
 
+var ErrRetireNotRecorded = errors.New("acctusage: the retire could not be recorded")
+
 const DefaultRetireLockWait = 20 * time.Second
 
-func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force bool) (*RetireResult, error) {
+func (s *Sampler) RetireOrder(ctx context.Context, req RetireRequest) (*RetireResult, error) {
 	if !s.lockFor(ctx) {
 		return nil, ErrLockBusy
 	}
 	defer s.unlock()
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {
-		return nil, err
+		return nil, notRecorded(err)
 	}
-	var rec *Record
-	for _, r := range recs {
-		if r.OrderID == orderID {
-			rec = r
-			break
-		}
+	rec := recordOfOrder(recs, req.OrderID)
+	intent, err := s.ledger.GetRetireIntent(ctx, req.OrderID)
+	if err != nil {
+		return nil, notRecorded(err)
 	}
-	if rec == nil {
-		return nil, ErrOrderNotFound
-	}
-	intent, ierr := s.ledger.GetRetireIntent(ctx, orderID)
-	if ierr != nil {
-		s.log.Error("acctusage: the retire intent could not be read", zap.String("order", orderID), zap.Error(ierr))
-	}
-	if intent != nil {
-		reason = intent.Reason
-		force = intent.Force
-	}
-	now := s.clock.Now().Unix()
-	if rec.Closed {
-		order, ok, oerr := s.ledger.OrderState(ctx, rec.OrderID)
-		if oerr != nil {
-			return nil, oerr
-		}
-		if ok && order.State == "closed" &&
-			!s.ledger.HasDeleteIntent(ctx, rec.SandboxID) && intent == nil {
-			return nil, ErrOrderClosed
-		}
-		s.forgetState(rec.SandboxID)
-		if err := s.closeOrder(ctx, rec, now); err != nil {
-			s.log.Error("acctusage: retire could not finish the interrupted close", zap.String("order", orderID), zap.Error(err))
+	if intent == nil {
+		if intent, err = s.decideRetire(ctx, req, rec); err != nil {
 			return nil, err
 		}
-		s.reportRetireOutcome(ctx, intent, orderID, reason, rec, false, false)
-		return &RetireResult{Record: rec}, nil
 	}
-	if s.Lookup == nil {
-		return nil, ErrLookupUnavailable
+	if err := s.finishRetire(context.WithoutCancel(ctx), intent, rec); err != nil {
+		s.log.Error("acctusage: a retire is recorded but could not be finished; the next tick goes on",
+			zap.String("order", req.OrderID), zap.Error(err))
+		return nil, err
 	}
-	sb, lerr := s.Lookup.GetSandbox(ctx, rec.SandboxID)
-	lookupFailed := lerr != nil && !errors.Is(lerr, daytona.ErrNotFound)
-	if lookupFailed && !force {
-		return nil, ErrLookupUnavailable
+	if rec == nil {
+		rec = &Record{SandboxID: intent.SandboxID, OrderID: intent.OrderID, Closed: true}
 	}
-	now = s.clock.Now().Unix()
-	if sb != nil {
-		if sb.ID != rec.SandboxID || strings.EqualFold(sb.State, "destroyed") {
-			sb = nil
-		}
-	}
-	win := now - now%WindowSeconds
-	if win <= rec.AckedWindow {
-		win = rec.AckedWindow + WindowSeconds
-	}
-	stopQueued := false
-	if sb != nil || lookupFailed {
-		if !force {
-			if sb != nil {
-				return nil, &SandboxExistsError{State: sb.State}
-			}
-			return nil, ErrLookupUnavailable
-		}
-		if s.QueueStop != nil {
-			if qerr := s.QueueStop(ctx, rec.SandboxID, "order_closed"); qerr != nil {
-				return nil, qerr
-			}
-			stopQueued = true
-		}
-		if lookupFailed {
-			win += WindowSeconds
-		}
-	}
-	s.forgetState(rec.SandboxID)
-	if cerr := s.closeRecord(ctx, rec, win, now); cerr != nil {
-		s.log.Error("acctusage: retire could not close the order", zap.String("order", orderID), zap.Error(cerr))
-		return nil, cerr
-	}
-	s.reportRetireOutcome(ctx, intent, orderID, reason, rec, force, stopQueued)
-	return &RetireResult{Record: rec, StopQueued: stopQueued}, nil
+	return &RetireResult{Record: rec, StopQueued: intent.Stop}, nil
 }
 
-func (s *Sampler) reportRetireOutcome(ctx context.Context, intent *RetireIntent, orderID, reason string, rec *Record, force, stopQueued bool) {
-	if intent != nil {
-		if err := s.auditRetireIntent(ctx, intent, rec, stopQueued); err != nil {
-			return
-		}
-		if err := s.ledger.ClearRetireIntent(ctx, orderID); err != nil {
-			s.log.Error("acctusage: the retire intent could not be cleared", zap.String("order", orderID), zap.Error(err))
-		}
-		return
-	}
-	s.notifyRetired(ctx, orderID, reason, rec, force, stopQueued)
+func notRecorded(err error) error {
+	return fmt.Errorf("%w: %w", ErrRetireNotRecorded, err)
 }
 
-func (s *Sampler) notifyRetired(ctx context.Context, orderID, reason string, rec *Record, force, stopQueued bool) {
-	s.log.Warn("acctusage: an operator retired a stuck account order",
-		zap.String("order", orderID), zap.String("sandbox", rec.SandboxID), zap.String("reason", reason),
-		zap.Bool("forced", force), zap.Bool("stop_queued", stopQueued))
-	s.alerter.Notify(ctx, alert.Kind("acctusage_order_retired"), alert.SeverityWarning,
-		"acctusage: an operator retired a stuck account order",
-		map[string]any{"order": orderID, "sandbox": rec.SandboxID, "reason": reason,
-			"forced": force, "stop_queued": stopQueued})
-}
-
-func (s *Sampler) auditRetireIntent(ctx context.Context, in *RetireIntent, rec *Record, stopQueued bool) error {
-	reason := in.Reason
-	if stopQueued {
-		reason += "; forced retire: a stop was queued for the sandbox"
-	}
-	s.log.Warn("acctusage: finishing a retire from its intent",
-		zap.String("order", in.OrderID), zap.String("sandbox", rec.SandboxID), zap.String("reason", in.Reason),
-		zap.Bool("forced", in.Force), zap.Bool("stop_queued", stopQueued))
-	s.alerter.Notify(ctx, alert.Kind("acctusage_order_retired"), alert.SeverityWarning,
-		"acctusage: an operator retired a stuck account order",
-		map[string]any{"order": in.OrderID, "sandbox": rec.SandboxID, "reason": in.Reason,
-			"wallet": in.Wallet, "forced": in.Force, "stop_queued": stopQueued})
-	if err := s.ledger.PushAudit(ctx, events.Event{
-		Type: events.TypeOrderRetired, Message: reason,
-		SandboxID: rec.SandboxID, User: in.Wallet, OrderID: in.OrderID,
-	}); err != nil {
-		s.log.Error("acctusage: the retire audit entry could not be written", zap.String("order", in.OrderID), zap.Error(err))
-		return err
+func recordOfOrder(recs []*Record, orderID string) *Record {
+	for _, rec := range recs {
+		if rec.OrderID == orderID {
+			return rec
+		}
 	}
 	return nil
+}
+
+func (s *Sampler) decideRetire(ctx context.Context, req RetireRequest, rec *Record) (*RetireIntent, error) {
+	order, known, err := s.ledger.OrderState(ctx, req.OrderID)
+	if err != nil {
+		return nil, notRecorded(err)
+	}
+	orderClosed := known && order.State == "closed"
+	mayExist := false
+	switch {
+	case rec == nil && orderClosed:
+		return nil, ErrOrderClosed
+	case rec == nil:
+		return nil, ErrOrderNotFound
+	case rec.Closed && orderClosed && !s.ledger.HasDeleteIntent(ctx, rec.SandboxID):
+		return nil, ErrOrderClosed
+	case !rec.Closed:
+		if mayExist, err = s.lookupForRetire(ctx, rec.SandboxID, req.Force); err != nil {
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, notRecorded(err)
+	}
+	intent := &RetireIntent{
+		OrderID: req.OrderID, SandboxID: rec.SandboxID, Reason: req.Reason, Wallet: req.Wallet,
+		Force: req.Force, Stop: mayExist && s.QueueStop != nil, Time: s.clock.Now().Unix(),
+	}
+	if err := s.ledger.StoreRetireIntent(ctx, *intent); err != nil {
+		return nil, notRecorded(err)
+	}
+	return intent, nil
+}
+
+func (s *Sampler) lookupForRetire(ctx context.Context, sandboxID string, force bool) (mayExist bool, err error) {
+	if s.Lookup == nil {
+		return false, ErrLookupUnavailable
+	}
+	sb, err := s.Lookup.GetSandbox(ctx, sandboxID)
+	if errors.Is(err, daytona.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		if force {
+			return true, nil
+		}
+		return false, ErrLookupUnavailable
+	}
+	if sb == nil || sb.ID != sandboxID || strings.EqualFold(sb.State, "destroyed") {
+		return false, nil
+	}
+	if !force {
+		return true, &SandboxExistsError{State: sb.State}
+	}
+	return true, nil
+}
+
+func (s *Sampler) finishRetire(ctx context.Context, intent *RetireIntent, rec *Record) error {
+	if rec != nil {
+		s.forgetState(rec.SandboxID)
+		now := s.clock.Now().Unix()
+		if rec.Closed {
+			if err := s.closeOrder(ctx, rec, now); err != nil {
+				return err
+			}
+		} else {
+			if intent.Stop {
+				if err := s.QueueStop(ctx, rec.SandboxID, "order_closed"); err != nil {
+					return err
+				}
+			}
+			if err := s.closeRecord(ctx, rec, retireWindow(rec, intent, now), now); err != nil {
+				return err
+			}
+		}
+	}
+	s.auditRetire(ctx, intent)
+	return nil
+}
+
+func retireWindow(rec *Record, intent *RetireIntent, now int64) int64 {
+	win := max(now-now%WindowSeconds, rec.AckedWindow+WindowSeconds)
+	if intent.Stop {
+		win += WindowSeconds
+	}
+	return win
+}
+
+func (s *Sampler) auditRetire(ctx context.Context, intent *RetireIntent) {
+	s.log.Warn("acctusage: an operator retired a stuck account order",
+		zap.String("order", intent.OrderID), zap.String("sandbox", intent.SandboxID), zap.String("reason", intent.Reason),
+		zap.Bool("forced", intent.Force), zap.Bool("stop_queued", intent.Stop))
+	s.alerter.Notify(ctx, alert.Kind("acctusage_order_retired"), alert.SeverityWarning,
+		"acctusage: an operator retired a stuck account order",
+		map[string]any{"order": intent.OrderID, "sandbox": intent.SandboxID, "reason": intent.Reason,
+			"wallet": intent.Wallet, "forced": intent.Force, "stop_queued": intent.Stop})
+	message := intent.Reason
+	if intent.Stop {
+		message += "; forced retire: a stop was queued for the sandbox"
+	}
+	if err := s.ledger.recordRetire(ctx, intent.OrderID, events.Event{
+		Type: events.TypeOrderRetired, Message: message,
+		SandboxID: intent.SandboxID, User: intent.Wallet, OrderID: intent.OrderID,
+	}); err != nil {
+		s.log.Error("acctusage: the retire's audit entry could not be written; the next tick tries again",
+			zap.String("order", intent.OrderID), zap.Error(err))
+	}
 }
 
 func (s *Sampler) finishRetireIntents(ctx context.Context) {
@@ -1228,54 +1250,22 @@ func (s *Sampler) finishRetireIntents(ctx context.Context) {
 		s.log.Error("acctusage: the retire intents could not be listed", zap.Error(err))
 		return
 	}
+	if len(orders) == 0 {
+		return
+	}
+	recs, err := s.ledger.Records(ctx)
+	if err != nil {
+		s.log.Error("acctusage: the records could not be listed for the retire intents", zap.Error(err))
+		return
+	}
 	for _, orderID := range orders {
-		in, err := s.ledger.GetRetireIntent(ctx, orderID)
-		if err != nil || in == nil {
-			continue
+		intent, err := s.ledger.GetRetireIntent(ctx, orderID)
+		if err == nil && intent != nil {
+			err = s.finishRetire(ctx, intent, recordOfOrder(recs, orderID))
 		}
-		recs, err := s.ledger.Records(ctx)
 		if err != nil {
-			s.log.Error("acctusage: the records could not be listed for a retire intent", zap.String("order", orderID), zap.Error(err))
-			continue
-		}
-		var rec *Record
-		for _, r := range recs {
-			if r.OrderID == orderID {
-				rec = r
-				break
-			}
-		}
-		if rec == nil {
-			if err := s.ledger.ClearRetireIntent(ctx, orderID); err != nil {
-				s.log.Error("acctusage: the retire intent could not be cleared", zap.String("order", orderID), zap.Error(err))
-			}
-			continue
-		}
-		stopQueued := false
-		if !rec.Closed {
-			if in.Force && s.QueueStop != nil {
-				if err := s.QueueStop(ctx, rec.SandboxID, "order_closed"); err != nil {
-					s.log.Error("acctusage: the forced stop of a retire intent", zap.String("sandbox", rec.SandboxID), zap.Error(err))
-					continue
-				}
-				stopQueued = true
-			}
-			now := s.clock.Now().Unix()
-			win := now - now%WindowSeconds
-			if win <= rec.AckedWindow {
-				win = rec.AckedWindow + WindowSeconds
-			}
-			s.forgetState(rec.SandboxID)
-			if cerr := s.closeRecord(ctx, rec, win, now); cerr != nil {
-				s.log.Error("acctusage: a retire intent's close", zap.String("order", orderID), zap.Error(cerr))
-				continue
-			}
-		}
-		if err := s.auditRetireIntent(ctx, in, rec, stopQueued); err != nil {
-			continue
-		}
-		if err := s.ledger.ClearRetireIntent(ctx, orderID); err != nil {
-			s.log.Error("acctusage: the retire intent could not be cleared", zap.String("order", orderID), zap.Error(err))
+			s.log.Error("acctusage: a recorded retire could not be finished; the next tick goes on",
+				zap.String("order", orderID), zap.Error(err))
 		}
 	}
 }

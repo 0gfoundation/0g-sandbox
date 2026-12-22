@@ -57,8 +57,7 @@ type resumeStep struct {
 }
 
 var resumeSteps = []resumeStep{
-	{name: "window write", cmd: "set", key: windowKeyPrefix, intentSeed: false},
-	{name: "record save", cmd: "set", key: ledgerKeyPrefix, intentSeed: false},
+	{name: "window and record", cmd: "set", key: windowKeyPrefix, intentSeed: false},
 	{name: "order key", cmd: "set", key: orderKeyPrefix, intentSeed: false},
 	{name: "intent clear", cmd: "del", key: deleteIntentKeyPrefix, intentSeed: true},
 }
@@ -67,7 +66,7 @@ func assertTheFailedStepLeftItsEffectMissing(t *testing.T, rf *resumeFixture, st
 	t.Helper()
 	bg := context.Background()
 	switch step.name {
-	case "window write":
+	case "window and record":
 		ws, err := rf.ledger.QueuedWindows(bg, 0, anchor+700)
 		if err != nil {
 			t.Fatal(err)
@@ -77,9 +76,8 @@ func assertTheFailedStepLeftItsEffectMissing(t *testing.T, rf *resumeFixture, st
 				t.Fatal("the armed window write must be the one that failed, not a later step")
 			}
 		}
-	case "record save":
 		if rec, err := rf.ledger.Get(bg, "sb"); err == nil && rec.Closed {
-			t.Fatal("the armed record save must be the one that failed, not a later step")
+			t.Fatal("the record must not be closed without its window")
 		}
 	case "order key":
 		if order, ok, err := rf.ledger.OrderState(bg, "o-sb"); err != nil || ok && order.State == "closed" {
@@ -126,12 +124,12 @@ func TestRetireRetryFinishesACloseThatFailedHalfWay(t *testing.T) {
 			}
 			arm := armFailOnce(rf, step.cmd, step.key)
 			arm()
-			_, rerr := rf.sampler.RetireOrder(context.Background(), "o-sb", "halfway", false)
+			_, rerr := rf.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "halfway"})
 			if rerr == nil {
 				t.Fatalf("a close failing at %s must fail the retire", step.name)
 			}
 			assertTheFailedStepLeftItsEffectMissing(t, rf, step)
-			res, err := rf.sampler.RetireOrder(context.Background(), "o-sb", "halfway", false)
+			res, err := rf.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "halfway"})
 			if err != nil {
 				t.Fatalf("the retire retry must finish the remaining close steps, got %v", err)
 			}
@@ -159,7 +157,7 @@ func TestATickFinishesACloseThatFailedHalfWay(t *testing.T) {
 			}
 			arm := armFailOnce(rf, step.cmd, step.key)
 			arm()
-			if _, err := rf.sampler.RetireOrder(context.Background(), "o-sb", "halfway", false); err == nil {
+			if _, err := rf.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "halfway"}); err == nil {
 				t.Fatalf("a close failing at %s must fail the retire", step.name)
 			}
 			rf.lister.frames = [][]daytona.Sandbox{{}}
@@ -167,10 +165,8 @@ func TestATickFinishesACloseThatFailedHalfWay(t *testing.T) {
 				t.Fatalf("the completing tick: %v", err)
 			}
 			assertOrderComplete(t, rf.fixture)
-			if step.intentSeed {
-				if n := alerter.count(alert.Kind("acctusage_order_retired")); n != 0 {
-					t.Fatalf("an interrupted retire with no intent must not be double-audited, got %d alerts", n)
-				}
+			if n := alerter.count(alert.Kind("acctusage_order_retired")); n != 1 {
+				t.Fatalf("the retire must be audited once, by the tick, got %d alerts", n)
 			}
 		})
 	}
@@ -182,11 +178,6 @@ func TestATickFinishesARetireWhoseRequestDiedHalfWay(t *testing.T) {
 			rf, _ := newResumeFixture(t)
 			alerter := &detailAlerter{}
 			rf.sampler = samplerWithAlerter(t, rf.fixture, alerter, goneGetter)
-			if err := rf.ledger.StoreRetireIntent(context.Background(), RetireIntent{
-				OrderID: "o-sb", Reason: "halfway", Wallet: "0xop", Time: anchor,
-			}); err != nil {
-				t.Fatal(err)
-			}
 			if step.intentSeed {
 				if err := rf.ledger.MarkDeleteIntent(context.Background(), "sb"); err != nil {
 					t.Fatal(err)
@@ -194,9 +185,11 @@ func TestATickFinishesARetireWhoseRequestDiedHalfWay(t *testing.T) {
 			}
 			arm := armFailOnce(rf, step.cmd, step.key)
 			arm()
-			if _, err := rf.sampler.RetireOrder(context.Background(), "o-sb", "halfway", false); err == nil {
+			req := RetireRequest{OrderID: "o-sb", Reason: "halfway", Wallet: "0xop"}
+			if _, err := rf.sampler.RetireOrder(context.Background(), req); err == nil {
 				t.Fatalf("a close failing at %s must fail the retire", step.name)
 			}
+			rf.sampler = samplerWithAlerter(t, rf.fixture, alerter, goneGetter)
 			rf.lister.frames = [][]daytona.Sandbox{{}}
 			if err := rf.sampler.Tick(context.Background()); err != nil {
 				t.Fatalf("the completing tick: %v", err)
@@ -206,11 +199,8 @@ func TestATickFinishesARetireWhoseRequestDiedHalfWay(t *testing.T) {
 			if ev == nil || ev.fields["reason"] != "halfway" || ev.fields["wallet"] != "0xop" {
 				t.Fatalf("the tick must audit the retire from its intent, got %+v", ev)
 			}
-			if _, err := rf.ledger.GetRetireIntent(context.Background(), "o-sb"); err != nil {
-				t.Fatal(err)
-			}
-			if in, _ := rf.ledger.GetRetireIntent(context.Background(), "o-sb"); in != nil {
-				t.Fatal("the intent must be removed once the tick finished the retire")
+			if in, err := rf.ledger.GetRetireIntent(context.Background(), "o-sb"); err != nil || in != nil {
+				t.Fatalf("the intent must be removed once the tick finished the retire, got %+v %v", in, err)
 			}
 		})
 	}

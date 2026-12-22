@@ -39,7 +39,7 @@ func TestARetireWhoseLookupAnswersAnotherIdTreatsTheSandboxAsGone(t *testing.T) 
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
 
-	if _, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", false); err != nil {
+	if _, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck"}); err != nil {
 		t.Fatalf("a retire whose lookup answers another id must treat the sandbox as gone, got %v", err)
 	}
 	rec, err := f.ledger.Get(context.Background(), "sb")

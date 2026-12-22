@@ -36,7 +36,7 @@ func TestRetireNamesTheMinuteItsLookupAnsweredIn(t *testing.T) {
 	postLookup := anchor + 58 + 66
 	done := make(chan retirement, 1)
 	go func() {
-		res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", false)
+		res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck"})
 		done <- retirement{res, err}
 	}()
 

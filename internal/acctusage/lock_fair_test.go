@@ -44,7 +44,7 @@ func TestARetireWaitingThroughOverrunningTicksGetsItsTurn(t *testing.T) {
 
 	retireDone := make(chan error, 1)
 	go func() {
-		_, err := f.sampler.RetireOrder(context.Background(), "o-sb", "fair", false)
+		_, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "fair"})
 		retireDone <- err
 	}()
 	select {

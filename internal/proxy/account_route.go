@@ -37,7 +37,7 @@ type AccountRoute struct {
 	Ledger       *acctusage.Ledger
 	Rate         AccountRate
 	MaxStaleSecs int64
-	Retire       func(ctx context.Context, orderID, reason string, force bool) (*acctusage.RetireResult, error)
+	Retire       func(ctx context.Context, req acctusage.RetireRequest) (*acctusage.RetireResult, error)
 	Orders       func(ctx context.Context) ([]acctusage.OrderView, bool, error)
 }
 
@@ -139,53 +139,28 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "a non-empty reason is required"})
 		return
 	}
-	retireCtx := c.Request.Context()
-	order, orderKnown, oerr := h.Account.Ledger.OrderState(retireCtx, orderID)
-	if oerr != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
-		return
-	}
-	if orderKnown && order.State == orderStateClosed {
-		c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
-		return
-	}
-	if in, ierr := h.Account.Ledger.GetRetireIntent(retireCtx, orderID); ierr == nil && in == nil {
-		if serr := h.Account.Ledger.StoreRetireIntent(retireCtx, acctusage.RetireIntent{
-			OrderID: orderID, Reason: body.Reason, Wallet: c.GetString("wallet_address"),
-			Force: body.Force, Time: time.Now().Unix(),
-		}); serr != nil {
-			h.log.Error("account route: the retire intent could not be stored", zap.String("order", orderID), zap.Error(serr))
-		}
-	}
-	res, err := h.Account.Retire(retireCtx, orderID, body.Reason, body.Force)
+	res, err := h.Account.Retire(c.Request.Context(), acctusage.RetireRequest{
+		OrderID: orderID, Reason: body.Reason, Wallet: c.GetString("wallet_address"), Force: body.Force,
+	})
 	if err != nil {
 		var exists *acctusage.SandboxExistsError
 		switch {
 		case errors.Is(err, acctusage.ErrOrderNotFound):
-			_ = h.Account.Ledger.ClearRetireIntent(retireCtx, orderID)
 			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
-			return
 		case errors.Is(err, acctusage.ErrOrderClosed):
-			_ = h.Account.Ledger.ClearRetireIntent(retireCtx, orderID)
 			c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
-			return
 		case errors.As(err, &exists):
-			_ = h.Account.Ledger.ClearRetireIntent(retireCtx, orderID)
 			c.JSON(http.StatusConflict, gin.H{"error": "sandbox_exists", "state": exists.State})
-			return
 		case errors.Is(err, acctusage.ErrLookupUnavailable):
-			if !body.Force {
-				_ = h.Account.Ledger.ClearRetireIntent(retireCtx, orderID)
-			}
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
-			return
 		case errors.Is(err, acctusage.ErrLockBusy):
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sampler busy"})
-			return
+		case errors.Is(err, acctusage.ErrRetireNotRecorded):
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: the retire could not be recorded; repeat it"})
 		default:
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "retire failed"})
-			return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "the retire is recorded but not finished yet; it is finished on its own, or repeat it"})
 		}
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"order_id": orderID, "sandbox_id": res.Record.SandboxID, "state": "retired", "stop_queued": res.StopQueued})
 }
@@ -461,7 +436,12 @@ func (h *Handler) accountCreate(c *gin.Context) {
 					h.log.Error("acctusage: mark delete intent after dropped publicPorts", zap.String("id", id), zap.Error(merr))
 				}
 				delReq := httptest.NewRequest(http.MethodDelete, "/api/sandbox/"+id, nil).WithContext(ctx)
-				h.rp.ServeHTTP(httptest.NewRecorder(), delReq)
+				deleted := httptest.NewRecorder()
+				h.rp.ServeHTTP(deleted, delReq)
+				if deleted.Code >= 300 && deleted.Code != http.StatusNotFound {
+					h.log.Error("account route: a sandbox that came back without its publicPorts could not be deleted; it is stopped as the sandbox of a closed order",
+						zap.String("id", id), zap.Int("status", deleted.Code))
+				}
 				led.SandboxID = id
 				led.State = orderStateClosed
 				led.ClosedAt = time.Now().Unix()
@@ -556,8 +536,12 @@ func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, 
 		return p, false
 	}
 	sb, err := h.dtona.GetSandbox(c.Request.Context(), id)
+	if errors.Is(err, daytona.ErrNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox not found"})
+		return p, false
+	}
 	if err != nil {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
 		return p, false
 	}
 	recordOwns := false

@@ -107,7 +107,7 @@ func TestCrashesAfterEachWriteOfACloseLeaveOneClosedItemForASectionFiveBroker(t 
 			arm := armFailOnce(rf, step.cmd, step.key)
 			arm()
 			f.clock.t = anchor + 700
-			if _, err := f.sampler.RetireOrder(context.Background(), "o-sb", "crash", false); err == nil {
+			if _, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "crash"}); err == nil {
 				t.Fatalf("a close failing at %s must fail", step.name)
 			}
 			f.lister.frames = [][]daytona.Sandbox{{}}

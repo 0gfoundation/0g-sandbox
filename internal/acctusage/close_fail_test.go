@@ -38,7 +38,7 @@ func TestRetireReportsAFailedCloseAndRetries(t *testing.T) {
 	fail := true
 	mr.Server().SetPreHook(failWritesHook(&fail))
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "boom", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "boom"})
 	if err == nil {
 		t.Fatalf("a close failure must fail the retire, got %+v", res)
 	}
@@ -51,7 +51,7 @@ func TestRetireReportsAFailedCloseAndRetries(t *testing.T) {
 	}
 
 	fail = false
-	res, err = f.sampler.RetireOrder(context.Background(), "o-sb", "boom", false)
+	res, err = f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "boom"})
 	if err != nil {
 		t.Fatalf("the retry must succeed once the store is back, got %v", err)
 	}

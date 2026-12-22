@@ -91,7 +91,7 @@ func TestRetireDuringATickIsSerialized(t *testing.T) {
 
 	retireDone := make(chan error, 1)
 	go func() {
-		_, err := f.sampler.RetireOrder(context.Background(), "o-sb", "race", false)
+		_, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "race"})
 		retireDone <- err
 	}()
 	select {
@@ -150,7 +150,7 @@ func TestRetireWaitsAtMostTheLockWaitForTheSampler(t *testing.T) {
 	tickDone := f.sampler.tickInBackground()
 	<-lister.entered
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "busy", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "busy"})
 	if res != nil || !errors.Is(err, ErrLockBusy) {
 		t.Fatalf("retire must give up waiting for the sampler, got %+v %v", res, err)
 	}

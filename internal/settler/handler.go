@@ -256,17 +256,19 @@ func newStopToken() string {
 func stopMarkerValue(reason, token string, stopOnly bool) string {
 	v := reason + "|" + token
 	if stopOnly {
-		v += "|account"
+		v += stopOnlyMark
 	}
 	return v
 }
 
+const stopOnlyMark = "|account"
+
 func MarkerStopOnly(value string) bool {
-	return strings.HasSuffix(value, "|account")
+	return strings.HasSuffix(value, stopOnlyMark)
 }
 
 func ParseStopMarkerValue(value string) (reason, token string) {
-	reason, token, _ = strings.Cut(value, "|")
+	reason, token, _ = strings.Cut(strings.TrimSuffix(value, stopOnlyMark), "|")
 	return reason, token
 }
 

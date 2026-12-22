@@ -418,7 +418,7 @@ func TestAccountRoutesAnswer404WhenTheAppRouteIsUnset(t *testing.T) {
 func TestAdminRetireAnswersServiceUnavailableWhenTheSamplerIsBusy(t *testing.T) {
 	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
 	seedAccountRecord(t, f, "o-busy", "sb-busy")
-	f.h.Account.Retire = func(context.Context, string, string, bool) (*acctusage.RetireResult, error) {
+	f.h.Account.Retire = func(context.Context, acctusage.RetireRequest) (*acctusage.RetireResult, error) {
 		return nil, acctusage.ErrLockBusy
 	}
 	body, _ := json.Marshal(map[string]string{"reason": "no"})
@@ -428,48 +428,52 @@ func TestAdminRetireAnswersServiceUnavailableWhenTheSamplerIsBusy(t *testing.T) 
 	}
 }
 
-func TestAdminRetireFailingToCloseAnswers500AndWritesNoAuditEntry(t *testing.T) {
-	f := newAdminFixture(t, [][]daytona.Sandbox{{}})
-	seedAccountRecord(t, f, "o-fail", "sb-fail")
-	if err := f.sampler.Tick(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	f.sampler.Lookup = stubSandboxGetter{}
-	fail := true
-	f.mr.Server().SetPreHook(func(c *miniredisserver.Peer, cmd string, args ...string) bool {
-		if fail && len(args) > 0 && strings.HasPrefix(args[0], "acct") &&
-			(strings.EqualFold(cmd, "set") || strings.EqualFold(cmd, "zadd") || strings.EqualFold(cmd, "del")) {
-			c.WriteError("WRITEDOWN the store is down")
-			return true
+func TestAdminRetireWithAFailingStoreSaysWhetherItIsRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		failing string
+		code    int
+	}{
+		{"acct", http.StatusServiceUnavailable},
+		{"acct:win:", http.StatusInternalServerError},
+	} {
+		f := newAdminFixture(t, [][]daytona.Sandbox{{}})
+		seedAccountRecord(t, f, "o-fail", "sb-fail")
+		if err := f.sampler.Tick(context.Background()); err != nil {
+			t.Fatal(err)
 		}
-		return false
-	})
-	body, _ := json.Marshal(map[string]string{"reason": "no"})
-	w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-fail/retire", body, true, "o-fail")
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("a failed close must answer 500, got %d: %s", w.Code, w.Body.String())
-	}
-	list, err := events.List(context.Background(), f.rdb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range list {
-		if e.Type == "order_retired" {
-			t.Fatalf("a failed close must write no retired audit entry, got %+v", list)
+		f.sampler.Lookup = stubSandboxGetter{}
+		fail := true
+		f.mr.Server().SetPreHook(func(c *miniredisserver.Peer, cmd string, args ...string) bool {
+			if fail && len(args) > 0 && strings.HasPrefix(args[0], tc.failing) &&
+				(strings.EqualFold(cmd, "set") || strings.EqualFold(cmd, "zadd") || strings.EqualFold(cmd, "del")) {
+				c.WriteError("WRITEDOWN the store is down")
+				return true
+			}
+			return false
+		})
+		body, _ := json.Marshal(map[string]string{"reason": "no"})
+		w := f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-fail/retire", body, true, "o-fail")
+		if w.Code != tc.code {
+			t.Fatalf("writes to %s* fail: want %d, got %d: %s", tc.failing, tc.code, w.Code, w.Body.String())
 		}
-	}
-	rec, err := f.ledger.Get(context.Background(), "sb-fail")
-	if err != nil || rec.Closed {
-		t.Fatalf("a failed close must leave the record open, got %+v %v", rec, err)
-	}
-	fail = false
-	w = f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-fail/retire", body, true, "o-fail")
-	if w.Code != http.StatusOK {
-		t.Fatalf("the retry must succeed once the store is back, got %d: %s", w.Code, w.Body.String())
-	}
-	rec, err = f.ledger.Get(context.Background(), "sb-fail")
-	if err != nil || !rec.Closed {
-		t.Fatalf("the retry must close the record, got %+v %v", rec, err)
+		for _, e := range auditEntries(f) {
+			if e.Type == events.TypeOrderRetired {
+				t.Fatalf("a failed close must write no retired audit entry, got %+v", e)
+			}
+		}
+		rec, err := f.ledger.Get(context.Background(), "sb-fail")
+		if err != nil || rec.Closed {
+			t.Fatalf("a failed close must leave the record open, got %+v %v", rec, err)
+		}
+		fail = false
+		w = f.walletDo(t, f.adminKey, http.MethodPost, "/api/account/orders/o-fail/retire", body, true, "o-fail")
+		if w.Code != http.StatusOK {
+			t.Fatalf("the retry must succeed once the store is back, got %d: %s", w.Code, w.Body.String())
+		}
+		rec, err = f.ledger.Get(context.Background(), "sb-fail")
+		if err != nil || !rec.Closed {
+			t.Fatalf("the retry must close the record, got %+v %v", rec, err)
+		}
 	}
 }
 

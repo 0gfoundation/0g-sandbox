@@ -1083,11 +1083,17 @@ func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- s
 			return
 		}
 		for _, key := range keys {
-			value, _ := rdb.Get(ctx, key).Result()
 			sandboxID := key[len("stop:sandbox:"):]
+			value, err := rdb.Get(ctx, key).Result()
+			if err != nil {
+				if !errors.Is(err, redis.Nil) {
+					log.Error("recoverPendingStops: read marker; the next pass tries again", zap.String("sandbox", sandboxID), zap.Error(err))
+				}
+				continue
+			}
 			reason, token := settler.ParseStopMarkerValue(value)
 			select {
-			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token}:
+			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token, StopOnly: settler.MarkerStopOnly(value)}:
 				log.Info("recovered pending stop", zap.String("sandbox", sandboxID), zap.String("reason", reason))
 			case <-ctx.Done():
 				return

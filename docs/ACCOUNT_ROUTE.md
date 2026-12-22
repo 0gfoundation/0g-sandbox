@@ -54,8 +54,10 @@ create, `rate` on start). The routes served:
 - `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`,
   `DELETE /api/sandbox/:id` — only for the caller's own account sandboxes;
   every other route on the account plane answers 403 (labels, toolbox,
-  ssh-access, exec, passthrough, ensure-billing). When the labels do not
-  decide and the ledger record cannot be read, the answer is 503, not 403.
+  ssh-access, exec, passthrough, ensure-billing). A sandbox the runtime no
+  longer has answers 404: the broker takes it as a confirmed delete. When the
+  lookup fails, or the labels do not decide and the ledger record cannot be
+  read, the answer is 503, not 403.
 
 Wallet users never see account sandboxes: they answer as a sandbox the caller
 does not own, and they are excluded from wallet lists, chain billing, the
@@ -131,7 +133,7 @@ stops are stop only — the stop handler never archives an account sandbox.
 | `acct:hand:<sandboxID>` | The start of the last window handed to a report; a later write at or below it is refused. |
 | `acct:ack:<sandboxID>` | The start of the last window the broker acknowledged. |
 | `acct:aside:<sandboxID>` | The start of the last window moved aside after a broker refusal. These three marks expire after 7 days without a change. |
-| `acct:retint:<orderID>` | A retire whose request was cut off midway, finished by the request or a tick. |
+| `acct:retint:<orderID>` | A retire that is decided and not finished; the request or the next tick finishes it. |
 | `auth:appnonce:<nonce>` | Seen app-request nonces (separate from the wallet store). |
 | `identity:broker:<chain>:<registry>:<appID>:instance` | The broker app's pinned registration instance. |
 
@@ -139,7 +141,8 @@ The shared stop marker `stop:sandbox:<sandboxID>` also changes in this PR: its v
 is now `reason|token`, not a bare reason. The token lets a give-up delete only the
 marker its own signal chain owns. A stop queued by the account route appends a third
 segment (`reason|token|account`): the stop handler then stops, never archives, without
-asking anyone; markers without it are decided by labels plus the ledger as before.
+asking anyone, also when the stop is picked up again after a restart; markers without it
+are decided by labels plus the ledger as before.
 
 ### Rollback note
 
@@ -162,28 +165,30 @@ gone (`acctusage_missing_unconfirmed` keeps firing every six hours):
 - `POST /api/account/orders/:order_id/retire` — wallet-signed, admin only. The
   signature must be request-bound (action `POST:/api/account/orders/<order>/retire`,
   `body_sha256`, resource id = the order) and must name this provider, whatever
-  `AUTH_STRICT` says. Body: `{"reason":"…", "force":false}`. The retire intent
-  (order, reason, wallet, force and time) is stored before the first write;
-  whichever of the request or a tick completes the close, the audit entry and
-  the alert carry the first request's reason, wallet and force, and the intent
-  is removed only then. A repeated request while the intent is there continues
-  the retire and answers 200; afterwards 409 `order_closed`. Retire looks the
-  sandbox up by id: a 404 or a `destroyed` answer retires the order; any other
-  lookup answer refuses with 409 `sandbox_exists` carrying the sandbox's
-  state; a lookup error answers 503 and changes nothing without force. With
-  `"force":true` a stop (stop only) is queued for the sandbox before the
-  record is closed — also when the lookup itself keeps erroring — and the
-  audit entry and the response say so (`"stop_queued":true`). Refused with 409
-  if the order is already closed (and no intent is pending); it closes the
-  record through the sampler's one closing path (one `closed` item with
-  `run_secs` 0 in the own closed window or, when that minute was already
-  handed to a report, the next one, the order key `closed`, the delete intent
-  cleared) and answers 500, leaving the intent for the tick or a repeat, when
-  the close itself fails. Retire runs under the sampler's one mutex (the
-  route waits at most 20 s and answers 503 `sampler busy` if the tick is
-  mid-flight), and answers 404 when this provider runs without the account
-  route's sampler. The reason goes to the audit log (`GET /api/audit-log`), and
-  the record leaves the ledger once the broker acknowledges the closed window.
+  `AUTH_STRICT` says. Body: `{"reason":"…", "force":false}`.
+  - **Decide.** Retire looks the sandbox up by id. A 404 or a `destroyed` answer
+    allows it. Any other answer refuses it with 409 `sandbox_exists` and the
+    sandbox's state; a failing lookup answers 503. `"force":true` allows it in
+    both cases. A refused request, and one whose client left before the
+    decision, changes nothing, then or later.
+  - **Record.** An allowed retire is stored as an intent (order, sandbox, reason,
+    wallet, force, whether a stop is due, time) before anything else changes. When
+    that fails the answer is 503: repeat the request.
+  - **Finish.** When the sandbox may still exist (only with force) a stop, never
+    an archive, is queued first and the answer says `"stop_queued":true`. Then the
+    record closes through the sampler's one closing path: one `closed` item for
+    the current minute (for the next one after a queued stop, or when that minute
+    was already handed to a report), the order key `closed`, the delete intent
+    cleared. The audit entry (`GET /api/audit-log`) is written and the intent
+    removed in one step. When a step fails the answer is 500; the next tick, or
+    a repeated request, goes on from the intent with the first request's reason,
+    wallet and force.
+  - A repeated request answers 200 while the intent is there and 409
+    `order_closed` afterwards; an order this provider does not know answers 404.
+  - Retire runs under the sampler's one mutex: it waits at most 20 s for a tick
+    and then answers 503 `sampler busy`. Without the account route's sampler it
+    answers 404. The record leaves the ledger once the broker acknowledges the
+    closed window.
 
 Alerts this route raises, and what each means:
 

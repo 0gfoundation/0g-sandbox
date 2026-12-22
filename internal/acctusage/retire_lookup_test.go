@@ -39,7 +39,7 @@ func TestRetireLookupRefusesARunningSandboxThatLostItsLabels(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{labellessRunning("sb")}})
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck"})
 	if err == nil {
 		t.Fatalf("retire of a running sandbox found by id must be refused, got %+v", res)
 	}
@@ -64,7 +64,7 @@ func TestRetireForceQueuesAStopAndClosesTheRecord(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{labellessRunning("sb")}})
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", true)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck", Force: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestRetireLookup404RetiresTheRecord(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "gone", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "gone"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestRetireLookupErrorLeavesTheRecordUntouched(t *testing.T) {
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
 	f.clock.t = anchor + 15
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck"})
 	if res != nil || !errors.Is(err, ErrLookupUnavailable) {
 		t.Fatalf("a lookup error must refuse retire with the lookup-unavailable error, got %+v %v", res, err)
 	}
