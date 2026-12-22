@@ -156,7 +156,7 @@ const createSizeError = "the create must name a snapshot; size comes from the pr
 
 var refusedCreateFields = map[string]bool{"cpu": true, "mem_gb": true, "disk_gb": true, "memory": true, "disk": true}
 
-var brokerCreateFields = map[string]bool{"provider_app_id": true, "providers": true, "max_rate": true, "size": true}
+var brokerCreateFields = map[string]bool{"provider_app_id": true, "providers": true, "max_rate": true, "size": true, "max_hourly_micros": true}
 
 var providerCreateFields = map[string]bool{
 	"snapshot": true, "name": true, "env": true, "labels": true, "sealed": true, "seal_id": true, "publicPorts": true,
@@ -180,6 +180,12 @@ func createFieldCheck(body []byte) (string, bool) {
 	var snap string
 	if err := json.Unmarshal(raw, &snap); err != nil || snap == "" {
 		return "snapshot", true
+	}
+	if nameRaw, has := fields["name"]; has {
+		var name string
+		if err := json.Unmarshal(nameRaw, &name); err != nil || strings.Contains(name, ".") {
+			return "name", true
+		}
 	}
 	return "", false
 }
@@ -232,6 +238,9 @@ func splitCreateBody(body []byte) (createRequest, []byte, string, error) {
 
 func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte) ([]byte, int) {
 	if name, refused := createFieldCheck(body); refused {
+		if name == "name" {
+			return writeJSON(http.StatusBadRequest, map[string]any{"error": "name must not contain a dot", "field": name}), http.StatusBadRequest
+		}
 		return writeJSON(http.StatusBadRequest, map[string]any{"error": createSizeError, "field": name}), http.StatusBadRequest
 	}
 	req, forwardBody, unknown, err := splitCreateBody(body)
@@ -329,8 +338,8 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 					queueSandbox = pr.ID
 				}
 				if err := b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, queueSandbox, payload); err != nil {
-					b.Store.ReleaseOrderWork(ctx, orderID)
-					return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+					zap.L().Warn("could not abandon the mismatching order; the reaper settles it",
+						zap.String("order", orderID), zap.Error(err))
 				}
 				b.Store.ReleaseOrderWork(ctx, orderID)
 				return writeJSON(http.StatusConflict, map[string]any{
@@ -365,8 +374,8 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			}
 		}
 		if err := b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now); err != nil {
-			b.Store.ReleaseOrderWork(ctx, orderID)
-			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+			zap.L().Warn("could not abandon the order after the provider's answer; the reaper settles it",
+				zap.String("order", orderID), zap.Error(err))
 		}
 		b.Store.ReleaseOrderWork(ctx, orderID)
 		if status == http.StatusServiceUnavailable || (status == http.StatusConflict && isRateMismatch(respBody)) {
@@ -593,6 +602,20 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	var errProbe map[string]json.RawMessage
+	if json.Unmarshal(respBody, &errProbe) == nil && string(bytes.TrimSpace(errProbe["error"])) != "" && errProbe["error"] != nil {
+		w.WriteHeader(status)
+		w.Write(out)
+		return
+	}
+	if status >= 200 && status < 300 {
+		merged := sandboxFields(respBody)
+		merged["id"] = order.SandboxID
+		merged["cpu"], merged["memory"], merged["disk"] = order.CPU, order.MemGB, order.DiskGB
+		w.WriteHeader(status)
+		w.Write(writeJSON(0, merged))
 		return
 	}
 	w.WriteHeader(status)

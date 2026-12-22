@@ -69,12 +69,13 @@ type sizeRequest struct {
 }
 
 type createRequest struct {
-	Snapshot      string        `json:"snapshot"`
-	Size          *sizeRequest  `json:"size"`
-	Sealed        bool          `json:"sealed"`
-	ProviderAppID string        `json:"provider_app_id"`
-	Providers     []string      `json:"providers"`
-	MaxRate       *appauth.Rate `json:"max_rate"`
+	Snapshot        string        `json:"snapshot"`
+	Size            *sizeRequest  `json:"size"`
+	Sealed          bool          `json:"sealed"`
+	ProviderAppID   string        `json:"provider_app_id"`
+	Providers       []string      `json:"providers"`
+	MaxRate         *appauth.Rate `json:"max_rate"`
+	MaxHourlyMicros int64         `json:"max_hourly_micros"`
 }
 
 type candidate struct {
