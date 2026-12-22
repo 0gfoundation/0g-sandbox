@@ -15,7 +15,7 @@ provider answers every app-signed request with 401 and behaves as before.
 | Variable | Default | Meaning |
 |---|---|---|
 | `BROKER_APP_ID` | empty (off) | The broker's tapp app id. The provider accepts app requests only from this id. |
-| `ACCOUNT_BROKER_URL` | (none) | Where usage reports are sent (`POST <ACCOUNT_BROKER_URL>/v1/usage`). Without it nothing is reported and the stale rule below still applies once enough time passes without a successful report. |
+| `ACCOUNT_BROKER_URL` | (none) | Where usage reports are sent (`POST <ACCOUNT_BROKER_URL>/v1/usage`). Required with `BROKER_APP_ID`, and `https://` outside `MOCK_TEE`: the process refuses to start otherwise. |
 | `BROKER_INSTANCE` | empty | `<registeredAt>:<owner>` of the broker app registration this provider authorizes. Empty pins the instance first seen (kept in Redis). A re-registration or ownership transfer stops app requests until it is set. |
 | `PRICE_USD_CPU_KSEC_MICROS` | 0 | Micro-USD per 1000 CPU-seconds. Integer ≥ 0. |
 | `PRICE_USD_MEM_GB_KSEC_MICROS` | 0 | Micro-USD per 1000 GB-seconds of memory. Integer ≥ 0. |
