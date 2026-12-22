@@ -391,6 +391,49 @@ func TestB4AHangingProviderDoesNotHoldThePassLongerThanItsCap(t *testing.T) {
 	}
 }
 
+func TestB4AHundredProvidersRefreshWithinTheConcurrencyCap(t *testing.T) {
+	apps := make([]string, 0, 100)
+	for i := 0; i < 100; i++ {
+		apps = append(apps, fmt.Sprintf("prov-%03d", i))
+	}
+	f := newB4Fixture(t, apps...)
+	for _, app := range apps {
+		f.srvs[app].slowInfo = 50 * time.Millisecond
+	}
+	start := time.Now()
+	f.refresh()
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("a pass over 100 providers took %s, want the concurrency cap at work", elapsed)
+	}
+	for _, app := range apps {
+		if got := f.listing(app).Rate.CPUKSecMicros; got != 100 {
+			t.Fatalf("%s rate = %d, want the refreshed one", app, got)
+		}
+	}
+}
+
+func TestB4RowsFromTheEarlierVersionAreRefreshedFine(t *testing.T) {
+	f := newB4Fixture(t, "prov-a")
+	l := f.listing("prov-a")
+	l.RefreshNote = "info failed: dial tcp boom"
+	l.State = ListingSuspended
+	if err := f.store.UpsertListing(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	f.br.UnsetTrustedApp("prov-a")
+	f.refresh()
+	live := f.listing("prov-a")
+	if live.State != ListingListed {
+		t.Fatalf("a row written by the earlier version was not relisted: %s", live.State)
+	}
+	if live.RefreshNote != "" {
+		t.Fatalf("the earlier version's free-text note survived a successful refresh: %q", live.RefreshNote)
+	}
+	if !f.br.trustsApp("prov-a") {
+		t.Fatal("the listing written by the earlier version is not trusted after a successful refresh")
+	}
+}
+
 func TestB4ADelistingDuringThePassSurvives(t *testing.T) {
 	f := newB4Fixture(t, "prov-a", "prov-b")
 	s := f.srvs["prov-b"]
