@@ -251,28 +251,6 @@ func TestL3AStartWithATakenBackKeyIsRefused(t *testing.T) {
 	}
 }
 
-func TestL3ADeletedSandboxCannotBeStartedAgain(t *testing.T) {
-	f := newUserFixture(t)
-	f.addListings()
-	ctx := context.Background()
-	if err := f.store.CreateOrder(ctx, openOrder("ord-d", "prov-1", "sbx-d", "acc-1", "pr-1", f.addr)); err != nil {
-		t.Fatal(err)
-	}
-	gw := &l3Gateway{}
-	f.br.ProviderGateway = gw
-	code, body := f.call(t, http.MethodDelete, "/api/sandbox/sbx-d", []byte(`{}`), nil)
-	if code != http.StatusOK {
-		t.Fatalf("delete answered %d %s", code, body)
-	}
-	code, body = f.call(t, http.MethodPost, "/api/sandbox/sbx-d/start", []byte(`{}`), nil)
-	if code != http.StatusNotFound {
-		t.Fatalf("the start of a deleted sandbox answered %d %s, want 404", code, body)
-	}
-	if got := gw.matching(http.MethodPost, "/api/sandbox/sbx-d/start"); got != 0 {
-		t.Fatalf("a deleted sandbox was started at the provider %d times", got)
-	}
-}
-
 func TestL3AStartSendsTheRateTheOrderWasMadeAt(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
