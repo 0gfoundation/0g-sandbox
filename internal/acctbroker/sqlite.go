@@ -1090,16 +1090,34 @@ func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context) ([]string, erro
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID string, limit int) ([]OutboxEntry, error) {
+func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID string, limit int, afterSeq int64) ([]OutboxEntry, error) {
 	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,account_id,items_json,attempts
-		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id=? ORDER BY seq LIMIT ?`, accountID, limit)
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id=? AND seq>? ORDER BY seq LIMIT ?`,
+		accountID, afterSeq, limit)
 	if err != nil {
 		return nil, err
 	}
 	return s.scanPendingOutbox(rows)
 }
 
-func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []int64) error {
+func (s *SQLiteStore) PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error) {
+	rows, err := s.query(ctx, `SELECT COUNT(DISTINCT account_id), COUNT(*), COALESCE(MIN(window_start),0)
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id != ''`)
+	if err != nil {
+		return WaitingCharges{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return WaitingCharges{}, rows.Err()
+	}
+	var w WaitingCharges
+	if err := rows.Scan(&w.Accounts, &w.Minutes, &w.Oldest); err != nil {
+		return WaitingCharges{}, err
+	}
+	return w, rows.Err()
+}
+
+func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error {
 	if len(sent) == 0 && len(poisoned) == 0 {
 		return nil
 	}
@@ -1108,11 +1126,15 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []i
 		return err
 	}
 	defer tx.Rollback()
+	sentSeqs := make([]int64, len(sent))
+	for i, e := range sent {
+		sentSeqs[i] = e.Seq
+	}
 	for _, group := range []struct {
 		seqs  []int64
 		query string
 	}{
-		{sent, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq`},
+		{sentSeqs, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq`},
 		{poisoned, `UPDATE account_outbox SET never_resend=1 WHERE seq`},
 	} {
 		if len(group.seqs) == 0 {
@@ -1129,10 +1151,10 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []i
 			return err
 		}
 	}
-	if len(sent) > 0 {
-		ph := make([]string, len(sent))
-		args := make([]any, len(sent))
-		for i, v := range sent {
+	if len(sentSeqs) > 0 {
+		ph := make([]string, len(sentSeqs))
+		args := make([]any, len(sentSeqs))
+		for i, v := range sentSeqs {
 			ph[i] = "?"
 			args[i] = v
 		}

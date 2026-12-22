@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
@@ -289,12 +290,14 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	if err != nil {
 		return err
 	}
+	accounts = orderAccountsByLastReport(b, accounts)
 	var firstErr error
 	var tally chargeTally
+	cursors := map[string]int64{}
 	for len(accounts) > 0 {
 		var again []string
 		for _, account := range accounts {
-			more, err := b.drainAccountOutbox(ctx, account, limit, &tally)
+			more, err := b.drainAccountOutbox(ctx, account, limit, &tally, cursors)
 			if err != nil && firstErr == nil {
 				firstErr = err
 			}
@@ -308,7 +311,74 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 		zap.L().Info("usage charged", zap.Int("accounts", len(tally.accounts)), zap.Int("windows", tally.windows),
 			zap.Int64("micros", tally.micros), zap.Int64("oldest_window", tally.oldest), zap.Int64("newest_window", tally.newest))
 	}
+	b.alertChargesWaiting(ctx)
 	return firstErr
+}
+
+type reportFailedKey struct {
+	b       *Broker
+	account string
+}
+
+var reportFailedMu sync.Mutex
+var reportFailed = map[reportFailedKey]bool{}
+
+func markReportOutcome(b *Broker, account string, failed bool) {
+	reportFailedMu.Lock()
+	reportFailed[reportFailedKey{b, account}] = failed
+	reportFailedMu.Unlock()
+}
+
+func orderAccountsByLastReport(b *Broker, accounts []string) []string {
+	reportFailedMu.Lock()
+	defer reportFailedMu.Unlock()
+	out := make([]string, 0, len(accounts))
+	failed := []string{}
+	for _, account := range accounts {
+		if reportFailed[reportFailedKey{b, account}] {
+			failed = append(failed, account)
+		} else {
+			out = append(out, account)
+		}
+	}
+	return append(out, failed...)
+}
+
+const KindAccountChargesWaiting alert.Kind = "account_charges_waiting"
+
+var chargesWaitingAlertEvery = time.Hour
+
+var chargesWaitingMu sync.Mutex
+var chargesWaitingLast = map[*Broker]time.Time{}
+
+func (b *Broker) alertChargesWaiting(ctx context.Context) {
+	if b.MaxItemAge <= 0 {
+		return
+	}
+	waiting, err := b.Store.PendingOutboxWaiting(ctx)
+	if err != nil {
+		zap.L().Warn("could not read the waiting charges", zap.Error(err))
+		return
+	}
+	if waiting.Minutes == 0 || waiting.Oldest > b.Now().Unix()-b.MaxItemAge/2 {
+		return
+	}
+	details := map[string]any{"accounts": waiting.Accounts, "minutes": waiting.Minutes, "oldest_minute": waiting.Oldest}
+	now := b.Now()
+	chargesWaitingMu.Lock()
+	due := now.Sub(chargesWaitingLast[b]) >= chargesWaitingAlertEvery
+	if due {
+		chargesWaitingLast[b] = now
+	}
+	chargesWaitingMu.Unlock()
+	if !due {
+		return
+	}
+	zap.L().Error("usage minutes wait for the account service past half their lifetime",
+		zap.Int64("accounts", waiting.Accounts), zap.Int64("minutes", waiting.Minutes),
+		zap.Int64("oldest_minute", waiting.Oldest))
+	b.alertNow(KindAccountChargesWaiting,
+		"usage minutes are older than half of the item age and still waiting for the account service", details)
 }
 
 type chargeTally struct {
@@ -317,19 +387,23 @@ type chargeTally struct {
 	micros, oldest, newest int64
 }
 
-func (t *chargeTally) add(entries []OutboxEntry) {
+func (t *chargeTally) add(entries []chargedWindow) {
 	if t.accounts == nil {
 		t.accounts = map[string]bool{}
 	}
 	for i := range entries {
-		t.accounts[entries[i].AccountID] = true
-		if t.windows == 0 || entries[i].WindowStart < t.oldest {
-			t.oldest = entries[i].WindowStart
+		entry := entries[i].entry
+		t.accounts[entry.AccountID] = true
+		if t.windows == 0 || entry.WindowStart < t.oldest {
+			t.oldest = entry.WindowStart
 		}
-		t.newest = max(t.newest, entries[i].WindowStart)
+		t.newest = max(t.newest, entry.WindowStart)
 		t.windows++
-		for j := range entries[i].Items {
-			t.micros += entries[i].Items[j].AmountMicros
+		for j := range entry.Items {
+			if entries[i].refused[entry.Items[j].EventID] {
+				continue
+			}
+			t.micros += entry.Items[j].AmountMicros
 		}
 	}
 }
@@ -341,14 +415,17 @@ const reportItemsPerCallDefault = 200
 
 var drainWriteTimeout = 5 * time.Second
 
-func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int, tally *chargeTally) (more bool, err error) {
+var reportCallTimeout = 15 * time.Second
+
+func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int, tally *chargeTally, cursors map[string]int64) (more bool, err error) {
 	perCall := b.ReportItemsPerCall
 	if perCall <= 0 {
 		perCall = reportItemsPerCallDefault
 	}
 	itemsSent := 0
+	afterSeq := cursors[account]
 	for {
-		pending, err := b.Store.PendingOutboxForAccount(ctx, account, limit)
+		pending, err := b.Store.PendingOutboxForAccount(ctx, account, limit, afterSeq)
 		if err != nil {
 			return false, err
 		}
@@ -363,6 +440,7 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 			entry := pending[i]
 			if len(entry.Items) == 0 {
 				emptied = append(emptied, entry.Seq)
+				afterSeq = entry.Seq
 				continue
 			}
 			if len(batch) > 0 && batchItems+len(entry.Items) > perCall {
@@ -374,28 +452,35 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 			}
 			batch = append(batch, entry)
 			batchItems += len(entry.Items)
+			afterSeq = entry.Seq
 		}
-		var sent, poisoned []int64
-		var charged []OutboxEntry
-		blocked := false
+		if len(batch) == 0 && len(emptied) == 0 {
+			return false, nil
+		}
+		var sent []SentOutbox
+		var poisoned []int64
+		var charged []chargedWindow
 		if len(batch) > 0 {
 			itemsSent += batchItems
-			var sentNow []int64
+			var sentNow []SentOutbox
 			var poisonedNow []int64
-			var chargedNow []OutboxEntry
-			sentNow, poisonedNow, chargedNow, blocked, err = b.reportWindows(ctx, account, batch)
+			var chargedNow []chargedWindow
+			sentNow, poisonedNow, chargedNow, err = b.reportWindows(ctx, account, batch)
 			if err != nil {
+				markReportOutcome(b, account, true)
 				zap.L().Warn("account report failed; windows kept for retry",
 					zap.String("account", account), zap.Int("windows", len(batch)), zap.Error(err))
 				return false, err
 			}
+			markReportOutcome(b, account, false)
 			sent = append(sent, sentNow...)
 			poisoned = append(poisoned, poisonedNow...)
 			charged = chargedNow
 		}
-		if len(emptied) > 0 {
-			sent = append(sent, emptied...)
+		for _, seq := range emptied {
+			sent = append(sent, SentOutbox{Seq: seq})
 		}
+		cursors[account] = afterSeq
 		if len(sent) > 0 || len(poisoned) > 0 {
 			writeCtx, cancel := context.WithTimeout(context.Background(), drainWriteTimeout)
 			werr := b.Store.MarkOutboxOutcomes(writeCtx, sent, poisoned)
@@ -405,7 +490,7 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 			}
 			tally.add(charged)
 		}
-		if ctx.Err() != nil || blocked {
+		if ctx.Err() != nil {
 			return false, nil
 		}
 		if turnOver {
@@ -414,7 +499,12 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 	}
 }
 
-func (b *Broker) reportWindows(ctx context.Context, account string, batch []OutboxEntry) (sent, poisoned []int64, charged []OutboxEntry, blocked bool, err error) {
+type chargedWindow struct {
+	entry   OutboxEntry
+	refused map[string]bool
+}
+
+func (b *Broker) reportWindows(ctx context.Context, account string, batch []OutboxEntry) (sent []SentOutbox, poisoned []int64, charged []chargedWindow, err error) {
 	items := make([]UsageItemReport, 0, 64)
 	for i := range batch {
 		for j := range batch[i].Items {
@@ -437,9 +527,11 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 			})
 		}
 	}
-	outcomes, verdicts, rerr := b.Accounts.ReportUsage(ctx, items)
+	callCtx, cancel := context.WithTimeout(ctx, reportCallTimeout)
+	outcomes, verdicts, rerr := b.Accounts.ReportUsage(callCtx, items)
+	cancel()
 	if rerr != nil {
-		return nil, nil, nil, false, rerr
+		return nil, nil, nil, rerr
 	}
 	triples := []TripleVerdict{}
 	seenTriple := map[TripleVerdict]bool{}
@@ -460,7 +552,8 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 	}
 	for i := range batch {
 		entry := batch[i]
-		verdict := windowSettled
+		answered := true
+		refusedAny := false
 		for j := range entry.Items {
 			it := entry.Items[j]
 			oc, ok := byEventID[it.EventID]
@@ -470,14 +563,12 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 					zap.String("provider", entry.ProviderAppID),
 					zap.String("sandbox", entry.SandboxID),
 					zap.Int64("window_start", entry.WindowStart))
-				return sent, poisoned, charged, true, nil
+				answered = false
+				break
 			}
 			switch oc.Outcome {
 			case "applied", "duplicate":
 			case "held":
-				if verdict == windowSettled {
-					verdict = windowHeld
-				}
 				b.alertHeldOnce(entry.AccountID)
 				zap.L().Warn("account held a usage item",
 					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
@@ -490,31 +581,25 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 					map[string]any{"event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
 				zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
 					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
-				verdict = windowPoisoned
+				refusedAny = true
 			default:
 				zap.L().Warn("account returned an unknown outcome",
 					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
-				return sent, poisoned, charged, true, nil
+				answered = false
 			}
 		}
-		switch verdict {
-		case windowSettled, windowHeld:
-			sent = append(sent, entry.Seq)
-			charged = append(charged, entry)
-		case windowPoisoned:
-			poisoned = append(poisoned, entry.Seq)
+		if !answered {
+			continue
 		}
+		if refusedAny {
+			poisoned = append(poisoned, entry.Seq)
+			continue
+		}
+		sent = append(sent, SentOutbox{Seq: entry.Seq})
+		charged = append(charged, chargedWindow{entry: entry})
 	}
-	return sent, poisoned, charged, false, nil
+	return sent, poisoned, charged, nil
 }
-
-type windowVerdict int
-
-const (
-	windowSettled windowVerdict = iota
-	windowHeld
-	windowPoisoned
-)
 
 const heldAlertEveryAccount = time.Hour
 

@@ -179,6 +179,17 @@ type OutboxEntry struct {
 	Attempts      int64
 }
 
+type SentOutbox struct {
+	Seq        int64
+	RefusedIDs []string
+}
+
+type WaitingCharges struct {
+	Accounts int64
+	Minutes  int64
+	Oldest   int64
+}
+
 var orderStateRank = map[OrderState]int{
 	OrderPlacing:   0,
 	OrderOpen:      1,
@@ -234,8 +245,9 @@ type Store interface {
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error)
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
 	PendingOutboxAccounts(ctx context.Context) ([]string, error)
-	PendingOutboxForAccount(ctx context.Context, accountID string, limit int) ([]OutboxEntry, error)
-	MarkOutboxOutcomes(ctx context.Context, sent, poisoned []int64) error
+	PendingOutboxForAccount(ctx context.Context, accountID string, limit int, afterSeq int64) ([]OutboxEntry, error)
+	MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error
+	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
 	OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error)
