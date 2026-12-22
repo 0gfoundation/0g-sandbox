@@ -35,15 +35,15 @@ func TestB5EmptyHeartbeatBeforeTheFirstListingIs200(t *testing.T) {
 
 func TestB5AReportWithItemsKeepsTheFirstListingRule(t *testing.T) {
 	f := newHTTPUsageFixture(t)
+	window := alignedNow() - 60
 	if l, err := f.store.GetListing(context.Background(), "prov-1"); err != nil {
 		t.Fatal(err)
 	} else {
-		l.FirstListedAt = time.Now().Unix()
+		l.FirstListedAt = window + 60 + 121
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
 	}
-	window := alignedNow() - 60
 	raw := b3Raw(f, map[string]any{
 		"window_start": window, "window_end": window + 60,
 		"items": []map[string]any{

@@ -28,7 +28,7 @@ type storedTriple struct {
 	refreshedAt int64
 }
 
-const closedOrderWindowGraceSecs = 120
+const windowGraceSecs = 120
 
 type snapshot struct {
 	orders         []Order
@@ -134,7 +134,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 	if err != nil {
 		return http.StatusInternalServerError, nil, nil, nil, err
 	}
-	if len(report.Items) > 0 && (snap.firstListedAt == nil || *snap.firstListedAt == 0 || report.WindowStart < *snap.firstListedAt) {
+	if len(report.Items) > 0 && (snap.firstListedAt == nil || *snap.firstListedAt == 0 || report.WindowEnd+windowGraceSecs < *snap.firstListedAt) {
 		return http.StatusBadRequest, statusBody(http.StatusBadRequest), nil, nil, nil
 	}
 	answers := map[string]ItemAnswer{}
@@ -162,12 +162,12 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		answer := ItemAnswer{Verdict: "continue"}
 		billable := false
 		switch {
-		case order == nil || order.SandboxID == "" || item.SandboxID == "" || order.OpenedAt > report.WindowEnd:
+		case order == nil || order.SandboxID == "" || item.SandboxID == "" || order.CreatedAt > report.WindowEnd+windowGraceSecs:
 			answer = ItemAnswer{Verdict: "stop", Reason: "unknown_order"}
 			b.queueLeftoverDelete(ctx, snap, providerAppID, &item, now)
 		case (order.State == OrderAbandoned || order.State == OrderPlacing) ||
 			(order.ClosedAt > 0 && (snap.closedAccepted[item.SandboxID] ||
-				report.WindowStart > order.ClosedAt+closedOrderWindowGraceSecs)):
+				report.WindowStart > order.ClosedAt+windowGraceSecs)):
 			answer = ItemAnswer{Verdict: "stop", Reason: "order_closed"}
 		case order.CPU != item.CPU || order.MemGB != item.MemGB || order.DiskGB != item.DiskGB:
 			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}

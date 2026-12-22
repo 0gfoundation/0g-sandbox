@@ -42,7 +42,7 @@ func withForbiddenDefault(next *http.ServeMux) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := next.Handler(r)
 		if pattern == "" {
-			w.WriteHeader(http.StatusForbidden)
+			writeUserError(w, http.StatusForbidden, "not_offered", nil)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -362,10 +362,14 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				continue
 			}
 			b.Store.ReleaseOrderWork(saveCtx, orderID)
+			if ctx.Err() == nil {
+				b.tryLast(cand.AppID)
+			}
 			return writeJSON(http.StatusGatewayTimeout, map[string]any{
 				"error": "create_unanswered", "provider_app_id": cand.AppID,
 			}), http.StatusGatewayTimeout
 		}
+		b.tryAsUsual(cand.AppID)
 		if status >= 200 && status < 300 {
 			var pr providerResp
 			if err := json.Unmarshal(respBody, &pr); err != nil || pr.ID == "" {
@@ -442,7 +446,8 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				zap.String("order", orderID), zap.Error(err))
 		}
 		b.Store.ReleaseOrderWork(ctx, orderID)
-		if status == http.StatusServiceUnavailable || (status == http.StatusConflict && isRateMismatch(respBody)) {
+		if status == http.StatusServiceUnavailable || status == http.StatusUnauthorized ||
+			(status == http.StatusConflict && isRateMismatch(respBody)) {
 			continue
 		}
 		if out, _, ok := parsedJSONBody(status, respBody); ok {
@@ -704,6 +709,11 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
+		return
+	}
+	if status == http.StatusUnauthorized {
+		zap.L().Error("a provider refuses the broker's signature", zap.String("provider", order.ProviderAppID), zap.ByteString("answer", respBody[:min(len(respBody), 300)]))
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
 	}

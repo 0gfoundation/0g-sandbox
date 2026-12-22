@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"math/rand"
 	"sort"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 )
@@ -88,6 +89,18 @@ func refusedCreateLimit(body []byte) (string, bool) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return "", false
+	}
+	if raw, ok := fields["provider_app_id"]; ok {
+		var id string
+		if json.Unmarshal(raw, &id) != nil || id == "" {
+			return "provider_app_id", true
+		}
+	}
+	if raw, ok := fields["size"]; ok {
+		var size sizeRequest
+		if json.Unmarshal(raw, &size) != nil || size.CPU <= 0 || size.MemGB <= 0 || size.DiskGB <= 0 {
+			return "size", true
+		}
 	}
 	if raw, ok := fields["providers"]; ok {
 		var ps []string
@@ -267,5 +280,38 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 			}
 		}
 	}
+	last := b.providersTriedLast()
+	sort.SliceStable(out, func(i, j int) bool { return !last[out[i].AppID] && last[out[j].AppID] })
 	return out, counts
+}
+
+const triedLastSpan = 10 * time.Minute
+
+func (b *Broker) tryLast(appID string) {
+	b.unansweredMu.Lock()
+	defer b.unansweredMu.Unlock()
+	if b.unanswered == nil {
+		b.unanswered = map[string]time.Time{}
+	}
+	b.unanswered[appID] = b.Now()
+}
+
+func (b *Broker) tryAsUsual(appID string) {
+	b.unansweredMu.Lock()
+	defer b.unansweredMu.Unlock()
+	delete(b.unanswered, appID)
+}
+
+func (b *Broker) providersTriedLast() map[string]bool {
+	b.unansweredMu.Lock()
+	defer b.unansweredMu.Unlock()
+	last := map[string]bool{}
+	for appID, at := range b.unanswered {
+		if b.Now().Sub(at) < triedLastSpan {
+			last[appID] = true
+		} else {
+			delete(b.unanswered, appID)
+		}
+	}
+	return last
 }

@@ -196,6 +196,8 @@ type Broker struct {
 	feedApplied      map[string]bool
 	heldAlertsMu     sync.Mutex
 	heldAlerts       map[string]int64
+	unansweredMu     sync.Mutex
+	unanswered       map[string]time.Time
 	deleteInflightMu sync.Mutex
 	deleteInflight   map[int64]bool
 
