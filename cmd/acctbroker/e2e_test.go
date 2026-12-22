@@ -254,7 +254,7 @@ func TestEndToEndWithFake(t *testing.T) {
 		t.Fatalf("list: %d %s", listResp.StatusCode, listBody)
 	}
 
-	create := map[string]any{"snapshot": "agentdna-base", "image": "ubuntu"}
+	create := map[string]any{"snapshot": "agentdna-base", "name": "agent-1"}
 	createRaw, _ := json.Marshal(create)
 	userDo := func(method, path string, in []byte) (int, []byte) {
 		r, _ := http.NewRequest(method, srv.URL+path, bytes.NewReader(in))

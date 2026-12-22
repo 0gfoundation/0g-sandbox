@@ -35,7 +35,7 @@ func r5ProviderDeleteRows(t *testing.T, f *userFixture) int64 {
 
 func r5PlacingForward(t *testing.T, f *userFixture, orderID string, updatedAt int64) {
 	t.Helper()
-	forward := map[string]any{"snapshot": "agentdna-base", "image": "img"}
+	forward := map[string]any{"snapshot": "agentdna-base", "name": "agent-1"}
 	fwdJSON, _ := json.Marshal(forward)
 	payload, _ := json.Marshal(map[string]any{"account_id": "acc-1", "principal_id": "pr-1", "key_id": "key-1", "order_id": orderID})
 	if err := f.store.SavePlacingForward(context.Background(), orderID, "prov-1", fwdJSON, payload, updatedAt); err != nil {

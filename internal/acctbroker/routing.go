@@ -71,9 +71,7 @@ type sizeRequest struct {
 type createRequest struct {
 	Snapshot      string        `json:"snapshot"`
 	Size          *sizeRequest  `json:"size"`
-	Image         string        `json:"image"`
 	Sealed        bool          `json:"sealed"`
-	Registry      string        `json:"registry"`
 	ProviderAppID string        `json:"provider_app_id"`
 	Providers     []string      `json:"providers"`
 	MaxRate       *appauth.Rate `json:"max_rate"`

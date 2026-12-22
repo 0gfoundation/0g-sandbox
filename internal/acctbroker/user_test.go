@@ -391,7 +391,7 @@ func (f *userFixture) call(t *testing.T, method, path string, body []byte, hdr m
 }
 
 func createBody(f *userFixture, mutate func(map[string]any)) []byte {
-	b := map[string]any{"snapshot": "agentdna-base", "image": "ubuntu"}
+	b := map[string]any{"snapshot": "agentdna-base", "name": "agent-1"}
 	if mutate != nil {
 		mutate(b)
 	}

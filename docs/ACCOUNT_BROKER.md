@@ -76,17 +76,20 @@ A provider creates sandboxes from snapshots only (`internal/proxy/createpolicy.g
 ```json
 {
   "snapshot": "agentdna-base",
-  "image": "ubuntu"
+  "name": "agent-7",
+  "env": {"KEY": "value"},
+  "sealed": true
 }
 ```
 
 - `snapshot` (required): the snapshot to create from. Top-level `cpu`, `mem_gb`, `disk_gb`, `memory` and `disk` are refused with 400 and a message pointing at `snapshot` and `size`.
+- Besides the broker's own fields (`provider_app_id`, `providers`, `max_rate`, `size`), a create may carry exactly the fields a provider's create policy forwards: `snapshot`, `name`, `env`, `labels`, `sealed`, `seal_id`, `publicPorts`, `user`, `target`, `networkBlockAll`, `networkAllowList`. Any other field is refused with 400 naming it. The broker forwards those fields byte for byte. It sees a create's `env` in transit; it keeps the forwarded body only while the order is being placed and never logs it.
 - `size` (optional) `{"cpu":N,"mem_gb":N,"disk_gb":N}`: when given, only providers advertising that snapshot at exactly this size are candidates; a different advertised size excludes the provider.
 - `provider_app_id` (optional): use this provider only.
 - `providers` (optional) `["app-id",…]`: choose among these providers.
 - `max_rate` (optional): a ceiling per rate field.
 
-At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider is the user's body minus `provider_app_id`, `providers`, `max_rate` and `size`.
+At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider holds the provider fields above and none of the broker's.
 
 Answers to know about:
 
@@ -96,3 +99,5 @@ Answers to know about:
 ## Storage
 
 One SQLite database (`modernc.org/sqlite`, pure Go) behind a single `Store` interface, with tables for listings, orders, usage windows keyed `(provider app id, sandbox id, window_start)`, the account outbox and account states. Every write that carries money or an order runs in a transaction.
+
+A provider's answer for a sandbox is passed on field by field: `id`, `name`, `state`, `snapshot`, `cpu`, `memory`, `disk`, `labels`, `preview_urls`, `createdAt`, `updatedAt`, each only when it has the type Daytona gives it. Once a provider has answered a create with an id and the order's size, the user's answer is 200.

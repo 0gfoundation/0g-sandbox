@@ -162,7 +162,7 @@ func TestCreateForwardsUserBodyMinusBrokerFields(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	code, body := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, func(b map[string]any) {
-		delete(b, "image")
+		delete(b, "name")
 		b["provider_app_id"] = "prov-1"
 	}), nil)
 	if code != http.StatusOK {
@@ -172,8 +172,8 @@ func TestCreateForwardsUserBodyMinusBrokerFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(lastCreateBodyOf(f)), &got); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := got["image"]; ok {
-		t.Fatalf("provider body carries image the user did not send: %s", lastCreateBodyOf(f))
+	if _, ok := got["name"]; ok {
+		t.Fatalf("provider body carries a name the user did not send: %s", lastCreateBodyOf(f))
 	}
 	if _, ok := got["provider_app_id"]; ok {
 		t.Fatalf("provider body carries provider_app_id: %s", lastCreateBodyOf(f))

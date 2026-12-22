@@ -58,7 +58,7 @@ func TestR6CreateNamesSnapshotOnly(t *testing.T) {
 func TestR6CreateWithoutSnapshotIsRefused(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
-	code, parsed, _ := r6Create(t, f, map[string]any{"image": "ubuntu"})
+	code, parsed, _ := r6Create(t, f, map[string]any{"name": "agent-1"})
 	if code != http.StatusBadRequest {
 		t.Fatalf("create without snapshot: code %d", code)
 	}
@@ -86,7 +86,7 @@ func TestR6CreateRefusesTopLevelSizeFields(t *testing.T) {
 func TestR6CreatePlacesForwardedBodyWithoutSizeOrRoutingFields(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
-	code, _, forwarded := r6Create(t, f, map[string]any{"snapshot": "agentdna-base", "image": "ubuntu"})
+	code, _, forwarded := r6Create(t, f, map[string]any{"snapshot": "agentdna-base", "name": "agent-1"})
 	if code != http.StatusOK {
 		t.Fatalf("create: code %d", code)
 	}
@@ -94,7 +94,7 @@ func TestR6CreatePlacesForwardedBodyWithoutSizeOrRoutingFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(forwarded), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["snapshot"] != "agentdna-base" || got["image"] != "ubuntu" {
+	if got["snapshot"] != "agentdna-base" || got["name"] != "agent-1" {
 		t.Fatalf("forwarded body lost user fields: %s", forwarded)
 	}
 	for _, field := range []string{"cpu", "mem_gb", "disk_gb", "memory", "disk", "provider_app_id", "providers", "max_rate", "size"} {
