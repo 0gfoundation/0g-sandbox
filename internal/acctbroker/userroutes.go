@@ -332,14 +332,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			Rate: cand.Rate, State: OrderPlacing,
 			CreatedAt: now, UpdatedAt: now,
 		}
-		if err := b.Store.CreateOrder(ctx, order); err != nil {
-			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
-		}
 		sentAt := b.Now().Unix()
-		held, err := b.Store.ClaimOrderWork(ctx, orderID, sentAt+int64(orderClaimSpan/time.Second), sentAt)
-		if err != nil || !held {
-			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
-		}
 		payload, _ := json.Marshal(map[string]any{
 			"account_id":   uc.key.AccountID,
 			"principal_id": uc.key.PrincipalID,
@@ -347,7 +340,8 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			"order_id":     orderID,
 			"rate":         cand.Rate,
 		})
-		if err := b.Store.SavePlacingForward(ctx, orderID, cand.AppID, forwardBody, payload, sentAt); err != nil {
+		heldUntil := sentAt + int64(orderClaimSpan/time.Second)
+		if err := b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload); err != nil {
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodPost, "/api/sandbox", forwardBody, payload)

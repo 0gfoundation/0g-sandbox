@@ -23,8 +23,8 @@ type ChainOwnerReader struct {
 	tapp   *chain.TappRegistry
 }
 
-func NewChainOwnerReader(rpcURL, registryAddress string) (*ChainOwnerReader, error) {
-	client, err := ethclient.Dial(rpcURL)
+func NewChainOwnerReader(ctx context.Context, rpcURL, registryAddress string) (*ChainOwnerReader, error) {
+	client, err := ethclient.DialContext(ctx, rpcURL)
 	if err != nil {
 		return nil, err
 	}

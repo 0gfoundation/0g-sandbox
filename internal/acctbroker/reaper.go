@@ -44,7 +44,37 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 			b.reapProviderGroup(ctx, limiter, prov, group, global, passDeadline, now)
 		}(prov, groups[prov])
 	}
-	return waitPass(ctx, &wg, deadline, "reaper pass hit its deadline; stragglers continue in the background")
+	if err := waitPass(ctx, &wg, deadline, "reaper pass hit its deadline; stragglers continue in the background"); err != nil {
+		return err
+	}
+	return b.abandonStuckPlacing(ctx, now)
+}
+
+func (b *Broker) abandonStuckPlacing(ctx context.Context, now time.Time) error {
+	stuck, err := b.Store.StuckPlacingOrders(ctx, now.Add(-stuckOrderGiveUp).Unix(), now.Unix(), 100)
+	if err != nil {
+		return err
+	}
+	saveCtx := context.WithoutCancel(ctx)
+	abandoned := 0
+	for _, o := range stuck {
+		held, err := b.Store.ClaimOrderWork(saveCtx, o.ID, now.Add(orderClaimSpan).Unix(), now.Unix())
+		if err != nil || !held {
+			continue
+		}
+		err = b.Store.AbandonPlacing(saveCtx, o.ID, now.Unix())
+		b.Store.ReleaseOrderWork(saveCtx, o.ID)
+		if err != nil {
+			zap.L().Warn("a placing order with no forward was not abandoned", zap.String("order", o.ID), zap.Error(err))
+			continue
+		}
+		abandoned++
+	}
+	if abandoned > 0 {
+		zap.L().Info("reaper pass abandoned placing orders with no forward",
+			zap.Int("count", abandoned))
+	}
+	return nil
 }
 
 func (b *Broker) reapProviderGroup(ctx context.Context, limiter *deleteLimiter, prov string, group []PlacingForward, global chan struct{}, passDeadline time.Time, now time.Time) {
