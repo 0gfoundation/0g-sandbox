@@ -162,8 +162,8 @@ volumes:
 
 1. Start it with `tapp-cli start-app --register-onchain`. That measures the files, registers the app in TappRegistry and then starts it. Registration comes first: the key and the certificate are handed out only to a registered app, and without them the program does not start.
 2. Wait until scan shows the app as verified. `GET /api/info` answers with the app id and the signer, which must be the app signer that scan shows.
-3. Point each provider at it with the provider's own settings (`docs/ACCOUNT_ROUTE.md`): `BROKER_APP_ID` = this broker's app id, `ACCOUNT_BROKER_URL` = `https://<host>:<public port>`, and its three prices `PRICE_USD_*`. The provider's log says `report accepted` within two minutes.
-4. The owner of each provider's app lists it (below).
+3. Point each provider at it with the provider's own settings (`docs/ACCOUNT_ROUTE.md`): `BROKER_APP_ID` = this broker's app id, `ACCOUNT_BROKER_URL` = `https://<host>:<public port>`, and its three prices `PRICE_USD_*`. Until the next step is done this broker refuses its reports, and the provider's log repeats `report cycle failed`, after ten minutes with an alert.
+4. The owner of each provider's app lists it (below), right after the provider's start. `report cycle failed` must stop within two minutes.
 
 ### Listing a provider
 
