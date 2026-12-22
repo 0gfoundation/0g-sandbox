@@ -275,10 +275,10 @@ func TestStartupMockModeServesPlainHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startup: %v", err)
 	}
-	serveApp(t, app)
 	if app.srv.TLSConfig != nil {
 		t.Fatal("mock mode must serve plain HTTP")
 	}
+	serveApp(t, app)
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1%s/healthz", portOf(t, app.addr)))
 	if err != nil {
 		t.Fatalf("http healthz: %v", err)
