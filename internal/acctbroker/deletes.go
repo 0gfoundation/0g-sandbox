@@ -190,6 +190,19 @@ func (b *Broker) releaseDeleteInflight(id int64) {
 
 func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *ProviderDelete, payload []byte) {
 	saveCtx := context.WithoutCancel(ctx)
+	heldBy, err := b.Store.OpenOrderHoldingSandbox(ctx, row.ProviderAppID, row.SandboxID, row.OrderID)
+	if err != nil {
+		zap.L().Warn("could not check who holds the sandbox of a queued delete; it is retried", zap.Int64("id", row.ID), zap.Error(err))
+		return
+	}
+	if heldBy != "" {
+		b.alertNow(alert.KindQueuedDeleteHitsOpenOrder, "a queued delete names a sandbox another open order holds; the row is finished and nothing is sent",
+			map[string]any{"order": row.OrderID, "open_order": heldBy, "sandbox": row.SandboxID, "provider": row.ProviderAppID})
+		if err := b.Store.FinishProviderDelete(saveCtx, row.ID); err != nil {
+			zap.L().Warn("could not finish a queued delete that an open order holds", zap.Int64("id", row.ID), zap.Error(err))
+		}
+		return
+	}
 	now := b.Now().Unix()
 	status, _, err := b.ProviderGateway.Forward(ctx, listing, http.MethodDelete, "/api/sandbox/"+url.PathEscape(row.SandboxID), nil, payload)
 	if err == nil && status >= 200 && status < 300 || err == nil && status == http.StatusNotFound {

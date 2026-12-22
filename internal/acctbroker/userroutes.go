@@ -380,12 +380,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				return userErrorBody(http.StatusBadGateway, "create_failed", nil), http.StatusBadGateway
 			}
 			if pr.CPU != cand.CPU || pr.Memory != cand.MemGB || pr.Disk != cand.DiskGB {
-				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodDelete, "/api/sandbox/"+url.PathEscape(pr.ID), nil, payload)
-				queueSandbox := ""
-				if delErr != nil || (delStatus < 200 || delStatus >= 300) && delStatus != http.StatusNotFound {
-					queueSandbox = pr.ID
-				}
-				if err := b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, queueSandbox, payload); err != nil {
+				if err := b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, pr.ID, payload); err != nil {
 					zap.L().Warn("could not abandon the mismatching order; the reaper settles it",
 						zap.String("order", orderID), zap.Error(err))
 				}

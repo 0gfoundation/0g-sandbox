@@ -202,6 +202,7 @@ type Store interface {
 	ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error)
 	ReleaseOrderWork(ctx context.Context, orderID string) error
 	EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
+	OpenOrderHoldingSandbox(ctx context.Context, providerAppID, sandboxID, exceptOrderID string) (string, error)
 	DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error)
 	SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error
 	FinishProviderDelete(ctx context.Context, id int64) error

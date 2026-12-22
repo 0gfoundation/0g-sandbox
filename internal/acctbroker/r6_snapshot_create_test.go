@@ -177,8 +177,21 @@ func TestR6CreateSizeMismatchQueuesDeleteAndAbandons(t *testing.T) {
 	if sandbox == nil || order == nil || sandbox["cpu"] != float64(3) || order["cpu"] != float64(2) {
 		t.Fatalf("mismatch body = %v", parsed)
 	}
+	rows, err := f.store.DueProviderDeletes(context.Background(), farFuture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].SandboxID == "" {
+		t.Fatalf("the mismatching sandbox is not queued for deletion: %+v", rows)
+	}
+	if f.prov1.deletes.Load() != 0 {
+		t.Fatalf("the size check sent the delete itself: %d", f.prov1.deletes.Load())
+	}
+	if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if f.prov1.deletes.Load() != 1 {
-		t.Fatalf("mismatch delete not forwarded: %d", f.prov1.deletes.Load())
+		t.Fatalf("mismatch delete not sent by the queue: %d", f.prov1.deletes.Load())
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	if len(orders) != 1 || orders[0].State != OrderAbandoned {

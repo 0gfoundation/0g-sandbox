@@ -790,12 +790,24 @@ func (s *SQLiteStore) abandonPlacingTx(ctx context.Context, orderID string, now 
 	if !StateMovesForward(OrderState(current), OrderAbandoned) {
 		return ErrBackwardState
 	}
+	retainID := ""
+	if sandboxID != "" && providerAppID != "" {
+		var clash string
+		qerr := tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE provider_app_id=? AND sandbox_id=? AND id!=? LIMIT 1`,
+			providerAppID, sandboxID, orderID).Scan(&clash)
+		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+			return qerr
+		}
+		if clash == "" {
+			retainID = sandboxID
+		}
+	}
 	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
 		return err
 	}
 	s.queries.Add(1)
-	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
-		string(OrderAbandoned), now, now, orderID, current); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=?, sandbox_id=COALESCE(nullif(?,''), sandbox_id) WHERE id=? AND state=?`,
+		string(OrderAbandoned), now, now, retainID, orderID, current); err != nil {
 		return wrapUnique(err)
 	}
 	deleted, err := s.deletePlacingForwardTx(ctx, tx, orderID)
@@ -1006,13 +1018,33 @@ func (s *SQLiteStore) ReleaseOrderWork(ctx context.Context, orderID string) erro
 }
 
 func (s *SQLiteStore) EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	s.queries.Add(1)
 	_, err := s.exec(ctx, `INSERT INTO provider_deletes
 		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
-		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)`,
+		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)
+		AND NOT EXISTS
+		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
-		orderID, sandboxID)
-	return err
+		orderID, sandboxID, providerAppID, sandboxID, string(OrderOpen), orderID)
+	return wrapUnique(err)
+}
+
+func (s *SQLiteStore) OpenOrderHoldingSandbox(ctx context.Context, providerAppID, sandboxID, exceptOrderID string) (string, error) {
+	rows, err := s.query(ctx, `SELECT id FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=? LIMIT 1`,
+		providerAppID, sandboxID, string(OrderOpen), exceptOrderID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return "", rows.Err()
+	}
+	var id string
+	if err := rows.Scan(&id); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (s *SQLiteStore) DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error) {
