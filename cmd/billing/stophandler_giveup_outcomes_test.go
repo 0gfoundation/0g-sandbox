@@ -12,7 +12,7 @@ import (
 	"go.uber.org/zap"
 )
 
-func giveUpOutcomeFixture(t *testing.T, markerValue string) (*redis.Client, *messageAlerter, chan settler.StopSignal, *waitForHelper) {
+func giveUpOutcomeFixture(t *testing.T, markerValue, replacedInTheLastTry string) (*redis.Client, *messageAlerter, chan settler.StopSignal, *waitForHelper) {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
@@ -20,6 +20,11 @@ func giveUpOutcomeFixture(t *testing.T, markerValue string) (*redis.Client, *mes
 	mock.mu.Lock()
 	mock.errIDs["sb-giveup"] = true
 	mock.acctIDs["sb-giveup"] = true
+	mock.onStop = func(stops int) {
+		if stops == labelDecisionMaxTries && replacedInTheLastTry != "" {
+			rdb.Set(context.Background(), "stop:sandbox:sb-giveup", replacedInTheLastTry, 0)
+		}
+	}
 	mock.mu.Unlock()
 
 	hooks := productionStopHooks(true)
@@ -58,7 +63,7 @@ func (w *waitForHelper) gaveUp(t *testing.T) string {
 }
 
 func TestGiveUpSaysTheMarkerWasLeftToANewerSignal(t *testing.T) {
-	rdb, _, stopCh, w := giveUpOutcomeFixture(t, "insufficient_balance|newertoken")
+	rdb, _, stopCh, w := giveUpOutcomeFixture(t, "insufficient_balance|thistoken", "insufficient_balance|newertoken")
 	stopCh <- settler.StopSignal{SandboxID: "sb-giveup", Reason: "insufficient_balance", Token: "thistoken"}
 
 	msg := w.gaveUp(t)
@@ -75,7 +80,7 @@ func TestGiveUpSaysTheMarkerWasLeftToANewerSignal(t *testing.T) {
 }
 
 func TestGiveUpSaysTheMarkerStoreErrored(t *testing.T) {
-	rdb, _, stopCh, w := giveUpOutcomeFixture(t, "insufficient_balance|thistoken")
+	rdb, _, stopCh, w := giveUpOutcomeFixture(t, "insufficient_balance|thistoken", "")
 	if err := rdb.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1071,9 +1072,9 @@ func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh chan<
 }
 
 // recoverPendingStops scans stop:sandbox:* and re-queues any sandboxes that
-// were scheduled for stop but not yet processed. Re-queueing an already-handled
-// sandbox is harmless: the stop handler's step 0 recognises a terminal sandbox
-// and cleans up the marker and session instead of repeating the stop.
+// were scheduled for stop but not yet processed. An order that still waits in
+// stopCh is queued a second time here. That is harmless: the stop handler drops
+// a signal whose marker is gone, and its step 0 recognises a terminal sandbox.
 func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, log *zap.Logger) {
 	var cursor uint64
 	for {
@@ -1154,6 +1155,17 @@ func ownedMarkerValues(sig settler.StopSignal) []interface{} {
 	return []interface{}{sig.Reason + "|" + sig.Token}
 }
 
+func stopSuperseded(ctx context.Context, rdb *redis.Client, sig settler.StopSignal) bool {
+	if sig.Token == "" {
+		return false
+	}
+	value, err := rdb.Get(ctx, "stop:sandbox:"+sig.SandboxID).Result()
+	if errors.Is(err, redis.Nil) {
+		return true
+	}
+	return err == nil && !slices.Contains(ownedMarkerValues(sig), any(value))
+}
+
 type labelFailCounter struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -1188,6 +1200,14 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 	for {
 		select {
 		case sig := <-stopCh:
+			if stopSuperseded(ctx, rdb, sig) {
+				log.Info("stop skipped: this stop order was already carried out or replaced by a newer one",
+					zap.String("sandbox", sig.SandboxID),
+					zap.String("reason", sig.Reason),
+				)
+				stopLabelFails.reset(sig.SandboxID)
+				continue
+			}
 			// Step 0: skip stale/duplicate kill orders. A backlog of
 			// INSUFFICIENT_BALANCE rejections for the same sandbox (or a marker
 			// recovered on restart after the sandbox was already archived) would
