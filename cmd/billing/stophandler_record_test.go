@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -65,7 +66,6 @@ func TestRunStopHandler_AnUnlabelledSandboxWithAnOpenRecordStopsNeverArchives(t 
 func TestRunStopHandler_AnAccountMarkerSurvivesARestartBetweenStopAndArchive(t *testing.T) {
 	mock := newMockDaytona(t)
 	rdb := newTestRedis(t)
-	seedOpenLedgerRecord(t, rdb, "sb-unlabelled", "acc-1")
 	if err := rdb.Set(context.Background(), "stop:sandbox:sb-unlabelled", "order_closed|tok|account", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +78,8 @@ func TestRunStopHandler_AnAccountMarkerSurvivesARestartBetweenStopAndArchive(t *
 
 	select {
 	case sig := <-recovered:
-		if sig.SandboxID != "sb-unlabelled" || sig.Reason != "order_closed" {
-			t.Fatalf("the recovery must re-queue the marker's stop, got %+v", sig)
+		if sig.SandboxID != "sb-unlabelled" || sig.Reason != "order_closed" || !sig.StopOnly {
+			t.Fatalf("the recovery must re-queue the marker's stop as a stop only, got %+v", sig)
 		}
 		stopCh <- sig
 	case <-time.After(3 * time.Second):
@@ -91,5 +91,49 @@ func TestRunStopHandler_AnAccountMarkerSurvivesARestartBetweenStopAndArchive(t *
 	mock.mu.Unlock()
 	if archived {
 		t.Fatal("an account stop recovered from its marker must never archive the sandbox")
+	}
+}
+
+type markerReadFails struct{ failing bool }
+
+func (h *markerReadFails) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h *markerReadFails) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if h.failing && cmd.Name() == "get" {
+			cmd.SetErr(errors.New("the store is down"))
+			return cmd.Err()
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func (h *markerReadFails) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func TestRecoverPendingStops_AMarkerThatCannotBeReadWaitsForTheNextPass(t *testing.T) {
+	rdb := newTestRedis(t)
+	if err := rdb.Set(context.Background(), "stop:sandbox:sb-1", "order_closed|tok|account", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	hook := &markerReadFails{failing: true}
+	rdb.AddHook(hook)
+	stopCh := make(chan settler.StopSignal, 1)
+	recoverPendingStops(context.Background(), rdb, stopCh, zap.NewNop())
+	select {
+	case sig := <-stopCh:
+		t.Fatalf("a stop without its reason and its stop-only mark must not be queued, got %+v", sig)
+	default:
+	}
+	hook.failing = false
+	recoverPendingStops(context.Background(), rdb, stopCh, zap.NewNop())
+	select {
+	case sig := <-stopCh:
+		if sig.Reason != "order_closed" || !sig.StopOnly {
+			t.Fatalf("got %+v", sig)
+		}
+	default:
+		t.Fatal("the next pass must queue the stop")
 	}
 }
