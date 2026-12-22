@@ -19,6 +19,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -104,20 +105,77 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 	view := &brokerAppView{b: b}
 	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, trustWithOpenOrders, view, b.appNonces, b.Now())
 	if err != nil {
+		status := http.StatusUnauthorized
 		if view.timedOut {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+			status = http.StatusServiceUnavailable
 		}
-		w.WriteHeader(http.StatusUnauthorized)
+		if providerAppID == "" {
+			providerAppID = r.Header.Get(appauth.AppIDHeader)
+		}
+		b.noteReportRefusal(r.Context(), providerAppID, status, err)
+		w.WriteHeader(status)
 		return
 	}
 	code, resp, _, _, err := b.HandleUsage(r.Context(), providerAppID, body)
 	if err != nil {
+		b.noteReportRefusal(r.Context(), providerAppID, http.StatusInternalServerError, err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+	if code >= 200 && code < 300 {
+		b.noteReportAccepted(providerAppID)
+	}
 	w.WriteHeader(code)
 	w.Write(resp)
+}
+
+var reportRefusalLogEvery = time.Minute
+
+const reportRefusalAlertAt = 3
+
+func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int, reportErr error) {
+	if appID == "" {
+		return
+	}
+	if _, err := b.Store.GetListing(ctx, appID); err != nil {
+		return
+	}
+	errText := ""
+	if reportErr != nil {
+		errText = reportErr.Error()
+	} else {
+		errText = fmt.Sprintf("status %d", status)
+	}
+	now := b.Now()
+	b.reportRefusalMu.Lock()
+	if b.reportRefusalLogged == nil {
+		b.reportRefusalLogged = map[string]time.Time{}
+	}
+	if b.reportRefusalStreak == nil {
+		b.reportRefusalStreak = map[string]int{}
+	}
+	last, seen := b.reportRefusalLogged[appID]
+	due := !seen || now.Sub(last) >= reportRefusalLogEvery
+	if due {
+		b.reportRefusalLogged[appID] = now
+	}
+	streak := b.reportRefusalStreak[appID] + 1
+	b.reportRefusalStreak[appID] = streak
+	b.reportRefusalMu.Unlock()
+	if due {
+		zap.L().Warn("provider usage report refused",
+			zap.String("app", appID), zap.Int("status", status), zap.String("error", errText))
+	}
+	if streak == reportRefusalAlertAt {
+		b.alertNow(alert.KindProviderReportsRefused, "a listed provider's usage reports keep being refused",
+			map[string]any{"app": appID, "status": status, "error": errText})
+	}
+}
+
+func (b *Broker) noteReportAccepted(appID string) {
+	b.reportRefusalMu.Lock()
+	delete(b.reportRefusalStreak, appID)
+	b.reportRefusalMu.Unlock()
 }
 
 func cloneRequest(r *http.Request, body []byte) *http.Request {
@@ -168,51 +226,54 @@ type ownerEntry struct {
 }
 
 type Broker struct {
-	Store              Store
-	AppID              string
-	ChainID            int64
-	Registry           string
-	Resolver           appauth.Resolver
-	OwnerReader        OwnerReader
-	InfoClient         InfoClient
-	Accounts           AccountClient
-	Alerter            alert.Alerter
-	PassDeadline       time.Duration
-	MaxItemAge         int64
-	UsageKeepDays      int
-	Now                func() time.Time
-	Key                *ecdsa.PrivateKey
-	SignerAddress      common.Address
-	ProviderGateway    ProviderGateway
-	ReportItemsPerCall int
-	userNonces         appauth.NonceStore
-	appNonces          appauth.NonceStore
-	orderIDs           func() string
-	trustMu            sync.Mutex
-	trusted            map[string]bool
-	feedCursor         string
-	insecureListings   bool
-	refreshBackoff     refreshBackoff
-	refreshDeficit     atomic.Int64
-	listingStateMu     sync.Mutex
-	listingFailMu      sync.Mutex
-	listingFails       map[string]int
-	listingInFlight    sync.Map
-	reportLocks        sync.Map
-	feedStuckMu        sync.Mutex
-	feedStuckSince     map[string]time.Time
-	feedStuckAlerted   map[string]bool
-	feedApplied        map[string]bool
-	heldAlertsMu       sync.Mutex
-	heldAlerts         map[string]int64
-	unansweredMu       sync.Mutex
-	unanswered         map[string]time.Time
-	deleteInflightMu   sync.Mutex
-	deleteInflight     map[int64]bool
-	passLimsMu         sync.Mutex
-	passLims           map[string]*deleteLimiter
-	acctLockMu         sync.Mutex
-	acctLocks          map[string]*keyedLock
+	Store               Store
+	AppID               string
+	ChainID             int64
+	Registry            string
+	Resolver            appauth.Resolver
+	OwnerReader         OwnerReader
+	InfoClient          InfoClient
+	Accounts            AccountClient
+	Alerter             alert.Alerter
+	PassDeadline        time.Duration
+	MaxItemAge          int64
+	UsageKeepDays       int
+	Now                 func() time.Time
+	Key                 *ecdsa.PrivateKey
+	SignerAddress       common.Address
+	ProviderGateway     ProviderGateway
+	ReportItemsPerCall  int
+	userNonces          appauth.NonceStore
+	appNonces           appauth.NonceStore
+	orderIDs            func() string
+	trustMu             sync.Mutex
+	trusted             map[string]bool
+	feedCursor          string
+	insecureListings    bool
+	refreshBackoff      refreshBackoff
+	refreshDeficit      atomic.Int64
+	listingStateMu      sync.Mutex
+	listingFailMu       sync.Mutex
+	listingFails        map[string]int
+	listingInFlight     sync.Map
+	reportLocks         sync.Map
+	feedStuckMu         sync.Mutex
+	feedStuckSince      map[string]time.Time
+	feedStuckAlerted    map[string]bool
+	feedApplied         map[string]bool
+	heldAlertsMu        sync.Mutex
+	heldAlerts          map[string]int64
+	unansweredMu        sync.Mutex
+	unanswered          map[string]time.Time
+	deleteInflightMu    sync.Mutex
+	deleteInflight      map[int64]bool
+	passLimsMu          sync.Mutex
+	passLims            map[string]*deleteLimiter
+	reportRefusalMu     sync.Mutex
+	reportRefusalLogged map[string]time.Time
+	reportRefusalStreak map[string]int
+	acctLockMu          sync.Mutex
+	acctLocks           map[string]*keyedLock
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

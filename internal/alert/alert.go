@@ -53,6 +53,8 @@ const (
 	KindQueuedDeleteHitsOpenOrder Kind = "queued_delete_hits_open_order"
 	KindLeftoverDeleteCap         Kind = "leftover_delete_cap"
 	KindWorkerPanic               Kind = "worker_panic"
+	KindProviderReportsRefused    Kind = "provider_reports_refused"
+	KindListingSuspended          Kind = "listing_suspended"
 )
 
 // Severity is included in the webhook payload so receivers can route or

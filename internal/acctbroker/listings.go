@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
@@ -333,10 +334,20 @@ func (b *Broker) recordListingFailure(ctx context.Context, l Listing, note strin
 }
 
 func (b *Broker) suspendListing(ctx context.Context, l Listing, note string) {
-	if _, err := b.storeListing(l.AppID, false, func() (bool, error) {
+	alreadySuspended := false
+	if current, err := b.Store.GetListing(ctx, l.AppID); err == nil {
+		alreadySuspended = current.State == ListingSuspended
+	}
+	applied, err := b.storeListing(l.AppID, false, func() (bool, error) {
 		return b.Store.UpdateListingOutcome(ctx, l.AppID, l.Nonce, ListingSuspended, note, b.Now().Unix())
-	}); err != nil {
+	})
+	if err != nil {
 		zap.L().Error("could not suspend a listing", zap.String("app", l.AppID), zap.String("note", note), zap.Error(err))
+		return
+	}
+	if applied && !alreadySuspended {
+		b.alertNow(alert.KindListingSuspended, "a provider's listing was suspended",
+			map[string]any{"app": l.AppID, "note": note})
 	}
 }
 
