@@ -16,9 +16,9 @@ func TestReappearanceAfterALongGapIsBilledAsNotRunning(t *testing.T) {
 	}
 	started := [][]daytona.Sandbox{{acct("sb", "started")}}
 	runTicks(t, f, []int64{anchor}, started)
-	runTicks(t, f, []int64{anchor + 15, anchor + 75, anchor + 135, anchor + 195, anchor + 255, anchor + 315}, [][]daytona.Sandbox{{}})
-	runTicks(t, f, []int64{anchor + 375}, started)
-	for _, start := range []int64{anchor + 60, anchor + 120, anchor + 180, anchor + 240, anchor + 300} {
+	runTicks(t, f, []int64{anchor + 15, anchor + 75, anchor + 135, anchor + 195, anchor + 255, anchor + 315, anchor + 375}, [][]daytona.Sandbox{{}})
+	runTicks(t, f, []int64{anchor + 435}, started)
+	for _, start := range []int64{anchor + 60, anchor + 120, anchor + 180, anchor + 240, anchor + 300, anchor + 360} {
 		w := mustWindow(t, f, start)
 		if w.RunSecs != 0 {
 			t.Fatalf("a gap of more than five minutes must be billed as not running, window %d has run_secs %d", start, w.RunSecs)

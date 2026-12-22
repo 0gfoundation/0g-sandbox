@@ -443,7 +443,7 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		sb, seen := raw[rec.SandboxID]
 		if seen {
 			missingRule := rec.MissingSince > 0 && (win-rec.MissingSince) > reappearanceGapSecs &&
-				s.absentLast[rec.SandboxID]-s.absentFirst[rec.SandboxID] >= reappearanceGapSecs
+				s.absentLast[rec.SandboxID]-s.absentFirst[rec.SandboxID] > reappearanceGapSecs
 			if rec.MissingSince != 0 {
 				rec.MissingSince = 0
 				if err := s.ledger.Save(ctx, rec); err != nil {
