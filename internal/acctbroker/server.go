@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -18,6 +19,8 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type ProviderInfo struct {
@@ -189,6 +192,7 @@ type Broker struct {
 	insecureListings bool
 	refreshBackoff   refreshBackoff
 	refreshDeficit   atomic.Int64
+	listingStateMu   sync.Mutex
 	listingFailMu    sync.Mutex
 	listingFails     map[string]int
 	listingInFlight  sync.Map
@@ -272,6 +276,9 @@ type teeResolver struct {
 
 func (t *teeResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
 	id, err := t.resolve(ctx, uint64(t.chainID), t.registry, appID)
+	if status.Code(err) == codes.NotFound {
+		return common.Address{}, nil, time.Time{}, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
+	}
 	if err != nil {
 		return common.Address{}, nil, time.Time{}, err
 	}

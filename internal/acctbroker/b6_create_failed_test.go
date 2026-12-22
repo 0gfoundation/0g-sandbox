@@ -76,7 +76,7 @@ func TestB6TheProviderErrorTextIsCleanedAndCapped(t *testing.T) {
 		}
 		return http.StatusConflict, []byte(`{"error":"rate_mismatch","rate":{"cpu_ksec_micros":1,"mem_gb_ksec_micros":2,"disk_gb_kmin_micros":3}}`), nil
 	})
-	if code != http.StatusServiceUnavailable {
+	if code != http.StatusConflict {
 		t.Fatalf("code = %d body %s", code, body)
 	}
 	b6WantTried(t, parsed, []map[string]any{
@@ -85,15 +85,15 @@ func TestB6TheProviderErrorTextIsCleanedAndCapped(t *testing.T) {
 	})
 }
 
-func TestB6ARateMismatchOnEveryCandidateEndsCreateFailed(t *testing.T) {
+func TestB6ARateMismatchOnEveryCandidateTellsTheUserToLookAgain(t *testing.T) {
 	mismatch := []byte(`{"error":"rate_mismatch","rate":{"cpu_ksec_micros":1,"mem_gb_ksec_micros":2,"disk_gb_kmin_micros":3}}`)
 	code, parsed, body := b6TryProviders(t, func(c b9Call) (int, []byte, error) {
 		return http.StatusConflict, mismatch, nil
 	})
-	if code != http.StatusServiceUnavailable {
+	if code != http.StatusConflict {
 		t.Fatalf("code = %d body %s", code, body)
 	}
-	if parsed["error"] != "create_failed" {
+	if parsed["error"] != "rate_mismatch" {
 		t.Fatalf("body = %s", body)
 	}
 	b6WantTried(t, parsed, []map[string]any{

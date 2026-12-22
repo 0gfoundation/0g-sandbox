@@ -383,11 +383,13 @@ func TestB4AHangingProviderDoesNotHoldThePassLongerThanItsCap(t *testing.T) {
 	if state := f.listing("prov-b").State; state != ListingListed {
 		t.Fatalf("prov-b state = %s, want listed", state)
 	}
-	for i := 0; i < 2; i++ {
-		f.refresh()
-		if state := f.listing("prov-a").State; state != ListingListed {
-			t.Fatalf("prov-a state after hang %d = %s, want listed while under the streak", i+1, state)
-		}
+	f.refresh()
+	if state := f.listing("prov-a").State; state != ListingListed {
+		t.Fatalf("prov-a state after two hangs = %s, want listed", state)
+	}
+	f.refresh()
+	if state := f.listing("prov-a").State; state != ListingSuspended {
+		t.Fatalf("prov-a state after three hangs = %s, want suspended", state)
 	}
 }
 

@@ -122,16 +122,16 @@ func (b *Broker) PinsFor(ctx context.Context, appID string) ([]string, error) {
 
 func (b *Broker) currentOwner(ctx context.Context, appID string) (common.Address, error) {
 	now := b.Now()
-	if b.ownerCacheTTL == 0 {
-		b.ownerCacheTTL = 10 * time.Minute
-	}
 	b.ownerMu.Lock()
 	if b.ownerCache == nil {
 		b.ownerCache = map[string]ownerEntry{}
 	}
 	cached, ok := b.ownerCache[appID]
-	ttl := b.ownerCacheTTL
 	b.ownerMu.Unlock()
+	ttl := b.ownerCacheTTL
+	if ttl == 0 {
+		ttl = 10 * time.Minute
+	}
 	if ok && now.Sub(cached.at) < ttl {
 		return cached.owner, nil
 	}
@@ -234,14 +234,12 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 		SealedOnly: info.SealedOnly, BrokerAppID: info.BrokerAppID,
 		FirstListedAt: firstListed, CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
 	}
-	if err := b.Store.UpsertListing(ctx, l); err != nil {
+	if _, err := b.storeListing(sub.AppID, state == ListingListed, func() (bool, error) {
+		return true, b.Store.UpsertListing(ctx, l)
+	}); err != nil {
 		return statusBody(http.StatusInternalServerError)
 	}
-	if state == ListingListed {
-		b.SetTrustedApp(sub.AppID)
-		return statusBody(http.StatusOK)
-	}
-	b.UnsetTrustedApp(sub.AppID)
+	b.forgetListingFailures(sub.AppID)
 	if info.BrokerAppID != b.AppID {
 		return statusBody(http.StatusForbidden)
 	}
@@ -275,10 +273,11 @@ func (b *Broker) HandleDelisting(ctx context.Context, appID string, body []byte,
 	if !fresh {
 		return statusBody(http.StatusBadRequest), nil
 	}
-	if err := b.Store.SetListingState(ctx, appID, ListingRemoved); err != nil {
+	if _, err := b.storeListing(appID, false, func() (bool, error) {
+		return true, b.Store.SetListingState(ctx, appID, ListingRemoved)
+	}); err != nil {
 		return statusBody(http.StatusInternalServerError), err
 	}
-	b.UnsetTrustedApp(appID)
 	return statusBody(http.StatusOK), nil
 }
 
@@ -293,6 +292,27 @@ const (
 )
 
 var listingWorkerTimeout = 20 * time.Second
+
+func (b *Broker) storeListing(appID string, trusted bool, store func() (bool, error)) (bool, error) {
+	b.listingStateMu.Lock()
+	defer b.listingStateMu.Unlock()
+	applied, err := store()
+	if err != nil || !applied {
+		return applied, err
+	}
+	if trusted {
+		b.SetTrustedApp(appID)
+	} else {
+		b.UnsetTrustedApp(appID)
+	}
+	return true, nil
+}
+
+func (b *Broker) forgetListingFailures(appID string) {
+	b.listingFailMu.Lock()
+	defer b.listingFailMu.Unlock()
+	delete(b.listingFails, appID)
+}
 
 func (b *Broker) recordListingFailure(ctx context.Context, l Listing, note string) {
 	b.listingFailMu.Lock()
@@ -309,89 +329,101 @@ func (b *Broker) recordListingFailure(ctx context.Context, l Listing, note strin
 	if streak < 3 {
 		return
 	}
-	applied, err := b.Store.UpdateListingOutcome(ctx, l.AppID, l.Nonce, ListingSuspended, note, b.Now().Unix())
-	if err != nil {
-		zap.L().Error("could not suspend a failing listing", zap.String("app", l.AppID), zap.Error(err))
-		return
-	}
-	if applied {
-		b.UnsetTrustedApp(l.AppID)
+	b.suspendListing(ctx, l, note)
+}
+
+func (b *Broker) suspendListing(ctx context.Context, l Listing, note string) {
+	if _, err := b.storeListing(l.AppID, false, func() (bool, error) {
+		return b.Store.UpdateListingOutcome(ctx, l.AppID, l.Nonce, ListingSuspended, note, b.Now().Unix())
+	}); err != nil {
+		zap.L().Error("could not suspend a listing", zap.String("app", l.AppID), zap.String("note", note), zap.Error(err))
 	}
 }
 
-func (b *Broker) recordListingOutcome(ctx context.Context, l Listing, state ListingState, note string) {
-	b.listingFailMu.Lock()
-	delete(b.listingFails, l.AppID)
-	b.listingFailMu.Unlock()
-	applied, err := b.Store.UpdateListingOutcome(ctx, l.AppID, l.Nonce, state, note, b.Now().Unix())
+type listingCheck struct {
+	state ListingState
+	note  string
+	info  *ProviderInfo
+	snaps []SnapshotSize
+}
+
+func (b *Broker) checkListing(ctx context.Context, l Listing) listingCheck {
+	ctx, cancel := context.WithTimeout(ctx, listingWorkerTimeout)
+	defer cancel()
+	resolved, err := b.resolveApp(ctx, l.AppID)
+	if errors.Is(err, ErrAppNotVerified) {
+		return listingCheck{state: ListingSuspended, note: refreshNoteUnverified}
+	}
 	if err != nil {
-		zap.L().Error("could not store a listing refresh outcome", zap.String("app", l.AppID), zap.Error(err))
+		return listingCheck{note: refreshNoteResolver}
+	}
+	owner, err := b.currentOwner(ctx, l.AppID)
+	if errors.Is(err, ErrAppNotVerified) {
+		return listingCheck{state: ListingSuspended, note: refreshNoteUnverified}
+	}
+	if err != nil {
+		return listingCheck{note: refreshNoteOwnerUnread}
+	}
+	if strings.ToLower(owner.Hex()) != l.Owner {
+		return listingCheck{state: ListingSuspended, note: refreshNoteOwnerChanged}
+	}
+	info, err := b.InfoClient.FetchInfo(ctx, l.URL, resolved.tlsPins)
+	if err != nil {
+		zap.L().Info("listing /api/info failed", zap.String("app", l.AppID), zap.Error(err))
+		return listingCheck{note: refreshNoteUnreachable}
+	}
+	if info.BrokerAppID != b.AppID {
+		return listingCheck{state: ListingSuspended, note: refreshNoteOtherBroker}
+	}
+	if !rateInRange(&info.Rate) {
+		return listingCheck{state: ListingSuspended, note: refreshNoteRateRange}
+	}
+	snaps, err := b.InfoClient.FetchSnapshots(ctx, l.URL, resolved.tlsPins)
+	if err != nil {
+		zap.L().Info("listing snapshot list failed", zap.String("app", l.AppID), zap.Error(err))
+		return listingCheck{note: refreshNoteUnreachable}
+	}
+	return listingCheck{state: ListingListed, info: info, snaps: snaps}
+}
+
+func (b *Broker) recordListingAnswer(ctx context.Context, l Listing, c listingCheck) {
+	b.forgetListingFailures(l.AppID)
+	if c.state != ListingListed {
+		b.suspendListing(ctx, l, c.note)
 		return
 	}
-	if !applied {
-		return
-	}
-	if state == ListingListed {
-		b.SetTrustedApp(l.AppID)
-	} else {
-		b.UnsetTrustedApp(l.AppID)
+	applied, err := b.storeListing(l.AppID, true, func() (bool, error) {
+		applied, _, err := b.Store.UpdateListingRefreshed(ctx, l.AppID, l.Nonce, c.info.Rate, c.info.SealedOnly, c.info.BrokerAppID, ListingListed, c.snaps, b.Now().Unix())
+		return applied, err
+	})
+	if err != nil {
+		zap.L().Error("could not store a listing refresh update", zap.String("app", l.AppID), zap.Error(err))
+	} else if !applied {
+		zap.L().Info("a listing changed while it was being refreshed; the newer data stays", zap.String("app", l.AppID))
 	}
 }
 
 func (b *Broker) refreshOneListing(ctx context.Context, l Listing) {
-	workCtx, cancel := context.WithTimeout(ctx, listingWorkerTimeout)
-	defer cancel()
-	resolved, err := b.resolveApp(workCtx, l.AppID)
-	if err != nil {
-		b.recordListingFailure(workCtx, l, refreshNoteResolver)
+	c := b.checkListing(ctx, l)
+	if ctx.Err() != nil {
 		return
 	}
-	owner, err := b.currentOwner(workCtx, l.AppID)
-	if err != nil {
-		if errors.Is(err, ErrAppNotVerified) {
-			b.recordListingOutcome(workCtx, l, ListingSuspended, refreshNoteUnverified)
-			return
-		}
-		b.recordListingFailure(workCtx, l, refreshNoteOwnerUnread)
+	saveCtx := context.WithoutCancel(ctx)
+	if c.state == "" {
+		b.recordListingFailure(saveCtx, l, c.note)
 		return
 	}
-	if strings.ToLower(owner.Hex()) != l.Owner {
-		b.recordListingOutcome(workCtx, l, ListingSuspended, refreshNoteOwnerChanged)
+	b.recordListingAnswer(saveCtx, l, c)
+}
+
+func (b *Broker) refreshChangedPrice(ctx context.Context, l Listing) {
+	if !b.claimListingRefresh(l.AppID) {
 		return
 	}
-	info, err := b.InfoClient.FetchInfo(workCtx, l.URL, resolved.tlsPins)
-	if err != nil {
-		zap.L().Info("listing /api/info failed", zap.String("app", l.AppID), zap.Error(err))
-		b.recordListingFailure(workCtx, l, refreshNoteUnreachable)
-		return
+	defer b.releaseListingRefresh(l.AppID)
+	if c := b.checkListing(ctx, l); c.state != "" {
+		b.recordListingAnswer(context.WithoutCancel(ctx), l, c)
 	}
-	if info.BrokerAppID != b.AppID {
-		b.recordListingOutcome(workCtx, l, ListingSuspended, refreshNoteOtherBroker)
-		return
-	}
-	if !rateInRange(&info.Rate) {
-		b.recordListingOutcome(workCtx, l, ListingSuspended, refreshNoteRateRange)
-		return
-	}
-	snaps, err := b.InfoClient.FetchSnapshots(workCtx, l.URL, resolved.tlsPins)
-	if err != nil {
-		zap.L().Info("listing snapshot list failed", zap.String("app", l.AppID), zap.Error(err))
-		b.recordListingFailure(workCtx, l, refreshNoteUnreachable)
-		return
-	}
-	b.listingFailMu.Lock()
-	delete(b.listingFails, l.AppID)
-	b.listingFailMu.Unlock()
-	applied, _, err := b.Store.UpdateListingRefreshed(workCtx, l.AppID, l.Nonce, info.Rate, info.SealedOnly, info.BrokerAppID, ListingListed, snaps, b.Now().Unix())
-	if err != nil {
-		zap.L().Error("could not store a listing refresh update", zap.String("app", l.AppID), zap.Error(err))
-		return
-	}
-	if !applied {
-		zap.L().Info("a listing changed while it was being refreshed; the newer data stays", zap.String("app", l.AppID))
-		return
-	}
-	b.SetTrustedApp(l.AppID)
 }
 
 func (b *Broker) claimListingRefresh(appID string) bool {

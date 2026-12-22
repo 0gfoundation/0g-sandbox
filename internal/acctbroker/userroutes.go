@@ -309,7 +309,8 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		Disk   int64  `json:"disk"`
 	}
 	var tried []createTry
-	for i, cand := range cands {
+	priceChanged := false
+	for _, cand := range cands {
 		cost, ok := checkedPrecheckCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
 		covered := ok
 		if covered {
@@ -426,19 +427,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			}
 			return writeJSON(http.StatusOK, merged), http.StatusOK
 		}
-		if status == http.StatusConflict {
-			var conflict struct {
-				Error string        `json:"error"`
-				Rate  *appauth.Rate `json:"rate"`
-			}
-			json.Unmarshal(respBody, &conflict)
-			if conflict.Error == "rate_mismatch" {
-				if resolved, err := b.resolveApp(ctx, cand.AppID); err == nil {
-					if info, err := b.InfoClient.FetchInfo(ctx, cand.URL, resolved.tlsPins); err == nil && info.BrokerAppID == b.AppID {
-						cands[i].Rate = info.Rate
-					}
-				}
-			}
+		newPrice := status == http.StatusConflict && isRateMismatch(respBody)
+		if newPrice {
+			priceChanged = true
+			b.refreshChangedPrice(ctx, cand.Listing)
 		}
 		tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: status, Error: providerErrorField(respBody)})
 		if err := b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now); err != nil {
@@ -446,8 +438,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				zap.String("order", orderID), zap.Error(err))
 		}
 		b.Store.ReleaseOrderWork(ctx, orderID)
-		if status == http.StatusServiceUnavailable || status == http.StatusUnauthorized ||
-			(status == http.StatusConflict && isRateMismatch(respBody)) {
+		if status == http.StatusServiceUnavailable || status == http.StatusUnauthorized || newPrice {
 			continue
 		}
 		if out, _, ok := parsedJSONBody(status, respBody); ok {
@@ -457,6 +448,9 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	}
 	if tried == nil {
 		tried = []createTry{}
+	}
+	if priceChanged {
+		return writeJSON(http.StatusConflict, map[string]any{"error": "rate_mismatch", "tried": tried}), http.StatusConflict
 	}
 	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed", "tried": tried}), http.StatusServiceUnavailable
 }
