@@ -23,6 +23,11 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 	}
 	now := b.Now()
 	limiter := newDeleteLimiter()
+	deadline := b.PassDeadline
+	if deadline <= 0 {
+		deadline = 50 * time.Second
+	}
+	passDeadline := time.Now().Add(deadline)
 	var wg sync.WaitGroup
 	for _, pf := range pend {
 		pf := pf
@@ -33,7 +38,9 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		limiter.acquire(pf.ProviderAppID)
+		if !limiter.acquireUntil(pf.ProviderAppID, passDeadline) {
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -46,39 +53,44 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 						map[string]any{"worker": "reaper", "order": pf.OrderID, "panic": fmt.Sprint(r)})
 				}
 			}()
-			b.reapOnePlacing(ctx, listing, pf, now)
+			b.reapOnePlacing(context.WithoutCancel(ctx), listing, pf, now)
 		}()
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(deadline):
+		zap.L().Warn("reaper pass hit its deadline; stragglers continue in the background")
+	}
 	return nil
 }
 
 func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf PlacingForward, now time.Time) {
-	held, err := b.Store.ClaimOrderWork(ctx, pf.OrderID, now.Add(orderClaimSpan).Unix(), now.Unix())
+	saveCtx := context.WithoutCancel(ctx)
+	held, err := b.Store.ClaimOrderWork(saveCtx, pf.OrderID, now.Add(orderClaimSpan).Unix(), now.Unix())
 	if err != nil || !held {
 		return
 	}
-	order, err := b.Store.GetOrder(ctx, pf.OrderID)
+	order, err := b.Store.GetOrder(saveCtx, pf.OrderID)
 	if err != nil || order.State != OrderPlacing {
-		b.Store.ReleaseOrderWork(ctx, pf.OrderID)
+		b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 		return
 	}
 	if order.CreatedAt > 0 && now.Sub(time.Unix(order.CreatedAt, 0)) > stuckOrderGiveUp {
 		b.alertNow(alert.KindStuckOrderGiveUp, "a placing order is given up after 30 minutes of reaping",
 			map[string]any{"order": pf.OrderID, "provider": pf.ProviderAppID})
-		b.abandonPlacing(ctx, pf.OrderID, now)
+		b.abandonPlacing(saveCtx, pf.OrderID, now)
 		return
 	}
 	status, respBody, err := b.ProviderGateway.Forward(ctx, listing, http.MethodPost, "/api/sandbox", pf.ForwardBody, pf.Payload)
 	if err != nil {
-		b.Store.SavePlacingForward(ctx, pf.OrderID, pf.ProviderAppID, pf.ForwardBody, pf.Payload, b.Now().Add(deleteRetrySamePeriod).Unix())
-		b.Store.ReleaseOrderWork(ctx, pf.OrderID)
-		return
-	}
-	if status == http.StatusInternalServerError || status == http.StatusUnauthorized ||
-		status == http.StatusForbidden || status == http.StatusServiceUnavailable {
-		b.Store.SavePlacingForward(ctx, pf.OrderID, pf.ProviderAppID, pf.ForwardBody, pf.Payload, b.Now().Add(deleteRetrySamePeriod).Unix())
-		b.Store.ReleaseOrderWork(ctx, pf.OrderID)
+		b.retryPlacingForward(saveCtx, pf)
 		return
 	}
 	var pr struct {
@@ -87,20 +99,39 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 	}
 	json.Unmarshal(respBody, &pr)
 	switch {
-	case status == http.StatusOK && pr.ID != "":
-		if err := b.Store.AbandonPlacingWithDelete(ctx, pf.OrderID, now.Unix(), pf.ProviderAppID, pr.ID, pf.Payload); err != nil {
-			zap.L().Warn("reaper could not abandon order and queue its delete", zap.String("order", pf.OrderID), zap.Error(err))
-			b.Store.ReleaseOrderWork(ctx, pf.OrderID)
+	case status >= 200 && status < 300 && pr.ID != "":
+		fresh, err := b.Store.GetOrder(saveCtx, pf.OrderID)
+		if err != nil {
+			b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 			return
 		}
+		if fresh.SandboxID == pr.ID {
+			b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
+			return
+		}
+		if fresh.State == OrderPlacing {
+			if err := b.Store.AbandonPlacingWithDelete(saveCtx, pf.OrderID, now.Unix(), pf.ProviderAppID, pr.ID, pf.Payload); err != nil {
+				zap.L().Warn("reaper could not abandon order and queue its delete", zap.String("order", pf.OrderID), zap.Error(err))
+			}
+		} else if err := b.Store.EnqueueProviderDelete(saveCtx, pf.OrderID, pf.ProviderAppID, pr.ID, pf.Payload, now.Unix()); err != nil {
+			zap.L().Warn("reaper could not queue the delete of a foreign sandbox", zap.String("order", pf.OrderID), zap.String("sandbox", pr.ID), zap.Error(err))
+		}
+		b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 	case status == http.StatusNotFound:
-		b.abandonPlacing(ctx, pf.OrderID, now)
+		b.abandonPlacing(saveCtx, pf.OrderID, now)
 	case status == http.StatusConflict && pr.Error == "order_closed":
-		b.abandonPlacing(ctx, pf.OrderID, now)
+		b.abandonPlacing(saveCtx, pf.OrderID, now)
 	case status == http.StatusConflict && (pr.Error == "order_in_progress" || pr.Error == "rate_mismatch"):
-		b.Store.SavePlacingForward(ctx, pf.OrderID, pf.ProviderAppID, pf.ForwardBody, pf.Payload, b.Now().Add(deleteRetrySamePeriod).Unix())
-		b.Store.ReleaseOrderWork(ctx, pf.OrderID)
+		b.retryPlacingForward(saveCtx, pf)
+	case status == http.StatusInternalServerError || status == http.StatusUnauthorized ||
+		status == http.StatusForbidden || status == http.StatusServiceUnavailable:
+		b.retryPlacingForward(saveCtx, pf)
 	}
+}
+
+func (b *Broker) retryPlacingForward(saveCtx context.Context, pf PlacingForward) {
+	b.Store.SavePlacingForward(saveCtx, pf.OrderID, pf.ProviderAppID, pf.ForwardBody, pf.Payload, b.Now().Add(deleteRetrySamePeriod).Unix())
+	b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 }
 
 func (b *Broker) abandonPlacing(ctx context.Context, orderID string, now time.Time) {

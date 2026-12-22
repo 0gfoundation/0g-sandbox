@@ -22,12 +22,12 @@ type ProviderGateway interface {
 }
 
 var (
-	createCallLimit  = 15 * time.Second
-	actionCallLimit  = 15 * time.Second
+	createCallLimit  = 120 * time.Second
+	actionCallLimit  = 60 * time.Second
 	otherCallLimit   = 15 * time.Second
 	connectCallLimit = 10 * time.Second
-	reaperQuietAfter = 60 * time.Second
-	orderClaimSpan   = 90 * time.Second
+	reaperQuietAfter = 180 * time.Second
+	orderClaimSpan   = 150 * time.Second
 )
 
 var (

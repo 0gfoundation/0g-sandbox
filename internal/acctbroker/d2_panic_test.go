@@ -69,7 +69,7 @@ func TestD2PanicInAReaperChildIsRecoveredAndAlerts(t *testing.T) {
 	if err := f.store.CreateOrder(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SavePlacingForward(context.Background(), "ord-d2r", "prov-1", []byte(`{}`), []byte(`{}`), now.Add(-2*time.Minute).Unix()); err != nil {
+	if err := f.store.SavePlacingForward(context.Background(), "ord-d2r", "prov-1", []byte(`{}`), []byte(`{}`), now.Add(-4*time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {

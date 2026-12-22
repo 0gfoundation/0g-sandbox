@@ -128,7 +128,7 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 						map[string]any{"worker": "provider_delete", "id": row.ID, "panic": fmt.Sprint(r)})
 				}
 			}()
-			b.tryProviderDelete(ctx, listing, &row, payload)
+			b.tryProviderDelete(context.WithoutCancel(ctx), listing, &row, payload)
 		}()
 	}
 	done := make(chan struct{})

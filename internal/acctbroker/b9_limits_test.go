@@ -67,6 +67,8 @@ func (g *b9Gateway) callCount() int {
 	return len(g.calls)
 }
 
+var farFuture = time.Unix(1900000000, 0).Unix()
+
 func setLimit(t *testing.T, which *time.Duration, v time.Duration) {
 	t.Helper()
 	old := *which
@@ -164,8 +166,9 @@ func TestB9UnansweredCreateIs504AndTheReaperSettlesIt(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
-	setLimit(t, &createCallLimit, 600*time.Millisecond)
-	setLimit(t, &orderClaimSpan, 150*time.Millisecond)
+	oldCreate := createCallLimit
+	createCallLimit = 600 * time.Millisecond
+	t.Cleanup(func() { createCallLimit = oldCreate })
 	slow := &b9SlowProvider{delay: 5 * time.Second}
 	addSlowListing(t, f, slow, "prov-slow")
 	refreshWithSlow(t, f)
@@ -205,14 +208,15 @@ func TestB9UnansweredCreateIs504AndTheReaperSettlesIt(t *testing.T) {
 	setLimit(t, &reaperQuietAfter, 900*time.Millisecond)
 	cl := &clockBox{t: time.Unix(1800000000, 0)}
 	f.br.Now = cl.Now
-	cl.advance(800 * time.Millisecond)
+	cl.advance(400 * time.Millisecond)
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := slow.creates.Load(); got != 1 {
 		t.Fatalf("the reaper did not leave the order alone until the window passed (creates: %d)", got)
 	}
-	cl.advance(900 * time.Millisecond)
+	createCallLimit = 20 * time.Second
+	cl.advance(2 * time.Second)
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +351,7 @@ func TestB9UnreachableDeleteIsAcceptedAsDeleting(t *testing.T) {
 	if len(fresh) != 1 || fresh[0].State != OrderClosed {
 		t.Fatalf("the order must be closed whatever the provider answered: %+v", fresh)
 	}
-	rows, err := f.store.DueProviderDeletes(context.Background(), time.Now().Add(time.Hour).Unix())
+	rows, err := f.store.DueProviderDeletes(context.Background(), farFuture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,6 +360,9 @@ func TestB9UnreachableDeleteIsAcceptedAsDeleting(t *testing.T) {
 	}
 	cl := &clockBox{t: time.Unix(1800000000, 0)}
 	f.br.Now = cl.Now
+	gw.script = func(c b9Call) (int, []byte, error) {
+		return http.StatusOK, []byte(`{}`), nil
+	}
 	cl.advance(2 * time.Minute)
 	if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
 		t.Fatal(err)
@@ -363,7 +370,7 @@ func TestB9UnreachableDeleteIsAcceptedAsDeleting(t *testing.T) {
 	if got := gw.deletesTo("prov-1"); got != 2 {
 		t.Fatalf("the queued delete was not retried once the provider was back (%d)", got)
 	}
-	rows, err = f.store.DueProviderDeletes(context.Background(), time.Now().Add(time.Hour).Unix())
+	rows, err = f.store.DueProviderDeletes(context.Background(), farFuture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +422,7 @@ func TestB9HangUpDuringDeleteClosesAndQueuesAnyway(t *testing.T) {
 	if len(fresh) != 1 || fresh[0].State != OrderClosed {
 		t.Fatalf("the hung-up delete must close the order: %+v", fresh)
 	}
-	rows, err := f.store.DueProviderDeletes(context.Background(), time.Now().Add(time.Hour).Unix())
+	rows, err := f.store.DueProviderDeletes(context.Background(), farFuture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +494,7 @@ func TestB9TheReapersPassReturnsWhileItsCreateRuns(t *testing.T) {
 	if err != nil || fresh.State != OrderAbandoned {
 		t.Fatalf("the detached create's answer was not handled: %+v err=%v", fresh, err)
 	}
-	rows, err := store.DueProviderDeletes(context.Background(), time.Now().Add(time.Hour).Unix())
+	rows, err := store.DueProviderDeletes(context.Background(), farFuture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +560,7 @@ func TestB9TheReaperDeletesTheForeignSandboxKeepsTheOrdersOwn(t *testing.T) {
 	if fresh.State != OrderOpen || fresh.SandboxID != "sbx-orders-own" {
 		t.Fatalf("the order must keep the sandbox it opened: %+v", fresh)
 	}
-	rows, err := store.DueProviderDeletes(context.Background(), time.Now().Add(time.Hour).Unix())
+	rows, err := store.DueProviderDeletes(context.Background(), farFuture)
 	if err != nil {
 		t.Fatal(err)
 	}

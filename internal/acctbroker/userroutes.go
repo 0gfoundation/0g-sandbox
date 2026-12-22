@@ -318,8 +318,19 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		lastStatus = status
 		if err != nil {
 			status = 0
-			b.Store.ReleaseOrderWork(ctx, orderID)
-			continue
+			saveCtx := context.WithoutCancel(ctx)
+			if errors.Is(err, ErrRequestUnsent) {
+				if cerr := b.Store.SetOrderForward(saveCtx, orderID, OrderAbandoned, now); cerr != nil {
+					zap.L().Warn("could not abandon the order of an unsent create; the reaper settles it",
+						zap.String("order", orderID), zap.Error(cerr))
+				}
+				b.Store.ReleaseOrderWork(saveCtx, orderID)
+				continue
+			}
+			b.Store.ReleaseOrderWork(saveCtx, orderID)
+			return writeJSON(http.StatusGatewayTimeout, map[string]any{
+				"error": "create_unanswered", "provider_app_id": cand.AppID,
+			}), http.StatusGatewayTimeout
 		}
 		if status >= 200 && status < 300 {
 			var pr providerResp
@@ -581,13 +592,20 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		fwdBody = []byte{}
 	}
 	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
+	saveCtx := context.WithoutCancel(r.Context())
 	if r.Method == http.MethodDelete {
+		confirmed := err == nil && (status >= 200 && status < 300 || status == http.StatusNotFound)
 		queueSandbox := ""
-		if err != nil || (status < 200 || status >= 300) && status != http.StatusNotFound {
+		if !confirmed {
 			queueSandbox = id
 		}
-		if cerr := b.Store.CloseOrderWithDelete(r.Context(), order.ID, order.ProviderAppID, queueSandbox, payloadJSON, b.Now().Unix()); cerr != nil {
+		if cerr := b.Store.CloseOrderWithDelete(saveCtx, order.ID, order.ProviderAppID, queueSandbox, payloadJSON, b.Now().Unix()); cerr != nil {
 			zap.L().Warn("could not close the order and queue its delete", zap.String("order", order.ID), zap.Error(cerr))
+		}
+		if !confirmed {
+			w.WriteHeader(http.StatusAccepted)
+			w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
+			return
 		}
 	}
 	if err != nil {

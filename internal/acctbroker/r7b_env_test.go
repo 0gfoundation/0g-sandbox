@@ -98,7 +98,7 @@ func TestR7bEnvIsGoneFromTheDatabaseAfterReaperSettlement(t *testing.T) {
 	}
 	c := &clockBox{t: f.br.Now()}
 	f.br.Now = c.Now
-	c.advance(61 * time.Second)
+	c.advance(200 * time.Second)
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)
 	}
