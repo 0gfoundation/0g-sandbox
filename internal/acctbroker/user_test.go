@@ -77,6 +77,7 @@ type fakeProviderServer struct {
 	deletes        atomic.Int64
 	lastCreateBody atomic.Value
 	answerCpuDelta int64
+	oneShotStatus  int
 	owner          string
 	pins           []string
 	rate           appauth.Rate
@@ -142,6 +143,14 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 	if r.URL.Path == "/api/sandbox" && r.Method == http.MethodPost {
 		p.creates.Add(1)
 		p.lastCreateBody.Store(string(body))
+		if p.oneShotStatus != 0 && p.creates.Load() == 1 {
+			status := p.oneShotStatus
+			w.WriteHeader(status)
+			if status != http.StatusNoContent {
+				w.Write([]byte(fmt.Sprintf(`{"id":"sbx-%s-oneshot","name":"sbx","cpu":2,"memory":4,"disk":10,"state":"started","snapshot":"agentdna-base"}`, p.appID)))
+			}
+			return
+		}
 		if p.failMode == "rate_mismatch" && p.failN.Add(-1) >= 0 {
 			w.WriteHeader(http.StatusConflict)
 			w.Write([]byte(`{"error":"rate_mismatch","rate":{"cpu_ksec_micros":1,"mem_gb_ksec_micros":2,"disk_gb_kmin_micros":3}}`))
