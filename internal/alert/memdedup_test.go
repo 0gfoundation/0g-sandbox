@@ -50,7 +50,7 @@ func TestDedup_MemoryHoldsTheSameAlertForTheWindow(t *testing.T) {
 }
 
 func TestDedup_EachAppAccountAndWorkerHasItsOwnWindow(t *testing.T) {
-	for _, key := range []string{"app", "account", "worker", "pass"} {
+	for _, key := range []string{"order", "app", "account", "worker", "pass"} {
 		t.Run(key, func(t *testing.T) {
 			w, received := newMemWebhook(t, time.Hour)
 			for _, who := range []string{"one", "two", "one", "two"} {
