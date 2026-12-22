@@ -42,26 +42,24 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 	}
 	cached, cachedOK := b.resolverCache[appID]
 	call, running := b.resolverCalls[appID]
-	b.resolverMu.Unlock()
-
 	if cachedOK && cached.expiresAt.After(now) {
 		if cached.expiresAt.Sub(now) < resolveBackgroundSlack && !running {
-			b.startResolveLookup(appID)
+			b.startResolveLookupLocked(appID)
 		}
 		rc := cached
+		b.resolverMu.Unlock()
 		return &rc, nil
 	}
 	if !running {
-		call = b.startResolveLookup(appID)
+		call = b.startResolveLookupLocked(appID)
 	}
+	b.resolverMu.Unlock()
 	return b.waitResolveCall(appID, call)
 }
 
-func (b *Broker) startResolveLookup(appID string) *resolveCall {
+func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 	call := &resolveCall{done: make(chan struct{})}
-	b.resolverMu.Lock()
 	b.resolverCalls[appID] = call
-	b.resolverMu.Unlock()
 	go func() {
 		lookupCtx, cancel := context.WithTimeout(context.Background(), resolveLookupLimit)
 		defer cancel()
