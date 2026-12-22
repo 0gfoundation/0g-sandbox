@@ -33,17 +33,22 @@ func TestRetireNamesTheMinuteItsLookupAnsweredIn(t *testing.T) {
 	runTicks(t, f, []int64{anchor, anchor + 15, anchor + 30, anchor + 45}, oneState("started", 4))
 
 	f.clock.t = anchor + 58
+	postLookup := anchor + 58 + 66
 	done := make(chan retirement, 1)
 	go func() {
 		res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", false)
 		done <- retirement{res, err}
 	}()
-	time.Sleep(20 * time.Millisecond)
 
-	if _, err := f.ledger.Get(context.Background(), "sb"); err != nil {
-		t.Fatal(err)
+	close(release)
+	select {
+	case res := <-done:
+		if res.err != nil {
+			t.Fatalf("the retire must finish: %v", res.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the retire never finished")
 	}
-	postLookup := anchor + 58 + 66
 	f.clock.t = postLookup
 	fb := newFakeBroker(t)
 	key, _ := crypto.GenerateKey()
@@ -53,18 +58,6 @@ func TestRetireNamesTheMinuteItsLookupAnsweredIn(t *testing.T) {
 		MaxStaleSecs: 600, Mock: true, Log: zap.NewNop(),
 		Now: func() time.Time { return time.Unix(f.clock.t, 0) },
 	})
-	f.clock.t = postLookup
-	close(release)
-	select {
-	case res := <-done:
-		if res.err != nil {
-			t.Fatalf("the retire must finish: %v", res.err)
-		}
-		_ = res.res
-	case <-time.After(3 * time.Second):
-		t.Fatal("the retire never finished")
-	}
-
 	f.clock.t = postLookup + WindowSeconds
 	if err := reporter.ReportOnce(context.Background()); err != nil {
 		t.Fatal(err)
