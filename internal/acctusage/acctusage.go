@@ -853,6 +853,9 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 	if lerr != nil && !errors.Is(lerr, daytona.ErrNotFound) {
 		return nil, ErrLookupUnavailable
 	}
+	if sb != nil && strings.EqualFold(sb.State, "destroyed") {
+		sb = nil
+	}
 	stopQueued := false
 	if sb != nil {
 		if !force {
