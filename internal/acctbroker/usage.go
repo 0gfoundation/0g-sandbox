@@ -50,6 +50,31 @@ func (w StoredWindow) Answer() ItemAnswer {
 	return a
 }
 
+func (b *Broker) queueLeftoverDelete(ctx context.Context, snap *snapshot, providerAppID string, item *UsageItem, now int64) {
+	if item.OrderID == "" || item.SandboxID == "" {
+		return
+	}
+	for j := range snap.orders {
+		o := &snap.orders[j]
+		if o.ID != item.OrderID || o.ProviderAppID != providerAppID || o.AccountID != item.AccountID || o.State != OrderAbandoned {
+			continue
+		}
+		payload, err := json.Marshal(map[string]any{
+			"account_id":   o.AccountID,
+			"principal_id": o.PrincipalID,
+			"key_id":       o.KeyID,
+		})
+		if err != nil {
+			return
+		}
+		if err := b.Store.EnqueueProviderDelete(ctx, o.ID, providerAppID, item.SandboxID, payload, now); err != nil {
+			zap.L().Warn("could not queue the delete of a leftover sandbox",
+				zap.String("order", o.ID), zap.String("sandbox", item.SandboxID), zap.Error(err))
+		}
+		return
+	}
+}
+
 func findOrder(snap *snapshot, providerAppID string, item *UsageItem) *Order {
 	for j := range snap.orders {
 		o := &snap.orders[j]
@@ -139,6 +164,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		switch {
 		case order == nil || order.SandboxID == "" || item.SandboxID == "" || order.OpenedAt > report.WindowEnd:
 			answer = ItemAnswer{Verdict: "stop", Reason: "unknown_order"}
+			b.queueLeftoverDelete(ctx, snap, providerAppID, &item, now)
 		case (order.State == OrderAbandoned || order.State == OrderPlacing) ||
 			(order.ClosedAt > 0 && (snap.closedAccepted[item.SandboxID] ||
 				report.WindowStart > order.ClosedAt+closedOrderWindowGraceSecs)):

@@ -154,11 +154,20 @@ func TestB10LeftoverForAnotherProviderOrAccountIsNotDeleted(t *testing.T) {
 	if rows := b10DeleteRows(t, f); len(rows) != 0 {
 		t.Fatalf("another provider's or another account's order queued a delete: %+v", rows)
 	}
-	_, _, code, _ = b10Report(t, f, []map[string]any{
-		b10LeftoverItem("sbx-here", "ord-here", "acc-1"),
+	raw, err := json.Marshal(map[string]any{
+		"window_start": 1800000000 - 120,
+		"window_end":   1800000000 - 60,
+		"items":        []map[string]any{b10LeftoverItem("sbx-here", "ord-here", "acc-1")},
 	})
-	if code != 200 {
-		t.Fatalf("report: %d", code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, _, _, _, err := f.br.HandleUsage(context.Background(), "prov-1", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2 != 200 {
+		t.Fatalf("report: %d", c2)
 	}
 	if rows := b10DeleteRows(t, f); len(rows) != 1 {
 		t.Fatalf("the order holds no sandbox, so its leftover at this provider and account must queue one delete: %+v", rows)

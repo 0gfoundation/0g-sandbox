@@ -763,9 +763,9 @@ func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, 
 	_, err := tx.ExecContext(ctx, `INSERT INTO provider_deletes
 		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
-		(SELECT 1 FROM provider_deletes WHERE order_id=?)`,
+		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
-		orderID)
+		orderID, sandboxID)
 	return wrapUnique(err)
 }
 
@@ -946,9 +946,9 @@ func (s *SQLiteStore) EnqueueProviderDelete(ctx context.Context, orderID, provid
 	_, err := s.exec(ctx, `INSERT INTO provider_deletes
 		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
-		(SELECT 1 FROM provider_deletes WHERE order_id=?)`,
+		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
-		orderID)
+		orderID, sandboxID)
 	return err
 }
 
