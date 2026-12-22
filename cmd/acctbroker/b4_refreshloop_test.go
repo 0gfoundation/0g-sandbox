@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 )
@@ -70,7 +70,7 @@ func TestB4RefreshLoopRetriesAFailingListingEveryMinute(t *testing.T) {
 	l := &acctbroker.Listing{AppID: "prov-1", URL: srv.URL, Registry: br.Registry, ChainID: br.ChainID,
 		Owner: strings.ToLower(owner.Hex()), Nonce: "prov-1", ExpiresAt: time.Now().Add(time.Hour).Unix(),
 		State: acctbroker.ListingListed, BrokerAppID: "broker-1",
-		Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
+		Rate:          appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
 		FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
 	if err := store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)

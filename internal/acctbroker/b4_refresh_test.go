@@ -29,14 +29,14 @@ var b4FixedNoteTexts = map[string]bool{
 }
 
 type b4ServerBehavior struct {
-	failInfo   atomic.Bool
-	failList   atomic.Bool
-	hangInfo   chan struct{}
-	hangListed atomic.Bool
-	slowInfo   time.Duration
-	rate       atomic.Int64
-	brokerID   atomic.Value
-	snaps      atomic.Value
+	failInfo    atomic.Bool
+	failList    atomic.Bool
+	hangInfo    chan struct{}
+	hangListed  atomic.Bool
+	slowInfo    time.Duration
+	rate        atomic.Int64
+	brokerID    atomic.Value
+	snaps       atomic.Value
 	infoEntered chan struct{}
 	enteredOnce sync.Once
 }
