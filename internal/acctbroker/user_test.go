@@ -176,7 +176,7 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 			return
 		}
 		id := fmt.Sprintf("sbx-%s-%d", p.appID, p.creates.Load())
-		w.Write([]byte(fmt.Sprintf(`{"id":%q,"cpu":%d,"memory":%d,"disk":%d,"state":"started"}`,
+		w.Write([]byte(fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base"}`,
 			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk)))
 		return
 	}
