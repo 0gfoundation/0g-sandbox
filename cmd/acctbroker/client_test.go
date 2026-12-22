@@ -332,6 +332,54 @@ func listingsWorld(t *testing.T) string {
 	return srv.URL
 }
 
+func TestTheUserCommandLineExplainsTheErrorsAPersonCanActOn(t *testing.T) {
+	userKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := hex.EncodeToString(crypto.FromECDSA(userKey))
+	tests := []struct {
+		status int
+		body   string
+		says   []string
+	}{
+		{401, `{"error":"unauthorized"}`, []string{"the signature was not accepted", "check the clock", "(unauthorized)"}},
+		{403, `{"error":"unknown_key"}`, []string{"no 0G account knows this key", "(unknown_key)"}},
+		{403, `{"error":"key_not_usable"}`, []string{"expired, suspended", "(key_not_usable)"}},
+		{409, `{"error":"no_provider","excluded":{"snapshot":2,"providers":1}}`, []string{"no provider can serve this create", "providers=1, snapshot=2"}},
+		{409, `{"error":"size_mismatch"}`, []string{"different size than ordered", "(size_mismatch)"}},
+		{409, `{"error":"rate_mismatch"}`, []string{"read listings again", "(rate_mismatch)"}},
+		{502, `{"error":"provider_unreachable"}`, []string{"the provider cannot be reached", "(provider_unreachable)"}},
+		{503, `{"error":"account_unavailable"}`, []string{"try again later", "(account_unavailable)"}},
+		{504, `{"error":"create_unanswered"}`, []string{"look at list in a few minutes", "removed by the broker", "(create_unanswered)"}},
+		{500, `{"error":"internal_error"}`, []string{"HTTP 500"}},
+		{502, ``, []string{"HTTP 502"}},
+	}
+	for _, tc := range tests {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/info":
+				w.Write([]byte(`{"provider_address":"0x47a8C0Ca5cCEC440b17fd859Dee6a72438aCc31e"}`))
+			case "/api/sandbox":
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			default:
+				w.Write([]byte(`{}`))
+			}
+		}))
+		out, err := runUser(t, "list", "--api", srv.URL, "--key", key)
+		srv.Close()
+		if err == nil {
+			t.Fatalf("%s: the call was not an error:\n%s", tc.body, out)
+		}
+		for _, want := range tc.says {
+			if !strings.Contains(out, want) {
+				t.Fatalf("the answer %q printed %q, want %q in:\n%s", tc.body, out, want, out)
+			}
+		}
+	}
+}
+
 func TestTheUserCommandLineListsWhatABrokerOffers(t *testing.T) {
 	url := listingsWorld(t)
 	out, err := runUser(t, "listings", "--api", url)
