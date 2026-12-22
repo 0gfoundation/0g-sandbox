@@ -98,9 +98,12 @@ func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, p
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, providerAnswerLimit+1))
 	if err != nil {
 		return resp.StatusCode, nil, err
+	}
+	if int64(len(respBody)) > providerAnswerLimit {
+		return resp.StatusCode, nil, errBodyTooLarge
 	}
 	return resp.StatusCode, respBody, nil
 }

@@ -87,13 +87,29 @@ func (b *Broker) AuthenticateUser(req *http.Request, body []byte) (common.Addres
 	return common.HexToAddress(wallet), m.Payload, nil
 }
 
+const (
+	createBodyLimit     = 256 << 10
+	userBodyLimit       = 64 << 10
+	providerAnswerLimit = 1 << 20
+	usageBodyLimit      = 4 << 20
+)
+
+var errBodyTooLarge = errors.New("acctbroker: request body too large")
+
 func readAll(r *http.Request) ([]byte, error) {
+	return readAllLimit(r, userBodyLimit)
+}
+
+func readAllLimit(r *http.Request, max int64) ([]byte, error) {
 	if r.Body == nil {
 		return nil, nil
 	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	b, err := io.ReadAll(io.LimitReader(r.Body, max+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, errBodyTooLarge
 	}
 	r.Body = io.NopCloser(bytes.NewReader(b))
 	return b, nil

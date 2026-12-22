@@ -49,6 +49,10 @@ func withForbiddenDefault(next *http.ServeMux) http.HandlerFunc {
 func (b *Broker) serveListingSubmit(w http.ResponseWriter, r *http.Request) {
 	body, err := readAll(r)
 	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -63,6 +67,10 @@ func (b *Broker) serveListingSubmit(w http.ResponseWriter, r *http.Request) {
 func (b *Broker) serveDelisting(w http.ResponseWriter, r *http.Request) {
 	body, err := readAll(r)
 	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -92,9 +100,13 @@ type userContext struct {
 	verdict Verdict
 }
 
-func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request) (*userContext, []byte, bool) {
-	body, err := readAll(r)
+func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit int64) (*userContext, []byte, bool) {
+	body, err := readAllLimit(r, bodyLimit)
 	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return nil, nil, false
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		return nil, nil, false
 	}
@@ -131,7 +143,7 @@ func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request) (*userCont
 }
 
 func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
-	uc, body, ok := b.authenticate(w, r)
+	uc, body, ok := b.authenticate(w, r, createBodyLimit)
 	if !ok {
 		return
 	}
@@ -459,7 +471,7 @@ func isRateMismatch(respBody []byte) bool {
 }
 
 func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
-	uc, _, ok := b.authenticate(w, r)
+	uc, _, ok := b.authenticate(w, r, userBodyLimit)
 	if !ok {
 		return
 	}
@@ -489,7 +501,7 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
-	uc, body, ok := b.authenticate(w, r)
+	uc, body, ok := b.authenticate(w, r, userBodyLimit)
 	if !ok {
 		return
 	}

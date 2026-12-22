@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -71,8 +72,12 @@ func (b *Broker) RebuildTrust(ctx context.Context) error {
 }
 
 func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
-	body, err := readAll(r)
+	body, err := readAllLimit(r, usageBodyLimit)
 	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

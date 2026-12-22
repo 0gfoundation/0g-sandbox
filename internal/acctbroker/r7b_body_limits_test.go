@@ -99,8 +99,8 @@ func TestR7bProviderAnswerLimitIs1MiB(t *testing.T) {
 	code2, resp2 := f2.call(t, http.MethodPost, "/api/sandbox", createBody(f2, func(b map[string]any) {
 		b["provider_app_id"] = "prov-1"
 	}), nil)
-	if code2 != http.StatusBadGateway {
-		t.Fatalf("create with a provider answer over 1 MiB: code %d body %s, want 502 (no answer)", code2, resp2)
+	if code2 != http.StatusServiceUnavailable {
+		t.Fatalf("create with a provider answer over 1 MiB: code %d body %s, want 503 create_failed (no answer)", code2, resp2)
 	}
 	orders, _ := f2.store.ListOrdersByAccount(t.Context(), "acc-1")
 	if len(orders) != 1 || orders[0].State != OrderPlacing {
