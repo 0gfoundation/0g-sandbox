@@ -233,6 +233,7 @@ func cloneReq(r *http.Request, body []byte) *http.Request {
 type userFixture struct {
 	t         *testing.T
 	store     *SQLiteStore
+	dbPath    string
 	br        *Broker
 	key       *ecdsa.PrivateKey
 	addr      string
@@ -247,7 +248,8 @@ type userFixture struct {
 
 func newUserFixture(t *testing.T) *userFixture {
 	dir := t.TempDir()
-	store, err := OpenSQLite(filepath.Join(dir, "test.db"))
+	storePath := filepath.Join(dir, "test.db")
+	store, err := OpenSQLite(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +299,7 @@ func newUserFixture(t *testing.T) *userFixture {
 		userNonces:    newTestNonceStore(),
 		orderIDs:      func() string { return fmt.Sprintf("ord-%d", orderSeq.Add(1)) },
 	}
-	return &userFixture{t: t, store: store, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts,
+	return &userFixture{t: t, store: store, dbPath: storePath, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts,
 		ownerKey: otherOwnerKey(), ownerAddr: crypto.PubkeyToAddress(otherOwnerKey().PublicKey)}
 }
 
