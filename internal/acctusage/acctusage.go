@@ -1023,6 +1023,7 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 	if lookupFailed && !force {
 		return nil, ErrLookupUnavailable
 	}
+	now = s.clock.Now().Unix()
 	if sb != nil && strings.EqualFold(sb.State, "destroyed") {
 		sb = nil
 	}
