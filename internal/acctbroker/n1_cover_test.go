@@ -534,3 +534,32 @@ func TestN1ConcurrentStartsOfTheSameSandboxCountItOnce(t *testing.T) {
 		t.Fatalf("a create while the restarted sandbox runs: %d %s", code2, body2)
 	}
 }
+
+type accountInterrupted struct {
+	*stubAccount
+	during func()
+}
+
+func (a accountInterrupted) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
+	a.during()
+	return a.stubAccount.Verdict(ctx, accountID, principalID, keyID)
+}
+
+func TestAStartThatLosesToADeleteAnswersNotFound(t *testing.T) {
+	f := n1Fixture(t)
+	f.addListings()
+	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
+	n1OpenOrder(t, f, "order-1", "sbx-1", "pr-1", f.addr)
+	f.br.Accounts = accountInterrupted{f.accounts, func() {
+		if _, _, err := f.store.CloseOrderWithDelete(context.Background(), "order-1", "prov-1", "sbx-1", []byte(`{}`), f.br.Now().Unix()); err != nil {
+			t.Error(err)
+		}
+	}}
+	code, body := n1Call(t, f, f.key, http.MethodPost, "/api/sandbox/sbx-1/start", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("a start whose sandbox was deleted meanwhile: %d %s", code, body)
+	}
+	if f.prov1.starts.Load() != 0 {
+		t.Fatal("the start of a deleted sandbox reached the provider")
+	}
+}

@@ -313,16 +313,6 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	priceChanged := false
 	for _, cand := range cands {
 		cost, costOK := checkedPrecheckCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
-		release := b.lockAccount(uc.key.AccountID)
-		cover := b.scopeCover(ctx, uc.key.AccountID, "", verdict, cost, costOK)
-		if cover.Err != nil {
-			release()
-			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
-		}
-		if cover.Short {
-			release()
-			return insufficientBalanceBody(cover), http.StatusForbidden
-		}
 		orderID := b.orderIDs()
 		order := &Order{
 			ID: orderID, ProviderAppID: cand.AppID, AccountID: uc.key.AccountID,
@@ -340,11 +330,20 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			"rate":         cand.Rate,
 		})
 		heldUntil := sentAt + int64(orderClaimSpan/time.Second)
-		if err := b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload); err != nil {
-			release()
+		cover, err := func() (coverResult, error) {
+			defer b.lockAccount(uc.key.AccountID)()
+			cover := b.scopeCover(ctx, uc.key.AccountID, "", verdict, cost, costOK)
+			if cover.Short || cover.Err != nil {
+				return cover, cover.Err
+			}
+			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload)
+		}()
+		if err != nil {
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
-		release()
+		if cover.Short {
+			return insufficientBalanceBody(cover), http.StatusForbidden
+		}
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodPost, "/api/sandbox", forwardBody, payload)
 		if err != nil {
 			status = 0
@@ -666,30 +665,32 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		}
 		cost, costOK := checkedPrecheckCost(order.CPU, order.MemGB, order.DiskGB, &order.Rate)
 		payload["rate"] = order.Rate
-		release := b.lockAccount(uc.key.AccountID)
-		cover := b.scopeCover(r.Context(), uc.key.AccountID, order.ID, verdict, cost, costOK)
-		if cover.Err != nil {
-			release()
+		cover, err := func() (coverResult, error) {
+			defer b.lockAccount(uc.key.AccountID)()
+			cover := b.scopeCover(r.Context(), uc.key.AccountID, order.ID, verdict, cost, costOK)
+			if cover.Short || cover.Err != nil {
+				return cover, cover.Err
+			}
+			if err := b.Store.MarkOrderStarted(r.Context(), order.ID, b.Now().Unix()); err != nil {
+				return cover, err
+			}
+			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
+			var err error
+			moved, err = b.Store.MoveOrderOwner(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, tv)
+			return cover, err
+		}()
+		if errors.Is(err, ErrBackwardState) {
+			writeUserError(w, http.StatusNotFound, "not_found", nil)
+			return
+		}
+		if err != nil {
 			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
 		}
 		if cover.Short {
-			release()
 			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalanceExtra(cover))
 			return
 		}
-		if err := b.Store.MarkOrderStarted(r.Context(), order.ID, b.Now().Unix()); err != nil {
-			release()
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return
-		}
-		tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
-		if moved, err = b.Store.MoveOrderOwner(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, tv); err != nil {
-			release()
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return
-		}
-		release()
 	}
 	payloadJSON, _ := json.Marshal(payload)
 	fwdBody := body
