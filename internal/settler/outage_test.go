@@ -164,8 +164,6 @@ func TestOutage_StopsUnpayableSandboxOnSmallQueue(t *testing.T) {
 	pushVoucher(t, rdb, queueKey, "poor-sb-1", poor, onchain.provider, 100)
 	pushVoucher(t, rdb, queueKey, "poor-sb-2", poor, onchain.provider, 100)
 
-	// First cycle: BLPOP → sign → submit fails → forced sweep fires (lastForcedSweep
-	// is zero) → debt parked, both sandboxes stopped.
 	awaitStops(t, stopCh, map[string]string{"poor-sb-1": "insufficient_balance", "poor-sb-2": "insufficient_balance"})
 	cancel()
 	for _, sb := range []string{"poor-sb-1", "poor-sb-2"} {

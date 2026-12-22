@@ -401,8 +401,6 @@ func TestAppOwnerResolver_StaleServingIsBounded(t *testing.T) {
 		t.Fatalf("initial resolve: %q err=%v", got, err)
 	}
 
-	// RPC starts failing. Within the stale cap the last good value is served;
-	// past the cap the resolver must fail closed.
 	reader.mu.Lock()
 	reader.err = fmt.Errorf("rpc down")
 	reader.mu.Unlock()
