@@ -46,6 +46,8 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 			return "", "", false
 		}
 		return "the server does not accept " + answer.Field, answer.Error, true
+	case "not_found":
+		return "this account has no such sandbox", answer.Error, true
 	case "not_offered":
 		return "account sandboxes have no exec, toolbox or SSH: they are reached through their public ports", answer.Error, true
 	case "create_failed":
