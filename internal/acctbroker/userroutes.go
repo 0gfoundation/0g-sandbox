@@ -319,6 +319,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		if err != nil {
 			status = 0
 			saveCtx := context.WithoutCancel(ctx)
+			if errors.Is(err, errLookupTimedOut) {
+				b.Store.ReleaseOrderWork(saveCtx, orderID)
+				return statusBody(http.StatusServiceUnavailable), http.StatusServiceUnavailable
+			}
 			if errors.Is(err, ErrRequestUnsent) {
 				if cerr := b.Store.SetOrderForward(saveCtx, orderID, OrderAbandoned, now); cerr != nil {
 					zap.L().Warn("could not abandon the order of an unsent create; the reaper settles it",

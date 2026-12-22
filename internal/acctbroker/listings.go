@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -31,34 +32,81 @@ type listingBody struct {
 }
 
 func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, error) {
+	now := b.Now()
 	b.resolverMu.Lock()
 	if b.resolverCache == nil {
 		b.resolverCache = map[string]resolvedApp{}
 	}
-	cached, ok := b.resolverCache[appID]
-	lease := b.resolverLease
+	if b.resolverCalls == nil {
+		b.resolverCalls = map[string]*resolveCall{}
+	}
+	cached, cachedOK := b.resolverCache[appID]
+	call, running := b.resolverCalls[appID]
 	b.resolverMu.Unlock()
-	now := b.Now()
-	if ok && cached.expiresAt.After(now) {
+
+	if cachedOK && cached.expiresAt.After(now) {
+		if cached.expiresAt.Sub(now) < resolveBackgroundSlack && !running {
+			b.startResolveLookup(appID)
+		}
 		rc := cached
 		return &rc, nil
 	}
-	if b.Resolver == nil {
-		return nil, errors.New("acctbroker: no resolver configured")
+	if !running {
+		call = b.startResolveLookup(appID)
 	}
-	signer, pins, expiresAt, err := b.Resolver.Resolve(ctx, appID)
-	if err != nil {
-		return nil, err
-	}
-	entry := resolvedApp{signer: signer, tlsPins: pins, expiresAt: expiresAt}
-	if lease > 0 && expiresAt.After(now.Add(lease)) {
-		entry.expiresAt = now.Add(lease)
-	}
+	return b.waitResolveCall(appID, call)
+}
+
+func (b *Broker) startResolveLookup(appID string) *resolveCall {
+	call := &resolveCall{done: make(chan struct{})}
 	b.resolverMu.Lock()
-	b.resolverCache[appID] = entry
+	b.resolverCalls[appID] = call
 	b.resolverMu.Unlock()
-	rc := entry
-	return &rc, nil
+	go func() {
+		lookupCtx, cancel := context.WithTimeout(context.Background(), resolveLookupLimit)
+		defer cancel()
+		var err error
+		var entry resolvedApp
+		if b.Resolver == nil {
+			err = errors.New("acctbroker: no resolver configured")
+		} else {
+			now := b.Now()
+			signer, pins, expiresAt, rerr := b.Resolver.Resolve(lookupCtx, appID)
+			err = rerr
+			if err == nil {
+				entry = resolvedApp{signer: signer, tlsPins: pins, expiresAt: expiresAt}
+				lease := b.resolverLease
+				if lease > 0 && expiresAt.After(now.Add(lease)) {
+					entry.expiresAt = now.Add(lease)
+				}
+			}
+		}
+		b.resolverMu.Lock()
+		if err == nil {
+			b.resolverCache[appID] = entry
+		}
+		delete(b.resolverCalls, appID)
+		call.err = err
+		call.resolved = entry
+		b.resolverMu.Unlock()
+		close(call.done)
+	}()
+	return call
+}
+
+func (b *Broker) waitResolveCall(appID string, call *resolveCall) (*resolvedApp, error) {
+	timer := time.NewTimer(resolveWaitLimit)
+	defer timer.Stop()
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return nil, call.err
+		}
+		rc := call.resolved
+		return &rc, nil
+	case <-timer.C:
+		return nil, fmt.Errorf("%w: %s", errLookupTimedOut, appID)
+	}
 }
 
 func (b *Broker) SetInsecureListings(allow bool) {

@@ -98,8 +98,13 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 		open, err := b.Store.ProviderHasOpenOrders(r.Context(), appID)
 		return err == nil && open
 	}
-	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, trustWithOpenOrders, b.Resolver, b.appNonces, b.Now())
+	view := &brokerAppView{b: b}
+	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, trustWithOpenOrders, view, b.appNonces, b.Now())
 	if err != nil {
+		if view.timedOut {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -122,6 +127,36 @@ type resolvedApp struct {
 	signer    common.Address
 	tlsPins   []string
 	expiresAt time.Time
+}
+
+type resolveCall struct {
+	done     chan struct{}
+	err      error
+	resolved resolvedApp
+}
+
+var (
+	errLookupTimedOut = errors.New("acctbroker: the app identity lookup did not answer in time")
+
+	resolveWaitLimit       = 10 * time.Second
+	resolveLookupLimit     = 125 * time.Second
+	resolveBackgroundSlack = 100 * time.Second
+)
+
+type brokerAppView struct {
+	b        *Broker
+	timedOut bool
+}
+
+func (v *brokerAppView) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
+	resolved, err := v.b.resolveApp(ctx, appID)
+	if err != nil {
+		if errors.Is(err, errLookupTimedOut) {
+			v.timedOut = true
+		}
+		return common.Address{}, nil, time.Time{}, err
+	}
+	return resolved.signer, resolved.tlsPins, resolved.expiresAt, nil
 }
 
 type ownerEntry struct {
@@ -166,6 +201,7 @@ type Broker struct {
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp
+	resolverCalls map[string]*resolveCall
 	ownerMu       sync.Mutex
 	ownerCache    map[string]ownerEntry
 	ownerCacheTTL time.Duration
