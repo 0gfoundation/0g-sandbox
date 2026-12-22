@@ -63,7 +63,11 @@ func TestR7bCreateWithoutIdOnA2xxStaysPlacingForTheReaper(t *testing.T) {
 	if f.prov1.creates.Load() != 2 {
 		t.Fatalf("the reaper did not repeat the create: %d creates", f.prov1.creates.Load())
 	}
-	if f.prov1.deletes.Load() != 1 {
-		t.Fatalf("the returned sandbox was not deleted: %d deletes", f.prov1.deletes.Load())
+	rows, err := f.store.DueProviderDeletes(context.Background(), f.br.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].SandboxID == "" {
+		t.Fatalf("queued deletes = %+v", rows)
 	}
 }

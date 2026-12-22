@@ -304,10 +304,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			b.Store.ReleaseOrderWork(ctx, orderID)
 			continue
 		}
-		if status == http.StatusOK {
+		if status >= 200 && status < 300 {
 			var pr providerResp
 			if err := json.Unmarshal(respBody, &pr); err != nil || pr.ID == "" {
-				return statusBody(http.StatusBadGateway), http.StatusBadGateway
+				b.Store.ReleaseOrderWork(ctx, orderID)
+				return writeJSON(http.StatusBadGateway, map[string]any{"error": "create_failed"}), http.StatusBadGateway
 			}
 			if pr.CPU != cand.CPU || pr.Memory != cand.MemGB || pr.Disk != cand.DiskGB {
 				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
