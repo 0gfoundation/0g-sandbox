@@ -23,6 +23,12 @@ var (
 	ErrNotFound        = errors.New("acctbroker: not found")
 )
 
+type SandboxTakenError struct{ OrderID string }
+
+func (e SandboxTakenError) Error() string {
+	return "acctbroker: sandbox id is held by order " + e.OrderID
+}
+
 type SQLiteStore struct {
 	db      *sql.DB
 	queries atomic.Int64
@@ -132,6 +138,7 @@ var migrations = []string{
 		stop_count INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS orders_provider_sandbox ON orders(provider_app_id, sandbox_id) WHERE sandbox_id != ''`,
+	`CREATE INDEX IF NOT EXISTS orders_sandbox_reuse ON orders(sandbox_id) WHERE sandbox_id != ''`,
 	`CREATE TABLE IF NOT EXISTS usage_windows (
 		provider_app_id TEXT NOT NULL,
 		sandbox_id TEXT NOT NULL,
@@ -449,6 +456,15 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 		return err
 	}
 	defer tx.Rollback()
+	var heldBy string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE sandbox_id=? AND id!=? AND state IN (?,?,?) LIMIT 1`,
+		sandboxID, id, string(OrderOpen), string(OrderClosed), string(OrderAbandoned)).Scan(&heldBy)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if heldBy != "" {
+		return SandboxTakenError{OrderID: heldBy}
+	}
 	updated, err := func() (bool, error) {
 		res, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, sandbox_id=?, cpu=?, mem_gb=?, disk_gb=?,
 			cpu_ksec_micros=?, mem_gb_ksec_micros=?, disk_gb_kmin_micros=?,
@@ -463,6 +479,13 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 		return n == 1, err
 	}()
 	if err != nil {
+		if errors.Is(err, ErrUniqueViolation) {
+			var hb string
+			if qerr := tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE sandbox_id=? AND id!=? LIMIT 1`,
+				sandboxID, id).Scan(&hb); qerr == nil && hb != "" {
+				return SandboxTakenError{OrderID: hb}
+			}
+		}
 		return err
 	}
 	if !updated {
