@@ -88,14 +88,14 @@ func (b *Broker) AuthenticateUser(req *http.Request, body []byte) (common.Addres
 }
 
 const (
-	createBodyLimit     = 256 << 10
-	userBodyLimit       = 64 << 10
-	usageBodyLimit      = 4 << 20
+	createBodyLimit = 256 << 10
+	userBodyLimit   = 64 << 10
+	usageBodyLimit  = 4 << 20
 )
 
 var (
-	infoBodyLimit      = int64(64 << 10)
-	snapshotBodyLimit  = int64(8 << 20)
+	infoBodyLimit       = int64(64 << 10)
+	snapshotBodyLimit   = int64(8 << 20)
 	providerAnswerLimit = int64(1 << 20)
 )
 

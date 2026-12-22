@@ -128,4 +128,3 @@ func TestD3AnEndlessProviderAnswerFailsTheCall(t *testing.T) {
 		t.Fatalf("the endless provider answer read %d bytes, want no more than the limit", n)
 	}
 }
-
