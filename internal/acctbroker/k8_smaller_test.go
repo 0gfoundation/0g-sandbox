@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -200,9 +201,15 @@ func k8Listing(t *testing.T, f *userFixture, appID, url string, rate appauth.Rat
 
 func TestK8PinnedClientReusedUntilPinsChange(t *testing.T) {
 	gw := NewGateway(mustECDSA(t), "broker-1", true)
-	pinsA := []string{"aaaa"}
-	c1 := gw.pinnedClient("prov-1", pinsA)
-	c2 := gw.pinnedClient("prov-1", pinsA)
+	pinsA := []string{strings.Repeat("ab", 32)}
+	c1, err := gw.pinnedClient("prov-1", pinsA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err2 := gw.pinnedClient("prov-1", pinsA)
+	if err2 != nil {
+		t.Fatal(err2)
+	}
 	if c1 != c2 {
 		t.Fatal("the same pin set did not reuse the pinned client")
 	}
@@ -210,7 +217,10 @@ func TestK8PinnedClientReusedUntilPinsChange(t *testing.T) {
 	if tr.IdleConnTimeout != 90*time.Second {
 		t.Fatalf("pinned transport idle timeout = %s, want 90s", tr.IdleConnTimeout)
 	}
-	c3 := gw.pinnedClient("prov-1", []string{"bbbb"})
+	c3, err3 := gw.pinnedClient("prov-1", []string{strings.Repeat("cd", 32)})
+	if err3 != nil {
+		t.Fatal(err3)
+	}
 	if c3 == c1 {
 		t.Fatal("changing the pins did not replace the pinned client")
 	}

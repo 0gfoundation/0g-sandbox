@@ -17,6 +17,15 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
+func mustPinTransport(t *testing.T, pin string) *http.Transport {
+	t.Helper()
+	tr, err := pinnedTransport([]string{pin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
 func TestSubmitListingRefusesHTTPURL(t *testing.T) {
 	f := newListingFixture(t)
 	body := f.submit("prov-1", func(b map[string]any) { b["url"] = "http://prov-1.example" }, nil)
@@ -145,7 +154,7 @@ func TestPinnedTransportVerifiesPins(t *testing.T) {
 			return err
 		}
 		defer conn.Close()
-		tlsConn := tls.Client(conn, pinnedTransport([]string{pins[0]}).TLSClientConfig.Clone())
+		tlsConn := tls.Client(conn, mustPinTransport(t, pins[0]).TLSClientConfig.Clone())
 		defer tlsConn.Close()
 		return tlsConn.Handshake()
 	}

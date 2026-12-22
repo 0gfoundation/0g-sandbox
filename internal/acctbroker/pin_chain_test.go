@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -103,10 +104,20 @@ func TestPinnedInfoClientRefusesChainWithForeignLeafFirst(t *testing.T) {
 	}
 }
 
-func TestPinVerifierRejectsNoCertificate(t *testing.T) {
-	if err := pinVerifier([]string{"00"})(nil, nil); err == nil {
+func TestPinnedConfigRejectsNoCertificate(t *testing.T) {
+	cfg, err := appauth.PinnedTLSConfig([]string{pinOf(t, mustCertLeaf(t))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.VerifyConnection(tls.ConnectionState{}); err == nil {
 		t.Fatal("empty certificate chain accepted")
 	}
+}
+
+func mustCertLeaf(t *testing.T) *x509.Certificate {
+	t.Helper()
+	_, leaf := selfSignedCert(t, "empty-chain")
+	return leaf
 }
 
 func mustECDSA(t *testing.T) *ecdsa.PrivateKey {
