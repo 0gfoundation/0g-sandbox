@@ -314,9 +314,6 @@ func (w *Webhook) claimDedup(ctx context.Context, kind Kind, details map[string]
 }
 
 func (w *Webhook) claimMemoryDedup(kind Kind, details map[string]any) bool {
-	if w.dedupWindow <= 0 {
-		return true
-	}
 	key := string(kind) + subject(details)
 	now := time.Now()
 	w.memDedupMu.Lock()
