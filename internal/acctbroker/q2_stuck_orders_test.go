@@ -51,7 +51,7 @@ func TestQ2StuckPlacingOrderIsAbandonedAfterGiveUp(t *testing.T) {
 	if err := store.SavePlacingForward(context.Background(), "ord-fwd", "prov-1", []byte(`{}`), []byte(`{}`), now.Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ClaimOrderWork(context.Background(), "ord-claimed", now.Add(time.Minute).Unix(), now.Unix()); err != nil {
+	if _, err := store.ClaimOrderWork(context.Background(), "ord-claimed", now.Add(5*time.Minute).Unix(), now.Unix()); err != nil {
 		t.Fatal(err)
 	}
 

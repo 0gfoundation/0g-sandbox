@@ -1197,6 +1197,28 @@ func (s *SQLiteStore) DeletePlacingForward(ctx context.Context, orderID string) 
 	return err
 }
 
+func (s *SQLiteStore) StuckPlacingOrders(ctx context.Context, olderThan, now int64, limit int) ([]Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders o
+		WHERE o.state=? AND o.created_at < ?
+		AND NOT EXISTS (SELECT 1 FROM placing_forwards f WHERE f.order_id=o.id)
+		AND NOT EXISTS (SELECT 1 FROM order_work_claims c WHERE c.order_id=o.id AND c.held_until > ?)
+		ORDER BY o.created_at LIMIT ?`,
+		string(OrderPlacing), olderThan, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Order{}
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *o)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error) {
 	rows, err := s.query(ctx, `SELECT 1 FROM orders WHERE provider_app_id=? AND state=? LIMIT 1`, providerAppID, string(OrderOpen))
 	if err != nil {

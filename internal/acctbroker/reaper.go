@@ -68,6 +68,29 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 	case <-time.After(deadline):
 		zap.L().Warn("reaper pass hit its deadline; stragglers continue in the background")
 	}
+	return b.abandonStuckPlacing(ctx, now)
+}
+
+func (b *Broker) abandonStuckPlacing(ctx context.Context, now time.Time) error {
+	stuck, err := b.Store.StuckPlacingOrders(ctx, now.Add(-stuckOrderGiveUp).Unix(), now.Unix(), 100)
+	if err != nil {
+		return err
+	}
+	saveCtx := context.WithoutCancel(ctx)
+	for _, o := range stuck {
+		held, err := b.Store.ClaimOrderWork(saveCtx, o.ID, now.Add(orderClaimSpan).Unix(), now.Unix())
+		if err != nil || !held {
+			continue
+		}
+		if err := b.Store.AbandonPlacing(saveCtx, o.ID, now.Unix()); err != nil {
+			continue
+		}
+		b.Store.ReleaseOrderWork(saveCtx, o.ID)
+	}
+	if len(stuck) > 0 {
+		zap.L().Info("reaper pass abandoned placing orders with no forward",
+			zap.Int("count", len(stuck)))
+	}
 	return nil
 }
 
