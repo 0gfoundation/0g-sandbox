@@ -16,8 +16,8 @@ func TestGiveUpDoesNotRemoveANewerSignalsMarker(t *testing.T) {
 	mock.mu.Lock()
 	mock.errIDs["sb-race"] = true
 	mock.acctIDs["sb-race"] = true
-	mock.onStop = func(stops int) {
-		if stops == labelDecisionMaxTries {
+	mock.onStop = func() {
+		if stopLabelFails.count("sb-race") == labelDecisionMaxTries-1 {
 			rdb.Set(context.Background(), "stop:sandbox:sb-race", "insufficient_balance|token-new", 0)
 		}
 	}

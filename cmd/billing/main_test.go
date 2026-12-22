@@ -41,7 +41,7 @@ type mockDaytona struct {
 	errNTimes      map[string]int
 	getCalls       []string
 	acctIDs        map[string]bool
-	onStop         func(stops int)
+	onStop         func()
 	srv            *httptest.Server
 }
 
@@ -74,7 +74,7 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 			}
 			m.stopped = append(m.stopped, id)
 			if m.onStop != nil {
-				m.onStop(len(m.stopped))
+				m.onStop()
 			}
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/archive"):
