@@ -863,16 +863,24 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 		return nil, ErrLookupUnavailable
 	}
 	sb, lerr := s.Lookup.GetSandbox(ctx, rec.SandboxID)
-	if lerr != nil && !errors.Is(lerr, daytona.ErrNotFound) {
+	lookupFailed := lerr != nil && !errors.Is(lerr, daytona.ErrNotFound)
+	if lookupFailed && !force {
 		return nil, ErrLookupUnavailable
 	}
 	if sb != nil && strings.EqualFold(sb.State, "destroyed") {
 		sb = nil
 	}
+	win := now - now%WindowSeconds
+	if win <= rec.AckedWindow {
+		win = rec.AckedWindow + WindowSeconds
+	}
 	stopQueued := false
-	if sb != nil {
+	if sb != nil || lookupFailed {
 		if !force {
-			return nil, &SandboxExistsError{State: sb.State}
+			if sb != nil {
+				return nil, &SandboxExistsError{State: sb.State}
+			}
+			return nil, ErrLookupUnavailable
 		}
 		if s.QueueStop != nil {
 			if qerr := s.QueueStop(ctx, rec.SandboxID, "order_closed"); qerr != nil {
@@ -880,10 +888,9 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 			}
 			stopQueued = true
 		}
-	}
-	win := now - now%WindowSeconds
-	if win <= rec.AckedWindow {
-		win = rec.AckedWindow + WindowSeconds
+		if lookupFailed {
+			win += WindowSeconds
+		}
 	}
 	s.forgetState(rec.SandboxID)
 	if cerr := s.closeRecord(ctx, rec, win, now); cerr != nil {

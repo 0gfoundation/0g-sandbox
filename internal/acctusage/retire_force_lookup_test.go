@@ -39,9 +39,18 @@ func TestForcedRetireTreatsAFailingLookupAsAnExistingSandbox(t *testing.T) {
 	if rerr != nil || !rec.Closed {
 		t.Fatalf("the record must be closed, got %+v %v", rec, rerr)
 	}
-	w, werr := f.ledger.Window(context.Background(), "sb", rec.LastWindow)
-	if werr != nil || w == nil || !w.Closed || w.RunSecs != 0 {
-		t.Fatalf("exactly one closed item of run_secs 0 must be queued, got %+v %v", w, werr)
+	ws, werr := f.ledger.QueuedWindows(context.Background(), 0, anchor+2*WindowSeconds)
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	var closedItems []Window
+	for _, w := range ws {
+		if w.Closed {
+			closedItems = append(closedItems, w)
+		}
+	}
+	if len(closedItems) != 1 || closedItems[0].RunSecs != 0 || closedItems[0].Present {
+		t.Fatalf("exactly one closed item of run_secs 0 must be queued, got %+v", closedItems)
 	}
 	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
 		t.Fatalf("the order key must be closed, got %+v %v", order, ok)
