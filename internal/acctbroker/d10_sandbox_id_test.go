@@ -62,13 +62,14 @@ func TestD10CreateAnswerNamingAHeldSandboxIDIsRefused(t *testing.T) {
 		heldAt    string
 		createAt  string
 		deletes   int64
+		keepsID   bool
 	}{
-		{heldState: OrderOpen, heldAt: "prov-1", createAt: "prov-2", deletes: 1},
-		{heldState: OrderClosed, heldAt: "prov-1", createAt: "prov-2", deletes: 1},
-		{heldState: OrderAbandoned, heldAt: "prov-1", createAt: "prov-2", deletes: 1},
-		{heldState: OrderClosed, heldAt: "prov-2", createAt: "prov-2", deletes: 1},
-		{heldState: OrderAbandoned, heldAt: "prov-2", createAt: "prov-2", deletes: 1},
-		{heldState: OrderOpen, heldAt: "prov-2", createAt: "prov-2", deletes: 0},
+		{heldState: OrderOpen, heldAt: "prov-1", createAt: "prov-2", deletes: 1, keepsID: true},
+		{heldState: OrderClosed, heldAt: "prov-1", createAt: "prov-2", deletes: 1, keepsID: true},
+		{heldState: OrderAbandoned, heldAt: "prov-1", createAt: "prov-2", deletes: 1, keepsID: true},
+		{heldState: OrderClosed, heldAt: "prov-2", createAt: "prov-2", deletes: 1, keepsID: false},
+		{heldState: OrderAbandoned, heldAt: "prov-2", createAt: "prov-2", deletes: 1, keepsID: false},
+		{heldState: OrderOpen, heldAt: "prov-2", createAt: "prov-2", deletes: 0, keepsID: false},
 	} {
 		f := newUserFixture(t)
 		f.addListings()
@@ -123,8 +124,8 @@ func TestD10CreateAnswerNamingAHeldSandboxIDIsRefused(t *testing.T) {
 			if o.State != OrderAbandoned {
 				t.Fatalf("the create's order is %s, want abandoned", o.State)
 			}
-			if o.SandboxID == sbx {
-				t.Fatalf("the refused create kept the sandbox id %s on its order", sbx)
+			if (o.SandboxID == sbx) != tc.keepsID {
+				t.Fatalf("the refused create's order keeps the sandbox id %q: %v, want %v", o.SandboxID, o.SandboxID == sbx, tc.keepsID)
 			}
 		}
 	}
