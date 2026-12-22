@@ -370,6 +370,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		cancel()
 		if issuerErr != nil || ctxErr != nil {
 			freeOrder()
+			h.log.Warn("sealed issuer authentication failed", zap.Error(issuerErr), zap.Error(ctxErr), zap.String("order_id", p.OrderID))
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sealed issuer authentication unavailable"})
 			return
 		}
@@ -380,6 +381,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
+			h.log.Error("InjectSeal failed", zap.Error(err), zap.String("order_id", p.OrderID))
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "seal initialization failed"})
 			return
 		}
