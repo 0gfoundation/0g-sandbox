@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 
@@ -150,6 +151,7 @@ var migrations = []string{
 	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN stop_capped INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN item_closed INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN refresh_note TEXT NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS feed_state (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		cursor TEXT NOT NULL DEFAULT ''
@@ -256,6 +258,11 @@ func (s *SQLiteStore) UpsertListing(ctx context.Context, l *Listing) error {
 	return err
 }
 
+func (s *SQLiteStore) SetListingRefreshNote(ctx context.Context, appID string, note string) error {
+	_, err := s.exec(ctx, `UPDATE listings SET refresh_note=?, updated_at=updated_at WHERE app_id=?`, note, appID)
+	return err
+}
+
 func (s *SQLiteStore) SetListingState(ctx context.Context, appID string, state ListingState) error {
 	_, err := s.exec(ctx, `UPDATE listings SET state=?, updated_at=strftime('%s','now') WHERE app_id=?`, string(state), appID)
 	return err
@@ -273,7 +280,7 @@ func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing
 	var sealed int64
 	err := row.Scan(&l.AppID, &l.URL, &l.Registry, &l.Payout, &l.ChainID, &l.Owner, &l.Nonce, &l.ExpiresAt, &l.State,
 		&l.Rate.CPUKSecMicros, &l.Rate.MemGBKSecMicros, &l.Rate.DiskGBKMinMicros,
-		&sealed, &l.BrokerAppID, &l.FirstListedAt, &l.CreatedAt, &l.UpdatedAt)
+		&sealed, &l.BrokerAppID, &l.FirstListedAt, &l.CreatedAt, &l.UpdatedAt, &l.RefreshNote)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -284,7 +291,7 @@ func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing
 	return l, nil
 }
 
-const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at`
+const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,refresh_note`
 
 func (s *SQLiteStore) GetListing(ctx context.Context, appID string) (*Listing, error) {
 	rows, err := s.query(ctx, `SELECT `+listingCols+` FROM listings WHERE app_id=?`, appID)
@@ -343,25 +350,49 @@ func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 	return o, nil
 }
 
-func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) error {
-	if len(snaps) > 500 {
-		snaps = snaps[:500]
+func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error) {
+	kept := make([]SnapshotSize, 0, len(snaps))
+	seen := map[string]bool{}
+	duplicates := 0
+	for _, sn := range snaps {
+		if seen[sn.Name] {
+			duplicates++
+			continue
+		}
+		seen[sn.Name] = true
+		kept = append(kept, sn)
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].Name < kept[j].Name })
+	truncated := 0
+	if len(kept) > 500 {
+		truncated = len(kept) - 500
+		kept = kept[:500]
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, appID); err != nil {
-		return err
+		return "", err
 	}
-	for _, sn := range snaps {
+	for _, sn := range kept {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb) VALUES (?,?,?,?,?)`,
 			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	var parts []string
+	if duplicates > 0 {
+		parts = append(parts, fmt.Sprintf("duplicates=%d", duplicates))
+	}
+	if truncated > 0 {
+		parts = append(parts, fmt.Sprintf("truncated=%d", truncated))
+	}
+	return strings.Join(parts, "; "), nil
 }
 
 func (s *SQLiteStore) AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error) {

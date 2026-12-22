@@ -10,6 +10,7 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
+	"go.uber.org/zap"
 )
 
 const (
@@ -153,8 +154,10 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 	if err != nil {
 		return statusBody(http.StatusBadGateway)
 	}
-	if err := b.Store.ReplaceProviderSnapshots(ctx, sub.AppID, snaps); err != nil {
+	if note, err := b.Store.ReplaceProviderSnapshots(ctx, sub.AppID, snaps); err != nil {
 		return statusBody(http.StatusInternalServerError)
+	} else if err := b.Store.SetListingRefreshNote(ctx, sub.AppID, note); err != nil {
+		zap.L().Warn("could not store the listing refresh note", zap.String("app", sub.AppID), zap.Error(err))
 	}
 	fresh, err := b.Store.ConsumeListingNonce(ctx, sub.Nonce, sub.ExpiresAt)
 	if err != nil {
@@ -242,13 +245,16 @@ func (b *Broker) RefreshListings(ctx context.Context) error {
 			continue
 		}
 		ok := true
+		refreshNote := ""
 		if _, err := b.resolveApp(ctx, l.AppID); err != nil {
 			ok = false
+			refreshNote = "resolver failed"
 		}
 		if ok {
 			owner, err := b.currentOwner(ctx, l.AppID)
 			if err != nil || strings.ToLower(owner.Hex()) != l.Owner {
 				ok = false
+				refreshNote = "owner changed or unreadable"
 			}
 		}
 		if ok {
@@ -257,12 +263,20 @@ func (b *Broker) RefreshListings(ctx context.Context) error {
 				ok = false
 			} else if info, err := b.InfoClient.FetchInfo(ctx, l.URL, resolved.tlsPins); err != nil {
 				ok = false
+				refreshNote = "info failed: " + err.Error()
 			} else {
 				snaps, err := b.InfoClient.FetchSnapshots(ctx, l.URL, resolved.tlsPins)
 				if err != nil {
 					ok = false
-				} else if err := b.Store.ReplaceProviderSnapshots(ctx, l.AppID, snaps); err != nil {
-					return err
+					refreshNote = "snapshot list failed: " + err.Error()
+				} else {
+					note, err := b.Store.ReplaceProviderSnapshots(ctx, l.AppID, snaps)
+					if err != nil {
+						ok = false
+						refreshNote = "snapshot list failed: " + err.Error()
+					} else {
+						refreshNote = note
+					}
 				}
 				if ok {
 					l.Rate = info.Rate
@@ -270,13 +284,17 @@ func (b *Broker) RefreshListings(ctx context.Context) error {
 					l.BrokerAppID = info.BrokerAppID
 					l.UpdatedAt = b.Now().Unix()
 					if err := b.Store.UpsertListing(ctx, &l); err != nil {
-						return err
+						zap.L().Error("could not store a listing refresh update", zap.String("app", l.AppID), zap.Error(err))
 					}
 					if info.BrokerAppID != b.AppID || !rateInRange(&info.Rate) {
 						ok = false
+						refreshNote = "info rejected: broker_app_id or rate out of range"
 					}
 				}
 			}
+		}
+		if err := b.Store.SetListingRefreshNote(ctx, l.AppID, refreshNote); err != nil {
+			zap.L().Warn("could not store the listing refresh note", zap.String("app", l.AppID), zap.Error(err))
 		}
 		target := ListingListed
 		if !ok {
@@ -302,16 +320,17 @@ func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	type publicListing struct {
-		AppID      string       `json:"app_id"`
-		URL        string       `json:"url"`
-		State      string       `json:"state"`
-		Rate       appauth.Rate `json:"rate"`
-		SealedOnly bool         `json:"sealed_only"`
+		AppID       string       `json:"app_id"`
+		URL         string       `json:"url"`
+		State       string       `json:"state"`
+		Rate        appauth.Rate `json:"rate"`
+		SealedOnly  bool         `json:"sealed_only"`
+		RefreshNote string       `json:"refresh_note"`
 	}
 	out := []publicListing{}
 	for _, l := range listings {
 		if l.State == ListingListed {
-			out = append(out, publicListing{AppID: l.AppID, URL: l.URL, State: string(l.State), Rate: l.Rate, SealedOnly: l.SealedOnly})
+			out = append(out, publicListing{AppID: l.AppID, URL: l.URL, State: string(l.State), Rate: l.Rate, SealedOnly: l.SealedOnly, RefreshNote: l.RefreshNote})
 		}
 	}
 	return writeJSON(http.StatusOK, map[string]any{"listings": out}), nil

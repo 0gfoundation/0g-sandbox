@@ -201,9 +201,6 @@ func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []
 			continue
 		}
 		active = append(active, sn)
-		if len(active) == 500 {
-			break
-		}
 	}
 	return active, nil
 }

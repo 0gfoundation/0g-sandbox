@@ -43,11 +43,12 @@ type Listing struct {
 	ExpiresAt     int64
 	State         ListingState
 	Rate          appauth.Rate
-	SealedOnly    bool
-	BrokerAppID   string
+	SealedOnly   bool
+	BrokerAppID  string
 	FirstListedAt int64
-	CreatedAt     int64
-	UpdatedAt     int64
+	CreatedAt    int64
+	UpdatedAt    int64
+	RefreshNote  string
 }
 
 type Order struct {
@@ -179,10 +180,11 @@ type Store interface {
 	Migrate() error
 	UpsertListing(ctx context.Context, l *Listing) error
 	SetListingState(ctx context.Context, appID string, state ListingState) error
+	SetListingRefreshNote(ctx context.Context, appID string, note string) error
 	GetListing(ctx context.Context, appID string) (*Listing, error)
 	ListListings(ctx context.Context) ([]Listing, error)
 	ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error)
-	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) error
+	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error)
 	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error
 	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate) error

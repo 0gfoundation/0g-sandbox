@@ -79,7 +79,7 @@ func k5ThirdListing(t *testing.T, f *userFixture) {
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.ReplaceProviderSnapshots(context.Background(), "prov-3",
+	if _, err := f.store.ReplaceProviderSnapshots(context.Background(), "prov-3",
 		[]SnapshotSize{{Name: "agentdna-base", State: "active", CPU: 2, MemGB: 4, DiskGB: 10}}); err != nil {
 		t.Fatal(err)
 	}

@@ -162,7 +162,7 @@ func TestK8ParsedSandboxBodyReturnsOnlyDocumentedFields(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	k8Listing(t, f, "prov-k8", srv.URL, appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100})
-	if err := f.store.ReplaceProviderSnapshots(context.Background(), "prov-k8",
+	if _, err := f.store.ReplaceProviderSnapshots(context.Background(), "prov-k8",
 		[]SnapshotSize{{Name: "agentdna-base", State: "active", CPU: 2, MemGB: 4, DiskGB: 10}}); err != nil {
 		t.Fatal(err)
 	}
