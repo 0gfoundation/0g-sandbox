@@ -19,7 +19,7 @@ func TestSamplerAdoptionSetsTheOrderKeyToCreated(t *testing.T) {
 	if err := f.sampler.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	rec, ok := f.ledger.GetOrderState(context.Background(), "o-ad")
+	rec, ok, _ := f.ledger.OrderState(context.Background(), "o-ad")
 	if !ok || rec.State != "created" || rec.SandboxID != "sb-ad" {
 		t.Fatalf("adoption must set the order key to created for the adopted sandbox, got %+v %v", rec, ok)
 	}

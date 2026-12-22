@@ -418,6 +418,17 @@ func (c *Config) validate() error {
 	if c.Account.BrokerAppID != "" && c.Account.BrokerURL == "" {
 		return fmt.Errorf("ACCOUNT_BROKER_URL is required when BROKER_APP_ID is set")
 	}
+	if c.Account.BrokerAppID != "" && os.Getenv("MOCK_TEE") != "true" {
+		if c.Chain.ProviderKeySource != "kms" {
+			return fmt.Errorf("PROVIDER_KEY_SOURCE must be \"kms\" when BROKER_APP_ID is set, got %q", c.Chain.ProviderKeySource)
+		}
+		if !c.Server.TLSEnabled {
+			return fmt.Errorf("TLS_ENABLED=true is required when BROKER_APP_ID is set")
+		}
+		if os.Getenv("BACKEND_TAPP_SOCKET") == "" {
+			return fmt.Errorf("BACKEND_TAPP_SOCKET is required when BROKER_APP_ID is set")
+		}
+	}
 	if c.Account.BrokerURL != "" && os.Getenv("MOCK_TEE") != "true" &&
 		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.Account.BrokerURL)), "https://") {
 		return fmt.Errorf("ACCOUNT_BROKER_URL must be https outside mock mode, got %q", c.Account.BrokerURL)

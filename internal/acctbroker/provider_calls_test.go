@@ -17,6 +17,15 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
+func mustPinTransport(t *testing.T, pin string) *http.Transport {
+	t.Helper()
+	tr, err := pinnedTransport([]string{pin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
 func TestSubmitListingRefusesHTTPURL(t *testing.T) {
 	f := newListingFixture(t)
 	body := f.submit("prov-1", func(b map[string]any) { b["url"] = "http://prov-1.example" }, nil)
@@ -145,7 +154,7 @@ func TestPinnedTransportVerifiesPins(t *testing.T) {
 			return err
 		}
 		defer conn.Close()
-		tlsConn := tls.Client(conn, pinnedTransport([]string{pins[0]}).TLSClientConfig.Clone())
+		tlsConn := tls.Client(conn, mustPinTransport(t, pins[0]).TLSClientConfig.Clone())
 		defer tlsConn.Close()
 		return tlsConn.Handshake()
 	}
@@ -198,7 +207,7 @@ func TestCreateTimeoutLeavesPlacingAndReaperSettles(t *testing.T) {
 	f.br.ProviderGateway = sg
 	sg.resps = append(sg.resps, scriptResp{err: errTimeout{}})
 	code, _ := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, func(b map[string]any) { b["provider_app_id"] = "prov-1" }), nil)
-	if code != http.StatusServiceUnavailable {
+	if code != http.StatusGatewayTimeout {
 		t.Fatalf("create: %d", code)
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
@@ -206,7 +215,7 @@ func TestCreateTimeoutLeavesPlacingAndReaperSettles(t *testing.T) {
 		t.Fatalf("timed-out order state = %+v", orders)
 	}
 	sg.resps = append(sg.resps, scriptResp{status: 200, body: `{"id":"sbx-late","cpu":2,"memory":4,"disk":10}`})
-	now = now.Add(90 * time.Second)
+	now = now.Add(200 * time.Second)
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)
 	}

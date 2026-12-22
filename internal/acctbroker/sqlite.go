@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 
@@ -22,6 +23,12 @@ var (
 	ErrNotFound        = errors.New("acctbroker: not found")
 )
 
+type SandboxTakenError struct{ OrderID string }
+
+func (e SandboxTakenError) Error() string {
+	return "acctbroker: sandbox id is held by order " + e.OrderID
+}
+
 type SQLiteStore struct {
 	db      *sql.DB
 	queries atomic.Int64
@@ -33,7 +40,7 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 			return nil, err
 		}
 	}
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -43,6 +50,31 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 }
 
 func (s *SQLiteStore) Close() error { return s.db.Close() }
+
+func (s *SQLiteStore) checkpointWAL(ctx context.Context) {
+	s.queries.Add(1)
+	s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+}
+
+func (s *SQLiteStore) deletePlacingForwardTx(ctx context.Context, tx *sql.Tx, orderID string) (int64, error) {
+	s.queries.Add(1)
+	res, err := tx.ExecContext(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (s *SQLiteStore) SweepStrayPlacingForwards(ctx context.Context) error {
+	res, err := s.exec(ctx, `DELETE FROM placing_forwards WHERE order_id NOT IN (SELECT id FROM orders WHERE state=?)`, string(OrderPlacing))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
+}
 
 func (s *SQLiteStore) QueryCountReset()  { s.queries.Store(0) }
 func (s *SQLiteStore) QueryCount() int64 { return s.queries.Load() }
@@ -106,6 +138,8 @@ var migrations = []string{
 		stop_count INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS orders_provider_sandbox ON orders(provider_app_id, sandbox_id) WHERE sandbox_id != ''`,
+	`CREATE INDEX IF NOT EXISTS orders_sandbox_reuse ON orders(sandbox_id) WHERE sandbox_id != ''`,
+	`CREATE INDEX IF NOT EXISTS orders_account ON orders(account_id, state)`,
 	`CREATE TABLE IF NOT EXISTS usage_windows (
 		provider_app_id TEXT NOT NULL,
 		sandbox_id TEXT NOT NULL,
@@ -125,6 +159,7 @@ var migrations = []string{
 	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN stop_capped INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN item_closed INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN refresh_note TEXT NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS feed_state (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		cursor TEXT NOT NULL DEFAULT ''
@@ -231,9 +266,108 @@ func (s *SQLiteStore) UpsertListing(ctx context.Context, l *Listing) error {
 	return err
 }
 
+func (s *SQLiteStore) SetListingRefreshNote(ctx context.Context, appID string, note string) error {
+	_, err := s.exec(ctx, `UPDATE listings SET refresh_note=?, updated_at=updated_at WHERE app_id=?`, note, appID)
+	return err
+}
+
 func (s *SQLiteStore) SetListingState(ctx context.Context, appID string, state ListingState) error {
 	_, err := s.exec(ctx, `UPDATE listings SET state=?, updated_at=strftime('%s','now') WHERE app_id=?`, string(state), appID)
 	return err
+}
+
+func (s *SQLiteStore) UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error) {
+	kept, duplicates, truncated := prepareSnapshots(snaps)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, "", err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE listings
+		SET cpu_ksec_micros=?, mem_gb_ksec_micros=?, disk_gb_kmin_micros=?, sealed_only=?, broker_app_id=?, state=?, refresh_note=?, updated_at=?
+		WHERE app_id=? AND nonce=? AND state!='removed'`,
+		rate.CPUKSecMicros, rate.MemGBKSecMicros, rate.DiskGBKMinMicros, boolInt(sealedOnly), brokerAppID,
+		string(state), snapshotNote(duplicates, truncated), updatedAt, appID, nonce)
+	if err != nil {
+		return false, "", err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, "", err
+	}
+	if affected == 0 {
+		return false, "", nil
+	}
+	if err := replaceSnapshotsTx(ctx, tx, appID, kept); err != nil {
+		return false, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, "", err
+	}
+	return true, snapshotNote(duplicates, truncated), nil
+}
+
+func (s *SQLiteStore) UpdateListingOutcome(ctx context.Context, appID, nonce string, state ListingState, note string, updatedAt int64) (bool, error) {
+	res, err := s.exec(ctx, `UPDATE listings SET state=?, refresh_note=?, updated_at=? WHERE app_id=? AND nonce=? AND state!='removed'`,
+		string(state), note, updatedAt, appID, nonce)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+func (s *SQLiteStore) UpdateListingNote(ctx context.Context, appID, nonce string, note string) error {
+	_, err := s.exec(ctx, `UPDATE listings SET refresh_note=? WHERE app_id=? AND nonce=? AND state!='removed'`, note, appID, nonce)
+	return err
+}
+
+func snapshotNote(duplicates, truncated int) string {
+	var parts []string
+	if duplicates > 0 {
+		parts = append(parts, fmt.Sprintf("duplicates=%d", duplicates))
+	}
+	if truncated > 0 {
+		parts = append(parts, fmt.Sprintf("truncated=%d", truncated))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func prepareSnapshots(snaps []SnapshotSize) ([]SnapshotSize, int, int) {
+	kept := make([]SnapshotSize, 0, len(snaps))
+	seen := map[string]bool{}
+	duplicates := 0
+	for _, sn := range snaps {
+		if seen[sn.Name] {
+			duplicates++
+			continue
+		}
+		seen[sn.Name] = true
+		kept = append(kept, sn)
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].Name < kept[j].Name })
+	truncated := 0
+	if len(kept) > 500 {
+		truncated = len(kept) - 500
+		kept = kept[:500]
+	}
+	return kept, duplicates, truncated
+}
+
+func replaceSnapshotsTx(ctx context.Context, tx *sql.Tx, appID string, snaps []SnapshotSize) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, appID); err != nil {
+		return err
+	}
+	for _, sn := range snaps {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb) VALUES (?,?,?,?,?)`,
+			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func boolInt(b bool) int64 {
@@ -248,7 +382,7 @@ func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing
 	var sealed int64
 	err := row.Scan(&l.AppID, &l.URL, &l.Registry, &l.Payout, &l.ChainID, &l.Owner, &l.Nonce, &l.ExpiresAt, &l.State,
 		&l.Rate.CPUKSecMicros, &l.Rate.MemGBKSecMicros, &l.Rate.DiskGBKMinMicros,
-		&sealed, &l.BrokerAppID, &l.FirstListedAt, &l.CreatedAt, &l.UpdatedAt)
+		&sealed, &l.BrokerAppID, &l.FirstListedAt, &l.CreatedAt, &l.UpdatedAt, &l.RefreshNote)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -259,7 +393,7 @@ func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing
 	return l, nil
 }
 
-const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at`
+const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,refresh_note`
 
 func (s *SQLiteStore) GetListing(ctx context.Context, appID string) (*Listing, error) {
 	rows, err := s.query(ctx, `SELECT `+listingCols+` FROM listings WHERE app_id=?`, appID)
@@ -318,25 +452,20 @@ func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 	return o, nil
 }
 
-func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) error {
-	if len(snaps) > 500 {
-		snaps = snaps[:500]
-	}
+func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error) {
+	kept, duplicates, truncated := prepareSnapshots(snaps)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, appID); err != nil {
-		return err
+	if err := replaceSnapshotsTx(ctx, tx, appID, kept); err != nil {
+		return "", err
 	}
-	for _, sn := range snaps {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb) VALUES (?,?,?,?,?)`,
-			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB); err != nil {
-			return err
-		}
+	if err := tx.Commit(); err != nil {
+		return "", err
 	}
-	return tx.Commit()
+	return snapshotNote(duplicates, truncated), nil
 }
 
 func (s *SQLiteStore) AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error) {
@@ -380,6 +509,48 @@ func (s *SQLiteStore) CreateOrder(ctx context.Context, o *Order) error {
 	return nil
 }
 
+func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
+		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		o.ID, o.ProviderAppID, o.SandboxID, o.AccountID, o.PrincipalID, o.KeyID, o.CPU, o.MemGB, o.DiskGB,
+		o.Rate.CPUKSecMicros, o.Rate.MemGBKSecMicros, o.Rate.DiskGBKMinMicros,
+		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt); err != nil {
+		return wrapUnique(err)
+	}
+	s.queries.Add(1)
+	res, err := tx.ExecContext(ctx, `INSERT INTO order_work_claims(order_id,held_until) VALUES (?,?)
+		ON CONFLICT(order_id) DO UPDATE SET held_until=excluded.held_until WHERE order_work_claims.held_until <= ?`,
+		o.ID, heldUntil, now)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("order %s is already claimed by another worker", o.ID)
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO placing_forwards(order_id,provider_app_id,forward_body,payload,updated_at)
+		VALUES (?,?,?,?,?)
+		ON CONFLICT(order_id) DO UPDATE SET provider_app_id=excluded.provider_app_id,
+		forward_body=excluded.forward_body, payload=excluded.payload, updated_at=excluded.updated_at`,
+		o.ID, o.ProviderAppID, forwardBody, payload, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return nil
+}
+
 func wrapUnique(err error) error {
 	if err != nil && strings.Contains(err.Error(), "constraint") {
 		return fmt.Errorf("%w: %v", ErrUniqueViolation, err)
@@ -393,6 +564,14 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 		return err
 	}
 	defer tx.Rollback()
+	var heldBy string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE sandbox_id=? AND id!=? LIMIT 1`, sandboxID, id).Scan(&heldBy)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if heldBy != "" {
+		return SandboxTakenError{OrderID: heldBy}
+	}
 	updated, err := func() (bool, error) {
 		res, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, sandbox_id=?, cpu=?, mem_gb=?, disk_gb=?,
 			cpu_ksec_micros=?, mem_gb_ksec_micros=?, disk_gb_kmin_micros=?,
@@ -412,7 +591,54 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 	if !updated {
 		return ErrBackwardState
 	}
-	return tx.Commit()
+	deleted, err := s.deletePlacingForwardTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if deleted > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) MoveOrderOwner(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, updated_at=? WHERE id=? AND state=?`,
+		principalID, keyID, tv.RefreshedAt, orderID, string(OrderOpen))
+	if err != nil {
+		return false, wrapUnique(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 1 {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
+			VALUES (?,?,?,?,?,?)
+			ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
+			serve=excluded.serve, reason=excluded.reason, refreshed_at=excluded.refreshed_at`,
+			tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.RefreshedAt); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+func (s *SQLiteStore) RestoreOrderOwner(ctx context.Context, order *Order, from Key, now int64) error {
+	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?, key_id=?, updated_at=? WHERE id=? AND principal_id=? AND key_id=?`,
+		order.PrincipalID, order.KeyID, now, order.ID, from.PrincipalID, from.KeyID)
+	return err
 }
 
 func (s *SQLiteStore) GetOrder(ctx context.Context, id string) (*Order, error) {
@@ -439,8 +665,15 @@ func (s *SQLiteStore) FindOrderBySandbox(ctx context.Context, providerAppID, san
 	return scanOrder(rows)
 }
 
-func (s *SQLiteStore) ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error) {
-	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE account_id=? ORDER BY created_at`, accountID)
+func (s *SQLiteStore) ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error) {
+	where, args := `account_id=?`, []any{accountID}
+	if len(states) > 0 {
+		where += ` AND state IN (?` + strings.Repeat(`,?`, len(states)-1) + `)`
+		for _, st := range states {
+			args = append(args, string(st))
+		}
+	}
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE `+where+` ORDER BY created_at`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -664,37 +897,77 @@ func (s *SQLiteStore) abandonPlacingTx(ctx context.Context, orderID string, now 
 	if !StateMovesForward(OrderState(current), OrderAbandoned) {
 		return ErrBackwardState
 	}
-	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
+	retainID := ""
+	if sandboxID != "" && providerAppID != "" {
+		var clash string
+		qerr := tx.QueryRowContext(ctx, `SELECT id FROM orders WHERE provider_app_id=? AND sandbox_id=? AND id!=? LIMIT 1`,
+			providerAppID, sandboxID, orderID).Scan(&clash)
+		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+			return qerr
+		}
+		if clash == "" {
+			retainID = sandboxID
+		}
+	}
+	if _, _, err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
 		return err
 	}
 	s.queries.Add(1)
-	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
-		string(OrderAbandoned), now, now, orderID, current); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=?, sandbox_id=COALESCE(nullif(?,''), sandbox_id) WHERE id=? AND state=?`,
+		string(OrderAbandoned), now, now, retainID, orderID, current); err != nil {
 		return wrapUnique(err)
 	}
-	s.queries.Add(1)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID); err != nil {
+	deleted, err := s.deletePlacingForwardTx(ctx, tx, orderID)
+	if err != nil {
 		return err
 	}
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM order_work_claims WHERE order_id=?`, orderID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if deleted > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
 }
 
-func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error) {
 	if sandboxID == "" {
-		return nil
+		return 0, 0, nil
 	}
 	s.queries.Add(1)
 	_, err := tx.ExecContext(ctx, `INSERT INTO provider_deletes
 		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
-		(SELECT 1 FROM provider_deletes WHERE order_id=?)`,
+		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)
+		AND NOT EXISTS
+		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
-		orderID)
-	return wrapUnique(err)
+		orderID, sandboxID, providerAppID, sandboxID, string(OrderOpen), orderID)
+	if err != nil {
+		return 0, 0, wrapUnique(err)
+	}
+	var id, attempts int64
+	qerr := tx.QueryRowContext(ctx, `SELECT id, attempts FROM provider_deletes
+		WHERE order_id=? AND provider_app_id=? AND sandbox_id=? AND done=0 LIMIT 1`,
+		orderID, providerAppID, sandboxID).Scan(&id, &attempts)
+	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+		return 0, 0, qerr
+	}
+	return id, attempts, nil
+}
+
+func (s *SQLiteStore) PendingDeleteForAccount(ctx context.Context, accountID, sandboxID string) (bool, error) {
+	rows, err := s.query(ctx, `SELECT 1 FROM provider_deletes pd JOIN orders o ON o.id = pd.order_id
+		WHERE pd.done=0 AND pd.sandbox_id=? AND o.account_id=? LIMIT 1`, sandboxID, accountID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	return rows.Next(), rows.Err()
 }
 
 func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {
@@ -741,12 +1014,29 @@ func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
 	return err
 }
 
-func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool) error {
+func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error {
 	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,refreshed_at)
-		VALUES (?,?,strftime('%s','now'))
-		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at`,
-		keyID, boolInt(usable))
+		VALUES (?,?,?)
+		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at
+		WHERE key_states.refreshed_at <= excluded.refreshed_at`,
+		keyID, boolInt(usable), readAt)
 	return err
+}
+
+func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
+	rows, err := s.query(ctx, `SELECT usable FROM key_states WHERE key_id=?`, keyID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return false, rows.Err()
+	}
+	var usable int64
+	if err := rows.Scan(&usable); err != nil {
+		return false, err
+	}
+	return usable == 0, rows.Err()
 }
 
 func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error {
@@ -777,35 +1067,56 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return wrapUnique(err)
 	}
-	return tx.Commit()
-}
-
-func (s *SQLiteStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	deleted, err := s.deletePlacingForwardTx(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if deleted > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
 	}
 	defer tx.Rollback()
 	var current string
 	err = tx.QueryRowContext(ctx, `SELECT state FROM orders WHERE id=?`, orderID).Scan(&current)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+			return 0, 0, ErrNotFound
 		}
-		return err
+		return 0, 0, err
 	}
 	if !StateMovesForward(OrderState(current), OrderClosed) {
-		return ErrBackwardState
+		return 0, 0, ErrBackwardState
 	}
-	if err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now); err != nil {
-		return err
+	rowID, attempts, err := s.enqueueDeleteTx(ctx, tx, orderID, providerAppID, sandboxID, payload, now)
+	if err != nil {
+		return 0, 0, err
 	}
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `UPDATE orders SET state=?, updated_at=?, closed_at=? WHERE id=? AND state=?`,
 		string(OrderClosed), now, now, orderID, current); err != nil {
-		return wrapUnique(err)
+		return 0, 0, wrapUnique(err)
 	}
-	return tx.Commit()
+	deleted, derr := s.deletePlacingForwardTx(ctx, tx, orderID)
+	if derr != nil {
+		return 0, 0, derr
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	if deleted > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return rowID, attempts, nil
 }
 
 func (s *SQLiteStore) SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error {
@@ -835,13 +1146,49 @@ func (s *SQLiteStore) ReleaseOrderWork(ctx context.Context, orderID string) erro
 }
 
 func (s *SQLiteStore) EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
+	s.queries.Add(1)
 	_, err := s.exec(ctx, `INSERT INTO provider_deletes
 		(order_id,provider_app_id,sandbox_id,payload,attempts,created_at,next_try_at)
 		SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS
-		(SELECT 1 FROM provider_deletes WHERE order_id=?)`,
+		(SELECT 1 FROM provider_deletes WHERE order_id=? AND sandbox_id=?)
+		AND NOT EXISTS
+		(SELECT 1 FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=?)`,
 		orderID, providerAppID, sandboxID, payload, int64(0), now, now,
-		orderID)
-	return err
+		orderID, sandboxID, providerAppID, sandboxID, string(OrderOpen), orderID)
+	return wrapUnique(err)
+}
+
+func (s *SQLiteStore) OpenOrderHoldingSandbox(ctx context.Context, providerAppID, sandboxID, exceptOrderID string) (string, error) {
+	rows, err := s.query(ctx, `SELECT id FROM orders WHERE provider_app_id=? AND sandbox_id=? AND state=? AND id!=? LIMIT 1`,
+		providerAppID, sandboxID, string(OrderOpen), exceptOrderID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return "", rows.Err()
+	}
+	var id string
+	if err := rows.Scan(&id); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *SQLiteStore) ProviderDeletesQueuedForOrder(ctx context.Context, orderID string) (int64, error) {
+	rows, err := s.query(ctx, `SELECT COUNT(*) FROM provider_deletes WHERE order_id=?`, orderID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return 0, rows.Err()
+	}
+	var n int64
+	if err := rows.Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, rows.Err()
 }
 
 func (s *SQLiteStore) DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error) {
@@ -917,6 +1264,28 @@ func (s *SQLiteStore) ListPlacingForwards(ctx context.Context) ([]PlacingForward
 func (s *SQLiteStore) DeletePlacingForward(ctx context.Context, orderID string) error {
 	_, err := s.exec(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID)
 	return err
+}
+
+func (s *SQLiteStore) StuckPlacingOrders(ctx context.Context, olderThan, now int64, limit int) ([]Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders o
+		WHERE o.state=? AND o.created_at < ?
+		AND NOT EXISTS (SELECT 1 FROM placing_forwards f WHERE f.order_id=o.id)
+		AND NOT EXISTS (SELECT 1 FROM order_work_claims c WHERE c.order_id=o.id AND c.held_until > ?)
+		ORDER BY o.created_at LIMIT ?`,
+		string(OrderPlacing), olderThan, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Order{}
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *o)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLiteStore) ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error) {

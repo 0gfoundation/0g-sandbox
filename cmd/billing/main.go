@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -665,7 +666,7 @@ func main() {
 		proxyHandler.Account.Orders = sampler.Orders
 		sampler.Lookup = dtona
 		sampler.QueueStop = func(stopCtx context.Context, sandboxID, reason string) error {
-			return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+			return settler.QueueAccountStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
 		}
 		go sampler.Run(ctx)
 		go acctusage.NewReporter(acctusage.ReporterDeps{
@@ -675,14 +676,17 @@ func main() {
 			Mock:         os.Getenv("MOCK_TEE") == "true",
 			Alerter:      alerter,
 			QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
-				return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+				return settler.QueueAccountStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
 			},
-			TLSPins: func(pinCtx context.Context) []string {
+			TLSPins: func(pinCtx context.Context) ([]string, error) {
 				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
-				if err != nil || signer == (common.Address{}) {
-					return nil
+				if err != nil {
+					return nil, err
 				}
-				return pins
+				if signer == (common.Address{}) {
+					return nil, errors.New("the broker's app id has no app signer")
+				}
+				return pins, nil
 			},
 			Now: time.Now, Log: log.Named("acctusage"),
 		}).Run(ctx)
@@ -1068,9 +1072,9 @@ func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh chan<
 }
 
 // recoverPendingStops scans stop:sandbox:* and re-queues any sandboxes that
-// were scheduled for stop but not yet processed. Re-queueing an already-handled
-// sandbox is harmless: the stop handler's step 0 recognises a terminal sandbox
-// and cleans up the marker and session instead of repeating the stop.
+// were scheduled for stop but not yet processed. An order that still waits in
+// stopCh is queued a second time here. That is harmless: the stop handler drops
+// a signal whose marker is gone, and its step 0 recognises a terminal sandbox.
 func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, log *zap.Logger) {
 	var cursor uint64
 	for {
@@ -1080,11 +1084,17 @@ func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- s
 			return
 		}
 		for _, key := range keys {
-			value, _ := rdb.Get(ctx, key).Result()
 			sandboxID := key[len("stop:sandbox:"):]
+			value, err := rdb.Get(ctx, key).Result()
+			if err != nil {
+				if !errors.Is(err, redis.Nil) {
+					log.Error("recoverPendingStops: read marker; the next pass tries again", zap.String("sandbox", sandboxID), zap.Error(err))
+				}
+				continue
+			}
 			reason, token := settler.ParseStopMarkerValue(value)
 			select {
-			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token}:
+			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token, StopOnly: settler.MarkerStopOnly(value)}:
 				log.Info("recovered pending stop", zap.String("sandbox", sandboxID), zap.String("reason", reason))
 			case <-ctx.Done():
 				return
@@ -1134,9 +1144,26 @@ return 0`)
 
 func ownedMarkerValues(sig settler.StopSignal) []interface{} {
 	if sig.Token == "" {
+		if sig.StopOnly {
+			return []interface{}{sig.Reason, sig.Reason + "|account"}
+		}
 		return []interface{}{sig.Reason}
 	}
+	if sig.StopOnly {
+		return []interface{}{sig.Reason + "|" + sig.Token + "|account", sig.Reason + "|" + sig.Token}
+	}
 	return []interface{}{sig.Reason + "|" + sig.Token}
+}
+
+func stopSuperseded(ctx context.Context, rdb *redis.Client, sig settler.StopSignal) bool {
+	if sig.Token == "" {
+		return false
+	}
+	value, err := rdb.Get(ctx, "stop:sandbox:"+sig.SandboxID).Result()
+	if errors.Is(err, redis.Nil) {
+		return true
+	}
+	return err == nil && !slices.Contains(ownedMarkerValues(sig), any(value))
 }
 
 type labelFailCounter struct {
@@ -1173,6 +1200,14 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 	for {
 		select {
 		case sig := <-stopCh:
+			if stopSuperseded(ctx, rdb, sig) {
+				log.Info("stop skipped: this stop order was already carried out or replaced by a newer one",
+					zap.String("sandbox", sig.SandboxID),
+					zap.String("reason", sig.Reason),
+				)
+				stopLabelFails.reset(sig.SandboxID)
+				continue
+			}
 			// Step 0: skip stale/duplicate kill orders. A backlog of
 			// INSUFFICIENT_BALANCE rejections for the same sandbox (or a marker
 			// recovered on restart after the sandbox was already archived) would
@@ -1216,7 +1251,11 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue
 			}
-			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, sig.SandboxID)
+			if sig.StopOnly {
+				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
+				continue
+			}
+			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, rdb, sig.SandboxID)
 			if acctErr != nil {
 				if stopLabelFails.add(sig.SandboxID) >= labelDecisionMaxTries {
 					log.Error("stop handler: could not decide account vs chain after every try; giving up and removing the stop marker",
@@ -1350,7 +1389,7 @@ const (
 // Transient lookup errors classify as active so the preserve-on-failure path
 // keeps the retry state. State comparison is case-insensitive to match the
 // shutdown path and proxy.
-func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client, id string) (bool, error) {
+func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client, rdb *redis.Client, id string) (bool, error) {
 	if !accountRoute {
 		return false, nil
 	}
@@ -1364,7 +1403,7 @@ func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client
 				return false, ctx.Err()
 			}
 		}
-		acct, err = isAccountRouteSandbox(ctx, dtona, id)
+		acct, err = isAccountRouteSandbox(ctx, dtona, rdb, id)
 		if err == nil {
 			return acct, nil
 		}
@@ -1372,12 +1411,16 @@ func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client
 	return false, err
 }
 
-func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, id string) (bool, error) {
+func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, rdb *redis.Client, id string) (bool, error) {
 	sb, err := dtona.GetSandbox(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	return billingmode.IsAccount(sb.Labels), nil
+	recorded, err := acctusage.NewLedger(rdb).HasRecord(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return billingmode.IsAccountSandbox(sb.Labels, recorded), nil
 }
 
 func handleSandboxList(dtona *daytona.Client) gin.HandlerFunc {

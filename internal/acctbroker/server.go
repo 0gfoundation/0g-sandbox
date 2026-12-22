@@ -7,15 +7,20 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type ProviderInfo struct {
@@ -71,8 +76,12 @@ func (b *Broker) RebuildTrust(ctx context.Context) error {
 }
 
 func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
-	body, err := readAll(r)
+	body, err := readAllLimit(r, usageBodyLimit)
 	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -92,8 +101,13 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 		open, err := b.Store.ProviderHasOpenOrders(r.Context(), appID)
 		return err == nil && open
 	}
-	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, trustWithOpenOrders, b.Resolver, b.appNonces, b.Now())
+	view := &brokerAppView{b: b}
+	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, trustWithOpenOrders, view, b.appNonces, b.Now())
 	if err != nil {
+		if view.timedOut {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -116,6 +130,36 @@ type resolvedApp struct {
 	signer    common.Address
 	tlsPins   []string
 	expiresAt time.Time
+}
+
+type resolveCall struct {
+	done     chan struct{}
+	err      error
+	resolved resolvedApp
+}
+
+var (
+	errLookupTimedOut = errors.New("acctbroker: the app identity lookup did not answer in time")
+
+	resolveWaitLimit       = 10 * time.Second
+	resolveLookupLimit     = 125 * time.Second
+	resolveBackgroundSlack = 100 * time.Second
+)
+
+type brokerAppView struct {
+	b        *Broker
+	timedOut bool
+}
+
+func (v *brokerAppView) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
+	resolved, err := v.b.resolveApp(ctx, appID)
+	if err != nil {
+		if errors.Is(err, errLookupTimedOut) {
+			v.timedOut = true
+		}
+		return common.Address{}, nil, time.Time{}, err
+	}
+	return resolved.signer, resolved.tlsPins, resolved.expiresAt, nil
 }
 
 type ownerEntry struct {
@@ -147,6 +191,11 @@ type Broker struct {
 	feedCursor       string
 	insecureListings bool
 	refreshBackoff   refreshBackoff
+	refreshDeficit   atomic.Int64
+	listingStateMu   sync.Mutex
+	listingFailMu    sync.Mutex
+	listingFails     map[string]int
+	listingInFlight  sync.Map
 	reportLocks      sync.Map
 	feedStuckMu      sync.Mutex
 	feedStuckSince   map[string]time.Time
@@ -154,11 +203,16 @@ type Broker struct {
 	feedApplied      map[string]bool
 	heldAlertsMu     sync.Mutex
 	heldAlerts       map[string]int64
+	unansweredMu     sync.Mutex
+	unanswered       map[string]time.Time
 	deleteInflightMu sync.Mutex
 	deleteInflight   map[int64]bool
+	passLimsMu       sync.Mutex
+	passLims         map[string]*deleteLimiter
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp
+	resolverCalls map[string]*resolveCall
 	ownerMu       sync.Mutex
 	ownerCache    map[string]ownerEntry
 	ownerCacheTTL time.Duration
@@ -224,6 +278,9 @@ type teeResolver struct {
 
 func (t *teeResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
 	id, err := t.resolve(ctx, uint64(t.chainID), t.registry, appID)
+	if status.Code(err) == codes.NotFound {
+		return common.Address{}, nil, time.Time{}, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
+	}
 	if err != nil {
 		return common.Address{}, nil, time.Time{}, err
 	}

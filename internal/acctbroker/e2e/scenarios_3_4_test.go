@@ -84,8 +84,8 @@ func TestS3StopStartDelete(t *testing.T) {
 	e.runFor(time.Minute)
 	closedBilled := b2 - e.balance()
 	t.Logf("the closed:true window billed %d micro-USD (run seconds observed before the delete)", closedBilled)
-	partialRun := appauth.Amount(2*45*1000, e.rate.CPUKSecMicros) +
-		appauth.Amount(4*45*1000, e.rate.MemGBKSecMicros) +
+	partialRun := appauth.Amount(2*30*1000, e.rate.CPUKSecMicros) +
+		appauth.Amount(4*30*1000, e.rate.MemGBKSecMicros) +
 		appauth.Amount(10*1000, e.rate.DiskGBKMinMicros)
 	if closedBilled != partialRun {
 		e.mu.Lock()
@@ -98,7 +98,7 @@ func TestS3StopStartDelete(t *testing.T) {
 			t.Logf("answer: %s", a)
 		}
 		e.mu.Unlock()
-		t.Fatalf("DISAGREE: the closed:true window billed %d, want %d (45 seconds of run before the delete were sampled)", closedBilled, partialRun)
+		t.Fatalf("DISAGREE: the closed:true window billed %d, want %d (the delete came 30 seconds into the window)", closedBilled, partialRun)
 	}
 	e.runFor(time.Minute)
 	if billed := b2 - e.balance() - closedBilled; billed != 0 {

@@ -439,7 +439,9 @@ func TestUnsentWindowAtSevenHoursAlertsOnce(t *testing.T) {
 func TestReporterRetiresRecordAfterClosedWindowAck(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)
-	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
+	rec := seeded("sb-gone")
+	rec.Closed = true
+	if err := f.ledger.Create(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-gone", anchor, 30, true)); err != nil {
@@ -448,6 +450,9 @@ func TestReporterRetiresRecordAfterClosedWindowAck(t *testing.T) {
 	f.clock.t = anchor + 60
 
 	if err := f.reporter.ReportOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil).Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
@@ -518,7 +523,9 @@ func TestReportHeartbeatEveryWindow(t *testing.T) {
 		if err := json.Unmarshal(c.body, &body); err != nil {
 			t.Fatal(err)
 		}
-		if int64(body["window_start"].(float64)) != anchor+int64(i)*60 {
+		at := anchor + 60 + int64(i)*60
+		want := at - at%60 - 120
+		if int64(body["window_start"].(float64)) != want {
 			t.Errorf("heartbeat %d window_start: %v", i, body["window_start"])
 		}
 		items, ok := body["items"].([]any)
@@ -701,7 +708,9 @@ func TestReport401RetriesEveryWindowInOrder(t *testing.T) {
 func TestReport400RetiresClosedRecordMovedAside(t *testing.T) {
 	fb := newFakeBroker(t)
 	f := newReporterFixture(t, fb.srv.URL)
-	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
+	rec := seeded("sb-gone")
+	rec.Closed = true
+	if err := f.ledger.Create(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-gone", anchor, 30, true)); err != nil {
@@ -718,31 +727,47 @@ func TestReport400RetiresClosedRecordMovedAside(t *testing.T) {
 	if _, err := f.ledger.Window(context.Background(), "sb-gone", anchor); err != nil {
 		t.Error("a set-aside window must be kept 6h")
 	}
+	if err := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), nil).Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
 		t.Error("a closed record whose last window was moved aside must still be retired")
 	}
 }
 
-func TestSetAsideWindowExpiryAlertsAndRetires(t *testing.T) {
+func TestARefusedCloseIsStatedOnceMoreAndThenGivenUp(t *testing.T) {
 	f := newReporterFixture(t, "http://unused")
 	alerter := &recordingAlerter{}
 	sampler := NewSampler(f.ledger, f.lister, f.clock, zap.NewNop(), alerter)
 	if err := f.ledger.Create(context.Background(), seeded("sb-gone")); err != nil {
 		t.Fatal(err)
 	}
-	w := seededWindow("sb-gone", anchor, 60, true)
-	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
-		t.Fatal(err)
-	}
+	sampler.Lookup = goneGetter
 	f.lister.frames = [][]daytona.Sandbox{{}}
 	f.clock.t = anchor
 	if err := sampler.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.ledger.MoveQueuedAside(context.Background(), w); err != nil {
+	first, err := f.ledger.QueuedWindows(context.Background(), 0, anchor)
+	if err != nil || len(first) != 1 || !first[0].Closed {
+		t.Fatalf("the vanished sandbox must be closed, got %+v %v", first, err)
+	}
+	if err := f.ledger.SettleAside(context.Background(), first[0]); err != nil {
 		t.Fatal(err)
 	}
-	f.clock.t = anchor + 7*3600
+	const later = anchor + 7*3600
+	f.clock.t = later
+	if err := sampler.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := f.ledger.QueuedWindows(context.Background(), 0, later)
+	if err != nil || len(ws) != 1 || ws[0].Start != later || !ws[0].Closed || ws[0].Present || ws[0].RunSecs != 0 {
+		t.Fatalf("a refused close must be stated once more in the current minute with nothing to bill, got %+v %v", ws, err)
+	}
+	if err := f.ledger.SettleAside(context.Background(), ws[0]); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.t = later + 15
 	if err := sampler.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +782,7 @@ func TestSetAsideWindowExpiryAlertsAndRetires(t *testing.T) {
 		t.Errorf("an expired set-aside window must raise the dropped-windows alert, got %v", got)
 	}
 	if _, err := f.ledger.Get(context.Background(), "sb-gone"); err == nil {
-		t.Error("a closed record whose last window expired as set-aside must be retired")
+		t.Error("a close refused twice must be given up")
 	}
 }
 
@@ -794,7 +819,10 @@ func TestReportNotAckedWhenSandboxListFails(t *testing.T) {
 func TestReporterReusesOneTransportPerPinSet(t *testing.T) {
 	f := newReporterFixture(t, "https://unused")
 	f.reporter.deps.Mock = false
-	f.reporter.deps.TLSPins = func(context.Context) []string { return []string{"aa", "bb"} }
+	_, pinA := selfSignedCert(t, "a")
+	_, pinB := selfSignedCert(t, "b")
+	_, pinC := selfSignedCert(t, "c")
+	f.reporter.deps.TLSPins = func(context.Context) ([]string, error) { return []string{pinA, pinB}, nil }
 	c1, err := f.reporter.httpClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -806,7 +834,7 @@ func TestReporterReusesOneTransportPerPinSet(t *testing.T) {
 	if c1 != c2 {
 		t.Error("the same pins must reuse one HTTP client and transport")
 	}
-	f.reporter.deps.TLSPins = func(context.Context) []string { return []string{"cc"} }
+	f.reporter.deps.TLSPins = func(context.Context) ([]string, error) { return []string{pinC}, nil }
 	c3, err := f.reporter.httpClient(context.Background())
 	if err != nil {
 		t.Fatal(err)

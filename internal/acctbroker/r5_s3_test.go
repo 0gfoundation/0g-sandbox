@@ -56,7 +56,7 @@ func TestR5ReaperAbandonAndDeleteAreOneTransaction(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r5PlacingForward(t, f, orderID, now-120)
+	r5PlacingForward(t, f, orderID, now-300)
 	r5FailDeleteQueue(t, f)
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)

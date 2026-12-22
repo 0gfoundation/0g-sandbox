@@ -405,6 +405,8 @@ type daytonaFake struct {
 	boxes    map[string]*box
 	creates  []json.RawMessage
 	requests map[string]int
+	delay    time.Duration
+	dies     bool
 }
 
 func (d *daytonaFake) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -459,6 +461,18 @@ func (d *daytonaFake) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 				b := &box{Sandbox: daytona.Sandbox{ID: fmt.Sprintf("sbx-%d-%d", os.Getpid(), d.seq), Name: in.Name, State: "started",
 					Labels: in.Labels, CPU: s.CPU, Memory: s.Mem, Disk: s.Disk, Snapshot: s.Name}, Env: in.Env, Public: in.Public, PublicPorts: in.Ports}
 				d.boxes[b.ID] = b
+				if d.dies {
+					b.State = "error"
+					reply(400, map[string]any{"statusCode": 400, "message": "Sandbox failed to start: container exited"})
+					return
+				}
+				if wait := d.delay; wait > 0 {
+					b.State = "creating"
+					d.mu.Unlock()
+					time.Sleep(wait)
+					d.mu.Lock()
+					b.State = "started"
+				}
 				reply(200, b)
 				return
 			}
@@ -545,6 +559,17 @@ func main() {
 		w.scanDown = r.URL.Query().Get("down") == "1"
 		w.mu.Unlock()
 		log.Printf("scan down = %v", r.URL.Query().Get("down") == "1")
+	})
+	ctl.HandleFunc("POST /create", func(rw http.ResponseWriter, r *http.Request) {
+		wait, err := time.ParseDuration(r.URL.Query().Get("takes"))
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusBadRequest)
+			return
+		}
+		dt.mu.Lock()
+		dt.delay, dt.dies = wait, r.URL.Query().Get("dies") == "1"
+		dt.mu.Unlock()
+		log.Printf("a create now takes %s, its container dies: %s", wait, r.URL.Query().Get("dies"))
 	})
 	log.Print("control on :9000")
 	log.Fatal(http.ListenAndServe(":9000", ctl))

@@ -134,13 +134,28 @@ func signUser(t *testing.T, key *ecdsa.PrivateKey, method, path string, body []b
 	}
 }
 
-func TestEndToEndWithFake(t *testing.T) {
+type world struct {
+	broker    *acctbroker.Broker
+	accounts  *accountfake.Client
+	url       string
+	provApp   string
+	provKey   *ecdsa.PrivateKey
+	userKey   *ecdsa.PrivateKey
+	brokerKey *ecdsa.PrivateKey
+	rate      appauth.Rate
+	orderID   atomic.Value
+	now       time.Time
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	w := &world{now: time.Now()}
 	dir := t.TempDir()
 	store, err := acctbroker.OpenSQLite(filepath.Join(dir, "db.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { store.Close() })
 	if err := store.Migrate(); err != nil {
 		t.Fatal(err)
 	}
@@ -159,12 +174,12 @@ func TestEndToEndWithFake(t *testing.T) {
 	}
 	rate := appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
 
-	var orderID atomic.Value
-	orderID.Store("")
-	prov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	w.orderID.Store("")
+	const sandbox = `{"id":"sbx-e2e","cpu":2,"memory":4,"disk":10,"state":"started"}`
+	prov := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
-			w.Write([]byte(`{"sealed_only":false,"account":{"broker_app_id":"broker-1","rate":{"cpu_ksec_micros":1000,"mem_gb_ksec_micros":2000,"disk_gb_kmin_micros":3000}}}`))
+			rw.Write([]byte(`{"sealed_only":false,"account":{"broker_app_id":"broker-1","rate":{"cpu_ksec_micros":1000,"mem_gb_ksec_micros":2000,"disk_gb_kmin_micros":3000}}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/sandbox":
 			var msg struct {
 				Payload struct {
@@ -173,13 +188,17 @@ func TestEndToEndWithFake(t *testing.T) {
 			}
 			rawMsg, _ := base64.StdEncoding.DecodeString(r.Header.Get("X-App-Signed-Message"))
 			json.Unmarshal(rawMsg, &msg)
-			orderID.Store(msg.Payload.OrderID)
-			w.Write([]byte(`{"id":"sbx-e2e","cpu":2,"memory":4,"disk":10,"state":"started"}`))
+			w.orderID.Store(msg.Payload.OrderID)
+			rw.Write([]byte(sandbox))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox":
+			rw.Write([]byte("[" + sandbox + "]"))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox/sbx-e2e":
+			rw.Write([]byte(sandbox))
 		default:
-			w.Write([]byte(`{}`))
+			rw.Write([]byte(`{}`))
 		}
 	}))
-	defer prov.Close()
+	t.Cleanup(prov.Close)
 
 	fakePath := filepath.Join(dir, "account.json")
 	rawFile, err := json.Marshal(accountfake.File{
@@ -205,9 +224,8 @@ func TestEndToEndWithFake(t *testing.T) {
 	info := stubInfo(func(ctx context.Context, url string, pins []string) (*acctbroker.ProviderInfo, error) {
 		return &acctbroker.ProviderInfo{BrokerAppID: "broker-1", Rate: rate}, nil
 	})
-	clockNow := time.Now()
 	br := acctbroker.NewBroker(store, "broker-1", 16602, "0x1234567890123456789012345678901234567890",
-		resolver, owners, info, accounts, func() time.Time { return clockNow })
+		resolver, owners, info, accounts, func() time.Time { return w.now })
 	br.SetKeys(brokerKey, crypto.PubkeyToAddress(brokerKey.PublicKey))
 	br.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
 	br.SetOrderIDs(uuid.NewString)
@@ -215,7 +233,7 @@ func TestEndToEndWithFake(t *testing.T) {
 	br.SetGateway(acctbroker.NewGateway(brokerKey, "broker-1", false))
 
 	srv := httptest.NewServer(br.Handler())
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	seed := &acctbroker.Listing{AppID: provApp, URL: prov.URL, Registry: "0x1234567890123456789012345678901234567890",
 		ChainID: 16602, Owner: ownerAddr, Nonce: strings.Repeat("0", 32), ExpiresAt: time.Now().Add(time.Hour).Unix(),
@@ -253,12 +271,18 @@ func TestEndToEndWithFake(t *testing.T) {
 	if listResp.StatusCode != 200 {
 		t.Fatalf("list: %d %s", listResp.StatusCode, listBody)
 	}
+	w.broker, w.accounts, w.url, w.provApp, w.rate = br, accounts, srv.URL, provApp, rate
+	w.provKey, w.userKey, w.brokerKey = provKey, userKey, brokerKey
+	return w
+}
 
+func TestEndToEndWithFake(t *testing.T) {
+	w := newWorld(t)
 	create := map[string]any{"snapshot": "agentdna-base", "name": "agent-1"}
 	createRaw, _ := json.Marshal(create)
 	userDo := func(method, path string, in []byte) (int, []byte) {
-		r, _ := http.NewRequest(method, srv.URL+path, bytes.NewReader(in))
-		for k, v := range signUser(t, userKey, method, path, in, crypto.PubkeyToAddress(brokerKey.PublicKey)) {
+		r, _ := http.NewRequest(method, w.url+path, bytes.NewReader(in))
+		for k, v := range signUser(t, w.userKey, method, path, in, crypto.PubkeyToAddress(w.brokerKey.PublicKey)) {
 			r.Header.Set(k, v)
 		}
 		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(r)
@@ -273,16 +297,16 @@ func TestEndToEndWithFake(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("create: %d %s", code, createResp)
 	}
-	ord, ok := orderID.Load().(string)
+	ord, ok := w.orderID.Load().(string)
 	if !ok || ord == "" {
 		t.Fatal("provider did not see the order id")
 	}
 
 	total := int64(0)
-	clockNow = clockNow.Add(4 * time.Minute)
-	openedMinute := clockNow.Unix()/60*60 - 240
-	for w := int64(0); w < 3; w++ {
-		windowStart := openedMinute + w*60
+	w.now = w.now.Add(4 * time.Minute)
+	openedMinute := w.now.Unix()/60*60 - 240
+	for i := int64(0); i < 3; i++ {
+		windowStart := openedMinute + i*60
 		report := map[string]any{
 			"window_start": windowStart,
 			"window_end":   windowStart + 60,
@@ -292,11 +316,11 @@ func TestEndToEndWithFake(t *testing.T) {
 			},
 		}
 		reportRaw, _ := json.Marshal(report)
-		headers, err := appauth.Sign(provKey, provApp, "broker-1", http.MethodPost, "/v1/usage", reportRaw, nil, time.Now())
+		headers, err := appauth.Sign(w.provKey, w.provApp, "broker-1", http.MethodPost, "/v1/usage", reportRaw, nil, w.now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/usage", bytes.NewReader(reportRaw))
+		r, _ := http.NewRequest(http.MethodPost, w.url+"/v1/usage", bytes.NewReader(reportRaw))
 		for k, v := range headers {
 			r.Header.Set(k, v)
 		}
@@ -309,15 +333,15 @@ func TestEndToEndWithFake(t *testing.T) {
 		if resp.StatusCode != 200 {
 			t.Fatalf("usage %d: %s", resp.StatusCode, respBody)
 		}
-		total += appauth.Amount(2*45*1000, rate.CPUKSecMicros) +
-			appauth.Amount(4*45*1000, rate.MemGBKSecMicros) +
-			appauth.Amount(10*1000, rate.DiskGBKMinMicros)
+		total += appauth.Amount(2*45*1000, w.rate.CPUKSecMicros) +
+			appauth.Amount(4*45*1000, w.rate.MemGBKSecMicros) +
+			appauth.Amount(10*1000, w.rate.DiskGBKMinMicros)
 	}
 
-	if err := br.DrainOutbox(context.Background(), 100); err != nil {
+	if err := w.broker.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if bal := accounts.Balance("acc-1"); bal != 1000000000-total {
+	if bal := w.accounts.Balance("acc-1"); bal != 1000000000-total {
 		t.Fatalf("balance = %d, want %d (charged %d)", bal, 1000000000-total, total)
 	}
 }

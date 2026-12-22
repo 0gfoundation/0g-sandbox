@@ -3,7 +3,7 @@
 // what held and what did not. Each suite has its own environment, and the
 // suites run side by side.
 //
-//	go run ./test/prodmode/drive -build [-suites billing,restarts,outages]
+//	go run ./test/prodmode/drive -build [-suites billing,restarts,outages,creates]
 //
 // PRODMODE_OVERRIDE names one more compose file, for example one that mounts
 // freshly built binaries over the images'. Sandboxes are sealed throughout,
@@ -130,7 +130,7 @@ func (r *run) getState() (*state, error) {
 }
 
 func (r *run) pinned(app string) *http.Client {
-	return &http.Client{Timeout: 40 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+	return &http.Client{Timeout: 180 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
 		InsecureSkipVerify: true, MinVersion: tls.VersionTLS12,
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
 			cert, err := x509.ParseCertificate(raw[0])
@@ -440,7 +440,15 @@ func (r *run) ready() bool {
 		}
 		return "", nil
 	})
-	if !first || !r.step("create through the broker", r.create) {
+	if !first {
+		return false
+	}
+	name := "create through the broker"
+	if r.suite == "creates" {
+		name = "a create that takes 40 s"
+		http.Post(r.control()+"/create?takes=40s", "", nil) //nolint:errcheck
+	}
+	if !r.step(name, r.create) {
 		return false
 	}
 	r.step("the answer has the preview address", func() (string, error) {
@@ -467,16 +475,19 @@ func (r *run) ready() bool {
 	return true
 }
 
+var createBody = []byte(`{"snapshot":"agentdna-base","sealed":true,"seal_id":"` + sealID + `","name":"agent-7",` +
+	`"env":{"SEAL_BOOT_TICKET":"` + ticket + `","API_KEY":"k-1"},"labels":{"team":"x"}}`)
+
 func (r *run) create() (string, error) {
-	body := []byte(`{"snapshot":"agentdna-base","sealed":true,"seal_id":"` + sealID + `","name":"agent-7",` +
-		`"env":{"SEAL_BOOT_TICKET":"` + ticket + `","API_KEY":"k-1"},"labels":{"team":"x"}}`)
-	code, out, err := r.userCall(http.MethodPost, "/api/sandbox", body)
+	code, out, err := r.userCall(http.MethodPost, "/api/sandbox", createBody)
 	if err != nil {
 		return "", err
 	}
 	id, _ := out["id"].(string)
 	if code != 200 || id == "" {
-		return "", fmt.Errorf("create answered %d %v; provider log: %s", code, out, lastLines(r.logs("provider", 60), 2, "error", "warn"))
+		s, _ := r.getState()
+		return "", fmt.Errorf("create answered %d %v; sandboxes at Daytona: %d; provider log: %s", code, out, len(s.Sandboxes),
+			lastLines(r.logs("provider", 60), 2, "error", "warn"))
 	}
 	r.sandbox = id
 	answer, _ := json.Marshal(out)
@@ -729,6 +740,45 @@ func (r *run) outages() {
 	})
 }
 
+func (r *run) creates() {
+	r.step("one create, one sandbox", func() (string, error) {
+		time.Sleep(20 * time.Second)
+		s, err := r.getState()
+		if err == nil && (len(s.Creates) != 1 || len(s.Sandboxes) != 1) {
+			err = fmt.Errorf("%d creates and %d sandboxes at Daytona", len(s.Creates), len(s.Sandboxes))
+		}
+		return "", err
+	})
+	http.Post(r.control()+"/create?takes=0s&dies=1", "", nil) //nolint:errcheck
+	r.step("a container that dies at its start is an error", func() (string, error) {
+		code, out, err := r.userCall(http.MethodPost, "/api/sandbox", createBody)
+		if err == nil && (code < 400 || code >= 500) {
+			err = fmt.Errorf("answered %d %v", code, out)
+		}
+		return fmt.Sprint(code, " ", out), err
+	})
+	r.step("and its sandbox does not stay behind", func() (string, error) {
+		var left []string
+		err := until(4*time.Minute, func() error {
+			s, err := r.getState()
+			if err != nil {
+				return err
+			}
+			left = nil
+			for id, b := range s.Sandboxes {
+				if id != r.sandbox {
+					left = append(left, id+" "+b.State)
+				}
+			}
+			if len(left) > 0 {
+				return fmt.Errorf("still at Daytona: %v", left)
+			}
+			return nil
+		})
+		return "", err
+	})
+}
+
 func (r *run) noSecretInLogs() {
 	r.step("no value of the user's env in a log", func() (string, error) {
 		var hits []string
@@ -746,7 +796,7 @@ func (r *run) noSecretInLogs() {
 
 func main() {
 	build := flag.Bool("build", false, "build the images first")
-	only := flag.String("suites", "billing,restarts,outages", "suites to run, each in its own environment, side by side")
+	only := flag.String("suites", "billing,restarts,outages,creates", "suites to run, each in its own environment, side by side")
 	minutes := flag.Int("minutes", 3, "full minutes to bill before checking")
 	outage := flag.Duration("outage", 5*time.Minute, "how long the identity lookup stays down")
 	keep := flag.Bool("keep", false, "leave the environments running")
@@ -761,7 +811,7 @@ func main() {
 	if err := os.WriteFile(filepath.Join(dir, "account.json"), append(fake, '\n'), 0o644); err != nil {
 		panic(err)
 	}
-	all := map[string]func(*run){"billing": (*run).billing, "restarts": (*run).restarts, "outages": (*run).outages}
+	all := map[string]func(*run){"billing": (*run).billing, "restarts": (*run).restarts, "outages": (*run).outages, "creates": (*run).creates}
 	var runs []*run
 	for i, name := range strings.Split(*only, ",") {
 		if all[name] == nil {

@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -36,81 +41,246 @@ func env(key, dflt string) string {
 	return dflt
 }
 
+func envOrFunc(getenv func(string) string, key, dflt string) string {
+	if v := getenv(key); v != "" {
+		return v
+	}
+	return dflt
+}
+
 var loopAlerter alert.Alerter
+
+var startupCallTimeout = 30 * time.Second
+
+func startupCall(ctx context.Context, log *zap.Logger, name string, fn func(context.Context) error) error {
+	log.Info(name)
+	callCtx, cancel := context.WithTimeout(ctx, startupCallTimeout)
+	defer cancel()
+	if err := fn(callCtx); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
+type brokerApp struct {
+	broker         *acctbroker.Broker
+	srv            *http.Server
+	listener       net.Listener
+	addr           string
+	store          *acctbroker.SQLiteStore
+	dialer         *acctbroker.ChainOwnerReader
+	tlsOn          bool
+	restoreGlobals func()
+}
+
+func (a *brokerApp) CloseStores() error {
+	var first error
+	if a.dialer != nil {
+		if err := a.dialer.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if a.store != nil {
+		if err := a.store.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (a *brokerApp) serve() error {
+	if a.tlsOn {
+		return a.srv.ServeTLS(a.listener, "", "")
+	}
+	return a.srv.Serve(a.listener)
+}
 
 func main() {
 	log := zap.Must(zap.NewProduction())
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
-	appID := env("BROKER_APP_ID", "")
+	app, err := startupBroker(ctx, log, os.Getenv)
+	if err != nil {
+		log.Fatal("startup failed", zap.Error(err))
+	}
+	defer func() {
+		if err := app.CloseStores(); err != nil {
+			log.Warn("store close", zap.Error(err))
+		}
+	}()
+
+	broker := app.broker
+	log.Info("acctbroker listening",
+		zap.String("addr", app.addr), zap.String("app_id", broker.AppID),
+		zap.String("signer", broker.SignerAddress.Hex()))
+
+	var passWG passTracker
+	go refreshLoop(ctx, broker, log, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "triples", func(c context.Context) error { return broker.RefreshOpenOrderTriples(c) }, &passWG)
+	stopWarn := startMockWarnLoop(ctx, log, mockTeeSet(os.Getenv), time.Minute)
+	defer stopWarn()
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- app.serve() }()
+	select {
+	case err := <-serveErr:
+		if err != nil && err != http.ErrServerClosed {
+			log.Fatal("listen", zap.Error(err))
+		}
+	case <-ctx.Done():
+		log.Info("shutting down on signal")
+		stopWarn()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := app.srv.Shutdown(shutdownCtx); err != nil {
+			log.Warn("graceful shutdown failed", zap.Error(err))
+		}
+		cancel()
+		<-serveErr
+		passWG.close(10 * time.Second)
+	}
+}
+
+func mockTeeSet(getenv func(string) string) bool {
+	return getenv("MOCK_TEE") != ""
+}
+
+func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) string) (app *brokerApp, err error) {
+	restoreGlobals := zap.ReplaceGlobals(log)
+	defer func() {
+		if err != nil {
+			restoreGlobals()
+		}
+	}()
+	appID := envOrFunc(getenv, "BROKER_APP_ID", "")
 	if appID == "" {
-		log.Fatal("BROKER_APP_ID is required")
+		return nil, errors.New("BROKER_APP_ID is required")
 	}
-	port := env("PORT", "8080")
-	dbPath := env("DB_PATH", "./acctbroker.db")
-	mockTee := env("MOCK_TEE", "") == "true"
+	port := envOrFunc(getenv, "PORT", "8080")
+	dbPath := envOrFunc(getenv, "DB_PATH", "./acctbroker.db")
+	mockTee := mockTeeSet(getenv)
 
-	appKey, err := tee.Get(ctx)
+	chainID, err := strconv.ParseInt(envOrFunc(getenv, "CHAIN_ID", "16602"), 10, 64)
 	if err != nil {
-		log.Fatal("failed to retrieve app signing key", zap.Error(err))
-	}
-	key, err := crypto.HexToECDSA(appKey.PrivateKeyHex)
-	if err != nil {
-		log.Fatal("bad app private key", zap.Error(err))
-	}
-	signerAddress := crypto.PubkeyToAddress(key.PublicKey)
-
-	chainID, err := strconv.ParseInt(env("CHAIN_ID", "16602"), 10, 64)
-	if err != nil {
-		log.Fatal("bad CHAIN_ID", zap.Error(err))
+		return nil, fmt.Errorf("bad CHAIN_ID: %w", err)
 	}
 	if err := mockModeStartupError(mockTee, chainID); err != nil {
-		log.Fatal("refusing to start", zap.Error(err))
+		return nil, err
 	}
-	registry := env("TAPP_REGISTRY", "")
-	rpcURL := env("RPC_URL", "")
+	if chainID == 16661 && envOrFunc(getenv, "ACCOUNT_FAKE_FILE", "") != "" {
+		return nil, errors.New("ACCOUNT_FAKE_FILE is not allowed on mainnet (CHAIN_ID 16661)")
+	}
+
+	var key *ecdsa.PrivateKey
+	var signerAddress common.Address
+	var certPEMKey tls.Certificate
+	if mockTee {
+		var appKey *tee.AppKey
+		if err := startupCall(ctx, log, "asking tapp for the app key", func(c context.Context) error {
+			var e error
+			appKey, e = tee.Get(c)
+			return e
+		}); err != nil {
+			return nil, err
+		}
+		key, err = crypto.HexToECDSA(appKey.PrivateKeyHex)
+		if err != nil {
+			return nil, fmt.Errorf("bad MOCK_APP_PRIVATE_KEY: %w", err)
+		}
+		signerAddress = crypto.PubkeyToAddress(key.PublicKey)
+	} else {
+		if backendName := envOrFunc(getenv, "BACKEND_APP_NAME", ""); backendName != appID {
+			return nil, errors.New("BACKEND_APP_NAME must equal BROKER_APP_ID in production")
+		}
+		if envOrFunc(getenv, "BACKEND_TAPP_SOCKET", "") == "" {
+			return nil, errors.New("BACKEND_TAPP_SOCKET is required in production")
+		}
+		rpcURL := envOrFunc(getenv, "RPC_URL", "")
+		if rpcURL == "" {
+			return nil, errors.New("RPC_URL is required in production")
+		}
+		registry := envOrFunc(getenv, "TAPP_REGISTRY", "")
+		if registry == "" {
+			return nil, errors.New("TAPP_REGISTRY is required in production")
+		}
+		var pk *tee.ProviderKey
+		if err := startupCall(ctx, log, "asking tapp for the app key", func(c context.Context) error {
+			var e error
+			pk, e = tee.GetProviderKey(c)
+			return e
+		}); err != nil {
+			return nil, err
+		}
+		key, err = crypto.HexToECDSA(pk.PrivateKeyHex)
+		if err != nil {
+			return nil, err
+		}
+		signerAddress = pk.Address
+		if err := startupCall(ctx, log, "asking tapp for the app TLS certificate", func(c context.Context) error {
+			var e error
+			certPEMKey, e = tee.AppTLSCertificate(c, appID)
+			return e
+		}); err != nil {
+			return nil, err
+		}
+	}
+	registry := envOrFunc(getenv, "TAPP_REGISTRY", "")
+	rpcURL := envOrFunc(getenv, "RPC_URL", "")
 
 	store, err := acctbroker.OpenSQLite(dbPath)
 	if err != nil {
-		log.Fatal("open store", zap.Error(err))
+		return nil, err
 	}
-	if err := store.Migrate(); err != nil {
-		log.Fatal("migrate store", zap.Error(err))
+	defer func() {
+		if err != nil {
+			store.Close()
+		}
+	}()
+	if err = store.Migrate(); err != nil {
+		return nil, err
 	}
 
 	var resolver appauth.Resolver
 	if mockTee {
-		resolver, err = appauth.NewStaticResolver(env("APP_SIGNERS", ""))
+		resolver, err = appauth.NewStaticResolver(envOrFunc(getenv, "APP_SIGNERS", ""))
 		if err != nil {
-			log.Fatal("bad APP_SIGNERS", zap.Error(err))
+			return nil, fmt.Errorf("bad APP_SIGNERS: %w", err)
 		}
 	} else {
 		resolver = acctbroker.NewTeeResolver(chainID, registry)
 	}
 
 	var owners acctbroker.OwnerReader
+	var dialer *acctbroker.ChainOwnerReader
 	if rpcURL != "" && registry != "" {
-		owners, err = acctbroker.NewChainOwnerReader(rpcURL, registry)
-		if err != nil {
-			log.Fatal("chain owner reader", zap.Error(err))
+		if err := startupCall(ctx, log, "dialing the chain", func(c context.Context) error {
+			var e error
+			dialer, e = acctbroker.NewChainOwnerReader(c, rpcURL, registry)
+			return e
+		}); err != nil {
+			return nil, err
 		}
+		owners = dialer
 	} else if !mockTee {
-		log.Fatal("RPC_URL and TAPP_REGISTRY are required in production")
+		return nil, errors.New("RPC_URL and TAPP_REGISTRY are required in production")
 	}
 
-	fakePath := env("ACCOUNT_FAKE_FILE", "")
+	fakePath := envOrFunc(getenv, "ACCOUNT_FAKE_FILE", "")
 	if fakePath == "" {
-		log.Fatal("ACCOUNT_FAKE_FILE is required this round")
+		return nil, errors.New("ACCOUNT_FAKE_FILE is required this round")
 	}
 	accounts, err := accountfake.Load(fakePath)
 	if err != nil {
-		log.Fatal("load account fake", zap.Error(err))
+		return nil, err
 	}
 
-	alerter := alert.NewWebhook(env("ALERT_WEBHOOK_URL", ""), appID, nil, dedupWindow(), log)
+	alerter := alert.NewWebhook(envOrFunc(getenv, "ALERT_WEBHOOK_URL", ""), appID, nil, dedupWindow(), log)
 	loopAlerter = alerter
-	if env("ALERT_WEBHOOK_URL", "") != "" {
+	if envOrFunc(getenv, "ALERT_WEBHOOK_URL", "") != "" {
 		log.Info("alert webhook configured", zap.Duration("dedup", dedupWindow()))
 	} else {
 		log.Info("alert webhook not configured — alerts go to logs only")
@@ -133,42 +303,60 @@ func main() {
 	gateway := acctbroker.NewGateway(key, appID, !mockTee)
 	gateway.SetPinSource(broker.PinsFor)
 	broker.SetGateway(gateway)
-	if err := broker.RebuildTrust(ctx); err != nil {
-		log.Fatal("rebuild trust set", zap.Error(err))
+	if err = broker.RebuildTrust(ctx); err != nil {
+		return nil, err
 	}
 
-	go refreshLoop(ctx, broker, log)
-	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) })
-	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) })
-	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) })
-	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) })
-	go runAccountPass(ctx, log, time.Minute, "triples", func(c context.Context) error { return broker.RefreshOpenOrderTriples(c) })
-	stopWarn := startMockWarnLoop(ctx, log, mockTee, time.Minute)
-	defer stopWarn()
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           broker.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	if !mockTee {
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certPEMKey}}
+	}
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return nil, err
+	}
+	return &brokerApp{broker: broker, srv: srv, listener: ln, addr: ln.Addr().String(), store: store, dialer: dialer, tlsOn: !mockTee, restoreGlobals: restoreGlobals}, nil
+}
 
-	srv := &http.Server{Addr: ":" + port, Handler: broker.Handler()}
-	log.Info("acctbroker listening",
-		zap.String("port", port), zap.String("app_id", appID),
-		zap.String("signer", signerAddress.Hex()))
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.ListenAndServe() }()
+type passTracker struct {
+	mu     sync.Mutex
+	wg     sync.WaitGroup
+	closed bool
+}
+
+func (p *passTracker) begin() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	p.wg.Add(1)
+	return true
+}
+
+func (p *passTracker) end() {
+	p.wg.Done()
+}
+
+func (p *passTracker) close(cap time.Duration) {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(done)
+	}()
 	select {
-	case err := <-serveErr:
-		if err != nil && err != http.ErrServerClosed {
-			log.Fatal("listen", zap.Error(err))
-		}
-	case <-ctx.Done():
-		log.Info("shutting down on signal")
-		stopWarn()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Warn("graceful shutdown failed", zap.Error(err))
-		}
-		cancel()
-		<-serveErr
-	}
-	if err := store.Close(); err != nil {
-		log.Warn("store close", zap.Error(err))
+	case <-done:
+	case <-time.After(cap):
 	}
 }
 
@@ -187,24 +375,38 @@ func recoverPass(log *zap.Logger, name string, body func()) {
 	body()
 }
 
-func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
-	t := time.NewTicker(10 * time.Minute)
+var (
+	listingRefreshEvery = 10 * time.Minute
+	listingRetryEvery   = time.Minute
+)
+
+func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg *passTracker) {
+	go runListingPass(ctx, log, listingRefreshEvery, "listings", b.RefreshListings, wg)
+	go runListingPass(ctx, log, listingRetryEvery, "listing-retry", b.RefreshFailingListings, wg)
+}
+
+func runListingPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			recoverPass(log, "listings", func() {
-				if err := b.RefreshListings(ctx); err != nil {
-					log.Warn("listing refresh failed", zap.Error(err))
+			if !wg.begin() {
+				return
+			}
+			recoverPass(log, name, func() {
+				if err := pass(ctx); err != nil {
+					log.Warn("listing pass failed", zap.String("pass", name), zap.Error(err))
 				}
 			})
+			wg.end()
 		}
 	}
 }
 
-func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error) {
+func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -213,11 +415,16 @@ func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, n
 			return
 		case <-t.C:
 			c, cancel := context.WithTimeout(ctx, 50*time.Second)
+			if !wg.begin() {
+				cancel()
+				return
+			}
 			recoverPass(log, name, func() {
 				if err := pass(c); err != nil {
 					log.Warn("account pass failed", zap.String("pass", name), zap.Error(err))
 				}
 			})
+			wg.end()
 			cancel()
 		}
 	}
@@ -225,7 +432,7 @@ func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, n
 
 func mockModeStartupError(mockTee bool, chainID int64) error {
 	if mockTee && chainID == 16661 {
-		return errors.New("mock TEE mode is not allowed on mainnet (CHAIN_ID 16661)")
+		return errors.New("MOCK_TEE is not allowed on mainnet (CHAIN_ID 16661)")
 	}
 	return nil
 }

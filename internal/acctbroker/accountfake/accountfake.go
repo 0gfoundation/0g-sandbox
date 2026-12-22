@@ -142,35 +142,7 @@ func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID stri
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.verdictCal++
-	v := acctbroker.Verdict{
-		Serve:       true,
-		PrincipalID: principalID,
-		KeyID:       keyID,
-		Scopes:      []acctbroker.Scope{{Kind: "account", ID: accountID}},
-	}
-	if reason, stopped := c.stopped[accountID]; stopped {
-		v.Serve = false
-		v.Reason = reason
-	}
-	if keyID != "" {
-		if reason, stopped := c.stoppedKeys[lower(keyID)]; stopped {
-			v.Serve = false
-			v.Reason = reason
-		}
-		if key, ok := c.keys[lower(keyID)]; ok {
-			switch {
-			case key.Suspended:
-				v.Serve = false
-				v.Reason = "key_suspended"
-			case key.ExpiresAt > 0 && key.ExpiresAt <= c.now():
-				v.Serve = false
-				v.Reason = "key_expired"
-			}
-		}
-	}
-	bal := c.balances[accountID]
-	v.Scopes[0].LeftMicros = &bal
-	return v, nil
+	return c.verdictFor(accountID, principalID, keyID, c.now()), nil
 }
 
 func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acctbroker.Verdict {
@@ -196,8 +168,15 @@ func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acc
 			}
 		}
 	}
-	bal := c.balances[accountID]
-	v.Scopes[0].LeftMicros = &bal
+	left := c.balances[accountID]
+	if left <= 0 {
+		left = 0
+		if v.Serve {
+			v.Serve = false
+			v.Reason = "no_funds"
+		}
+	}
+	v.Scopes[0].LeftMicros = &left
 	return v
 }
 
@@ -354,6 +333,12 @@ func (c *Client) ForceOutcome(eventID, outcome string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.forced[eventID] = outcome
+}
+
+func (c *Client) SetBalance(accountID string, micros int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.balances[accountID] = micros
 }
 
 func (c *Client) Balance(accountID string) int64 {

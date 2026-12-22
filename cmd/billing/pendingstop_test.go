@@ -25,10 +25,17 @@ func TestPendingStopRecovery_RetriesAfterTheStartupPass(t *testing.T) {
 
 	prev := pendingStopRetryInterval
 	pendingStopRetryInterval = 50 * time.Millisecond
-	defer func() { pendingStopRetryInterval = prev }()
-
+	done := make(chan struct{})
+	defer func() {
+		cancel()
+		<-done
+		pendingStopRetryInterval = prev
+	}()
 	stopCh := make(chan settler.StopSignal, 8)
-	go runPendingStopRecovery(ctx, rdb, stopCh, zap.NewNop())
+	go func() {
+		defer close(done)
+		runPendingStopRecovery(ctx, rdb, stopCh, zap.NewNop())
+	}()
 
 	// Written after the loop has started, so only a later pass can find it.
 	time.Sleep(20 * time.Millisecond)

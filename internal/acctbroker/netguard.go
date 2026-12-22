@@ -1,12 +1,13 @@
 package acctbroker
 
 import (
-	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"strconv"
 	"syscall"
 	"time"
@@ -86,14 +87,14 @@ func noRedirect(req *http.Request, via []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-func pinnedTransport(pins []string) *http.Transport {
+func pinnedTransport(pins []string) (*http.Transport, error) {
+	cfg, err := appauth.PinnedTLSConfig(pins)
+	if err != nil {
+		return nil, err
+	}
 	return &http.Transport{
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify:    true,
-			MinVersion:            tls.VersionTLS12,
-			VerifyPeerCertificate: pinVerifier(pins),
-		},
+		TLSClientConfig:   cfg,
 		DialContext:       guardedDialer().DialContext,
 		ForceAttemptHTTP2: false,
-	}
+	}, nil
 }

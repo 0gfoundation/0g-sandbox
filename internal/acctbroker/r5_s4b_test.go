@@ -78,6 +78,9 @@ func TestR5AppliedFeedEventsAreNotAppliedAgainNextPoll(t *testing.T) {
 		AccountEvent{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Type: "verdict"},
 		AccountEvent{KeyID: "key-fail", Type: "key"},
 	)
+	if err := f.store.SetKeyUsable(context.Background(), "key-fail", false, 0); err != nil {
+		t.Fatal(err)
+	}
 	client.keyFails.Store(true)
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
@@ -94,10 +97,10 @@ func TestR5AppliedFeedEventsAreNotAppliedAgainNextPoll(t *testing.T) {
 	}
 	var usable int64
 	if err := f.store.db.QueryRow(`SELECT usable FROM key_states WHERE key_id='key-fail'`).Scan(&usable); err != nil {
-		t.Fatalf("the failing event was not retried: %v", err)
+		t.Fatal(err)
 	}
 	if usable != 1 {
-		t.Fatalf("key-fail marked usable=%d, want 1", usable)
+		t.Fatalf("the failing event was not retried: key-fail marked usable=%d, want 1", usable)
 	}
 }
 

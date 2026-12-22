@@ -16,6 +16,11 @@ func TestGiveUpDoesNotRemoveANewerSignalsMarker(t *testing.T) {
 	mock.mu.Lock()
 	mock.errIDs["sb-race"] = true
 	mock.acctIDs["sb-race"] = true
+	mock.onStop = func() {
+		if stopLabelFails.count("sb-race") == labelDecisionMaxTries-1 {
+			rdb.Set(context.Background(), "stop:sandbox:sb-race", "insufficient_balance|token-new", 0)
+		}
+	}
 	mock.mu.Unlock()
 
 	hooks := productionStopHooks(true)
@@ -28,7 +33,7 @@ func TestGiveUpDoesNotRemoveANewerSignalsMarker(t *testing.T) {
 	go runStopHandler(ctx, stopCh, mock.client(), rdb, alerts, zap.NewNop(), nil, hooks)
 
 	markerKey := "stop:sandbox:sb-race"
-	if err := rdb.Set(ctx, markerKey, "insufficient_balance|token-new", 0).Err(); err != nil {
+	if err := rdb.Set(ctx, markerKey, "insufficient_balance|token-old", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
 	stopCh <- settler.StopSignal{SandboxID: "sb-race", Reason: "insufficient_balance", Token: "token-old"}
@@ -50,8 +55,11 @@ func TestGiveUpDoesNotRemoveANewerSignalsMarker(t *testing.T) {
 		}
 	}
 
-	n, err := rdb.Exists(ctx, markerKey).Result()
-	if err != nil || n != 1 {
-		t.Fatalf("the marker of the newer signal must outlive the first chain's give-up, n=%d err=%v", n, err)
+	v, err := rdb.Get(ctx, markerKey).Result()
+	if err != nil || v != "insufficient_balance|token-new" {
+		t.Fatalf("the marker of the newer signal must outlive the first chain's give-up, got %q err=%v", v, err)
+	}
+	if len(alerts.snapshot()) == 0 {
+		t.Fatal("the first chain never gave up")
 	}
 }

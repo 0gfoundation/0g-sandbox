@@ -6,32 +6,45 @@ This round the account service is an in-process fake (`internal/acctbroker/accou
 
 ## Environment
 
-| Variable | Meaning | Default |
-|---|---|---|
-| `BROKER_APP_ID` | this broker's tapp app id (required) | — |
-| `PORT` | HTTP port | `8080` |
-| `DB_PATH` | SQLite database file on the app's volume | `./acctbroker.db` |
-| `RPC_URL` | chain RPC for `TappRegistry.getAppInfo` | — |
-| `TAPP_REGISTRY` | TappRegistry contract address | — |
-| `CHAIN_ID` | chain id | `16602` |
-| `ACCOUNT_FAKE_FILE` | JSON file backing the fake account client (required this round) | — |
-| `MOCK_TEE` | `true` for local development: signing key from `MOCK_APP_PRIVATE_KEY`, resolver from `APP_SIGNERS`, TLS pins not enforced, no chain reads required at boot | — |
-| `MOCK_APP_PRIVATE_KEY` | secp256k1 private key in hex, used when `MOCK_TEE=true` | — |
-| `APP_SIGNERS` | `<app id>=<address>,…` static app signers, honoured only with `MOCK_TEE=true` | — |
+Everything the program reads.
 
-In production the signing key is the tapp socket app signer (`internal/tee`), and the resolver is the tapp app-identity discovery (`internal/tee`, `ResolveAppIdentity`) with a per-app lease.
+| Variable | What it is for | Default | In production |
+|---|---|---|---|
+| `BROKER_APP_ID` | this broker's tapp app id; providers name it in their own `BROKER_APP_ID` | — | required |
+| `BACKEND_APP_NAME` | the app id the tapp daemon runs this process under | — | required, equal to `BROKER_APP_ID` |
+| `BACKEND_TAPP_SOCKET` | the tapp daemon's socket, `/run/tapp/tapp.sock`: the signing key, the TLS certificate and other apps' identities come from it | — | required |
+| `CHAIN_ID` | chain of the registry | `16602` | `16661` is mainnet |
+| `RPC_URL` | chain RPC, only read: who owns a provider's app (`TappRegistry.getAppInfo`) | — | required |
+| `TAPP_REGISTRY` | TappRegistry contract; a listing must name the same one | — | required |
+| `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below) | — | required while there is no account service; refused on mainnet, so this version does not run there |
+| `DB_PATH` | the SQLite file | `./acctbroker.db`; `/data/acctbroker.db` in the image | on a volume |
+| `PORT` | the port the program listens on | `8080` | serves TLS |
+| `ALERT_WEBHOOK_URL` | webhook for alerts | empty: alerts are only logged | recommended |
+| `ALERT_DEDUP_WINDOW_SECS` | how long the same alert is held back | `300` | |
+| `MOCK_TEE` | development: the key from `MOCK_APP_PRIVATE_KEY`, identities from `APP_SIGNERS`, plain HTTP, no TLS pins. **Any** value switches it on, `false` too | empty | leave it empty; refused on mainnet |
+| `MOCK_APP_PRIVATE_KEY` | with `MOCK_TEE`: the signing key, hex | — | never |
+| `APP_SIGNERS` | with `MOCK_TEE`: `<app id>=<address>,…` | — | never |
+
+A required setting that is missing stops the start with a message that names it. In production the signing key is the app's key from the KMS, not the node's, and the TLS certificate is the app's attested one: both stay the same after a restart and on another machine.
 
 ## Routes
 
 | Route | Who | What |
 |---|---|---|
 | `GET /healthz` | any | liveness |
-| `GET /api/info` | any | app id and signer address |
+| `GET /api/info` | any | `app_id`, `signer`, and `provider_address`, the same address under the name that the clients of the wallet route sign for |
 | `POST /v1/listings`, `DELETE /v1/listings/:app_id`, `GET /v1/listings` | provider owner, public for GET | contract §4 listing management |
 | `POST /v1/usage` | listed providers, app-signed per §1 | contract §5 usage reports |
-| `POST /api/sandbox`, `GET /api/sandbox`, `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`, `DELETE /api/sandbox/:id` | users (§6 wallet signature) | sandbox lifecycle, forwarded to the provider on the account route (§2) |
+| `POST /api/sandbox`, `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`, `DELETE /api/sandbox/:id` | users (§6 wallet signature) | sandbox lifecycle, forwarded to the provider on the account route (§2) |
+| `GET /api/sandbox` | users (§6 wallet signature) | an array of the account's sandboxes, each as its provider describes it now, with the order's size, `provider_app_id`, `rate` and `hourly_micros`. The providers are asked side by side, 10 seconds in all; a sandbox whose provider does not answer or does not name it has the state `unknown`. A deleted one is no longer listed |
 
-Every other route answers 403. Background loops: listings refresh every 10 minutes, the account feed poll and the outbox drain every minute.
+Every other route answers 403 `not_offered`: the account route has no way into a sandbox, no commands, no files, no SSH. Background loops: listings refresh every 10 minutes (a failing or suspended listing is retried every minute), the account feed poll, the outbox drain, the delete pass and the reaper every minute. Each drain that charged something logs one line, `usage charged`, with the number of accounts and windows, the sum in micro-USD and the oldest and newest window: on a TEE node nobody can open the database. The delete pass and the reaper walk their rows provider by provider, the providers side by side with four calls at a time for each and sixty-four calls in all, where a provider that waits for its own slot takes none of the sixty-four; the per-provider slots persist across passes, so calls left over from the last pass count against their provider, and one provider that hangs or refuses starves nobody else's deletes and nobody else's reaping.
+
+## Deletes
+
+`DELETE /api/sandbox/:id` closes the order and queues the provider delete in one write before the provider is called; when that write fails the answer is 500 `internal_error` and nothing was sent. The row is then sent at once by the one sender that serves the user's delete, the queue, the reaper and a create answer that is not accepted. Confirmed (a 2xx or 404 from the provider) the user reads the provider's answer as it came; anything else — the provider could not be reached or did not confirm — is 202 `{"id":"…","state":"deleting"}`, and the queue repeats the delete with its backoff until it is confirmed, up to 24 hours and one alert. A second delete of the same sandbox while the first is under way or queued answers 202 `deleting`, not 404, until the delete is confirmed. Right before a queued delete is sent, the broker asks whether another open order holds that sandbox at that provider; the row is finished, nothing is sent and one alert of the kind `queued_delete_hits_open_order` names both orders.
+
+A usage item that names a sandbox of an order the broker abandoned, placed at this provider for this account, queues the delete of that sandbox, retried like every queued delete. At most three leftover deletes are ever queued for one order: a fourth raises one alert of the kind `leftover_delete_cap` and queues nothing. An order id the broker has no record of never causes a delete.
 
 ## Running locally with the fake
 
@@ -44,7 +57,9 @@ Every other route answers 403. Background loops: listings refresh every 10 minut
    }
    ```
 
-   `0xUSER` is the address of the user's key; the key's id is its address.
+   `0xUSER` is the address of the user's key; the key's id is its address. Once a balance is
+   used up the fake answers like the account service: `stop`, reason `no_funds`. Balances are
+   kept in memory, so a restart starts them again from the file.
 
 2. Start the broker:
 
@@ -61,13 +76,15 @@ Every other route answers 403. Background loops: listings refresh every 10 minut
 
 3. A provider lists itself with `POST /v1/listings`, body per contract §4 and header `X-Owner-Signature` = EIP-191 signature of the body bytes by the app's current TappRegistry owner.
 
-4. A user creates a sandbox with `POST /api/sandbox` and the §6 wallet headers (`X-Wallet-Address`, `X-Signed-Message`, `X-Wallet-Signature`); the signed message must carry `body_sha256` and `provider` = the broker's signer address from `GET /api/info`.
+4. A user creates a sandbox with `POST /api/sandbox` and the wallet headers of §6 (`X-Wallet-Address`, `X-Signed-Message`, `X-Wallet-Signature`), the same as on a provider's wallet route; the signed message must carry `body_sha256` (with or without `0x`) and `provider` = the broker's address from `GET /api/info`. `cmd/user` signs like this: `USER_KEY=<the account's key> go run ./cmd/user create --api http://localhost:8080 --snapshot <name>`; `list`, `start`, `stop` and `delete` work the same way.
 
 5. Providers report usage every 60 s with `POST /v1/usage`, app-signed per §1, named after their `X-App-Id`. The broker answers with per-sandbox verdicts and, once the outbox drains, reduces the fake account's balances.
 
 ## Keys, sandboxes and charges
 
-An account's keys share its sandboxes: any usable key of an account may view, start, stop, archive or delete a sandbox another key of the same account created. The charge always goes to the creating key: the order keeps the `(account, principal, key)` it was placed with, and usage is reported and billed under that triple no matter which key acted.
+An account's keys share its sandboxes: any usable key of an account may view, start, stop, archive or delete a sandbox another key of the same account created. Whoever starts it pays for it: a start needs a serving verdict for the `(account, principal, key)` that asks, and moves the order to them, so a sandbox outlives the key that made it and nobody spends another member's limit. The order moves before the start is sent, because a report that arrives meanwhile would otherwise be answered with the old key's `stop`; it moves back when the provider refuses the start or it could not be sent. No other action moves an order.
+
+The broker keeps a per-key usability mark. Every read of a key goes through one path — the user routes' key check, a feed event of type `key`, and the verdict refresh of an open order's triple when the mark says unusable — which stores what it read, usable or not, stamped with the moment the read began. The store ignores a read that began before the newest one stored, so an older "usable" that finishes late cannot undo a newer "unusable". A key the account service does not know (`LookupKey` → `ErrKeyUnknown`) counts as unusable; any other read error changes nothing. While the newest read says unusable, start answers 403 `key_unusable` and every report for that key's order answers `stop`/`key_unusable` — and, restored, the mark lifts on the next feed event that names the triple or on the five-minute refresh of an open order's verdict, so a restored key works again within five minutes even when the feed is silent.
 
 ## Creates: the request and where the size comes from
 
@@ -83,21 +100,114 @@ A provider creates sandboxes from snapshots only (`internal/proxy/createpolicy.g
 ```
 
 - `snapshot` (required): the snapshot to create from. Top-level `cpu`, `mem_gb`, `disk_gb`, `memory` and `disk` are refused with 400 and a message pointing at `snapshot` and `size`.
-- Besides the broker's own fields (`provider_app_id`, `providers`, `max_rate`, `size`), a create may carry exactly the fields a provider's create policy forwards: `snapshot`, `name`, `env`, `labels`, `sealed`, `seal_id`, `publicPorts`, `user`, `target`, `networkBlockAll`, `networkAllowList`. Any other field is refused with 400 naming it. The broker forwards those fields byte for byte. It sees a create's `env` in transit; it keeps the forwarded body only while the order is being placed and never logs it.
+- Besides the broker's own fields (`provider_app_id`, `providers`, `max_rate`, `size`), a create may carry exactly the fields a provider's create policy forwards: `snapshot`, `name`, `env`, `labels`, `sealed`, `seal_id`, `publicPorts`, `user`, `target`, `networkBlockAll`, `networkAllowList`. Any other field is refused with 400 naming it. The broker forwards those fields byte for byte. It sees a create's `env` in transit; it keeps the forwarded body only while the order is `placing` — at most 30 minutes (the reaper repeats the create for an uncertain one for up to 30 minutes, then gives up) — and the row is deleted in the same transaction that opens, abandons or closes the order, with `secure_delete` on and a WAL checkpoint after such deletes, so nothing of `env` survives the transition.
 - `size` (optional) `{"cpu":N,"mem_gb":N,"disk_gb":N}`: when given, only providers advertising that snapshot at exactly this size are candidates; a different advertised size excludes the provider.
 - `provider_app_id` (optional): use this provider only.
-- `providers` (optional) `["app-id",…]`: choose among these providers.
-- `max_rate` (optional): a ceiling per rate field.
+- `providers` (optional) `["app-id",…]`: choose among these providers. A `providers` that is not a list, or an empty one, is refused with 400 naming `providers` — an empty allow-list never admits every provider.
+- `max_rate` (optional): a ceiling per rate field. A field absent from `max_rate` has no ceiling; a `max_rate` that names no field, an unknown field, a negative or non-numeric value is refused with 400 naming it.
+- `max_hourly_micros` (optional): excludes candidates whose cost per hour for the order's size is above it. A value of 0 or less — or one that is not a whole number — is refused with 400 naming `max_hourly_micros`; it is never treated as "no ceiling". The create answer carries the order's `size`, the locked `rate` and `hourly_micros`, and `GET /v1/listings` shows each provider's snapshots with their size and `hourly_micros` (only those within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk, as routing accepts them), so the user sees what a sandbox costs before paying. Suspended providers appear too, with `state` `suspended`, their `refresh_note` reason and no snapshots. A limit that is present is applied or refused, never ignored, and nothing reaches a provider for a refused one.
 
-At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider holds the provider fields above and none of the broker's.
+At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`, bodies limited to 64 KiB for `/api/info` and 8 MiB for the snapshot list), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider holds the provider fields above and none of the broker's.
+
+A refresh that fails for a passing reason (lookup unavailable, timeout, connection error, 5xx) leaves the listing as it is and counts in memory; the third failure in a row suspends it, and a failing or suspended listing is retried every minute and returns with the first success. A definite answer acts at once: owner changed, another `broker_app_id`, a rate out of range, the app no longer verified. The pass runs at most 8 providers at a time, 20 s each, and writes only what it refreshed, while the row still holds the nonce it read and is not `removed`, so a resubmission or a delisting during a pass survives it.
 
 Answers to know about:
 
 - `409 no_provider`: no candidate advertises the snapshot (or none at the requested `size`); the body carries how many providers each exclusion rule removed, including the snapshot rule.
 - `409 size_mismatch`: the provider's create response (Daytona's sandbox object; the broker reads `id`, `cpu`, `memory` in GB and `disk` in GB) differs from the order's size. The broker queues that sandbox's delete, abandons the order and answers with both sizes (`sandbox` and `order`).
+- `502 create_failed`: a create answer that does not name a usable sandbox id — 1 to 128 characters out of `A-Z a-z 0-9 . _ -`, the first a letter or digit. The order stays `placing` for the reaper as for an answer without an id, one alert of the kind `invalid_sandbox_id` is raised and the id is never sent.
+- `502 create_failed` also for a reused id: a create answer that names a sandbox id another order of this broker holds or held (`open`, `closed` or `abandoned`, at any provider). The order is abandoned and that provider's sandbox is deleted; when the id is held at the same provider nothing is deleted, since it is that order's sandbox. One alert of the kind `sandbox_id_reused` names both orders.
+- `409 rate_mismatch`, `"tried":[…]`: a provider changed its price after the broker last read it, and no other provider took the create. The broker has stored the new price: read `GET /v1/listings` again and repeat the create.
+- `503 create_failed`, `"tried":[…]`: when every candidate answered 503 or 401, or the create could not be sent to it, the answer names each provider tried with `"provider_app_id"`, `"status"` (0 when the provider could not be reached) and `"error"` — the provider's own `error` text, at most 200 characters, control characters removed. A create that was sent and not answered is not part of this list; it still ends `504 create_unanswered`.
+- `504 create_unanswered`: the create was sent and not answered. The sandbox may exist, so the broker does not try another provider; it finds it and deletes it. For the next 10 minutes automatic routing tries this provider after all others, until it answers a create again. A create that names it still goes there.
+- A provider that refuses the broker's own signature (401) is passed over like one that answers 503. The user never sees a 401 for it: on the routes of one sandbox the answer is `502 provider_unreachable`, and the broker logs the provider's text.
+- The sealed create answer carries one variable of the provider's `env` and only for a create with `"sealed": true`: `SANDBOX_SEAL_ATTESTATION`, the provider-signed certificate of the container key, passed when it is a string and dropped otherwise. The attestor reads it from this answer and refuses to provision a container without it. No other variable of `env` reaches the user, a log or the store, and the get and list answers carry no `env` at all. A sealed create whose provider answer has no string certificate is still a success for the user; the broker logs one warning naming the provider and the order.
+
+## User route errors
+
+Every error on a user route (`POST /api/sandbox`, `GET /api/sandbox`, `GET /api/sandbox/:id` and its start/stop/archive/delete actions) is JSON with an `error` text and `Content-Type: application/json`, never an empty body. The broker's own codes: `bad_request` (400, with the offending `field` for a refused create field or limit), `unauthorized` (401), `unknown_key` (403: the signature is good but the account service does not know the key), `key_not_usable` (403: it does not let the key use `sandbox` — suspended, expired or without the product), `verdict` (403, with its `reason`), `insufficient_balance` (403), `key_unusable` (403, the usability mark, when starting the order that carries it), `not_found` (404), `too_large` (413), `not_offered` (403: a route that the account route does not have), `provider_unreachable` (502), `internal_error` (500) and `account_unavailable` (503: the account service did not answer; only this is worth a retry).
+
+An error a provider answered keeps its status: `error` is the text of its `message` when it has one, otherwise of its `error` (Daytona puts "Bad Request" in `error` and the cause in `message`), at most 300 characters with control characters removed; an error answer that carries neither text is answered with `provider_error`. A field of the provider's answer that is not a sandbox field — `message`, `statusCode`, an honourable `error` in a 2xx answer that is not null — never reaches the user.
 
 ## Storage
 
 One SQLite database (`modernc.org/sqlite`, pure Go) behind a single `Store` interface, with tables for listings, orders, usage windows keyed `(provider app id, sandbox id, window_start)`, the account outbox and account states. Every write that carries money or an order runs in a transaction.
 
-A provider's answer for a sandbox is passed on field by field: `id`, `name`, `state`, `snapshot`, `cpu`, `memory`, `disk`, `labels`, `preview_urls`, `createdAt`, `updatedAt`, each only when it has the type Daytona gives it. Once a provider has answered a create with an id and the order's size, the user's answer is 200.
+A provider's answer for a sandbox is passed on field by field: `id`, `name`, `state`, `snapshot`, `cpu`, `memory`, `disk`, `labels`, `preview_urls`, `createdAt`, `updatedAt`, each only when it has the type Daytona gives it, plus — on the create answer of a sealed create only — the `env` variable `SANDBOX_SEAL_ATTESTATION` above. Once a provider has answered a create with an id and the order's size, the user's answer is 200.
+
+## Deploy as a tapp app
+
+### Compose service
+
+```yaml
+services:
+  broker:
+    image: <the image of the Dockerfile target acctbroker, by digest>
+    restart: unless-stopped
+    group_add: ["0"]
+    ports:
+      - "<public port>:8443"
+    environment:
+      BROKER_APP_ID: <this broker's app id>
+      BACKEND_APP_NAME: <the same app id>
+      BACKEND_TAPP_SOCKET: /run/tapp/tapp.sock
+      CHAIN_ID: "16602"
+      RPC_URL: <chain RPC>
+      TAPP_REGISTRY: <TappRegistry address>
+      ACCOUNT_FAKE_FILE: /etc/account/fake.json
+      ALERT_WEBHOOK_URL: <webhook, or empty>
+      PORT: "8443"
+    volumes:
+      - /run/tapp/tapp.sock:/run/tapp/tapp.sock
+      - ./account:/etc/account:ro
+      - broker_data:/data
+
+volumes:
+  broker_data:
+```
+
+- **Group 0.** The tapp socket is `root:root 0660` and the image runs as `nobody`, which owns `/data`. Set no other `user`.
+- **The port serves the app's attested TLS certificate itself.** Callers pin the key that scan reports for the app, so no proxy that ends TLS may sit in front of it. A browser shows a warning, because no public authority signed the certificate.
+- **`/data` is the only record** of open orders, locked prices and usage that is not charged yet. Put it on a disk with scheduled snapshots. After a restore everything since the snapshot is gone: usage that was confirmed in that time is not reported again, and the providers are told to stop the sandboxes created in that time, because the broker does not know their orders.
+- **One instance.** Two brokers under one app id place and charge from two databases that know nothing of each other. Replace a machine, never add one.
+
+### First deployment, in order
+
+1. Start it with `tapp-cli start-app --register-onchain`. That measures the files, registers the app in TappRegistry and then starts it. Registration comes first: the key and the certificate are handed out only to a registered app, and without them the program does not start.
+2. Wait until scan shows the app as verified. `GET /api/info` answers with the app id and the signer, which must be the app signer that scan shows.
+3. Point each provider at it with the provider's own settings (`docs/ACCOUNT_ROUTE.md`): `BROKER_APP_ID` = this broker's app id, `ACCOUNT_BROKER_URL` = `https://<host>:<public port>`, and its three prices `PRICE_USD_*`. Until the next step is done this broker refuses its reports, and the provider's log repeats `report cycle failed`, after ten minutes with an alert.
+4. The owner of each provider's app lists it (below), right after the provider's start. `report cycle failed` must stop within two minutes.
+
+### Listing a provider
+
+The body is the JSON of the listing, the header `X-Owner-Signature` the EIP-191 signature of exactly those bytes by the current owner of the provider's app in TappRegistry. The file must not end with a newline (`jq -j`): the shell drops it before signing, `curl` sends it, and the signature no longer fits.
+
+```sh
+jq -ncj --arg app "$PROVIDER_APP_ID" --arg url "$PROVIDER_URL" --arg registry "$TAPP_REGISTRY" \
+  --argjson chain "$CHAIN_ID" --argjson expires "$(($(date +%s) + 3600))" --arg nonce "$(openssl rand -hex 16)" \
+  '{app_id:$app, chain_id:$chain, expires_at:$expires, nonce:$nonce, payout:"", registry:$registry, type:"0g-sandbox-listing-v1", url:$url}' > listing.json
+SIG=$(cast wallet sign --private-key "$OWNER_KEY" "$(cat listing.json)")
+curl -sk -o /dev/null -w '%{http_code}\n' -X POST "$BROKER_URL/v1/listings" -H "X-Owner-Signature: $SIG" --data-binary @listing.json
+```
+
+An empty `payout` means the owner's address. `--ledger` instead of `--private-key` signs with a hardware wallet.
+
+| Answer | Meaning |
+|---|---|
+| `200` | taken; `GET /v1/listings` shows the provider with its prices and snapshots. A provider with a price below 0 or above 10^9 is taken too, but gets no sandboxes until the price is in range |
+| `400` | another `type`, chain or registry than this broker's; a `url` that is not `https` with a public host; `expires_at` in the past or more than 24 hours away; a nonce that was used |
+| `401` | not signed by the app's current owner, or not over these bytes |
+| `403` | the provider's `/api/info` names another broker: its `BROKER_APP_ID` is not this one |
+| `502` | the chain, scan or the provider did not answer, or the provider's TLS key is not the one scan reports; try again |
+
+To take a provider off the list, its owner signs the same JSON with the type `0g-sandbox-delisting-v1` and a new nonce:
+
+```sh
+jq -ncj --arg app "$PROVIDER_APP_ID" --arg registry "$TAPP_REGISTRY" \
+  --argjson chain "$CHAIN_ID" --argjson expires "$(($(date +%s) + 3600))" --arg nonce "$(openssl rand -hex 16)" \
+  '{app_id:$app, chain_id:$chain, expires_at:$expires, nonce:$nonce, payout:"", registry:$registry, type:"0g-sandbox-delisting-v1", url:""}' > delisting.json
+SIG=$(cast wallet sign --private-key "$OWNER_KEY" "$(cat delisting.json)")
+curl -sk -o /dev/null -w '%{http_code}\n' -X DELETE "$BROKER_URL/v1/listings/$PROVIDER_APP_ID" -H "X-Owner-Signature: $SIG" --data-binary @delisting.json
+```
+
+It gets no new sandboxes from then on; those that run stay billed until they are closed.

@@ -220,8 +220,8 @@ func TestAppMiddlewareResolverError(t *testing.T) {
 	key, _ := crypto.GenerateKey()
 	r, _ := appTestEngine(t, failingResolver{}, trustBroker)
 	w := doApp(t, r, appReq{http.MethodPost, "/api/x", nil, mustSign(t, key, "broker", "provider-app", http.MethodPost, "/api/x", nil, nil, fixedAppNow)})
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("resolver error must be 401, got %d", w.Code)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("resolver error must be 503, got %d", w.Code)
 	}
 }
 

@@ -63,7 +63,7 @@ func (b *Broker) AuthenticateUser(req *http.Request, body []byte) (common.Addres
 	if m.ExpiresAt <= now || m.ExpiresAt > now+300 {
 		return common.Address{}, nil, ErrUserAuth
 	}
-	if m.BodySHA256 != appauth.BodySum(body) {
+	if !strings.EqualFold(strings.TrimPrefix(m.BodySHA256, "0x"), appauth.BodySum(body)) {
 		return common.Address{}, nil, ErrUserAuth
 	}
 	sig, err := hex.DecodeString(strings.TrimPrefix(sigHex, "0x"))
@@ -87,13 +87,45 @@ func (b *Broker) AuthenticateUser(req *http.Request, body []byte) (common.Addres
 	return common.HexToAddress(wallet), m.Payload, nil
 }
 
+const (
+	createBodyLimit = 256 << 10
+	userBodyLimit   = 64 << 10
+	usageBodyLimit  = 4 << 20
+)
+
+var (
+	infoBodyLimit       = int64(64 << 10)
+	snapshotBodyLimit   = int64(8 << 20)
+	providerAnswerLimit = int64(1 << 20)
+)
+
+var errBodyTooLarge = errors.New("acctbroker: request body too large")
+
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, errBodyTooLarge
+	}
+	return body, nil
+}
+
 func readAll(r *http.Request) ([]byte, error) {
+	return readAllLimit(r, userBodyLimit)
+}
+
+func readAllLimit(r *http.Request, max int64) ([]byte, error) {
 	if r.Body == nil {
 		return nil, nil
 	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	b, err := io.ReadAll(io.LimitReader(r.Body, max+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, errBodyTooLarge
 	}
 	r.Body = io.NopCloser(bytes.NewReader(b))
 	return b, nil

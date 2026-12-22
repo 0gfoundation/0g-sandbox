@@ -10,6 +10,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -304,7 +306,7 @@ func TestGoldenMessage(t *testing.T) {
 	}
 	m.Nonce = nonce32
 	b := Marshal(&m)
-	want := `{"action":"POST:/api/sandbox?x=1","audience":"app-2","body_sha256":"` + bodySHA(t, body) + `","expires_at":1700000300,"nonce":"` + nonce32 + `","payload":{"account_id":"acc-1"},"type":"0g-app-request-v1"}`
+	want := `{"action":"POST:/api/sandbox?x=1","audience":"app-2","body_sha256":"` + bodySHA(t, body) + `","expires_at":1700000120,"nonce":"` + nonce32 + `","payload":{"account_id":"acc-1"},"type":"0g-app-request-v1"}`
 	if string(b) != want {
 		t.Fatalf("message bytes:\n got %s\nwant %s", b, want)
 	}
@@ -408,3 +410,47 @@ var errResolve = &simpleErr{"resolve failed"}
 type simpleErr struct{ s string }
 
 func (e *simpleErr) Error() string { return e.s }
+
+func TestSignedRequestSurvivesClockSkew(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	callee := time.Unix(1700000000, 0)
+	for _, tc := range []struct {
+		name string
+		skew time.Duration
+		want error
+	}{
+		{"caller 179 s ahead", 179 * time.Second, nil},
+		{"caller 119 s behind", -119 * time.Second, nil},
+		{"caller 181 s ahead", 181 * time.Second, ErrTooFarFuture},
+		{"caller 120 s behind", -120 * time.Second, ErrExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hdrs, err := Sign(key, "caller", "callee", http.MethodPost, "/v1/usage", []byte("{}"), nil, callee.Add(tc.skew))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/usage", strings.NewReader("{}"))
+			for k, v := range hdrs {
+				req.Header.Set(k, v)
+			}
+			resolver := &skewResolver{signer: crypto.PubkeyToAddress(key.PublicKey)}
+			_, _, err = Verify(req, "callee", func(string) bool { return true }, resolver, &skewNonces{}, callee)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+type skewResolver struct{ signer common.Address }
+
+func (r *skewResolver) Resolve(context.Context, string) (common.Address, []string, time.Time, error) {
+	return r.signer, nil, time.Unix(1<<40, 0), nil
+}
+
+type skewNonces struct{}
+
+func (skewNonces) Use(context.Context, string, time.Time) (bool, error) { return true, nil }

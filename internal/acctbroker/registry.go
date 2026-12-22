@@ -2,14 +2,9 @@ package acctbroker
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -28,8 +23,8 @@ type ChainOwnerReader struct {
 	tapp   *chain.TappRegistry
 }
 
-func NewChainOwnerReader(rpcURL, registryAddress string) (*ChainOwnerReader, error) {
-	client, err := ethclient.Dial(rpcURL)
+func NewChainOwnerReader(ctx context.Context, rpcURL, registryAddress string) (*ChainOwnerReader, error) {
+	client, err := ethclient.DialContext(ctx, rpcURL)
 	if err != nil {
 		return nil, err
 	}
@@ -41,12 +36,22 @@ func NewChainOwnerReader(rpcURL, registryAddress string) (*ChainOwnerReader, err
 	return &ChainOwnerReader{client: client, tapp: tapp}, nil
 }
 
+var ErrAppNotVerified = errors.New("acctbroker: the app is not verified")
+
 func (c *ChainOwnerReader) AppOwner(ctx context.Context, appID string) (common.Address, error) {
 	info, err := c.tapp.GetAppInfo(&bind.CallOpts{Context: ctx}, appID)
 	if err != nil {
+		if isChainNotFound(err) {
+			return common.Address{}, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
+		}
 		return common.Address{}, fmt.Errorf("tapp.GetAppInfo: %w", err)
 	}
 	return info.Owner, nil
+}
+
+func isChainNotFound(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "execution reverted") || strings.Contains(msg, "revert")
 }
 
 func (c *ChainOwnerReader) Close() error {
@@ -64,7 +69,7 @@ type HTTPInfoClient struct {
 	pinnedClients map[string]*http.Client
 }
 
-func (h *HTTPInfoClient) transportClient(url string, pins []string) *http.Client {
+func (h *HTTPInfoClient) transportClient(url string, pins []string) (*http.Client, error) {
 	h.ensureMu()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -74,16 +79,18 @@ func (h *HTTPInfoClient) transportClient(url string, pins []string) *http.Client
 	}
 	key := strings.Join(pins, ",")
 	if c, ok := h.pinnedClients[url]; ok && h.pinnedMap[url] == key {
-		return c
+		return c, nil
 	}
 	if old, ok := h.pinnedClients[url]; ok {
 		if tr, ok := old.Transport.(*http.Transport); ok {
 			tr.CloseIdleConnections()
 		}
 	}
-	transport := &http.Transport{TLSClientConfig: &tls.Config{
-		InsecureSkipVerify: true, MinVersion: tls.VersionTLS12, VerifyPeerCertificate: pinVerifier(pins),
-	}}
+	pinCfg, err := appauth.PinnedTLSConfig(pins)
+	if err != nil {
+		return nil, err
+	}
+	transport := &http.Transport{TLSClientConfig: pinCfg}
 	transport.IdleConnTimeout = 90 * time.Second
 	if h.dialOverride != nil {
 		transport.DialContext = h.dialOverride
@@ -93,10 +100,10 @@ func (h *HTTPInfoClient) transportClient(url string, pins []string) *http.Client
 	if h.Timeout > 0 {
 		transport.TLSHandshakeTimeout = h.Timeout
 	}
-	c := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+	c := &http.Client{Transport: transport, Timeout: providerReadLimit, CheckRedirect: noRedirect}
 	h.pinnedClients[url] = c
 	h.pinnedMap[url] = key
-	return c
+	return c, nil
 }
 
 func (h *HTTPInfoClient) ensureMu() {
@@ -115,6 +122,7 @@ type providerInfoBody struct {
 
 func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error) {
 	var client *http.Client
+	var err error
 	switch {
 	case h.Client != nil:
 		client = h.Client
@@ -125,9 +133,12 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 		if len(pins) == 0 {
 			return nil, errNoTLSPins
 		}
-		client = h.transportClient(url, pins)
+		client, err = h.transportClient(url, pins)
+		if err != nil {
+			return nil, err
+		}
 	default:
-		client = &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+		client = &http.Client{Transport: &http.Transport{}, Timeout: providerReadLimit, CheckRedirect: noRedirect}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/info", nil)
 	if err != nil {
@@ -142,8 +153,11 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 		return nil, fmt.Errorf("acctbroker: /api/info status %d", resp.StatusCode)
 	}
 	var body providerInfoBody
-	dec := json.NewDecoder(resp.Body)
-	if err := dec.Decode(&body); err != nil {
+	raw, err := readLimitedBody(resp.Body, infoBodyLimit)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
 	}
 	return &ProviderInfo{
@@ -155,6 +169,7 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 
 func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []string) ([]SnapshotSize, error) {
 	var client *http.Client
+	var err error
 	switch {
 	case h.Client != nil:
 		client = h.Client
@@ -165,9 +180,12 @@ func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []
 		if len(pins) == 0 {
 			return nil, errNoTLSPins
 		}
-		client = h.transportClient(url, pins)
+		client, err = h.transportClient(url, pins)
+		if err != nil {
+			return nil, err
+		}
 	default:
-		client = &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+		client = &http.Client{Transport: &http.Transport{}, Timeout: providerReadLimit, CheckRedirect: noRedirect}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/snapshots", nil)
 	if err != nil {
@@ -181,7 +199,7 @@ func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("acctbroker: /api/snapshots status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := readLimitedBody(resp.Body, snapshotBodyLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -201,30 +219,6 @@ func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []
 			continue
 		}
 		active = append(active, sn)
-		if len(active) == 500 {
-			break
-		}
 	}
 	return active, nil
-}
-
-func pinVerifier(pins []string) func([][]byte, [][]*x509.Certificate) error {
-	allowed := map[string]bool{}
-	for _, p := range pins {
-		allowed[strings.ToLower(p)] = true
-	}
-	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-		if len(rawCerts) == 0 {
-			return errors.New("acctbroker: tls pin mismatch")
-		}
-		cert, err := x509.ParseCertificate(rawCerts[0])
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-		if allowed[hex.EncodeToString(sum[:])] {
-			return nil
-		}
-		return errors.New("acctbroker: tls pin mismatch")
-	}
 }

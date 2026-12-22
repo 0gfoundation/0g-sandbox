@@ -115,10 +115,16 @@ type daytonaFake struct {
 	sizeOverrideMem  int
 	sizeOverrideDisk int
 	stopped          map[string]bool
+	creates          [][]byte
+	dieAtStart       bool
+	prefix           string
+	gate             chan struct{}
+	stock            bool
 }
 
 func newDaytonaFake() *daytonaFake {
 	return &daytonaFake{
+		prefix:       "sbx-",
 		boxes:        map[string]*fakeSandbox{},
 		destroying:   map[string]*fakeSandbox{},
 		stopped:      map[string]bool{},
@@ -144,7 +150,26 @@ func (d *daytonaFake) writeJSON(w http.ResponseWriter, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+func (d *daytonaFake) holdCreates() (release func()) {
+	gate := make(chan struct{})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.gate = gate
+	return func() {
+		d.mu.Lock()
+		d.gate = nil
+		d.mu.Unlock()
+		close(gate)
+	}
+}
+
 func (d *daytonaFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	gate := d.gate
+	d.mu.Unlock()
+	if gate != nil && r.Method == http.MethodPost && r.URL.Path == "/api/sandbox" {
+		<-gate
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	key := r.Method + " " + r.URL.Path
@@ -213,11 +238,13 @@ func (d *daytonaFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (d *daytonaFake) create(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Snapshot string            `json:"snapshot"`
-		Labels   map[string]string `json:"labels"`
+		Snapshot    string            `json:"snapshot"`
+		Labels      map[string]string `json:"labels"`
+		PublicPorts []int             `json:"publicPorts"`
 	}
 	raw, _ := io.ReadAll(r.Body)
 	json.Unmarshal(raw, &body)
+	d.creates = append(d.creates, raw)
 	snap, ok := d.snapshots[body.Snapshot]
 	if !ok {
 		w.WriteHeader(http.StatusBadRequest)
@@ -229,14 +256,64 @@ func (d *daytonaFake) create(w http.ResponseWriter, r *http.Request) {
 	}
 	d.seq++
 	sb := &fakeSandbox{
-		ID: fmt.Sprintf("sbx-%d", d.seq), Name: "sbx", State: "started",
+		ID: fmt.Sprintf("%s%d", d.prefix, d.seq), Name: "sbx", State: "started",
 		Labels: body.Labels, CPU: cpu, Memory: mem, Disk: disk, Snapshot: body.Snapshot,
 	}
 	if sb.Labels == nil {
 		sb.Labels = map[string]string{}
 	}
 	d.boxes[sb.ID] = sb
-	d.writeJSON(w, d.sandboxBody(sb))
+	if d.dieAtStart {
+		sb.State = "error"
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"path":"/api/sandbox","statusCode":400,"error":"Bad Request","message":"Sandbox failed to start: container exited"}`))
+		return
+	}
+	answer := d.sandboxBody(sb)
+	if len(body.PublicPorts) > 0 && !d.stock {
+		answer["publicPorts"] = body.PublicPorts
+	}
+	d.writeJSON(w, answer)
+}
+
+func (d *daytonaFake) setStock(v bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.stock = v
+}
+
+func (d *daytonaFake) setSnapshot(sn daytona.Snapshot) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.snapshots[sn.Name] = sn
+}
+
+func (d *daytonaFake) setDieAtStart(v bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.dieAtStart = v
+}
+
+func (d *daytonaFake) lastCreate() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.creates) == 0 {
+		return nil
+	}
+	return d.creates[len(d.creates)-1]
+}
+
+func (d *daytonaFake) createCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.creates)
+}
+
+func (d *daytonaFake) removeBehindTheBack(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.boxes, id)
 }
 
 func (d *daytonaFake) list(w http.ResponseWriter) {
@@ -289,6 +366,24 @@ func (d *daytonaFake) hang(method, path string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.hangs[method+" "+path] = true
+}
+
+func (d *daytonaFake) heal(method, path string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.failNext, method+" "+path)
+}
+
+func (d *daytonaFake) hide(id string, hidden bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.dropFromList[id] = hidden
+}
+
+func (d *daytonaFake) stripLabels(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.boxes[id].Labels = map[string]string{}
 }
 
 func (d *daytonaFake) clearDestroying(id string) {
@@ -365,23 +460,29 @@ type brokerSide struct {
 }
 
 type env struct {
-	t                   *testing.T
-	clock               *testClock
-	daytonaF            *daytonaFake
-	daytonaS            *httptest.Server
-	prov                *providerSide
-	provS               *httptest.Server
-	provDown            atomic.Bool
-	dropCreateResponses atomic.Int32
-	brok                *brokerSide
-	brokDown            atomic.Bool
-	brokerKey           *ecdsa.PrivateKey
-	private             struct {
+	t                 *testing.T
+	clock             *testClock
+	daytonaF          *daytonaFake
+	daytonaS          *httptest.Server
+	prov              *providerSide
+	shops             []*providerSide
+	provS             *httptest.Server
+	provDown          atomic.Bool
+	loseCreateAnswers atomic.Int32
+	loseUsageAnswers  atomic.Int32
+	duringUsage       func()
+	brok              *brokerSide
+	brokDown          atomic.Bool
+	brokerKey         *ecdsa.PrivateKey
+	private           struct {
 		ownerKey  *ecdsa.PrivateKey
 		ownerAddr string
 		userKey   *ecdsa.PrivateKey
 		userAddr  string
+		secondKey *ecdsa.PrivateKey
+		otherKey  *ecdsa.PrivateKey
 		provKey   *ecdsa.PrivateKey
+		shopKey   *ecdsa.PrivateKey
 		mr        *miniredis.Miniredis
 		dbPath    string
 		provFront *httptest.Server
@@ -389,8 +490,10 @@ type env struct {
 	}
 	rate          appauth.Rate
 	provStops     sync.Map
+	suspendedKeys sync.Map
 	mu            sync.Mutex
 	providerCalls []providerCall
+	createBodies  [][]byte
 	usageReports  []string
 	usageAnswers  []string
 }
@@ -405,7 +508,10 @@ func newEnv(t *testing.T, rate appauth.Rate) *env {
 	e := &env{t: t, clock: newTestClock(), rate: rate}
 	e.private.ownerKey, _ = crypto.GenerateKey()
 	e.private.userKey, _ = crypto.GenerateKey()
+	e.private.secondKey, _ = crypto.GenerateKey()
+	e.private.otherKey, _ = crypto.GenerateKey()
 	e.private.provKey, _ = crypto.GenerateKey()
+	e.private.shopKey, _ = crypto.GenerateKey()
 	e.brokerKey, _ = crypto.GenerateKey()
 	e.private.ownerAddr = strings.ToLower(crypto.PubkeyToAddress(e.private.ownerKey.PublicKey).Hex())
 	e.private.userAddr = strings.ToLower(crypto.PubkeyToAddress(e.private.userKey.PublicKey).Hex())
@@ -423,6 +529,18 @@ func newEnv(t *testing.T, rate appauth.Rate) *env {
 			e.mu.Unlock()
 			r.Body = io.NopCloser(bytes.NewReader(raw))
 			if e.brokDown.Load() {
+				panic(http.ErrAbortHandler)
+			}
+			e.mu.Lock()
+			during := e.duringUsage
+			e.duringUsage = nil
+			e.mu.Unlock()
+			if during != nil {
+				during()
+			}
+			if e.loseUsageAnswers.Load() > 0 {
+				e.loseUsageAnswers.Add(-1)
+				e.brok.hl.ServeHTTP(httptest.NewRecorder(), r)
 				panic(http.ErrAbortHandler)
 			}
 			cw := &captureWriter{ResponseWriter: w}
@@ -443,16 +561,16 @@ func newEnv(t *testing.T, rate appauth.Rate) *env {
 		if e.provDown.Load() {
 			panic(http.ErrAbortHandler)
 		}
-		if n := e.dropCreateResponses.Load(); n > 0 && r.Method == http.MethodPost && r.URL.Path == "/api/sandbox" {
-			e.dropCreateResponses.Add(-1)
-			hj, ok := w.(http.Hijacker)
-			if ok {
-				conn, _, err := hj.Hijack()
-				if err == nil {
-					conn.Close()
-					return
-				}
-			}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/sandbox" {
+			raw, _ := io.ReadAll(r.Body)
+			e.mu.Lock()
+			e.createBodies = append(e.createBodies, raw)
+			e.mu.Unlock()
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		if n := e.loseCreateAnswers.Load(); n > 0 && r.Method == http.MethodPost && r.URL.Path == "/api/sandbox" {
+			e.loseCreateAnswers.Add(-1)
+			e.prov.engine.ServeHTTP(httptest.NewRecorder(), r)
 			panic(http.ErrAbortHandler)
 		}
 		e.prov.engine.ServeHTTP(w, r)
@@ -469,24 +587,46 @@ func (e *env) brokerURL() string {
 	return e.private.brokFront.URL
 }
 
+type providerSpec struct {
+	appID     string
+	key       *ecdsa.PrivateKey
+	rate      appauth.Rate
+	fake      *daytonaFake
+	daytona   string
+	redisAddr string
+	brokerURL string
+}
+
 func (e *env) startProvider() {
+	e.prov = e.buildProvider(providerSpec{
+		appID: provApp, key: e.private.provKey, rate: e.rate, fake: e.daytonaF,
+		daytona: e.daytonaS.URL, redisAddr: e.private.mr.Addr(), brokerURL: e.brokerURL(),
+	})
+	if e.provS != nil {
+		e.provS.Close()
+	}
+	e.provS = httptest.NewServer(e.prov.engine)
+	e.t.Cleanup(e.provS.Close)
+}
+
+func (e *env) buildProvider(spec providerSpec) *providerSide {
 	t := e.t
-	rdb := redis.NewClient(&redis.Options{Addr: e.private.mr.Addr()})
-	e.prov = &providerSide{rdb: rdb, key: e.private.provKey}
-	dtona := daytona.NewClient(e.daytonaS.URL, "key")
-	e.prov.daytona = dtona
+	rdb := redis.NewClient(&redis.Options{Addr: spec.redisAddr})
+	side := &providerSide{rdb: rdb, key: spec.key}
+	dtona := daytona.NewClient(spec.daytona, "key")
+	side.daytona = dtona
 	brokerResolver, err := appauth.NewStaticResolver(brokerApp + "=" + crypto.PubkeyToAddress(e.brokerKey.PublicKey).Hex())
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := proxy.NewHandler(dtona, stubBillingHooks{}, nil, nil, nil, nil, nil, nil, nil, "", nil, "", rdb, zap.NewNop(), "", nil, nil, 0)
+	h := proxy.NewHandler(dtona, stubBillingHooks{}, nil, nil, nil, nil, nil, nil, nil, "", []string{e.private.ownerAddr}, "", rdb, zap.NewNop(), "", nil, nil, 0)
 	ledger := acctusage.NewLedger(rdb)
-	e.prov.ledger = ledger
-	h.Account = &proxy.AccountRoute{Ledger: ledger, Rate: protoRate(e.rate), MaxStaleSecs: 600}
-	e.prov.handler = h
+	side.ledger = ledger
+	h.Account = &proxy.AccountRoute{Ledger: ledger, Rate: protoRate(spec.rate), MaxStaleSecs: 600}
+	side.handler = h
 	engine := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
-	api := engine.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, provApp, brokerResolver, func(id string) bool { return id == brokerApp }, time.Now))
+	api := engine.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, spec.appID, brokerResolver, func(id string) bool { return id == brokerApp }, time.Now))
 	api.Use(func(c *gin.Context) {
 		c.Next()
 		e.mu.Lock()
@@ -506,19 +646,19 @@ func (e *env) startProvider() {
 	})
 	h.Register(api)
 	engine.GET("/api/snapshots", func(c *gin.Context) {
-		e.daytonaF.mu.Lock()
-		snaps := make([]daytona.Snapshot, 0, len(e.daytonaF.snapshots))
-		for _, sn := range e.daytonaF.snapshots {
+		spec.fake.mu.Lock()
+		snaps := make([]daytona.Snapshot, 0, len(spec.fake.snapshots))
+		for _, sn := range spec.fake.snapshots {
 			snaps = append(snaps, sn)
 		}
-		e.daytonaF.mu.Unlock()
+		spec.fake.mu.Unlock()
 		sort.Slice(snaps, func(i, j int) bool { return snaps[i].Name < snaps[j].Name })
 		c.JSON(http.StatusOK, snaps)
 	})
 	engine.GET("/api/info", func(c *gin.Context) {
 		r := h.Account.Rate
 		c.JSON(http.StatusOK, gin.H{
-			"app_id": provApp, "sealed_only": false,
+			"app_id": spec.appID, "sealed_only": false,
 			"account": gin.H{
 				"broker_app_id": brokerApp,
 				"rate": gin.H{
@@ -533,6 +673,9 @@ func (e *env) startProvider() {
 		e.provStops.Store(sandboxID, reason)
 		if err := dtona.StopSandbox(ctx, sandboxID); err != nil {
 			e.note("queue stop %s: %v", sandboxID, err)
+			if strings.Contains(err.Error(), "status 404") {
+				return nil
+			}
 			return err
 		}
 		return nil
@@ -540,18 +683,16 @@ func (e *env) startProvider() {
 	sampler := acctusage.NewSampler(ledger, dtona, e.clock, zap.NewNop(), alert.Nop{})
 	sampler.Lookup = dtona
 	sampler.QueueStop = queueStop
-	e.prov.sampler = sampler
-	e.prov.reporter = acctusage.NewReporter(acctusage.ReporterDeps{
-		Ledger: ledger, Lister: dtona, SignKey: e.prov.key, OwnAppID: provApp, BrokerAppID: brokerApp,
-		BrokerURL: e.brokerURL(), MaxStaleSecs: 600, Mock: true, Alerter: alert.Nop{},
+	side.sampler = sampler
+	h.Account.Retire = sampler.RetireOrder
+	h.Account.Orders = sampler.Orders
+	side.reporter = acctusage.NewReporter(acctusage.ReporterDeps{
+		Ledger: ledger, Lister: dtona, SignKey: side.key, OwnAppID: spec.appID, BrokerAppID: brokerApp,
+		BrokerURL: spec.brokerURL, MaxStaleSecs: 600, Mock: true, Alerter: alert.Nop{},
 		QueueStop: queueStop, Now: e.clock.Now, Log: zap.NewNop(),
 	})
-	if e.provS != nil {
-		e.provS.Close()
-	}
-	e.provS = httptest.NewServer(engine)
-	e.prov.engine = engine
-	t.Cleanup(e.provS.Close)
+	side.engine = engine
+	return side
 }
 
 func (e *env) startBroker() {
@@ -566,22 +707,25 @@ func (e *env) startBroker() {
 	side := &brokerSide{store: store}
 	accounts := accountfake.NewFromAt(accountfake.File{
 		Keys: map[string]accountfake.KeyEntry{
-			e.private.userAddr: {AccountID: acctID, PrincipalID: principalID, Products: []string{"sandbox"}},
+			e.private.userAddr:           {AccountID: acctID, PrincipalID: principalID, Products: []string{"sandbox"}},
+			keyAddr(e.private.secondKey): {AccountID: acctID, PrincipalID: "pr-2", Products: []string{"sandbox"}},
+			keyAddr(e.private.otherKey):  {AccountID: "acc-2", PrincipalID: "pr-9", Products: []string{"sandbox"}},
 		},
-		Balances: map[string]int64{acctID: startBalance},
+		Balances: map[string]int64{acctID: startBalance, "acc-2": startBalance},
 	}, func() int64 { return e.clock.Now().Unix() })
 	if e.brok != nil {
 		accounts = e.brok.acc
 	}
 	side.acc = accounts
-	providerResolver, err := appauth.NewStaticResolver(provApp + "=" + crypto.PubkeyToAddress(e.private.provKey.PublicKey).Hex())
+	providerResolver, err := appauth.NewStaticResolver(provApp + "=" + crypto.PubkeyToAddress(e.private.provKey.PublicKey).Hex() +
+		"," + shopApp + "=" + crypto.PubkeyToAddress(e.private.shopKey.PublicKey).Hex())
 	if err != nil {
 		t.Fatal(err)
 	}
 	providerResolver = &longLeaseResolver{Resolver: providerResolver}
 	info := &acctbroker.HTTPInfoClient{Client: &http.Client{Timeout: 10 * time.Second}}
 	broker := acctbroker.NewBroker(store, brokerApp, 16602, "0x1234567890123456789012345678901234567890",
-		providerResolver, stubOwnerReader{owner: e.private.ownerAddr}, info, accounts, e.clock.Now)
+		providerResolver, stubOwnerReader{owner: e.private.ownerAddr}, info, &keySwitch{Client: accounts, suspended: &e.suspendedKeys}, e.clock.Now)
 	broker.SetKeys(e.brokerKey, crypto.PubkeyToAddress(e.brokerKey.PublicKey))
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
 	broker.SetOrderIDs(uuid.NewString)
@@ -599,12 +743,14 @@ func (e *env) startBroker() {
 
 func (e *env) step15() {
 	e.clock.Advance(15 * time.Second)
-	if err := e.prov.sampler.Tick(context.Background()); err != nil {
-		e.note("sampler: %v", err)
-	}
-	if e.clock.Now().Unix()%60 == 0 {
-		if err := e.prov.reporter.ReportOnce(context.Background()); err != nil {
-			e.note("reporter: %v", err)
+	for _, side := range append([]*providerSide{e.prov}, e.shops...) {
+		if err := side.sampler.Tick(context.Background()); err != nil {
+			e.note("sampler: %v", err)
+		}
+		if e.clock.Now().Unix()%60 == 0 {
+			if err := side.reporter.ReportOnce(context.Background()); err != nil {
+				e.note("reporter: %v", err)
+			}
 		}
 	}
 	e.brokerPass()
@@ -645,6 +791,10 @@ func (e *env) flipVerdict(serve bool, reason string) {
 
 func (e *env) balance() int64 {
 	return e.brok.acc.Balance(acctID)
+}
+
+func keyAddr(k *ecdsa.PrivateKey) string {
+	return strings.ToLower(crypto.PubkeyToAddress(k.PublicKey).Hex())
 }
 
 func protoRate(r appauth.Rate) proxy.AccountRate {

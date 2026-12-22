@@ -113,9 +113,9 @@ func TestK6HangingProviderDoesNotStallTheReaperPass(t *testing.T) {
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(map[string]any{"account_id": "acc-1", "principal_id": "pr-1", "key_id": "key-1", "order_id": spec[0]})
-		sentAt := now - 120
+		sentAt := now - 400
 		if spec[0] == "ord-h2" {
-			sentAt = now - 90
+			sentAt = now - 360
 		}
 		if err := f.store.SavePlacingForward(context.Background(), spec[0], spec[1], []byte(`{}`), payload, sentAt); err != nil {
 			t.Fatal(err)

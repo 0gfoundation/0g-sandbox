@@ -147,24 +147,29 @@ func (e *env) ownerSig(body []byte) (string, error) {
 
 func (e *env) submitListing(t *testing.T) {
 	t.Helper()
+	e.submitListingOf(t, provApp, e.providerURL(), e.rate, "1")
+}
+
+func (e *env) submitListingOf(t *testing.T, appID, url string, rate appauth.Rate, nonce string) {
+	t.Helper()
 	if err := e.brok.store.UpsertListing(t.Context(), &acctbroker.Listing{
-		AppID: provApp, URL: e.providerURL(), Registry: testRegistryAddr, ChainID: 16602,
+		AppID: appID, URL: url, Registry: testRegistryAddr, ChainID: 16602,
 		Owner: e.private.ownerAddr, Nonce: strings.Repeat("0", 32),
 		ExpiresAt: e.clock.Now().Add(time.Hour).Unix(), State: acctbroker.ListingSuspended,
 		BrokerAppID: brokerApp, FirstListedAt: e.clock.Now().Unix() - 3600,
-		CreatedAt: e.clock.Now().Unix() - 3600, UpdatedAt: e.clock.Now().Unix() - 3600, Rate: e.rate,
+		CreatedAt: e.clock.Now().Unix() - 3600, UpdatedAt: e.clock.Now().Unix() - 3600, Rate: rate,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	listing := map[string]any{
-		"app_id":     provApp,
+		"app_id":     appID,
 		"chain_id":   int64(16602),
 		"expires_at": e.clock.Now().Add(2 * time.Minute).Unix(),
-		"nonce":      strings.Repeat("1", 32),
+		"nonce":      strings.Repeat(nonce, 32),
 		"payout":     "",
 		"registry":   testRegistryAddr,
 		"type":       "0g-sandbox-listing-v1",
-		"url":        e.providerURL(),
+		"url":        url,
 	}
 	raw, err := json.Marshal(listing)
 	if err != nil {

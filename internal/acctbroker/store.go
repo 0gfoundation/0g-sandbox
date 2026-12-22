@@ -48,6 +48,7 @@ type Listing struct {
 	FirstListedAt int64
 	CreatedAt     int64
 	UpdatedAt     int64
+	RefreshNote   string
 }
 
 type Order struct {
@@ -179,24 +180,35 @@ type Store interface {
 	Migrate() error
 	UpsertListing(ctx context.Context, l *Listing) error
 	SetListingState(ctx context.Context, appID string, state ListingState) error
+	SetListingRefreshNote(ctx context.Context, appID string, note string) error
+	UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error)
+	UpdateListingOutcome(ctx context.Context, appID, nonce string, state ListingState, note string, updatedAt int64) (bool, error)
+	UpdateListingNote(ctx context.Context, appID, nonce string, note string) error
 	GetListing(ctx context.Context, appID string) (*Listing, error)
 	ListListings(ctx context.Context) ([]Listing, error)
 	ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error)
-	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) error
+	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error)
 	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error
+	PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error
 	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate) error
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
-	ListOrdersByAccount(ctx context.Context, accountID string) ([]Order, error)
+	MoveOrderOwner(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict) (bool, error)
+	RestoreOrderOwner(ctx context.Context, order *Order, from Key, now int64) error
+	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
 	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error
 	ListPlacingForwards(ctx context.Context) ([]PlacingForward, error)
+	StuckPlacingOrders(ctx context.Context, olderThan, now int64, limit int) ([]Order, error)
 	DeletePlacingForward(ctx context.Context, orderID string) error
+	SweepStrayPlacingForwards(ctx context.Context) error
 	ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error)
 	ReleaseOrderWork(ctx context.Context, orderID string) error
 	EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
+	OpenOrderHoldingSandbox(ctx context.Context, providerAppID, sandboxID, exceptOrderID string) (string, error)
+	ProviderDeletesQueuedForOrder(ctx context.Context, orderID string) (int64, error)
 	DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error)
 	SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error
 	FinishProviderDelete(ctx context.Context, id int64) error
@@ -216,9 +228,11 @@ type Store interface {
 	OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error
 	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
-	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
+	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error)
+	PendingDeleteForAccount(ctx context.Context, accountID, sandboxID string) (bool, error)
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
-	SetKeyUsable(ctx context.Context, keyID string, usable bool) error
+	SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error
+	KeyUnusable(ctx context.Context, keyID string) (bool, error)
 	FeedCursor(ctx context.Context) (string, error)
 	SetFeedCursor(ctx context.Context, cursor string) error
 }

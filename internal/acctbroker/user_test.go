@@ -30,10 +30,14 @@ type stubAccount struct {
 	lookups      atomic.Int64
 	verdictCalls atomic.Int64
 	failFor      atomic.Int64
+	lookupHook   func(string) (Key, error)
 }
 
 func (s *stubAccount) LookupKey(ctx context.Context, address string) (Key, error) {
 	s.lookups.Add(1)
+	if s.lookupHook != nil {
+		return s.lookupHook(address)
+	}
 	if s.failFor.Load() > 0 {
 		return Key{}, errors.New("account down")
 	}
@@ -77,11 +81,17 @@ type fakeProviderServer struct {
 	deletes        atomic.Int64
 	lastCreateBody atomic.Value
 	answerCpuDelta int64
+	answerExtra    int
+	oneShotStatus  int
+	forcedID       atomic.Value
+	actionGate     atomic.Value
+	gateWaiting    atomic.Int64
 	owner          string
 	pins           []string
 	rate           appauth.Rate
 	snapshots      atomic.Value
 	snapshotHits   atomic.Int64
+	answerEnv      atomic.Value
 }
 
 const defaultProviderSnapshots = `[{"name":"agentdna-base","state":"active","cpu":2,"mem":4,"disk":10}]`
@@ -142,6 +152,14 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 	if r.URL.Path == "/api/sandbox" && r.Method == http.MethodPost {
 		p.creates.Add(1)
 		p.lastCreateBody.Store(string(body))
+		if p.oneShotStatus != 0 && p.creates.Load() == 1 {
+			status := p.oneShotStatus
+			w.WriteHeader(status)
+			if status != http.StatusNoContent {
+				w.Write([]byte(fmt.Sprintf(`{"id":"sbx-%s-oneshot","name":"sbx","cpu":2,"memory":4,"disk":10,"state":"started","snapshot":"agentdna-base"}`, p.appID)))
+			}
+			return
+		}
 		if p.failMode == "rate_mismatch" && p.failN.Add(-1) >= 0 {
 			w.WriteHeader(http.StatusConflict)
 			w.Write([]byte(`{"error":"rate_mismatch","rate":{"cpu_ksec_micros":1,"mem_gb_ksec_micros":2,"disk_gb_kmin_micros":3}}`))
@@ -176,8 +194,16 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 			return
 		}
 		id := fmt.Sprintf("sbx-%s-%d", p.appID, p.creates.Load())
-		w.Write([]byte(fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base"}`,
-			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk)))
+		if fid, ok := p.forcedID.Load().(string); ok && fid != "" {
+			id = fid
+		}
+		answer := fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base","filler":"%s"`,
+			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk, strings.Repeat("x", p.answerExtra))
+		if extraEnv, ok := p.answerEnv.Load().(string); ok && extraEnv != "" {
+			answer += `,"env":` + extraEnv
+		}
+		answer += `}`
+		w.Write([]byte(answer))
 		return
 	}
 	if r.URL.Path == "/api/sandbox/list-all" {
@@ -200,6 +226,10 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {
+		if gate, ok := p.actionGate.Load().(chan struct{}); ok {
+			p.gateWaiting.Add(1)
+			<-gate
+		}
 		if p.failMode == "empty_action" {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -224,6 +254,7 @@ func cloneReq(r *http.Request, body []byte) *http.Request {
 type userFixture struct {
 	t         *testing.T
 	store     *SQLiteStore
+	dbPath    string
 	br        *Broker
 	key       *ecdsa.PrivateKey
 	addr      string
@@ -238,7 +269,8 @@ type userFixture struct {
 
 func newUserFixture(t *testing.T) *userFixture {
 	dir := t.TempDir()
-	store, err := OpenSQLite(filepath.Join(dir, "test.db"))
+	storePath := filepath.Join(dir, "test.db")
+	store, err := OpenSQLite(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +320,7 @@ func newUserFixture(t *testing.T) *userFixture {
 		userNonces:    newTestNonceStore(),
 		orderIDs:      func() string { return fmt.Sprintf("ord-%d", orderSeq.Add(1)) },
 	}
-	return &userFixture{t: t, store: store, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts,
+	return &userFixture{t: t, store: store, dbPath: storePath, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts,
 		ownerKey: otherOwnerKey(), ownerAddr: crypto.PubkeyToAddress(otherOwnerKey().PublicKey)}
 }
 
@@ -641,26 +673,22 @@ func TestListShowsOnlyCallerAccountSandboxes(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("list: %d %s", code, body)
 	}
-	var resp struct {
-		Sandboxes []map[string]any `json:"sandboxes"`
-	}
+	var resp []map[string]any
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Sandboxes) != 1 {
-		t.Fatalf("sandboxes = %v", resp.Sandboxes)
+	if len(resp) != 1 {
+		t.Fatalf("sandboxes = %v", resp)
 	}
 	secondKey := otherKeyPriv()
 	code2, body2 := f.call(t, http.MethodGet, "/api/sandbox", nil, f.signUserReq(t, http.MethodGet, "/api/sandbox", nil, secondKey))
 	if code2 != http.StatusOK {
 		t.Fatalf("list acc-2: %d %s", code2, body2)
 	}
-	var resp2 struct {
-		Sandboxes []map[string]any `json:"sandboxes"`
-	}
+	var resp2 []map[string]any
 	json.Unmarshal(body2, &resp2)
 	found := false
-	for _, s := range resp2.Sandboxes {
+	for _, s := range resp2 {
 		if s["id"] == "sbx-other" {
 			found = true
 		}
@@ -685,11 +713,9 @@ func TestTwoUsersOneAccountShareVisibility(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("second user list: %d %s", code, body)
 	}
-	var resp struct {
-		Sandboxes []map[string]any `json:"sandboxes"`
-	}
+	var resp []map[string]any
 	json.Unmarshal(body, &resp)
-	if len(resp.Sandboxes) != 1 {
+	if len(resp) != 1 {
 		t.Fatalf("second user sees no sandboxes: %s", body)
 	}
 }

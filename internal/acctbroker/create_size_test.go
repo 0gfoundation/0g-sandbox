@@ -69,8 +69,21 @@ func TestCreateProviderSizeMismatchIs409AndCleansUp(t *testing.T) {
 	if len(orders) != 1 || orders[0].State != OrderAbandoned {
 		t.Fatalf("orders = %+v", orders)
 	}
+	rows, err := f.store.DueProviderDeletes(context.Background(), farFuture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].SandboxID == "" {
+		t.Fatalf("the mismatching sandbox is not queued for deletion: %+v", rows)
+	}
+	if f.prov1.deletes.Load() != 0 {
+		t.Fatalf("the size check sent the delete itself: %d", f.prov1.deletes.Load())
+	}
+	if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if f.prov1.deletes.Load() != 1 {
-		t.Fatalf("sandbox not deleted: %d", f.prov1.deletes.Load())
+		t.Fatalf("sandbox not deleted by the queue: %d", f.prov1.deletes.Load())
 	}
 	if f.prov1.creates.Load() != 1 {
 		t.Fatalf("creates = %d", f.prov1.creates.Load())

@@ -39,7 +39,7 @@ func TestRetireLookupRefusesARunningSandboxThatLostItsLabels(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{labellessRunning("sb")}})
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck"})
 	if err == nil {
 		t.Fatalf("retire of a running sandbox found by id must be refused, got %+v", res)
 	}
@@ -64,7 +64,7 @@ func TestRetireForceQueuesAStopAndClosesTheRecord(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{labellessRunning("sb")}})
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", true)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck", Force: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestRetireForceQueuesAStopAndClosesTheRecord(t *testing.T) {
 	if len(got) != 1 || got[0] != "sb|order_closed" {
 		t.Fatalf("a forced retire must queue exactly one stop for the sandbox, got %v", got)
 	}
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State != "closed" {
 		t.Fatalf("the order key must be closed after a forced retire, got %+v %v", order, ok)
 	}
 	ev := alerter.first(alert.Kind("acctusage_order_retired"))
@@ -98,7 +98,7 @@ func TestRetireLookup404RetiresTheRecord(t *testing.T) {
 	}
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "gone", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "gone"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestRetireLookupErrorLeavesTheRecordUntouched(t *testing.T) {
 	runTicks(t, f, []int64{anchor}, [][]daytona.Sandbox{{acct("sb", "started")}})
 	f.clock.t = anchor + 15
 
-	res, err := f.sampler.RetireOrder(context.Background(), "o-sb", "stuck", false)
+	res, err := f.sampler.RetireOrder(context.Background(), RetireRequest{OrderID: "o-sb", Reason: "stuck"})
 	if res != nil || !errors.Is(err, ErrLookupUnavailable) {
 		t.Fatalf("a lookup error must refuse retire with the lookup-unavailable error, got %+v %v", res, err)
 	}
@@ -129,7 +129,7 @@ func TestRetireLookupErrorLeavesTheRecordUntouched(t *testing.T) {
 	if gerr != nil || rec.Closed {
 		t.Fatalf("a failed lookup must leave the record open, got %+v %v", rec, gerr)
 	}
-	if order, ok := f.ledger.GetOrderState(context.Background(), "o-sb"); !ok || order.State == "closed" {
+	if order, ok, _ := f.ledger.OrderState(context.Background(), "o-sb"); !ok || order.State == "closed" {
 		t.Fatalf("a failed lookup must leave the order open, got %+v %v", order, ok)
 	}
 	if alerter.first(alert.Kind("acctusage_order_retired")) != nil {

@@ -349,7 +349,7 @@ func TestPersistStop_WritesKeyAndSignals(t *testing.T) {
 	stopCh := make(chan StopSignal, 2)
 	ctx := context.Background()
 
-	if err := persistStop(ctx, rdb, stopCh, "sb-direct", "insufficient_balance", zap.NewNop()); err != nil {
+	if err := persistStop(ctx, rdb, stopCh, "sb-direct", "insufficient_balance", false, zap.NewNop()); err != nil {
 		t.Fatalf("persistStop: unexpected error: %v", err)
 	}
 

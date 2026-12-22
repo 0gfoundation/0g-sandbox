@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +17,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
+	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"go.uber.org/zap"
 
 	"github.com/redis/go-redis/v9"
@@ -30,13 +28,6 @@ const (
 	firstReporterStartKey = "acct:report:started_at"
 	ackedKeyPrefix        = "acct:ack:"
 )
-
-var ackedRaiseScript = redis.NewScript(`
-local v = redis.call('GET', KEYS[1])
-if not v or tonumber(v) < tonumber(ARGV[1]) then
-	redis.call('SET', KEYS[1], ARGV[1])
-end
-return redis.call('GET', KEYS[1])`)
 
 type ReportItem struct {
 	SandboxID string `json:"sandbox_id"`
@@ -74,7 +65,7 @@ type ReporterDeps struct {
 	Mock         bool
 	Alerter      alert.Alerter
 	QueueStop    func(ctx context.Context, sandboxID, reason string) error
-	TLSPins      func(ctx context.Context) []string
+	TLSPins      func(ctx context.Context) ([]string, error)
 	Now          func() time.Time
 	Log          *zap.Logger
 }
@@ -257,7 +248,7 @@ func (r *Reporter) report(ctx context.Context) error {
 			break
 		}
 	}
-	heartbeat := (now - WindowSeconds) - (now-WindowSeconds)%WindowSeconds
+	heartbeat := (now - 2*WindowSeconds) - (now-2*WindowSeconds)%WindowSeconds
 	if sendErr == nil && len(groups) == 0 && heartbeat >= 0 {
 		if err := r.sendGroup(ctx, httpClient, heartbeat, nil, accountIDs); err != nil {
 			sendErr = err
@@ -272,10 +263,18 @@ func (r *Reporter) staleSweep(ctx context.Context) int {
 		r.deps.Log.Error("acctusage: stale sweep could not list sandboxes", zap.Error(err))
 		return 0
 	}
+	accountIDs, err := r.accountSandboxesByState(ctx, sbs)
+	if err != nil {
+		r.deps.Log.Error("acctusage: stale sweep could not read the ledger", zap.Error(err))
+		return 0
+	}
 	stopped := 0
 	now := r.deps.Now().Unix()
 	for _, sb := range sbs {
-		if !strings.EqualFold(sb.State, "started") || !billingmode.IsAccount(sb.Labels) {
+		if _, ok := accountIDs[sb.ID]; !ok {
+			continue
+		}
+		if !strings.EqualFold(sb.State, "started") {
 			continue
 		}
 		if queued, ok := r.staleQueued[sb.ID]; ok && now-queued < 300 {
@@ -314,27 +313,63 @@ func (r *Reporter) pendingGroups(ctx context.Context, now int64) ([][]Window, er
 	return groups, nil
 }
 
-func (r *Reporter) accountSandboxes(ctx context.Context) (map[string]bool, error) {
+func sandboxAtRest(state string) bool {
+	return strings.EqualFold(state, "stopped") ||
+		strings.EqualFold(state, "stopping") ||
+		strings.EqualFold(state, "archived") ||
+		strings.EqualFold(state, "archiving") ||
+		strings.EqualFold(state, "destroyed") ||
+		strings.EqualFold(state, "destroying")
+}
+
+func (r *Reporter) accountSandboxes(ctx context.Context) (map[string]string, error) {
 	sbs, err := r.deps.Lister.ListSandboxes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]bool, len(sbs))
-	for _, sb := range sbs {
-		if billingmode.IsAccount(sb.Labels) {
-			out[sb.ID] = true
-		}
-	}
-	return out, nil
+	return r.accountSandboxesByState(ctx, sbs)
 }
 
-func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int64, windows []Window, accountIDs map[string]bool) error {
+func (r *Reporter) accountSandboxesByState(ctx context.Context, sbs []daytona.Sandbox) (map[string]string, error) {
+	recs, err := r.deps.Ledger.Records(ctx)
+	if err != nil {
+		return nil, err
+	}
+	open := make(map[string]bool, len(recs))
+	for _, rec := range recs {
+		if !rec.Closed {
+			open[rec.SandboxID] = true
+		}
+	}
+	states := make(map[string]string, len(sbs))
+	for _, sb := range sbs {
+		if billingmode.IsAccountSandbox(sb.Labels, open[sb.ID]) {
+			states[sb.ID] = sb.State
+		}
+	}
+	return states, nil
+}
+
+func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int64, windows []Window, accountIDs map[string]string) error {
 	body := reportBody{WindowStart: start, WindowEnd: start + WindowSeconds, Items: []ReportItem{}}
+	finalWindows := make([]Window, 0, len(windows))
 	for _, w := range windows {
+		raw, ok, err := r.deps.Ledger.HandOverWindow(ctx, w.SandboxID, w.Start)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		var hw Window
+		if err := json.Unmarshal(raw, &hw); err != nil {
+			return err
+		}
+		finalWindows = append(finalWindows, hw)
 		body.Items = append(body.Items, ReportItem{
-			SandboxID: w.SandboxID, OrderID: w.OrderID, AccountID: w.AccountID,
-			CPU: w.CPU, MemGB: w.MemGB, DiskGB: w.DiskGB,
-			RunSecs: w.RunSecs, Present: w.Present, Closed: w.Closed,
+			SandboxID: hw.SandboxID, OrderID: hw.OrderID, AccountID: hw.AccountID,
+			CPU: hw.CPU, MemGB: hw.MemGB, DiskGB: hw.DiskGB,
+			RunSecs: hw.RunSecs, Present: hw.Present, Closed: hw.Closed,
 		})
 	}
 	raw, err := json.Marshal(body)
@@ -359,10 +394,10 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	defer resp.Body.Close()
 	answerBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
-		for _, w := range windows {
-			r.deps.Ledger.MoveQueuedAside(ctx, w) //nolint:errcheck
-			if w.Closed {
-				r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
+		for _, w := range finalWindows {
+			if err := r.deps.Ledger.SettleAside(ctx, w); err != nil {
+				r.deps.Log.Error("acctusage: could not set a refused window aside; it is sent again", zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
+				return err
 			}
 		}
 		r.deps.Log.Error("acctusage: report refused by the broker; moved aside", zap.Int("status", resp.StatusCode), zap.Int("windows", len(windows)))
@@ -382,21 +417,22 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 		reported[w.SandboxID] = true
 	}
 	for id, verdict := range answer.Sandboxes {
-		if verdict.Verdict == "stop" && reported[id] && accountIDs[id] {
-			if err := r.deps.QueueStop(ctx, id, verdict.Reason); err != nil {
-				r.deps.Log.Error("acctusage: verdict stop", zap.String("sandbox", id), zap.Error(err))
-			}
-		}
-	}
-	for _, w := range windows {
-		if err := r.deps.Ledger.MarkWindowAcked(ctx, w); err != nil {
-			r.deps.Log.Error("acctusage: could not record the acknowledgement; the window stays queued",
-				zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
+		if verdict.Verdict != "stop" || !reported[id] {
 			continue
 		}
-		r.deps.Ledger.RemoveQueued(ctx, w) //nolint:errcheck
-		if w.Closed {
-			r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
+		state, ok := accountIDs[id]
+		if !ok || sandboxAtRest(state) {
+			continue
+		}
+		if err := r.deps.QueueStop(ctx, id, verdict.Reason); err != nil {
+			r.deps.Log.Error("acctusage: verdict stop", zap.String("sandbox", id), zap.Error(err))
+		}
+	}
+	for _, w := range finalWindows {
+		if err := r.deps.Ledger.SettleAck(ctx, w); err != nil {
+			r.deps.Log.Error("acctusage: could not record the acknowledgement; the window is sent again",
+				zap.String("sandbox", w.SandboxID), zap.Int64("window", w.Start), zap.Error(err))
+			return err
 		}
 	}
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
@@ -411,7 +447,11 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	}
 	var pins []string
 	if r.deps.TLSPins != nil {
-		pins = r.deps.TLSPins(ctx)
+		var err error
+		pins, err = r.deps.TLSPins(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(pins) == 0 {
 		return nil, errNoPin
@@ -420,30 +460,17 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	if r.client != nil && r.clientPins == key {
 		return r.client, nil
 	}
+	tlsCfg, err := appauth.PinnedTLSConfig(pins)
+	if err != nil {
+		return nil, err
+	}
 	if r.client != nil {
 		r.client.CloseIdleConnections()
 	}
-	allowed := map[string]bool{}
-	for _, p := range pins {
-		allowed[strings.ToLower(p)] = true
-	}
 	transport := &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12,
-			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-				for _, raw := range rawCerts {
-					cert, err := x509.ParseCertificate(raw)
-					if err != nil {
-						continue
-					}
-					spki := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-					if allowed[fmt.Sprintf("%x", spki)] {
-						return nil
-					}
-				}
-				return errNoPin
-			},
-		},
+		DialContext:       (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+		TLSClientConfig:   tlsCfg,
+		ForceAttemptHTTP2: true,
 	}
 	r.client = &http.Client{Transport: transport, Timeout: 2 * time.Minute}
 	r.clientPins = key
@@ -487,29 +514,12 @@ func (l *Ledger) OldestQueuedStart(ctx context.Context) (int64, bool, error) {
 	return start, true, nil
 }
 
-func (l *Ledger) MarkWindowAcked(ctx context.Context, w Window) error {
-	return ackedRaiseScript.Run(ctx, l.rdb, []string{ackedKeyPrefix + w.SandboxID}, w.Start).Err()
-}
-
-func (l *Ledger) RemoveQueued(ctx context.Context, w Window) error {
-	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
-	pipe := l.rdb.Pipeline()
-	pipe.Del(ctx, windowKey(w.SandboxID, w.Start))
-	pipe.ZRem(ctx, windowQueueKey, member)
-	pipe.ZRem(ctx, windowIndexKey, member)
-	_, err := pipe.Exec(ctx)
-	return err
-}
-
-func (l *Ledger) MoveQueuedAside(ctx context.Context, w Window) error {
-	member := fmt.Sprintf("%s:%d", w.SandboxID, w.Start)
-	return l.rdb.ZRem(ctx, windowQueueKey, member).Err()
-}
-
 func (l *Ledger) RetireRecord(ctx context.Context, sandboxID string) error {
-	pipe := l.rdb.Pipeline()
+	pipe := l.rdb.TxPipeline()
 	pipe.Del(ctx, ledgerKey(sandboxID))
 	pipe.Del(ctx, ackedKeyPrefix+sandboxID)
+	pipe.Del(ctx, handoverKeyPrefix+sandboxID)
+	pipe.Del(ctx, asideKeyPrefix+sandboxID)
 	pipe.ZRem(ctx, ledgerIndexKey, sandboxID)
 	_, err := pipe.Exec(ctx)
 	return err

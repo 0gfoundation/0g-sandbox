@@ -16,7 +16,6 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
-	"github.com/0gfoundation/0g-sandbox/internal/events"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -38,7 +37,7 @@ type AccountRoute struct {
 	Ledger       *acctusage.Ledger
 	Rate         AccountRate
 	MaxStaleSecs int64
-	Retire       func(ctx context.Context, orderID, reason string, force bool) (*acctusage.RetireResult, error)
+	Retire       func(ctx context.Context, req acctusage.RetireRequest) (*acctusage.RetireResult, error)
 	Orders       func(ctx context.Context) ([]acctusage.OrderView, bool, error)
 }
 
@@ -78,7 +77,7 @@ func (h *Handler) accountOrdersList(c *gin.Context) {
 		return
 	}
 	if h.Account.Orders == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
+		c.JSON(http.StatusNotFound, gin.H{"error": "account route's sampler is not running"})
 		return
 	}
 	orders, truncated, err := h.Account.Orders(c.Request.Context())
@@ -140,40 +139,28 @@ func (h *Handler) accountOrderRetire(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "a non-empty reason is required"})
 		return
 	}
-	res, err := h.Account.Retire(c.Request.Context(), orderID, body.Reason, body.Force)
+	res, err := h.Account.Retire(c.Request.Context(), acctusage.RetireRequest{
+		OrderID: orderID, Reason: body.Reason, Wallet: c.GetString("wallet_address"), Force: body.Force,
+	})
 	if err != nil {
 		var exists *acctusage.SandboxExistsError
 		switch {
 		case errors.Is(err, acctusage.ErrOrderNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
-			return
 		case errors.Is(err, acctusage.ErrOrderClosed):
 			c.JSON(http.StatusConflict, gin.H{"error": "order_closed"})
-			return
 		case errors.As(err, &exists):
 			c.JSON(http.StatusConflict, gin.H{"error": "sandbox_exists", "state": exists.State})
-			return
 		case errors.Is(err, acctusage.ErrLookupUnavailable):
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
-			return
 		case errors.Is(err, acctusage.ErrLockBusy):
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sampler busy"})
-			return
+		case errors.Is(err, acctusage.ErrRetireNotRecorded):
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: the store did not confirm the retire; it may still be carried out within 15 seconds, so look at GET /api/account/orders before anything else, then repeat it"})
 		default:
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "retire failed"})
-			return
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "the retire is recorded but not finished yet; it is finished on its own, or repeat it"})
 		}
-	}
-	reason := body.Reason
-	if res.StopQueued {
-		reason += "; forced retire: a stop was queued for the sandbox"
-	}
-	pushErr := events.Push(c.Request.Context(), h.rdb, events.Event{
-		Type: events.TypeOrderRetired, Message: reason,
-		SandboxID: res.Record.SandboxID, User: c.GetString("wallet_address"), OrderID: orderID,
-	})
-	if pushErr != nil {
-		h.log.Error("account route: the retire reason could not reach the audit log", zap.Error(pushErr))
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"order_id": orderID, "sandbox_id": res.Record.SandboxID, "state": "retired", "stop_queued": res.StopQueued})
 }
@@ -370,6 +357,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		cancel()
 		if issuerErr != nil || ctxErr != nil {
 			freeOrder()
+			h.log.Warn("sealed issuer authentication failed", zap.Error(issuerErr), zap.Error(ctxErr), zap.String("order_id", p.OrderID))
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sealed issuer authentication unavailable"})
 			return
 		}
@@ -380,6 +368,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
+			h.log.Error("InjectSeal failed", zap.Error(err), zap.String("order_id", p.OrderID))
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "seal initialization failed"})
 			return
 		}
@@ -437,6 +426,43 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		freeOrder()
 	}
 
+	if _, requestedPorts, _ := parsePublicPorts(modified); requestedPorts && result.StatusCode >= 200 && result.StatusCode < 300 {
+		decorated, supported, derr := decoratePublicPorts(respBytes)
+		if derr == nil && !supported {
+			id := extractID(respBytes)
+			if id != "" {
+				ctx := context.WithoutCancel(c.Request.Context())
+				if merr := h.Account.Ledger.MarkDeleteIntent(ctx, id); merr != nil {
+					h.log.Error("acctusage: mark delete intent after dropped publicPorts", zap.String("id", id), zap.Error(merr))
+				}
+				delReq := httptest.NewRequest(http.MethodDelete, "/api/sandbox/"+id, nil).WithContext(ctx)
+				deleted := httptest.NewRecorder()
+				h.rp.ServeHTTP(deleted, delReq)
+				if deleted.Code >= 300 && deleted.Code != http.StatusNotFound {
+					h.log.Error("account route: a sandbox that came back without its publicPorts could not be deleted; it is stopped as the sandbox of a closed order",
+						zap.String("id", id), zap.Int("status", deleted.Code))
+				}
+				led.SandboxID = id
+				led.State = orderStateClosed
+				led.ClosedAt = time.Now().Unix()
+				ledBytes, _ := json.Marshal(led)
+				setCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				if err := h.rdb.Set(setCtx, orderKey, string(ledBytes), 0).Err(); err != nil {
+					h.log.Error("acctusage: order key write after dropped publicPorts", zap.String("id", id), zap.Error(err))
+				}
+				cancel()
+				h.log.Error("publicPorts requested but Daytona backend dropped the field — fork images not deployed?", zap.String("id", id))
+				c.JSON(http.StatusBadGateway, gin.H{
+					"error": "publicPorts is not supported by this provider's Daytona backend; the sandbox was not started",
+				})
+				return
+			}
+		}
+		if derr == nil {
+			respBytes = decorated
+		}
+	}
+
 	for k, vs := range result.Header {
 		if strings.EqualFold(k, "Content-Length") {
 			continue
@@ -492,7 +518,11 @@ func (h *Handler) accountList(c *gin.Context) {
 	want := "acct:" + p.AccountID
 	var out []daytona.Sandbox
 	for _, s := range sandboxes {
-		if s.Labels[ownerLabel] == want && billingmode.IsAccount(s.Labels) {
+		recordOwns := false
+		if rec, rerr := h.Account.Ledger.Get(c.Request.Context(), s.ID); rerr == nil {
+			recordOwns = rec.AccountID == p.AccountID
+		}
+		if billingmode.IsAccountSandbox(s.Labels, recordOwns) && (s.Labels[ownerLabel] == want || recordOwns) {
 			out = append(out, s)
 		}
 	}
@@ -506,11 +536,23 @@ func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, 
 		return p, false
 	}
 	sb, err := h.dtona.GetSandbox(c.Request.Context(), id)
-	if err != nil {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+	if errors.Is(err, daytona.ErrNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox not found"})
 		return p, false
 	}
-	if !billingmode.IsAccount(sb.Labels) || sb.Labels[ownerLabel] != "acct:"+p.AccountID {
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
+		return p, false
+	}
+	recordOwns := false
+	rec, rerr := h.Account.Ledger.Get(c.Request.Context(), id)
+	if rerr == nil {
+		recordOwns = rec.AccountID == p.AccountID
+	} else if !acctusage.Absent(rerr) && !billingmode.IsAccount(sb.Labels) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
+		return p, false
+	}
+	if !billingmode.IsAccountSandbox(sb.Labels, recordOwns) || sb.Labels[ownerLabel] != "acct:"+p.AccountID && !recordOwns {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return p, false
 	}
@@ -565,7 +607,15 @@ func (h *Handler) accountStart(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
 		return
 	}
-	order, found, orderErr := h.Account.Ledger.OrderState(c.Request.Context(), sb.Labels[orderLabel])
+	storedRate := sb.Labels[rateLabel]
+	orderKey := sb.Labels[orderLabel]
+	if rec, rerr := h.Account.Ledger.Get(c.Request.Context(), id); rerr == nil {
+		storedRate = rec.Rate
+		if orderKey == "" {
+			orderKey = rec.OrderID
+		}
+	}
+	order, found, orderErr := h.Account.Ledger.OrderState(c.Request.Context(), orderKey)
 	if orderErr != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
 		return
@@ -578,8 +628,8 @@ func (h *Handler) accountStart(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
 		return
 	}
-	if p.Rate == nil || p.Rate.String() != sb.Labels[rateLabel] {
-		stored := parseRateLabel(sb.Labels[rateLabel])
+	if p.Rate == nil || p.Rate.String() != storedRate {
+		stored := parseRateLabel(storedRate)
 		h.answerAccountRateConflict(c, stored)
 		return
 	}
