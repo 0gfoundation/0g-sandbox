@@ -20,6 +20,10 @@ func TestD5ALimitThatIsPresentIsRefusedWithTheFieldNamed(t *testing.T) {
 		{"max hourly not a number", map[string]any{"max_hourly_micros": "1000"}, "max_hourly_micros"},
 		{"max rate empty", map[string]any{"max_rate": map[string]any{}}, "max_rate"},
 		{"max rate negative", map[string]any{"max_rate": map[string]any{"cpu_ksec_micros": -1}}, "cpu_ksec_micros"},
+		{"an empty provider", map[string]any{"provider_app_id": ""}, "provider_app_id"},
+		{"no provider", map[string]any{"provider_app_id": nil}, "provider_app_id"},
+		{"an empty size", map[string]any{"size": map[string]any{}}, "size"},
+		{"no size", map[string]any{"size": nil}, "size"},
 		{"max rate unknown field", map[string]any{"max_rate": map[string]any{"surprise": 1}}, "surprise"},
 	}
 	for _, tc := range cases {

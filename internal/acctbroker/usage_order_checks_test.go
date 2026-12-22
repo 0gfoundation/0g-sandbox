@@ -60,7 +60,8 @@ func TestUsagePlacingOrderWithSandboxIsNeverBilled(t *testing.T) {
 func TestUsageWindowBeforeOrderOpenedIsRefused(t *testing.T) {
 	f := newUsageFixture(t)
 	late := openOrder("ord-late", "prov-1", "sbx-late", "acc-1", "pr-1", "key-1")
-	late.OpenedAt = f.br.Now().Unix() + 120
+	late.CreatedAt = f.br.Now().Unix() + 121
+	late.OpenedAt = late.CreatedAt
 	if err := f.store.CreateOrder(context.Background(), late); err != nil {
 		t.Fatal(err)
 	}
