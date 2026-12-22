@@ -27,7 +27,10 @@ const (
 	SignatureHeader  = "X-App-Signature"
 	nonceHexLen      = 32
 	maxFutureSeconds = 300
-	maxBodyBytes     = 32 << 20
+	// A caller signs for less than the callee accepts, so a clock that runs up
+	// to three minutes ahead of the callee's still produces valid requests.
+	signSeconds  = 120
+	maxBodyBytes = 32 << 20
 )
 
 var (
@@ -104,7 +107,7 @@ func SignWithNonce(key *ecdsa.PrivateKey, appID, audience, method, pathAndQuery 
 		Action:     method + ":" + pathAndQuery,
 		Audience:   audience,
 		BodySHA256: BodySum(body),
-		ExpiresAt:  now.Add(maxFutureSeconds * time.Second).Unix(),
+		ExpiresAt:  now.Add(signSeconds * time.Second).Unix(),
 		Nonce:      nonce,
 		Payload:    payload,
 		Type:       TypeV1,
