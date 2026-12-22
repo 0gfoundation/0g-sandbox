@@ -1,0 +1,82 @@
+# The two real images in production mode (no MOCK_TEE), around fakes for tapp,
+# the chain and Daytona. The network uses a public-looking range because the
+# broker refuses to call a provider at a private address.
+name: prodmode
+networks:
+  net:
+    ipam:
+      config:
+        - subnet: ${PRODMODE_NET:-45.90.11}.0/24
+volumes:
+  sock_provider:
+  sock_broker:
+  broker_data:
+services:
+  fakes:
+    image: prodmode-fakes:local
+    build:
+      context: ../..
+      dockerfile: test/prodmode/Dockerfile.fakes
+    environment:
+      LEASE_SECS: ${LEASE_SECS:-60}
+      SOCKET_MODE: ${SOCKET_MODE:-0660}
+    volumes:
+      - sock_provider:/run/provider
+      - sock_broker:/run/broker
+    networks: { net: { ipv4_address: "${PRODMODE_NET:-45.90.11}.10", aliases: [registry] } }
+    ports: ["127.0.0.1:${PRODMODE_CONTROL_PORT:-19000}:9000"]
+  redis:
+    image: redis:7-alpine
+    networks: { net: { ipv4_address: "${PRODMODE_NET:-45.90.11}.11" } }
+  provider:
+    image: prodmode-provider:local
+    build: { context: ../.., target: sandbox }
+    depends_on: [fakes, redis]
+    environment:
+      BACKEND_TAPP_SOCKET: /run/tapp/tapp.sock
+      BACKEND_APP_NAME: prov-app
+      PROVIDER_KEY_SOURCE: kms
+      TLS_ENABLED: "true"
+      PORT: "8443"
+      REDIS_ADDR: ${PRODMODE_NET:-45.90.11}.11:6379
+      RPC_URL: http://${PRODMODE_NET:-45.90.11}.10:8545
+      CHAIN_ID: "16602"
+      SETTLEMENT_CONTRACT: "0x00000000000000000000000000000000000000c1"
+      TAPP_REGISTRY: "0x00000000000000000000000000000000000000a1"
+      DAYTONA_API_URL: http://${PRODMODE_NET:-45.90.11}.10:3000
+      DAYTONA_ADMIN_KEY: prodmode
+      REGISTRY_URL: http://registry:6000
+      SEALED_ONLY: "true"
+      PROXY_DOMAIN: preview.example
+      BROKER_APP_ID: broker-app
+      ACCOUNT_BROKER_URL: https://${PRODMODE_NET:-45.90.11}.21:8443
+      ACCOUNT_MAX_STALE_SECS: ${ACCOUNT_MAX_STALE_SECS:-180}
+      PRICE_USD_CPU_KSEC_MICROS: "1000"
+      PRICE_USD_MEM_GB_KSEC_MICROS: "2000"
+      PRICE_USD_DISK_GB_KMIN_MICROS: "3000"
+    volumes:
+      - sock_provider:/run/tapp
+    networks: { net: { ipv4_address: "${PRODMODE_NET:-45.90.11}.20" } }
+    ports: ["127.0.0.1:${PRODMODE_PROVIDER_PORT:-18420}:8443"]
+  broker:
+    image: prodmode-broker:local
+    build: { context: ../.., target: acctbroker }
+    # The image runs as nobody and the tapp socket is root:root 0660.
+    group_add: ["0"]
+    depends_on: [fakes]
+    environment:
+      BACKEND_TAPP_SOCKET: /run/tapp/tapp.sock
+      BACKEND_APP_NAME: broker-app
+      BROKER_APP_ID: broker-app
+      PORT: "8443"
+      DB_PATH: /data/acctbroker.db
+      RPC_URL: http://${PRODMODE_NET:-45.90.11}.10:8545
+      CHAIN_ID: "16602"
+      TAPP_REGISTRY: "0x00000000000000000000000000000000000000a1"
+      ACCOUNT_FAKE_FILE: /etc/account/fake.json
+    volumes:
+      - sock_broker:/run/tapp
+      - broker_data:/data
+      - ./account.json:/etc/account/fake.json:ro
+    networks: { net: { ipv4_address: "${PRODMODE_NET:-45.90.11}.21" } }
+    ports: ["127.0.0.1:${PRODMODE_BROKER_PORT:-18421}:8443"]
