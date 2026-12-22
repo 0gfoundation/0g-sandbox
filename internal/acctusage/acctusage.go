@@ -314,6 +314,8 @@ type Sampler struct {
 	lockCh         chan struct{}
 	lockWaited     func()
 	missingAlertAt map[string]int64
+	absentFirst    map[string]int64
+	absentLast     map[string]int64
 	lookupCursor   int
 }
 
@@ -329,6 +331,8 @@ func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logg
 		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
 		adoptionAlerts: map[string]int64{},
 		missingAlertAt: map[string]int64{},
+		absentFirst:    map[string]int64{},
+		absentLast:     map[string]int64{},
 		lockCh:         lockCh,
 	}
 }
@@ -438,7 +442,8 @@ func (s *Sampler) Tick(ctx context.Context) error {
 		}
 		sb, seen := raw[rec.SandboxID]
 		if seen {
-			missingRule := rec.MissingSince > 0 && (win-rec.MissingSince) > reappearanceGapSecs
+			missingRule := rec.MissingSince > 0 && (win-rec.MissingSince) > reappearanceGapSecs &&
+				s.absentLast[rec.SandboxID]-s.absentFirst[rec.SandboxID] >= reappearanceGapSecs
 			if rec.MissingSince != 0 {
 				rec.MissingSince = 0
 				if err := s.ledger.Save(ctx, rec); err != nil {
@@ -666,6 +671,8 @@ func (s *Sampler) confirmMissing(ctx context.Context, recs []*Record, present ma
 
 func (s *Sampler) noteBack(sandboxID string) {
 	delete(s.missingAlertAt, sandboxID)
+	delete(s.absentFirst, sandboxID)
+	delete(s.absentLast, sandboxID)
 }
 
 func (s *Sampler) noteMissing(ctx context.Context, rec *Record, now int64) {
@@ -675,6 +682,10 @@ func (s *Sampler) noteMissing(ctx context.Context, rec *Record, now int64) {
 			s.log.Error("acctusage: mark missing", zap.String("sandbox", rec.SandboxID), zap.Error(err))
 		}
 	}
+	if s.absentFirst[rec.SandboxID] == 0 {
+		s.absentFirst[rec.SandboxID] = now
+	}
+	s.absentLast[rec.SandboxID] = now
 	last, alerted := s.missingAlertAt[rec.SandboxID]
 	if now-rec.MissingSince >= missingConfirmAlertSecs && (!alerted || now-last >= missingRepeatAlertSecs) {
 		s.missingAlertAt[rec.SandboxID] = now
@@ -740,6 +751,8 @@ func (s *Sampler) recordSample(ctx context.Context, rec *Record, win int64, star
 func (s *Sampler) forgetState(sandboxID string) {
 	delete(s.missingAlertAt, sandboxID)
 	delete(s.closedOrderStops, sandboxID)
+	delete(s.absentFirst, sandboxID)
+	delete(s.absentLast, sandboxID)
 }
 
 func (s *Sampler) closeWithIntent(ctx context.Context, rec *Record, win, now int64) {
