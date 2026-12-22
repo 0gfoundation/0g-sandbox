@@ -589,7 +589,7 @@ go run ./cmd/user/ create \
   [--key       <hex>] \
   [--snapshot  <snapshot-name>] \
   [--name      <display-name>] \
-  [--provider-app <broker-app-id>] \
+  [--provider-app <provider-app-id>] \
   [--providers <a,b,…>] \
   [--max-hourly-usd <decimal>] \
   [--size <cpu,mem_gb,disk_gb>]
@@ -606,10 +606,6 @@ go run ./cmd/user/ create \
 | `--providers` | — | Account broker only: provider app ids the broker may choose from, comma-separated |
 | `--max-hourly-usd` | — | Account broker only: refuse a sandbox that costs more than this per hour, in US dollars; exact to six decimals (`0.1` = 100000 micro-dollars). Zero, negative, or finer values are refused before anything is sent |
 | `--size` | — | Account broker only: the exact size the sandbox must have, `cpu,mem_gb,disk_gb` (e.g. `2,4,10`) |
-| `--class` | — | Preset resource class: `small`, `medium`, or `large` |
-| `--cpu` | — | CPU cores (overrides `--class`) |
-| `--memory` | — | Memory in GB (overrides `--class`) |
-| `--disk` | — | Disk in GB (overrides `--class`) |
 | `--sealed` | `false` | Create a sealed sandbox: injects TEE attestation, blocks SSH and toolbox access |
 | `--ports` | — | Comma-separated public port allowlist (e.g. `8080,3000`). Only these ports are publicly reachable; all others require preview auth. Empty = all ports public. Max 16; system ports 22222/2280/33333 rejected; immutable after create; sealed sandboxes must include 8080 |
 
@@ -718,12 +714,13 @@ go run ./cmd/user/ snapshots \
 
 #### `listings`
 
-The price list of an account broker (`GET /v1/listings`, key not needed —
-that is what a create against a broker costs before paying). One line per
-provider and snapshot, cheapest first, with the price per hour the broker
-locked in; a provider that offers only sealed sandboxes says `sealed only`,
-and a suspended provider gets one line with its reason and no price. Pointed
-at a provider (404/403) it says that the address is not an account broker.
+The price list of an account broker (`GET /v1/listings`); no key needed. One
+line per provider and snapshot, cheapest first, with what a sandbox from it
+costs per hour while it runs. The price is fixed when the sandbox is created: a
+later change of the list does not touch it. A provider that offers only sealed
+sandboxes says `sealed only`; a suspended one gets one line with its reason and
+no price. Pointed at a provider (404/403) the command says that the address is
+not an account broker.
 
 ```bash
 go run ./cmd/user/ listings \
@@ -762,7 +759,7 @@ go run ./cmd/user/ create --api $BROKER --snapshot s-base \
 # Provider prov-1, $0.0378 per hour
 # Created sandbox: { "id": "sbx-7", … }
 
-# 3. Lifecyle as against a provider; a delete the provider did not
+# 3. Lifecycle as against a provider; a delete the provider did not
 #    confirm yet says so.
 go run ./cmd/user/ list --api $BROKER
 go run ./cmd/user/ stop --api $BROKER --id sbx-7
@@ -771,11 +768,14 @@ go run ./cmd/user/ delete --api $BROKER --id sbx-7
 # Deleting sandbox sbx-7: the provider has not confirmed it yet
 ```
 
-Errors answer in plain sentences: `unauthorized` says to check the clock and
-that `--api` is the right server, `no_provider` says how many providers each
-exclusion removed, `create_unanswered` says to look at `list` in a few minutes
-before creating again (a sandbox that still appears is removed by the broker),
-and `account_unavailable` is the one worth a retry.
+Errors come as one plain sentence with the code behind it: an account without
+money, a balance that does not cover the sandbox (what it needs and what is
+left), a key that is not accepted, no provider within the limits (how many each
+limit excluded), a price that changed in between, or a create that was sent and
+not answered (look at `list` in a few minutes before you create again; the
+broker removes a sandbox that still appears). `exec`, `toolbox` and `ssh-access`
+do not work through a broker: an account sandbox is reached through its public
+ports.
 
 ---
 

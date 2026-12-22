@@ -5,12 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 	var answer struct {
-		Error    string                 `json:"error"`
-		Excluded map[string]json.Number `json:"excluded"`
+		Error        string                 `json:"error"`
+		Reason       string                 `json:"reason"`
+		Field        string                 `json:"field"`
+		NeededMicros int64                  `json:"needed_micros"`
+		LeftMicros   int64                  `json:"left_micros"`
+		Excluded     map[string]json.Number `json:"excluded"`
+		Tried        []struct {
+			ProviderAppID string `json:"provider_app_id"`
+			Status        int    `json:"status"`
+			Error         string `json:"error"`
+		} `json:"tried"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil || answer.Error == "" {
 		return "", "", false
@@ -20,7 +30,42 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		return "the signature was not accepted: check the clock and that --api is the right server", answer.Error, true
 	case "unknown_key":
 		return "no 0G account knows this key", answer.Error, true
-	case "key_not_usable":
+	case "verdict":
+		if answer.Reason == "no_funds" {
+			return "the account has no money left: top it up, then try again", answer.Error, true
+		}
+		return "the account may not run sandboxes now: " + answer.Reason, answer.Error, true
+	case "insufficient_balance":
+		sentence := "the account's money does not cover ten minutes of this sandbox and of what it already runs"
+		if answer.NeededMicros > 0 {
+			sentence += fmt.Sprintf(": needs $%s, has $%s", microsToDollars(answer.NeededMicros), microsToDollars(answer.LeftMicros))
+		}
+		return sentence, answer.Error, true
+	case "bad_request":
+		if answer.Field == "" {
+			return "", "", false
+		}
+		return "the server does not accept " + answer.Field, answer.Error, true
+	case "not_offered":
+		return "account sandboxes have no exec, toolbox or SSH: they are reached through their public ports", answer.Error, true
+	case "create_failed":
+		sentence := "no provider could create it"
+		parts := make([]string, 0, len(answer.Tried))
+		for _, p := range answer.Tried {
+			switch {
+			case p.Status == 0:
+				parts = append(parts, p.ProviderAppID+" could not be reached")
+			case p.Error == "":
+				parts = append(parts, fmt.Sprintf("%s answered %d", p.ProviderAppID, p.Status))
+			default:
+				parts = append(parts, fmt.Sprintf("%s answered %d (%s)", p.ProviderAppID, p.Status, p.Error))
+			}
+		}
+		if len(parts) > 0 {
+			sentence += ": " + strings.Join(parts, ", ")
+		}
+		return sentence, answer.Error, true
+	case "key_not_usable", "key_unusable":
 		return "this key is expired, suspended, or not allowed to use sandboxes", answer.Error, true
 	case "no_provider":
 		sentence := "no provider can serve this create"
@@ -34,7 +79,7 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 			for _, name := range names {
 				parts = append(parts, fmt.Sprintf("%s=%s", name, answer.Excluded[name].String()))
 			}
-			sentence += "; excluded: " + joinComma(parts)
+			sentence += "; excluded: " + strings.Join(parts, ", ")
 		}
 		return sentence, answer.Error, true
 	case "size_mismatch":
@@ -49,17 +94,6 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		return "the provider did not answer the create in time: look at list in a few minutes before you create again; a sandbox that still appears is removed by the broker", answer.Error, true
 	}
 	return "", "", false
-}
-
-func joinComma(parts []string) string {
-	out := ""
-	for i, p := range parts {
-		if i > 0 {
-			out += ", "
-		}
-		out += p
-	}
-	return out
 }
 
 func statusFailure(action string, status int, body []byte) string {

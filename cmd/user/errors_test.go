@@ -7,9 +7,9 @@ import (
 
 func TestUserErrorsSayWhatAPersonCanDo(t *testing.T) {
 	tests := []struct {
-		code   string
-		body   string
-		says   string
+		code string
+		body string
+		says string
 	}{
 		{"unauthorized", `{"error":"unauthorized"}`,
 			"the signature was not accepted: check the clock and that --api is the right server"},
