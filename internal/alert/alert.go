@@ -51,6 +51,7 @@ const (
 	KindSandboxIdReused           Kind = "sandbox_id_reused"
 	KindInvalidSandboxID          Kind = "invalid_sandbox_id"
 	KindQueuedDeleteHitsOpenOrder Kind = "queued_delete_hits_open_order"
+	KindLeftoverDeleteCap         Kind = "leftover_delete_cap"
 	KindWorkerPanic               Kind = "worker_panic"
 )
 

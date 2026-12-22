@@ -18,6 +18,8 @@ const (
 	deleteGiveUpAfter     = 24 * time.Hour
 	deleteRetrySamePeriod = time.Minute
 	perProviderInflight   = 4
+	maxPassInflight       = 64
+	maxLeftoverDeletes    = 3
 	stuckOrderGiveUp      = 30 * time.Minute
 )
 
@@ -109,51 +111,73 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	limiter := newDeleteLimiter()
+	return b.runDeletePass(ctx, rows)
+}
+
+func (b *Broker) passLimiter(kind string) *deleteLimiter {
+	b.passLimsMu.Lock()
+	defer b.passLimsMu.Unlock()
+	if b.passLims == nil {
+		b.passLims = map[string]*deleteLimiter{}
+	}
+	l, ok := b.passLims[kind]
+	if !ok {
+		l = newDeleteLimiter()
+		b.passLims[kind] = l
+	}
+	return l
+}
+
+func groupByProvider[T any](rows []T, provider func(T) string) (map[string][]T, []string) {
+	groups := map[string][]T{}
+	order := []string{}
+	for i := range rows {
+		prov := provider(rows[i])
+		if _, ok := groups[prov]; !ok {
+			order = append(order, prov)
+			groups[prov] = nil
+		}
+		groups[prov] = append(groups[prov], rows[i])
+	}
+	return groups, order
+}
+
+func acquireChanUntil(ch chan struct{}, deadline time.Time) bool {
+	for {
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return false
+		}
+		select {
+		case ch <- struct{}{}:
+			return true
+		case <-time.After(wait):
+			return false
+		}
+	}
+}
+
+func (b *Broker) runDeletePass(ctx context.Context, rows []ProviderDelete) error {
 	deadline := b.PassDeadline
 	if deadline <= 0 {
 		deadline = 50 * time.Second
 	}
 	passDeadline := time.Now().Add(deadline)
+	groups, order := groupByProvider(rows, func(r ProviderDelete) string { return r.ProviderAppID })
+	limiter := b.passLimiter("deletes")
+	global := make(chan struct{}, maxPassInflight)
 	var wg sync.WaitGroup
-	for i := range rows {
-		row := rows[i]
-		listing, err := b.Store.GetListing(ctx, row.ProviderAppID)
-		if err != nil {
-			continue
-		}
-		payload, err := b.Store.ProviderDeletePayload(ctx, row.ID)
-		if err != nil {
-			continue
-		}
-		if !b.claimDeleteInflight(row.ID) {
-			continue
-		}
-		if !limiter.acquireUntil(row.ProviderAppID, passDeadline) {
-			b.releaseDeleteInflight(row.ID)
-			continue
-		}
+	for _, prov := range order {
 		wg.Add(1)
-		go func() {
+		go func(prov string, group []ProviderDelete) {
 			defer wg.Done()
-			defer limiter.release(row.ProviderAppID)
-			defer b.releaseDeleteInflight(row.ID)
-			defer func() {
-				if r := recover(); r != nil {
-					zap.L().Error("a provider delete worker panicked; the delete is retried on its next schedule",
-						zap.Int64("id", row.ID), zap.Any("panic", r))
-					attempts := row.Attempts + 1
-					if err := b.Store.SaveProviderDeleteAttempt(context.WithoutCancel(ctx), row.ID, attempts,
-						b.Now().Unix()+deleteBackoff(attempts)); err != nil {
-						zap.L().Warn("could not schedule the next provider delete try", zap.Int64("id", row.ID), zap.Error(err))
-					}
-					b.alertNow(alert.KindWorkerPanic, "a provider delete worker panicked; the delete was counted as a failed attempt",
-						map[string]any{"worker": "provider_delete", "id": row.ID, "panic": fmt.Sprint(r)})
-				}
-			}()
-			b.tryProviderDelete(context.WithoutCancel(ctx), listing, &row, payload)
-		}()
+			b.processProviderDeleteGroup(ctx, limiter, prov, group, global, passDeadline)
+		}(prov, groups[prov])
 	}
+	return waitPass(ctx, &wg, deadline, "provider delete pass hit its deadline; stragglers continue in the background")
+}
+
+func waitPass(ctx context.Context, wg *sync.WaitGroup, deadline time.Duration, late string) error {
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
@@ -164,9 +188,57 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(deadline):
-		zap.L().Warn("provider delete pass hit its deadline; stragglers continue in the background")
+		zap.L().Warn(late)
 	}
 	return nil
+}
+
+func (b *Broker) processProviderDeleteGroup(ctx context.Context, limiter *deleteLimiter, prov string, group []ProviderDelete, global chan struct{}, passDeadline time.Time) {
+	saveCtx := context.WithoutCancel(ctx)
+	var wg sync.WaitGroup
+	for i := range group {
+		row := group[i]
+		listing, err := b.Store.GetListing(saveCtx, row.ProviderAppID)
+		if err != nil {
+			continue
+		}
+		payload, err := b.Store.ProviderDeletePayload(saveCtx, row.ID)
+		if err != nil {
+			continue
+		}
+		if !b.claimDeleteInflight(row.ID) {
+			continue
+		}
+		if !limiter.acquireUntil(prov, passDeadline) {
+			b.releaseDeleteInflight(row.ID)
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer limiter.release(prov)
+			defer b.releaseDeleteInflight(row.ID)
+			if !acquireChanUntil(global, passDeadline) {
+				return
+			}
+			defer func() { <-global }()
+			defer func() {
+				if r := recover(); r != nil {
+					zap.L().Error("a provider delete worker panicked; the delete is retried on its next schedule",
+						zap.Int64("id", row.ID), zap.Any("panic", r))
+					attempts := row.Attempts + 1
+					if err := b.Store.SaveProviderDeleteAttempt(saveCtx, row.ID, attempts,
+						b.Now().Unix()+deleteBackoff(attempts)); err != nil {
+						zap.L().Warn("could not schedule the next provider delete try", zap.Int64("id", row.ID), zap.Error(err))
+					}
+					b.alertNow(alert.KindWorkerPanic, "a provider delete worker panicked; the delete was counted as a failed attempt",
+						map[string]any{"worker": "provider_delete", "id": row.ID, "panic": fmt.Sprint(r)})
+				}
+			}()
+			b.tryProviderDelete(saveCtx, listing, &row, payload)
+		}()
+	}
+	wg.Wait()
 }
 
 func (b *Broker) claimDeleteInflight(id int64) bool {

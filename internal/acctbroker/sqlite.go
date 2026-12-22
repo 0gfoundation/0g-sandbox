@@ -1068,6 +1068,22 @@ func (s *SQLiteStore) OpenOrderHoldingSandbox(ctx context.Context, providerAppID
 	return id, nil
 }
 
+func (s *SQLiteStore) ProviderDeletesQueuedForOrder(ctx context.Context, orderID string) (int64, error) {
+	rows, err := s.query(ctx, `SELECT COUNT(*) FROM provider_deletes WHERE order_id=?`, orderID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return 0, rows.Err()
+	}
+	var n int64
+	if err := rows.Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, rows.Err()
+}
+
 func (s *SQLiteStore) DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error) {
 	rows, err := s.query(ctx, `SELECT id,order_id,provider_app_id,sandbox_id,attempts,created_at,next_try_at,done
 		FROM provider_deletes WHERE done=0 AND alerted=0 AND next_try_at<=? ORDER BY next_try_at`, now)
