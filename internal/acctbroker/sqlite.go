@@ -509,6 +509,48 @@ func (s *SQLiteStore) CreateOrder(ctx context.Context, o *Order) error {
 	return nil
 }
 
+func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
+		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		o.ID, o.ProviderAppID, o.SandboxID, o.AccountID, o.PrincipalID, o.KeyID, o.CPU, o.MemGB, o.DiskGB,
+		o.Rate.CPUKSecMicros, o.Rate.MemGBKSecMicros, o.Rate.DiskGBKMinMicros,
+		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt); err != nil {
+		return wrapUnique(err)
+	}
+	s.queries.Add(1)
+	res, err := tx.ExecContext(ctx, `INSERT INTO order_work_claims(order_id,held_until) VALUES (?,?)
+		ON CONFLICT(order_id) DO UPDATE SET held_until=excluded.held_until WHERE order_work_claims.held_until <= ?`,
+		o.ID, heldUntil, now)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("order %s is already claimed by another worker", o.ID)
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO placing_forwards(order_id,provider_app_id,forward_body,payload,updated_at)
+		VALUES (?,?,?,?,?)
+		ON CONFLICT(order_id) DO UPDATE SET provider_app_id=excluded.provider_app_id,
+		forward_body=excluded.forward_body, payload=excluded.payload, updated_at=excluded.updated_at`,
+		o.ID, o.ProviderAppID, forwardBody, payload, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return nil
+}
+
 func wrapUnique(err error) error {
 	if err != nil && strings.Contains(err.Error(), "constraint") {
 		return fmt.Errorf("%w: %v", ErrUniqueViolation, err)

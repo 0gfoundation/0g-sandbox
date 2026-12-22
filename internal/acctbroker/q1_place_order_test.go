@@ -11,15 +11,12 @@ import (
 
 type q1HangupStore struct {
 	Store
-	stored func()
+	before func()
 }
 
-func (s q1HangupStore) CreateOrder(ctx context.Context, o *Order) error {
-	if err := s.Store.CreateOrder(ctx, o); err != nil {
-		return err
-	}
-	s.stored()
-	return nil
+func (s q1HangupStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error {
+	s.before()
+	return s.Store.PlaceOrder(ctx, o, heldUntil, now, forwardBody, payload)
 }
 
 func q1CallCtx(t *testing.T, f *userFixture, ctx context.Context, method, path string, body []byte) (int, []byte) {
@@ -79,7 +76,7 @@ func TestQ1HangupDuringPlacementLeavesNothing(t *testing.T) {
 	}
 	f.br.ProviderGateway = gw
 	ctx, cancel := context.WithCancel(context.Background())
-	f.br.Store = q1HangupStore{Store: f.store, stored: cancel}
+	f.br.Store = q1HangupStore{Store: f.store, before: cancel}
 	code, body := q1CallCtx(t, f, ctx, http.MethodPost, "/api/sandbox", createBody(f, nil))
 	if code != http.StatusInternalServerError {
 		t.Fatalf("code = %d body %s", code, body)
