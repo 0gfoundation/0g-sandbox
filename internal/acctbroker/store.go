@@ -68,6 +68,19 @@ type Order struct {
 	OpenedAt      int64
 	ClosedAt      int64
 	StopCount     int64
+	StartedAt     int64
+}
+
+type OrderWindowKey struct {
+	ProviderAppID string
+	SandboxID     string
+}
+
+type OrderWindow struct {
+	ProviderAppID string
+	SandboxID     string
+	WindowStart   int64
+	RunSecs       int64
 }
 
 type UsageItem struct {
@@ -196,6 +209,8 @@ type Store interface {
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
 	MoveOrderOwner(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict) (bool, error)
+	MarkOrderStarted(ctx context.Context, orderID string, startedAt int64) error
+	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
 	RestoreOrderOwner(ctx context.Context, order *Order, from Key, now int64) error
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)

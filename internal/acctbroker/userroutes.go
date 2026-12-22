@@ -312,17 +312,16 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	var tried []createTry
 	priceChanged := false
 	for _, cand := range cands {
-		cost, ok := checkedPrecheckCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
-		covered := ok
-		if covered {
-			for _, sc := range verdict.Scopes {
-				if sc.LeftMicros != nil && *sc.LeftMicros < cost {
-					covered = false
-				}
-			}
+		cost, costOK := checkedPrecheckCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
+		release := b.lockAccount(uc.key.AccountID)
+		cover := b.scopeCover(ctx, uc.key.AccountID, "", verdict, cost, costOK)
+		if cover.Err != nil {
+			release()
+			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
-		if !covered {
-			return writeJSON(http.StatusForbidden, map[string]any{"error": "insufficient_balance"}), http.StatusForbidden
+		if cover.Short {
+			release()
+			return insufficientBalanceBody(cover), http.StatusForbidden
 		}
 		orderID := b.orderIDs()
 		order := &Order{
@@ -342,8 +341,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		})
 		heldUntil := sentAt + int64(orderClaimSpan/time.Second)
 		if err := b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload); err != nil {
+			release()
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
+		release()
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodPost, "/api/sandbox", forwardBody, payload)
 		if err != nil {
 			status = 0
@@ -644,6 +645,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"key_id":       uc.key.KeyID,
 	}
 	start := strings.HasSuffix(forwardPath, "/start")
+	moved := false
 	if start {
 		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
 		if err != nil {
@@ -663,32 +665,36 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cost, costOK := checkedPrecheckCost(order.CPU, order.MemGB, order.DiskGB, &order.Rate)
-		covered := costOK
-		if covered {
-			for _, sc := range verdict.Scopes {
-				if sc.LeftMicros != nil && *sc.LeftMicros < cost {
-					covered = false
-				}
-			}
-		}
-		if !covered {
-			writeUserError(w, http.StatusForbidden, "insufficient_balance", nil)
+		payload["rate"] = order.Rate
+		release := b.lockAccount(uc.key.AccountID)
+		cover := b.scopeCover(r.Context(), uc.key.AccountID, order.ID, verdict, cost, costOK)
+		if cover.Err != nil {
+			release()
+			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
 		}
-		payload["rate"] = order.Rate
+		if cover.Short {
+			release()
+			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalanceExtra(cover))
+			return
+		}
+		if err := b.Store.MarkOrderStarted(r.Context(), order.ID, b.Now().Unix()); err != nil {
+			release()
+			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+			return
+		}
+		tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
+		if moved, err = b.Store.MoveOrderOwner(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, tv); err != nil {
+			release()
+			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+			return
+		}
+		release()
 	}
 	payloadJSON, _ := json.Marshal(payload)
 	fwdBody := body
 	if fwdBody == nil {
 		fwdBody = []byte{}
-	}
-	moved := false
-	if start {
-		tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
-		if moved, err = b.Store.MoveOrderOwner(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, tv); err != nil {
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return
-		}
 	}
 	if r.Method == http.MethodDelete {
 		b.serveUserDelete(w, r, uc, id, order, listing, payloadJSON)

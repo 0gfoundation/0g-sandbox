@@ -135,7 +135,8 @@ var migrations = []string{
 		updated_at INTEGER NOT NULL,
 		opened_at INTEGER NOT NULL DEFAULT 0,
 		closed_at INTEGER NOT NULL DEFAULT 0,
-		stop_count INTEGER NOT NULL DEFAULT 0
+		stop_count INTEGER NOT NULL DEFAULT 0,
+		started_at INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS orders_provider_sandbox ON orders(provider_app_id, sandbox_id) WHERE sandbox_id != ''`,
 	`CREATE INDEX IF NOT EXISTS orders_sandbox_reuse ON orders(sandbox_id) WHERE sandbox_id != ''`,
@@ -159,6 +160,7 @@ var migrations = []string{
 	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN stop_capped INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN item_closed INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE orders ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE listings ADD COLUMN refresh_note TEXT NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS feed_state (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -435,14 +437,14 @@ func (s *SQLiteStore) ConsumeListingNonce(ctx context.Context, nonce string, exp
 	return true, nil
 }
 
-const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count`
+const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at`
 
 func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 	o := &Order{}
 	err := row.Scan(&o.ID, &o.ProviderAppID, &o.SandboxID, &o.AccountID, &o.PrincipalID, &o.KeyID,
 		&o.CPU, &o.MemGB, &o.DiskGB,
 		&o.Rate.CPUKSecMicros, &o.Rate.MemGBKSecMicros, &o.Rate.DiskGBKMinMicros,
-		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount)
+		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount, &o.StartedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -639,6 +641,46 @@ func (s *SQLiteStore) RestoreOrderOwner(ctx context.Context, order *Order, from 
 	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?, key_id=?, updated_at=? WHERE id=? AND principal_id=? AND key_id=?`,
 		order.PrincipalID, order.KeyID, now, order.ID, from.PrincipalID, from.KeyID)
 	return err
+}
+
+func (s *SQLiteStore) MarkOrderStarted(ctx context.Context, orderID string, startedAt int64) error {
+	s.queries.Add(1)
+	res, err := s.db.ExecContext(ctx, `UPDATE orders SET started_at=?, updated_at=? WHERE id=? AND state=?`,
+		startedAt, startedAt, orderID, string(OrderOpen))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrBackwardState
+	}
+	return nil
+}
+
+func (s *SQLiteStore) NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error) {
+	rows, err := s.query(ctx, `SELECT o.provider_app_id, o.sandbox_id, w.window_start, w.run_secs
+		FROM orders o JOIN usage_windows w
+		ON w.provider_app_id = o.provider_app_id AND w.sandbox_id = o.sandbox_id
+		WHERE o.account_id = ? AND o.state IN (?, ?)
+		AND w.window_start = (SELECT MAX(x.window_start) FROM usage_windows x
+			WHERE x.provider_app_id = w.provider_app_id AND x.sandbox_id = w.sandbox_id)`,
+		accountID, string(OrderPlacing), string(OrderOpen))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[OrderWindowKey]OrderWindow{}
+	for rows.Next() {
+		var w OrderWindow
+		if err := rows.Scan(&w.ProviderAppID, &w.SandboxID, &w.WindowStart, &w.RunSecs); err != nil {
+			return nil, err
+		}
+		out[OrderWindowKey{ProviderAppID: w.ProviderAppID, SandboxID: w.SandboxID}] = w
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLiteStore) GetOrder(ctx context.Context, id string) (*Order, error) {
