@@ -747,7 +747,7 @@ func runExec(args []string) {
 	}
 
 	privKey := mustLoadKey(*keyHex)
-	client := userHTTPClient(*tlsPin, otherWait)
+	client := userHTTPClient(*tlsPin, execWait(*timeout))
 	body, _ := json.Marshal(map[string]any{"command": *command, "timeout": *timeout})
 	path := "/api/toolbox/" + *id + "/toolbox/process/execute"
 	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, path, *id, body)
@@ -849,7 +849,7 @@ func runToolbox(args []string) {
 	}
 
 	privKey := mustLoadKey(*keyHex)
-	client := userHTTPClient(*tlsPin, otherWait)
+	client := userHTTPClient(*tlsPin, 0)
 	path := "/api/toolbox/" + *id + "/toolbox/" + strings.TrimPrefix(*action, "/")
 	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), strings.ToUpper(*method), path, *id, []byte(*body))
 

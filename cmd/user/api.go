@@ -38,7 +38,7 @@ func addAPIFlags(fs *flag.FlagSet) (*string, *string) {
 }
 
 func userHTTPClient(tlsPin string, wait time.Duration) *http.Client {
-	transport := &http.Transport{}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if pins := tlsPinList(tlsPin); len(pins) > 0 {
 		cfg, err := appauth.PinnedTLSConfig(pins)
 		if err != nil {
@@ -77,6 +77,11 @@ func readBody(action string, resp *http.Response) []byte {
 	return body
 }
 
+// providerAddressFor resolves (and caches) the destination provider's on-chain
+// address from GET /api/info, to bind signed requests to that provider —
+// without the binding a captured signature replays at any other provider.
+// Returns "" if the lookup fails; the server accepts unbound messages while
+// AUTH_STRICT is off, so a flaky info endpoint degrades rather than bricks.
 var providerAddrCache = map[string]string{}
 
 func providerAddressFor(client *http.Client, apiBase string) string {
@@ -103,4 +108,8 @@ func providerAddressFor(client *http.Client, apiBase string) string {
 	}
 	providerAddrCache[apiBase] = addr
 	return addr
+}
+
+func execWait(timeoutSecs int) time.Duration {
+	return max(otherWait, time.Duration(timeoutSecs)*time.Second+30*time.Second)
 }
