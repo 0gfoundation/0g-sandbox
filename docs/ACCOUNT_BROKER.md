@@ -37,7 +37,7 @@ A required setting that is missing stops the start with a message that names it.
 | `POST /v1/usage` | listed providers, app-signed per §1 | contract §5 usage reports |
 | `POST /api/sandbox`, `GET /api/sandbox`, `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`, `DELETE /api/sandbox/:id` | users (§6 wallet signature) | sandbox lifecycle, forwarded to the provider on the account route (§2) |
 
-Every other route answers 403. Background loops: listings refresh every 10 minutes, the account feed poll and the outbox drain every minute.
+Every other route answers 403. Background loops: listings refresh every 10 minutes (a failing or suspended listing is retried every minute), the account feed poll and the outbox drain every minute.
 
 ## Running locally with the fake
 
@@ -96,9 +96,11 @@ A provider creates sandboxes from snapshots only (`internal/proxy/createpolicy.g
 - `provider_app_id` (optional): use this provider only.
 - `providers` (optional) `["app-id",…]`: choose among these providers.
 - `max_rate` (optional): a ceiling per rate field.
-- `max_hourly_micros` (optional): excludes candidates whose cost per hour for the order's size is above it. The create answer carries the order's `size`, the locked `rate` and `hourly_micros`, and `GET /v1/listings` shows each provider's snapshots with their size and `hourly_micros`, so the user sees what a sandbox costs before paying.
+- `max_hourly_micros` (optional): excludes candidates whose cost per hour for the order's size is above it. The create answer carries the order's `size`, the locked `rate` and `hourly_micros`, and `GET /v1/listings` shows each provider's snapshots with their size and `hourly_micros` (only those within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk, as routing accepts them), so the user sees what a sandbox costs before paying. Suspended providers appear too, with `state` `suspended`, their `refresh_note` reason and no snapshots.
 
-At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider holds the provider fields above and none of the broker's.
+At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`, bodies limited to 64 KiB for `/api/info` and 8 MiB for the snapshot list), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider holds the provider fields above and none of the broker's.
+
+A refresh that fails for a passing reason (lookup unavailable, timeout, connection error, 5xx) leaves the listing as it is and counts in memory; the third failure in a row suspends it, and a failing or suspended listing is retried every minute and returns with the first success. A definite answer acts at once: owner changed, another `broker_app_id`, a rate out of range, the app no longer verified. The pass runs at most 8 providers at a time, 20 s each, and writes only what it refreshed, while the row still holds the nonce it read and is not `removed`, so a resubmission or a delisting during a pass survives it.
 
 Answers to know about:
 
