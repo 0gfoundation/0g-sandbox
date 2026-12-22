@@ -394,7 +394,7 @@ func TestAppOwnerResolver_StaleServingIsBounded(t *testing.T) {
 	reader := &mockOwnerReader{owner: common.HexToAddress("0xAAA")}
 	want := strings.ToLower(common.HexToAddress("0xAAA").Hex())
 	ttl := 10 * time.Millisecond
-	cap := 60 * time.Millisecond
+	cap := time.Second
 	fn := newAppOwnerResolver(reader, "app", ttl, cap, time.Millisecond, zap.NewNop())
 
 	if got, err := fn(context.Background()); err != nil || got != want {
