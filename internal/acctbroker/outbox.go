@@ -553,7 +553,9 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 	for i := range batch {
 		entry := batch[i]
 		answered := true
-		refusedAny := false
+		chargeable := false
+		refusedIDs := []string{}
+		refused := map[string]bool{}
 		for j := range entry.Items {
 			it := entry.Items[j]
 			oc, ok := byEventID[it.EventID]
@@ -568,7 +570,9 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 			}
 			switch oc.Outcome {
 			case "applied", "duplicate":
+				chargeable = true
 			case "held":
+				chargeable = true
 				b.alertHeldOnce(entry.AccountID)
 				zap.L().Warn("account held a usage item",
 					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
@@ -581,7 +585,8 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 					map[string]any{"event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
 				zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
 					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
-				refusedAny = true
+				refusedIDs = append(refusedIDs, it.EventID)
+				refused[it.EventID] = true
 			default:
 				zap.L().Warn("account returned an unknown outcome",
 					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
@@ -591,12 +596,12 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 		if !answered {
 			continue
 		}
-		if refusedAny {
+		if !chargeable {
 			poisoned = append(poisoned, entry.Seq)
 			continue
 		}
-		sent = append(sent, SentOutbox{Seq: entry.Seq})
-		charged = append(charged, chargedWindow{entry: entry})
+		sent = append(sent, SentOutbox{Seq: entry.Seq, RefusedIDs: refusedIDs})
+		charged = append(charged, chargedWindow{entry: entry, refused: refused})
 	}
 	return sent, poisoned, charged, nil
 }

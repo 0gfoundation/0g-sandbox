@@ -50,7 +50,9 @@ func TestADrainDoesNotLogWhatTheAccountDidNotTake(t *testing.T) {
 	defer zap.ReplaceGlobals(zap.New(core))()
 	_, br, client, _ := newOutboxFixture(t, 0)
 	_, items := tbReportWindow(t, br, 1800000000-60, "sbx-1")
-	client.ForceOutcome(items[0].EventID, "rejected")
+	for _, it := range items {
+		client.ForceOutcome(it.EventID, "rejected")
+	}
 	if err := br.DrainOutbox(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,7 @@ type l1Accounts struct {
 	fail       map[string]bool
 	drop       map[string]bool
 	unknown    map[string]bool
+	reject     map[string]bool
 	applied    map[string]bool
 	mu         sync.Mutex
 	perCall    [][]UsageItemReport
@@ -71,6 +72,8 @@ func (a *l1Accounts) ReportUsage(ctx context.Context, items []UsageItemReport) (
 			continue
 		case a.unknown[it.EventID]:
 			outcomes = append(outcomes, ItemOutcome{EventID: it.EventID, Outcome: "deferred"})
+		case a.reject[it.EventID]:
+			outcomes = append(outcomes, ItemOutcome{EventID: it.EventID, Outcome: "rejected", Reason: "policy"})
 		case a.maxItemAge > 0 && it.WindowStart < now-a.maxItemAge:
 			outcomes = append(outcomes, ItemOutcome{EventID: it.EventID, Outcome: "rejected", Reason: "too_old"})
 		case a.applied[it.EventID]:
@@ -154,6 +157,7 @@ func l1Service(now func() time.Time) *l1Accounts {
 		fail:       map[string]bool{},
 		drop:       map[string]bool{},
 		unknown:    map[string]bool{},
+		reject:     map[string]bool{},
 		applied:    map[string]bool{},
 	}
 }
