@@ -283,8 +283,13 @@ type Broker struct {
 	reportRefusalMu     sync.Mutex
 	reportRefusalLogged map[string]time.Time
 	reportRefusalStreak map[string]int
-	acctLockMu          sync.Mutex
-	acctLocks           map[string]*keyedLock
+	// Which accounts did not answer the last report of charges, by the order of their failures.
+	reportFailMu          sync.Mutex
+	reportFailures        int64
+	reportFailedAt        map[string]int64
+	chargesWaitingAlerted time.Time
+	acctLockMu            sync.Mutex
+	acctLocks             map[string]*keyedLock
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

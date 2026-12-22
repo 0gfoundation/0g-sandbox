@@ -506,3 +506,165 @@ func TestL1FChargesWaitingKindConstant(t *testing.T) {
 		t.Fatalf("kind constant = %s, want account_charges_waiting", KindAccountChargesWaiting)
 	}
 }
+
+func l1PassUntilTheFirstCall(br *Broker, svc *l1Accounts) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for len(svc.calls()) == 0 && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	return br.DrainOutbox(ctx, 100)
+}
+
+func TestL1GTheWaitingAlertComesWhenThePassRanOutOfTime(t *testing.T) {
+	oldCall := reportCallTimeout
+	reportCallTimeout = time.Hour
+	t.Cleanup(func() { reportCallTimeout = oldCall })
+	now := int64(1800000000 / 60 * 60)
+	clock := func() time.Time { return time.Unix(now, 0) }
+	svc := l1Service(clock)
+	alerter := &l1Alerter{}
+	_, br := l1Broker(t, []string{"acc-1"}, svc, alerter, clock)
+	l1ReportMinute(t, br, now-2100, "acc-1")
+	svc.hang["acc-1"] = true
+	if err := l1PassUntilTheFirstCall(br, svc); err == nil {
+		t.Fatal("the pass should end while the call hangs")
+	}
+	if got := len(alerter.ofKind(KindAccountChargesWaiting)); got != 1 {
+		t.Fatalf("the account service hangs and nobody is told: %d alerts, want 1", got)
+	}
+}
+
+func TestL1HFailedAccountsTakeTurns(t *testing.T) {
+	oldCall := reportCallTimeout
+	reportCallTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { reportCallTimeout = oldCall })
+	now := int64(1800000000 / 60 * 60)
+	clock := func() time.Time { return time.Unix(now, 0) }
+	accounts := []string{"acc-1", "acc-2", "acc-3", "acc-4", "acc-5", "acc-6"}
+	svc := l1Service(clock)
+	store, br := l1Broker(t, accounts, svc, alert.Nop{}, clock)
+	for _, acc := range accounts {
+		svc.hang[acc] = true
+	}
+	l1ReportMinute(t, br, now-60, accounts...)
+	pass := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_ = br.DrainOutbox(ctx, 100)
+	}
+	tried := map[string]bool{}
+	for i := 0; i < 40 && len(tried) < len(accounts); i++ {
+		pass()
+		for _, call := range svc.calls() {
+			tried[call[0].AccountID] = true
+		}
+	}
+	if len(tried) != len(accounts) {
+		t.Fatalf("%d of %d accounts were ever tried: %v", len(tried), len(accounts), tried)
+	}
+	svc.mu.Lock()
+	for _, acc := range accounts[3:] {
+		svc.hang[acc] = false
+	}
+	svc.mu.Unlock()
+	waiting := func() (n int) {
+		for _, acc := range accounts[3:] {
+			n += l1Pending(t, store, acc)
+		}
+		return n
+	}
+	for i := 0; i < 40 && waiting() > 0; i++ {
+		pass()
+	}
+	if got := waiting(); got != 0 {
+		t.Fatalf("three accounts answer again and wait behind the three that hang: %d minutes", got)
+	}
+}
+
+func TestL1IABigBacklogGoesOutBeforeTheAccountsThatHang(t *testing.T) {
+	oldCall := reportCallTimeout
+	reportCallTimeout = 60 * time.Millisecond
+	t.Cleanup(func() { reportCallTimeout = oldCall })
+	oldTurn := drainItemsPerAccount
+	drainItemsPerAccount = 3
+	t.Cleanup(func() { drainItemsPerAccount = oldTurn })
+	now := int64(1800000000 / 60 * 60)
+	clock := func() time.Time { return time.Unix(now, 0) }
+	svc := l1Service(clock)
+	store, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alert.Nop{}, clock)
+	svc.hang["acc-1"] = true
+	l1ReportMinute(t, br, now-1200, "acc-1")
+	run := func(limit time.Duration) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		_ = br.DrainOutbox(ctx, 100)
+	}
+	run(time.Minute)
+	for m := int64(1); m <= 5; m++ {
+		l1ReportMinute(t, br, now-m*60, "acc-2")
+	}
+	svc.resetCalls()
+	run(time.Minute)
+	if got := l1Pending(t, store, "acc-2"); got != 0 {
+		t.Fatalf("acc-2 still has %d minutes", got)
+	}
+	calls := svc.calls()
+	if len(calls) != 6 || calls[5][0].AccountID != "acc-1" {
+		order := []string{}
+		for _, c := range calls {
+			order = append(order, c[0].AccountID)
+		}
+		t.Fatalf("the account that hangs was called before the other one was done: %v", order)
+	}
+}
+
+func TestL1JAPassThatEndsIsNotTheAccountsFailure(t *testing.T) {
+	oldCall := reportCallTimeout
+	reportCallTimeout = time.Hour
+	t.Cleanup(func() { reportCallTimeout = oldCall })
+	now := int64(1800000000 / 60 * 60)
+	clock := func() time.Time { return time.Unix(now, 0) }
+	svc := l1Service(clock)
+	_, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alert.Nop{}, clock)
+	l1ReportMinute(t, br, now-120, "acc-1")
+	l1ReportMinute(t, br, now-60, "acc-2")
+	svc.hang["acc-1"] = true
+	_ = l1PassUntilTheFirstCall(br, svc)
+	svc.mu.Lock()
+	svc.hang["acc-1"] = false
+	svc.mu.Unlock()
+	svc.resetCalls()
+	if err := br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	if calls := svc.calls(); len(calls) != 2 || calls[0][0].AccountID != "acc-1" {
+		t.Fatalf("an account cut off by the end of the pass lost its place")
+	}
+}
+
+func TestL1KARefusedItemNamesItsAccount(t *testing.T) {
+	now := int64(1800000000 / 60 * 60)
+	clock := func() time.Time { return time.Unix(now, 0) }
+	svc := l1Service(clock)
+	alerter := &l1Alerter{}
+	_, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alerter, clock)
+	for _, it := range l1ReportMinute(t, br, now-60, "acc-1", "acc-2") {
+		if it.SKU == "sandbox.disk" {
+			svc.reject[it.EventID] = true
+		}
+	}
+	if err := br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	named := map[any]bool{}
+	for _, e := range alerter.ofKind(alert.KindAccountItemRejected) {
+		named[e.Details["account"]] = true
+	}
+	if !named["acc-1"] || !named["acc-2"] {
+		t.Fatalf("the alerts name the accounts %v, want acc-1 and acc-2", named)
+	}
+}

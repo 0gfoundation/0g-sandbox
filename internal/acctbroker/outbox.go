@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
@@ -290,22 +290,23 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	if err != nil {
 		return err
 	}
-	accounts = orderAccountsByLastReport(b, accounts)
 	var firstErr error
 	var tally chargeTally
 	cursors := map[string]int64{}
-	for len(accounts) > 0 {
-		var again []string
-		for _, account := range accounts {
-			more, err := b.drainAccountOutbox(ctx, account, limit, &tally, cursors)
-			if err != nil && firstErr == nil {
-				firstErr = err
+	for _, group := range b.answeredFirst(accounts) {
+		for len(group) > 0 {
+			var again []string
+			for _, account := range group {
+				more, err := b.drainAccountOutbox(ctx, account, limit, &tally, cursors)
+				if err != nil && firstErr == nil {
+					firstErr = err
+				}
+				if more {
+					again = append(again, account)
+				}
 			}
-			if more {
-				again = append(again, account)
-			}
+			group = again
 		}
-		accounts = again
 	}
 	if tally.windows > 0 {
 		zap.L().Info("usage charged", zap.Int("accounts", len(tally.accounts)), zap.Int("windows", tally.windows),
@@ -315,47 +316,51 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	return firstErr
 }
 
-type reportFailedKey struct {
-	b       *Broker
-	account string
-}
-
-var reportFailedMu sync.Mutex
-var reportFailed = map[reportFailedKey]bool{}
-
-func markReportOutcome(b *Broker, account string, failed bool) {
-	reportFailedMu.Lock()
-	reportFailed[reportFailedKey{b, account}] = failed
-	reportFailedMu.Unlock()
-}
-
-func orderAccountsByLastReport(b *Broker, accounts []string) []string {
-	reportFailedMu.Lock()
-	defer reportFailedMu.Unlock()
-	out := make([]string, 0, len(accounts))
-	failed := []string{}
+// answeredFirst puts the accounts whose last call failed into a second group, the one that waited longest first: calls that hang
+// use up what is left of a pass, never the turn of an account that answers.
+func (b *Broker) answeredFirst(accounts []string) [2][]string {
+	b.reportFailMu.Lock()
+	defer b.reportFailMu.Unlock()
+	var groups [2][]string
 	for _, account := range accounts {
-		if reportFailed[reportFailedKey{b, account}] {
-			failed = append(failed, account)
+		if b.reportFailedAt[account] == 0 {
+			groups[0] = append(groups[0], account)
 		} else {
-			out = append(out, account)
+			groups[1] = append(groups[1], account)
 		}
 	}
-	return append(out, failed...)
+	sort.SliceStable(groups[1], func(i, j int) bool {
+		return b.reportFailedAt[groups[1][i]] < b.reportFailedAt[groups[1][j]]
+	})
+	return groups
+}
+
+func (b *Broker) noteReportCall(account string, failed bool) {
+	b.reportFailMu.Lock()
+	defer b.reportFailMu.Unlock()
+	if !failed {
+		delete(b.reportFailedAt, account)
+		return
+	}
+	if b.reportFailedAt == nil {
+		b.reportFailedAt = map[string]int64{}
+	}
+	b.reportFailures++
+	b.reportFailedAt[account] = b.reportFailures
 }
 
 const KindAccountChargesWaiting alert.Kind = "account_charges_waiting"
 
 var chargesWaitingAlertEvery = time.Hour
 
-var chargesWaitingMu sync.Mutex
-var chargesWaitingLast = map[*Broker]time.Time{}
-
 func (b *Broker) alertChargesWaiting(ctx context.Context) {
 	if b.MaxItemAge <= 0 {
 		return
 	}
-	waiting, err := b.Store.PendingOutboxWaiting(ctx)
+	// The pass may be over because the account service hangs, and that is when somebody has to hear of it.
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainWriteTimeout)
+	defer cancel()
+	waiting, err := b.Store.PendingOutboxWaiting(readCtx)
 	if err != nil {
 		zap.L().Warn("could not read the waiting charges", zap.Error(err))
 		return
@@ -363,14 +368,13 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 	if waiting.Minutes == 0 || waiting.Oldest > b.Now().Unix()-b.MaxItemAge/2 {
 		return
 	}
-	details := map[string]any{"accounts": waiting.Accounts, "minutes": waiting.Minutes, "oldest_minute": waiting.Oldest}
 	now := b.Now()
-	chargesWaitingMu.Lock()
-	due := now.Sub(chargesWaitingLast[b]) >= chargesWaitingAlertEvery
+	b.reportFailMu.Lock()
+	due := now.Sub(b.chargesWaitingAlerted) >= chargesWaitingAlertEvery
 	if due {
-		chargesWaitingLast[b] = now
+		b.chargesWaitingAlerted = now
 	}
-	chargesWaitingMu.Unlock()
+	b.reportFailMu.Unlock()
 	if !due {
 		return
 	}
@@ -378,7 +382,8 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 		zap.Int64("accounts", waiting.Accounts), zap.Int64("minutes", waiting.Minutes),
 		zap.Int64("oldest_minute", waiting.Oldest))
 	b.alertNow(KindAccountChargesWaiting,
-		"usage minutes are older than half of the item age and still waiting for the account service", details)
+		"usage minutes are older than half of the item age and still waiting for the account service",
+		map[string]any{"accounts": waiting.Accounts, "minutes": waiting.Minutes, "oldest_minute": waiting.Oldest})
 }
 
 type chargeTally struct {
@@ -409,7 +414,7 @@ func (t *chargeTally) add(entries []chargedWindow) {
 }
 
 // How much of one account a pass sends before the other accounts get their turn.
-const drainItemsPerAccount = 1000
+var drainItemsPerAccount = 1000
 
 const reportItemsPerCallDefault = 200
 
@@ -467,12 +472,14 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 			var chargedNow []chargedWindow
 			sentNow, poisonedNow, chargedNow, err = b.reportWindows(ctx, account, batch)
 			if err != nil {
-				markReportOutcome(b, account, true)
+				if ctx.Err() == nil {
+					b.noteReportCall(account, true)
+				}
 				zap.L().Warn("account report failed; windows kept for retry",
 					zap.String("account", account), zap.Int("windows", len(batch)), zap.Error(err))
 				return false, err
 			}
-			markReportOutcome(b, account, false)
+			b.noteReportCall(account, false)
 			sent = append(sent, sentNow...)
 			poisoned = append(poisoned, poisonedNow...)
 			charged = chargedNow
@@ -582,9 +589,9 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 					kind = alert.KindAccountItemCollision
 				}
 				b.alertNow(kind, "account refused a usage item; kept and never re-sent unchanged",
-					map[string]any{"event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
+					map[string]any{"account": entry.AccountID, "event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
 				zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
-					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
+					zap.String("account", entry.AccountID), zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
 				refusedIDs = append(refusedIDs, it.EventID)
 				refused[it.EventID] = true
 			default:

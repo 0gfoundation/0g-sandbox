@@ -396,3 +396,34 @@ func TestL3AListingWithAPrivateAddressIsRefused(t *testing.T) {
 		t.Fatal("a private-address listing reached the store")
 	}
 }
+
+func TestAnOrderThatIsClosedIsGoneForItsUser(t *testing.T) {
+	f := newUserFixture(t)
+	f.addListings()
+	if err := f.store.CreateOrder(context.Background(), openOrder("ord-x", "prov-1", "sbx-x", "acc-1", "pr-1", f.addr)); err != nil {
+		t.Fatal(err)
+	}
+	gw := &l3Gateway{}
+	f.br.ProviderGateway = gw
+	if code, body := f.call(t, http.MethodGet, "/api/sandbox/sbx-x", nil, nil); code != http.StatusOK {
+		t.Fatalf("an open order answered %d %s", code, body)
+	}
+	if _, err := f.store.db.Exec(`UPDATE orders SET state='closed' WHERE id='ord-x'`); err != nil {
+		t.Fatal(err)
+	}
+	gw.calls = nil
+	for _, r := range []struct{ method, path string }{
+		{http.MethodGet, "/api/sandbox/sbx-x"},
+		{http.MethodPost, "/api/sandbox/sbx-x/start"},
+		{http.MethodPost, "/api/sandbox/sbx-x/stop"},
+		{http.MethodPost, "/api/sandbox/sbx-x/archive"},
+		{http.MethodDelete, "/api/sandbox/sbx-x"},
+	} {
+		if code, body := f.call(t, r.method, r.path, nil, nil); code != http.StatusNotFound {
+			t.Errorf("%s %s of a closed order answered %d %s, want 404", r.method, r.path, code, body)
+		}
+	}
+	if len(gw.calls) != 0 {
+		t.Fatalf("a closed order reached the provider: %+v", gw.calls)
+	}
+}
