@@ -83,7 +83,7 @@ func TestR7bStartRefusesAKeyMarkedUnusable(t *testing.T) {
 		t.Fatal("no sandbox to start")
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
-	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false); err != nil {
+	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix()+60); err != nil {
 		t.Fatal(err)
 	}
 	c, body := f.call(t, http.MethodPost, "/api/sandbox/"+orders[0].SandboxID+"/start", nil, nil)

@@ -121,17 +121,13 @@ func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit 
 		return nil, nil, false
 	}
 	address := strings.ToLower(addr.Hex())
-	key, err := b.Accounts.LookupKey(r.Context(), address)
+	key, err := b.readKeyUsability(r.Context(), address)
 	if err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return nil, nil, false
 	}
 	now := b.Now().Unix()
 	if !keyUsableNow(key, now) {
-		if err := b.Store.SetKeyUsable(r.Context(), key.KeyID, false); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return nil, nil, false
-		}
 		w.WriteHeader(http.StatusForbidden)
 		return nil, nil, false
 	}

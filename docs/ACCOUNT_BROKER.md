@@ -69,6 +69,8 @@ Every other route answers 403. Background loops: listings refresh every 10 minut
 
 An account's keys share its sandboxes: any usable key of an account may view, start, stop, archive or delete a sandbox another key of the same account created. The charge always goes to the creating key: the order keeps the `(account, principal, key)` it was placed with, and usage is reported and billed under that triple no matter which key acted.
 
+The broker keeps a per-key usability mark. Every read of a key goes through one path — the user routes' key check, a feed event of type `key`, and the verdict refresh of an open order's triple when the mark says unusable — which stores what it read, usable or not, stamped with the moment the read began. The store ignores a read that began before the newest one stored, so an older "usable" that finishes late cannot undo a newer "unusable". A key the account service does not know (`LookupKey` → `ErrKeyUnknown`) counts as unusable; any other read error changes nothing. While the newest read says unusable, start answers 403 `key_unusable` and every report for that key's order answers `stop`/`key_unusable` — and, restored, the mark lifts on the next feed event that names the triple or on the five-minute refresh of an open order's verdict, so a restored key works again within five minutes even when the feed is silent.
+
 ## Creates: the request and where the size comes from
 
 A provider creates sandboxes from snapshots only (`internal/proxy/createpolicy.go` on the provider), so a create (`POST /api/sandbox`) names a snapshot and the size comes from the provider's advertisement, not from the user:

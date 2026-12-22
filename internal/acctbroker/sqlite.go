@@ -813,11 +813,12 @@ func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
 	return err
 }
 
-func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool) error {
+func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error {
 	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,refreshed_at)
-		VALUES (?,?,strftime('%s','now'))
-		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at`,
-		keyID, boolInt(usable))
+		VALUES (?,?,?)
+		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at
+		WHERE key_states.refreshed_at <= excluded.refreshed_at`,
+		keyID, boolInt(usable), readAt)
 	return err
 }
 
