@@ -43,7 +43,7 @@ var (
 	cleanPassBudget = 2 * time.Second
 )
 
-const oldWindowsQuery = `SELECT w.sandbox_id, w.window_start, w.account_items, w.charged
+const oldWindowsQuery = `SELECT w.sandbox_id, w.window_start, w.account_items, w.charged, w.refused_items
 	FROM usage_windows AS w INDEXED BY usage_windows_cleanable
 	WHERE w.provider_app_id=? AND w.window_start<? AND w.item_closed=0
 	AND NOT EXISTS (SELECT 1 FROM account_outbox p WHERE p.provider_app_id=w.provider_app_id
@@ -158,13 +158,14 @@ func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cut
 		window    int64
 		items     []AccountItem
 		charged   bool
+		refused   map[string]bool
 	}
 	var batch []oldWindow
 	for rows.Next() {
 		var w oldWindow
-		var itemsJSON []byte
+		var itemsJSON, refusedJSON []byte
 		var charged int64
-		if err := rows.Scan(&w.sandboxID, &w.window, &itemsJSON, &charged); err != nil {
+		if err := rows.Scan(&w.sandboxID, &w.window, &itemsJSON, &charged, &refusedJSON); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -173,6 +174,17 @@ func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cut
 			if err := json.Unmarshal(itemsJSON, &w.items); err != nil {
 				rows.Close()
 				return 0, err
+			}
+		}
+		w.refused = map[string]bool{}
+		if len(refusedJSON) > 0 && string(refusedJSON) != "[]" && string(refusedJSON) != "null" {
+			var refusedIDs []string
+			if err := json.Unmarshal(refusedJSON, &refusedIDs); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			for _, id := range refusedIDs {
+				w.refused[id] = true
 			}
 		}
 		batch = append(batch, w)
@@ -188,6 +200,9 @@ func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cut
 			t := dayTotals[key]
 			t.minutes++
 			for _, it := range w.items {
+				if w.refused[it.EventID] {
+					continue
+				}
 				t.accountMicros += it.AmountMicros
 				t.providerMicros += it.ProviderMicros
 			}
@@ -528,6 +543,16 @@ func (s *SQLiteStore) addChargedColumn() error {
 	return tx.Commit()
 }
 
+func (s *SQLiteStore) addRefusedItemsColumn() error {
+	if _, err := s.db.Exec(`ALTER TABLE usage_windows ADD COLUMN refused_items BLOB NOT NULL DEFAULT '[]'`); err != nil {
+		if strings.Contains(err.Error(), "duplicate column name") {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *SQLiteStore) Migrate() error {
 	for _, m := range migrations {
 		if _, err := s.db.Exec(m); err != nil {
@@ -538,6 +563,9 @@ func (s *SQLiteStore) Migrate() error {
 		}
 	}
 	if err := s.addChargedColumn(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := s.addRefusedItemsColumn(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	s.QueryCountReset()
@@ -1090,16 +1118,34 @@ func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context) ([]string, erro
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID string, limit int) ([]OutboxEntry, error) {
+func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID string, limit int, afterSeq int64) ([]OutboxEntry, error) {
 	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,account_id,items_json,attempts
-		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id=? ORDER BY seq LIMIT ?`, accountID, limit)
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id=? AND seq>? ORDER BY seq LIMIT ?`,
+		accountID, afterSeq, limit)
 	if err != nil {
 		return nil, err
 	}
 	return s.scanPendingOutbox(rows)
 }
 
-func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []int64) error {
+func (s *SQLiteStore) PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error) {
+	rows, err := s.query(ctx, `SELECT COUNT(DISTINCT account_id), COUNT(*), COALESCE(MIN(window_start),0)
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id != ''`)
+	if err != nil {
+		return WaitingCharges{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return WaitingCharges{}, rows.Err()
+	}
+	var w WaitingCharges
+	if err := rows.Scan(&w.Accounts, &w.Minutes, &w.Oldest); err != nil {
+		return WaitingCharges{}, err
+	}
+	return w, rows.Err()
+}
+
+func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error {
 	if len(sent) == 0 && len(poisoned) == 0 {
 		return nil
 	}
@@ -1108,11 +1154,15 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []i
 		return err
 	}
 	defer tx.Rollback()
+	sentSeqs := make([]int64, len(sent))
+	for i, e := range sent {
+		sentSeqs[i] = e.Seq
+	}
 	for _, group := range []struct {
 		seqs  []int64
 		query string
 	}{
-		{sent, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq`},
+		{sentSeqs, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq`},
 		{poisoned, `UPDATE account_outbox SET never_resend=1 WHERE seq`},
 	} {
 		if len(group.seqs) == 0 {
@@ -1129,10 +1179,31 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []i
 			return err
 		}
 	}
-	if len(sent) > 0 {
-		ph := make([]string, len(sent))
-		args := make([]any, len(sent))
-		for i, v := range sent {
+	var plain []int64
+	for _, e := range sent {
+		if len(e.RefusedIDs) == 0 {
+			plain = append(plain, e.Seq)
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET never_resend=1 WHERE seq=?`, e.Seq); err != nil {
+			return err
+		}
+		refusedJSON, err := json.Marshal(e.RefusedIDs)
+		if err != nil {
+			return err
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_windows SET charged=1, refused_items=? WHERE
+			(provider_app_id,sandbox_id,window_start) IN
+			(SELECT provider_app_id,sandbox_id,window_start FROM account_outbox WHERE seq=?)`,
+			refusedJSON, e.Seq); err != nil {
+			return err
+		}
+	}
+	if len(plain) > 0 {
+		ph := make([]string, len(plain))
+		args := make([]any, len(plain))
+		for i, v := range plain {
 			ph[i] = "?"
 			args[i] = v
 		}

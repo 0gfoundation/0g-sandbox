@@ -186,7 +186,7 @@ func TestK4StuckAccountNeverDelaysTheHealthyOne(t *testing.T) {
 	}
 }
 
-func TestK4MissingOutcomeKeepsItemPendingAndBlocksOnlyItsAccount(t *testing.T) {
+func TestK4MissingOutcomeLeavesOnlyItsOwnWindowPending(t *testing.T) {
 	store, br, acct := newK4Fixture(t, 1)
 	base := int64(1800000000 / 60 * 60)
 	ids1 := reportBothAccounts(t, br, base-120)
@@ -198,23 +198,22 @@ func TestK4MissingOutcomeKeepsItemPendingAndBlocksOnlyItsAccount(t *testing.T) {
 	if err := br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if got := pendingFor(t, store, "acc-1"); got != 2 {
-		t.Fatalf("acc-1 pending = %d, want 2 (both windows wait for the missing outcome)", got)
+	if got := pendingFor(t, store, "acc-1"); got != 1 {
+		t.Fatalf("acc-1 pending = %d, want 1: only the unanswered window waits", got)
 	}
 	if got := pendingFor(t, store, "acc-2"); got != 0 {
 		t.Fatalf("acc-2 pending = %d, want 0", got)
 	}
-	acc1Calls := 0
+	judged := map[string]bool{}
 	for _, call := range acct.perCall {
-		if len(call) > 0 && call[0].AccountID == "acc-1" {
-			acc1Calls++
-			if call[0].WindowStart != base-120 {
-				t.Fatalf("an acc-1 window past the unsettled one was sent: %d", call[0].WindowStart)
-			}
+		for _, it := range call {
+			judged[it.EventID] = true
 		}
 	}
-	if acc1Calls != 1 {
-		t.Fatalf("acc-1 report calls = %d, want 1", acc1Calls)
+	for _, it := range ids2 {
+		if !judged[it] {
+			t.Fatal("the window after the unanswered one was not judged in the same pass")
+		}
 	}
 	acct.dropOutcomeFor[ids1[0]] = false
 	if err := br.DrainOutbox(context.Background(), 100); err != nil {
@@ -223,18 +222,15 @@ func TestK4MissingOutcomeKeepsItemPendingAndBlocksOnlyItsAccount(t *testing.T) {
 	if got := pendingFor(t, store, "acc-1"); got != 0 {
 		t.Fatalf("after the outcome returns: acc-1 pending = %d, want 0", got)
 	}
-	if got := len(acct.perCall); got != 3 {
-		t.Fatalf("only %d report calls, want window 1 and window 2 to go now", got)
+	sentTwice := map[string]int{}
+	for _, call := range acct.perCall {
+		for _, it := range call {
+			sentTwice[it.EventID]++
+		}
 	}
-	last := acct.perCall[len(acct.perCall)-1]
-	wantWindows := map[int64]bool{base - 120: true, base - 60: true}
-	saw := map[int64]bool{}
-	for _, it := range last {
-		saw[it.WindowStart] = true
-	}
-	for w := range wantWindows {
-		if !saw[w] {
-			t.Fatalf("window %d missing from the last acc-1 call: %+v", w, last)
+	for ev, n := range sentTwice {
+		if n > 2 {
+			t.Fatalf("event %s was sent %d times over two passes, want at most one per pass", ev, n)
 		}
 	}
 	_ = ids2

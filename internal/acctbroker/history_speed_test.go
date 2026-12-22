@@ -108,7 +108,7 @@ func TestAMinuteCostsTheSameHoweverLongTheHistory(t *testing.T) {
 			return err
 		}},
 		{"find an account's charges to send", func(h *historyStore) error {
-			_, err := h.PendingOutboxForAccount(ctx, "acc-1", 1000)
+			_, err := h.PendingOutboxForAccount(ctx, "acc-1", 1000, 0)
 			return err
 		}},
 		{"find each sandbox's newest minute", func(h *historyStore) error {
