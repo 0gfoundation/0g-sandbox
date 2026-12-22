@@ -78,7 +78,7 @@ func (h *Handler) accountOrdersList(c *gin.Context) {
 		return
 	}
 	if h.Account.Orders == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: broker unreachable"})
+		c.JSON(http.StatusNotFound, gin.H{"error": "account route's sampler is not running"})
 		return
 	}
 	orders, truncated, err := h.Account.Orders(c.Request.Context())
