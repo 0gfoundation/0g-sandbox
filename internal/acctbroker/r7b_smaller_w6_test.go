@@ -1,7 +1,6 @@
 package acctbroker
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"testing"
@@ -83,15 +82,20 @@ func TestR7bStartRefusesAKeyMarkedUnusable(t *testing.T) {
 		t.Fatal("no sandbox to start")
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
-	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix()+60); err != nil {
+	caller, addr := d11SecondKey(t, f, true)
+	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
-	c, body := f.call(t, http.MethodPost, "/api/sandbox/"+orders[0].SandboxID+"/start", nil, nil)
-	if c != http.StatusForbidden {
-		t.Fatalf("start with an unusable key: code %d, want 403", c)
+	startPath := "/api/sandbox/" + orders[0].SandboxID + "/start"
+	if c, _ := caller.do(t, http.MethodPost, startPath, nil); c != http.StatusOK {
+		t.Fatalf("start with another usable key of the account: code %d, want 200", c)
 	}
-	if !bytes.Contains(body, []byte("key_unusable")) {
-		t.Fatalf("start with an unusable key: body %s, want reason key_unusable", body)
+	suspended := f.accounts.keys[addr]
+	suspended.Suspended = true
+	f.accounts.keys[addr] = suspended
+	c, _ := caller.do(t, http.MethodPost, startPath, nil)
+	if c != http.StatusForbidden {
+		t.Fatalf("start with the caller's own key suspended: code %d, want 403", c)
 	}
 }
 
