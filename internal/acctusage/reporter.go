@@ -263,7 +263,7 @@ func (r *Reporter) staleSweep(ctx context.Context) int {
 		r.deps.Log.Error("acctusage: stale sweep could not list sandboxes", zap.Error(err))
 		return 0
 	}
-	accountIDs, err := r.accountSandboxSet(ctx, sbs)
+	accountIDs, err := r.accountSandboxesByState(ctx, sbs)
 	if err != nil {
 		r.deps.Log.Error("acctusage: stale sweep could not read the ledger", zap.Error(err))
 		return 0
@@ -271,7 +271,10 @@ func (r *Reporter) staleSweep(ctx context.Context) int {
 	stopped := 0
 	now := r.deps.Now().Unix()
 	for _, sb := range sbs {
-		if !strings.EqualFold(sb.State, "started") || !accountIDs[sb.ID] {
+		if _, ok := accountIDs[sb.ID]; !ok {
+			continue
+		}
+		if !strings.EqualFold(sb.State, "started") {
 			continue
 		}
 		if queued, ok := r.staleQueued[sb.ID]; ok && now-queued < 300 {
@@ -310,15 +313,24 @@ func (r *Reporter) pendingGroups(ctx context.Context, now int64) ([][]Window, er
 	return groups, nil
 }
 
-func (r *Reporter) accountSandboxes(ctx context.Context) (map[string]bool, error) {
+func sandboxAtRest(state string) bool {
+	return strings.EqualFold(state, "stopped") ||
+		strings.EqualFold(state, "stopping") ||
+		strings.EqualFold(state, "archived") ||
+		strings.EqualFold(state, "archiving") ||
+		strings.EqualFold(state, "destroyed") ||
+		strings.EqualFold(state, "destroying")
+}
+
+func (r *Reporter) accountSandboxes(ctx context.Context) (map[string]string, error) {
 	sbs, err := r.deps.Lister.ListSandboxes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return r.accountSandboxSet(ctx, sbs)
+	return r.accountSandboxesByState(ctx, sbs)
 }
 
-func (r *Reporter) accountSandboxSet(ctx context.Context, sbs []daytona.Sandbox) (map[string]bool, error) {
+func (r *Reporter) accountSandboxesByState(ctx context.Context, sbs []daytona.Sandbox) (map[string]string, error) {
 	recs, err := r.deps.Ledger.Records(ctx)
 	if err != nil {
 		return nil, err
@@ -329,16 +341,16 @@ func (r *Reporter) accountSandboxSet(ctx context.Context, sbs []daytona.Sandbox)
 			open[rec.SandboxID] = true
 		}
 	}
-	out := make(map[string]bool, len(sbs))
+	states := make(map[string]string, len(sbs))
 	for _, sb := range sbs {
 		if billingmode.IsAccountSandbox(sb.Labels, open[sb.ID]) {
-			out[sb.ID] = true
+			states[sb.ID] = sb.State
 		}
 	}
-	return out, nil
+	return states, nil
 }
 
-func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int64, windows []Window, accountIDs map[string]bool) error {
+func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int64, windows []Window, accountIDs map[string]string) error {
 	body := reportBody{WindowStart: start, WindowEnd: start + WindowSeconds, Items: []ReportItem{}}
 	finalWindows := make([]Window, 0, len(windows))
 	for _, w := range windows {
@@ -405,10 +417,15 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 		reported[w.SandboxID] = true
 	}
 	for id, verdict := range answer.Sandboxes {
-		if verdict.Verdict == "stop" && reported[id] && accountIDs[id] {
-			if err := r.deps.QueueStop(ctx, id, verdict.Reason); err != nil {
-				r.deps.Log.Error("acctusage: verdict stop", zap.String("sandbox", id), zap.Error(err))
-			}
+		if verdict.Verdict != "stop" || !reported[id] {
+			continue
+		}
+		state, ok := accountIDs[id]
+		if !ok || sandboxAtRest(state) {
+			continue
+		}
+		if err := r.deps.QueueStop(ctx, id, verdict.Reason); err != nil {
+			r.deps.Log.Error("acctusage: verdict stop", zap.String("sandbox", id), zap.Error(err))
 		}
 	}
 	for _, w := range finalWindows {
