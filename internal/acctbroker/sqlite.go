@@ -33,7 +33,7 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 			return nil, err
 		}
 	}
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -43,6 +43,31 @@ func OpenSQLite(path string) (*SQLiteStore, error) {
 }
 
 func (s *SQLiteStore) Close() error { return s.db.Close() }
+
+func (s *SQLiteStore) checkpointWAL(ctx context.Context) {
+	s.queries.Add(1)
+	s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+}
+
+func (s *SQLiteStore) deletePlacingForwardTx(ctx context.Context, tx *sql.Tx, orderID string) (int64, error) {
+	s.queries.Add(1)
+	res, err := tx.ExecContext(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (s *SQLiteStore) SweepStrayPlacingForwards(ctx context.Context) error {
+	res, err := s.exec(ctx, `DELETE FROM placing_forwards WHERE order_id NOT IN (SELECT id FROM orders WHERE state=?)`, string(OrderPlacing))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
+}
 
 func (s *SQLiteStore) QueryCountReset()  { s.queries.Store(0) }
 func (s *SQLiteStore) QueryCount() int64 { return s.queries.Load() }
@@ -412,7 +437,17 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 	if !updated {
 		return ErrBackwardState
 	}
-	return tx.Commit()
+	deleted, err := s.deletePlacingForwardTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if deleted > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) GetOrder(ctx context.Context, id string) (*Order, error) {
@@ -672,15 +707,21 @@ func (s *SQLiteStore) abandonPlacingTx(ctx context.Context, orderID string, now 
 		string(OrderAbandoned), now, now, orderID, current); err != nil {
 		return wrapUnique(err)
 	}
-	s.queries.Add(1)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM placing_forwards WHERE order_id=?`, orderID); err != nil {
+	deleted, err := s.deletePlacingForwardTx(ctx, tx, orderID)
+	if err != nil {
 		return err
 	}
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM order_work_claims WHERE order_id=?`, orderID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if deleted > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) enqueueDeleteTx(ctx context.Context, tx *sql.Tx, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
@@ -777,7 +818,17 @@ func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state Orde
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return wrapUnique(err)
 	}
-	return tx.Commit()
+	deleted, err := s.deletePlacingForwardTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if deleted > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error {
@@ -805,7 +856,17 @@ func (s *SQLiteStore) CloseOrderWithDelete(ctx context.Context, orderID, provide
 		string(OrderClosed), now, now, orderID, current); err != nil {
 		return wrapUnique(err)
 	}
-	return tx.Commit()
+	deleted, err := s.deletePlacingForwardTx(ctx, tx, orderID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if deleted > 0 {
+		s.checkpointWAL(ctx)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error {

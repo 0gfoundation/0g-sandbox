@@ -316,8 +316,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				if delErr != nil || (delStatus < 200 || delStatus >= 300) && delStatus != http.StatusNotFound {
 					queueSandbox = pr.ID
 				}
-				b.Store.DeletePlacingForward(ctx, orderID)
-				b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, queueSandbox, payload)
+				if err := b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, queueSandbox, payload); err != nil {
+					b.Store.ReleaseOrderWork(ctx, orderID)
+					return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+				}
 				b.Store.ReleaseOrderWork(ctx, orderID)
 				return writeJSON(http.StatusConflict, map[string]any{
 					"error":   "size_mismatch",
@@ -328,7 +330,6 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, cand.CPU, cand.MemGB, cand.DiskGB, cand.Rate); err != nil {
 				return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 			}
-			b.Store.DeletePlacingForward(ctx, orderID)
 			b.Store.ReleaseOrderWork(ctx, orderID)
 			merged := sandboxFields(respBody)
 			merged["id"] = pr.ID
@@ -351,8 +352,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				}
 			}
 		}
-		b.Store.DeletePlacingForward(ctx, orderID)
-		b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now)
+		if err := b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now); err != nil {
+			b.Store.ReleaseOrderWork(ctx, orderID)
+			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
+		}
 		b.Store.ReleaseOrderWork(ctx, orderID)
 		if status == http.StatusServiceUnavailable || (status == http.StatusConflict && isRateMismatch(respBody)) {
 			continue

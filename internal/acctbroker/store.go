@@ -194,6 +194,7 @@ type Store interface {
 	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error
 	ListPlacingForwards(ctx context.Context) ([]PlacingForward, error)
 	DeletePlacingForward(ctx context.Context, orderID string) error
+	SweepStrayPlacingForwards(ctx context.Context) error
 	ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error)
 	ReleaseOrderWork(ctx context.Context, orderID string) error
 	EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error

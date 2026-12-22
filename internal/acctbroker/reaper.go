@@ -13,6 +13,9 @@ import (
 )
 
 func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
+	if err := b.Store.SweepStrayPlacingForwards(ctx); err != nil {
+		return err
+	}
 	pend, err := b.Store.ListPlacingForwards(ctx)
 	if err != nil {
 		return err
