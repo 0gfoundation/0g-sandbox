@@ -821,6 +821,22 @@ func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable boo
 	return err
 }
 
+func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
+	rows, err := s.query(ctx, `SELECT usable FROM key_states WHERE key_id=?`, keyID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return false, rows.Err()
+	}
+	var usable int64
+	if err := rows.Scan(&usable); err != nil {
+		return false, err
+	}
+	return usable == 0, rows.Err()
+}
+
 func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

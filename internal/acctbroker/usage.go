@@ -155,7 +155,20 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		var items []AccountItem
 		if billable && order != nil {
 			answer = b.tripleAnswer(snap, order, now)
-			items = b.accountItems(providerAppID, order, &item, report.WindowStart, report.WindowEnd)
+			billedItem := item
+			if order.State == OrderClosed && order.ClosedAt > 0 && billedItem.RunSecs > 0 {
+				allowed := order.ClosedAt - report.WindowStart
+				if allowed < 0 {
+					allowed = 0
+				}
+				if allowed > 60 {
+					allowed = 60
+				}
+				if billedItem.RunSecs > allowed {
+					billedItem.RunSecs = allowed
+				}
+			}
+			items = b.accountItems(providerAppID, order, &billedItem, report.WindowStart, report.WindowEnd)
 		}
 		answers[item.SandboxID] = answer
 		ansJSON, _ := json.Marshal(answer)

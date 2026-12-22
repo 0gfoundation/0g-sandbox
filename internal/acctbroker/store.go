@@ -222,6 +222,7 @@ type Store interface {
 	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool) error
+	KeyUnusable(ctx context.Context, keyID string) (bool, error)
 	FeedCursor(ctx context.Context) (string, error)
 	SetFeedCursor(ctx context.Context, cursor string) error
 }

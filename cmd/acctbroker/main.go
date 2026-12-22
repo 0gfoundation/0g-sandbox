@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -137,12 +138,13 @@ func main() {
 		log.Fatal("rebuild trust set", zap.Error(err))
 	}
 
-	go refreshLoop(ctx, broker, log)
-	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) })
-	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) })
-	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) })
-	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) })
-	go runAccountPass(ctx, log, time.Minute, "triples", func(c context.Context) error { return broker.RefreshOpenOrderTriples(c) })
+	var passWG sync.WaitGroup
+	go refreshLoop(ctx, broker, log, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) }, &passWG)
+	go runAccountPass(ctx, log, time.Minute, "triples", func(c context.Context) error { return broker.RefreshOpenOrderTriples(c) }, &passWG)
 	stopWarn := startMockWarnLoop(ctx, log, mockTee, time.Minute)
 	defer stopWarn()
 
@@ -166,9 +168,22 @@ func main() {
 		}
 		cancel()
 		<-serveErr
+		shutdownWaitPasses(&passWG, 10*time.Second)
 	}
 	if err := store.Close(); err != nil {
 		log.Warn("store close", zap.Error(err))
+	}
+}
+
+func shutdownWaitPasses(wg *sync.WaitGroup, cap time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(cap):
 	}
 }
 
@@ -187,7 +202,7 @@ func recoverPass(log *zap.Logger, name string, body func()) {
 	body()
 }
 
-func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
+func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg *sync.WaitGroup) {
 	t := time.NewTicker(10 * time.Minute)
 	defer t.Stop()
 	for {
@@ -195,16 +210,18 @@ func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			wg.Add(1)
 			recoverPass(log, "listings", func() {
 				if err := b.RefreshListings(ctx); err != nil {
 					log.Warn("listing refresh failed", zap.Error(err))
 				}
 			})
+			wg.Done()
 		}
 	}
 }
 
-func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error) {
+func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *sync.WaitGroup) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -213,11 +230,13 @@ func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, n
 			return
 		case <-t.C:
 			c, cancel := context.WithTimeout(ctx, 50*time.Second)
+			wg.Add(1)
 			recoverPass(log, name, func() {
 				if err := pass(c); err != nil {
 					log.Warn("account pass failed", zap.String("pass", name), zap.Error(err))
 				}
 			})
+			wg.Done()
 			cancel()
 		}
 	}

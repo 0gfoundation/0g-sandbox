@@ -114,6 +114,12 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 			defer wg.Done()
 			defer limiter.release(row.ProviderAppID)
 			defer b.releaseDeleteInflight(row.ID)
+			defer func() {
+				if r := recover(); r != nil {
+					zap.L().Error("a provider delete worker panicked; the delete is retried on its next schedule",
+						zap.Int64("id", row.ID), zap.Any("panic", r))
+				}
+			}()
 			b.tryProviderDelete(ctx, listing, &row, payload)
 		}()
 	}

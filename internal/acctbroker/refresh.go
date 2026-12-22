@@ -110,6 +110,16 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 		go func(k tripleKey) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer func() {
+				if r := recover(); r != nil {
+					zap.L().Error("a triple refresh worker panicked",
+						zap.String("account", k.account), zap.String("key", k.key), zap.Any("panic", r))
+					b.refreshBackoff.record(k, true, now)
+					mu.Lock()
+					failed++
+					mu.Unlock()
+				}
+			}()
 			readCtx, cancel := context.WithTimeout(ctx, refreshReadDeadline)
 			defer cancel()
 			if err := b.refreshTriple(readCtx, k.account, k.principal, k.key); err != nil {

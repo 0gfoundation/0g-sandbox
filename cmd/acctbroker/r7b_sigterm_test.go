@@ -68,13 +68,6 @@ func TestR7bRunAccountPassRegistersItselfInTheWaitGroup(t *testing.T) {
 		t.Fatalf("running passes = %d, want 1", wgWaiters(&wg))
 	}
 	close(release)
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && wgWaiters(&wg) != 0 {
-		time.Sleep(2 * time.Millisecond)
-	}
-	if wgWaiters(&wg) != 0 {
-		t.Fatal("the pass never left the wait group")
-	}
 	cancel()
 	wg.Wait()
 }

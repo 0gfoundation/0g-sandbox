@@ -125,17 +125,12 @@ func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit 
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return nil, nil, false
 	}
-	if err := b.Store.SetKeyUsable(r.Context(), key.KeyID, keyUsableNow(key, b.Now().Unix())); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return nil, nil, false
-	}
-	hasSandbox := false
-	for _, p := range key.Products {
-		if p == "sandbox" {
-			hasSandbox = true
+	now := b.Now().Unix()
+	if !keyUsableNow(key, now) {
+		if err := b.Store.SetKeyUsable(r.Context(), key.KeyID, false); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return nil, nil, false
 		}
-	}
-	if !hasSandbox || key.Suspended || (key.ExpiresAt > 0 && key.ExpiresAt <= b.Now().Unix()) {
 		w.WriteHeader(http.StatusForbidden)
 		return nil, nil, false
 	}
@@ -553,6 +548,14 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		if !verdict.Serve {
 			w.WriteHeader(http.StatusForbidden)
 			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}))
+			return
+		}
+		if unusable, err := b.Store.KeyUnusable(r.Context(), orderKey.KeyID); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		} else if unusable {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write(writeJSON(http.StatusForbidden, map[string]any{"error": "key_unusable", "reason": "key_unusable"}))
 			return
 		}
 		cost, costOK := checkedPrecheckCost(order.CPU, order.MemGB, order.DiskGB, &order.Rate)
