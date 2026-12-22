@@ -181,15 +181,46 @@ func TestR7bOneProvidersDuplicateNamesDoNotFreezeThePass(t *testing.T) {
 
 func TestR7bOneProvidersFailingListSuspendsOnlyIt(t *testing.T) {
 	f := newR7bListingsFixture(t)
-	f.srvB.failList.Store(true)
 	f.srvA.rate.Store(111)
 	f.srvC.rate.Store(333)
-	rates := r7bRefreshedRatesAfter(t, f, 3)
+	rates := r7bRefreshedRates(t, f)
 	if rates["prov-a"] != 111 || rates["prov-c"] != 333 {
-		t.Fatalf("a failing snapshot list still froze the pass for its neighbours: %v", rates)
+		t.Fatalf("the first pass did not refresh the neighbours: %v", rates)
 	}
+	if !f.br.trustsApp("prov-b") {
+		t.Fatal("the healthy listing was not trusted after the first pass")
+	}
+	f.srvB.failList.Store(true)
+	f.srvA.rate.Store(222)
+	rates = r7bRefreshedRates(t, f)
+	if rates["prov-a"] != 222 {
+		t.Fatalf("a failing snapshot list froze the pass for its neighbours: %v", rates)
+	}
+	if rates["prov-b_state"] != 0 {
+		t.Fatalf("one failing list suspended the listing before three failures in a row: %v", rates)
+	}
+	if !f.br.trustsApp("prov-b") {
+		t.Fatal("a listing kept listed after one failure is no longer trusted")
+	}
+	r7bRefreshedRates(t, f)
+	rates = r7bRefreshedRates(t, f)
 	if rates["prov-b_state"] != 1 {
-		t.Fatalf("the failing listing was not suspended: %v", rates)
+		t.Fatalf("the failing listing was not suspended on the third failure: %v", rates)
+	}
+	if f.br.trustsApp("prov-b") {
+		t.Fatal("a suspended listing is still trusted")
+	}
+	f.srvB.failList.Store(false)
+	f.srvA.rate.Store(555)
+	rates = r7bRefreshedRates(t, f)
+	if rates["prov-a"] != 555 {
+		t.Fatalf("a recovered neighbour was not refreshed: %v", rates)
+	}
+	if rates["prov-b_state"] != 0 {
+		t.Fatalf("the failing listing did not return with the first success: %v", rates)
+	}
+	if !f.br.trustsApp("prov-b") {
+		t.Fatal("the recovered listing is not trusted again")
 	}
 }
 
@@ -198,9 +229,17 @@ func TestR7bAnOversizedSnapshotListSuspendsOnlyThatListing(t *testing.T) {
 	f.srvB.oversize.Store(true)
 	f.srvA.rate.Store(111)
 	f.srvC.rate.Store(333)
-	rates := r7bRefreshedRatesAfter(t, f, 3)
+	rates := r7bRefreshedRates(t, f)
+	if rates["prov-b_state"] != 0 {
+		t.Fatalf("one oversized list suspended the listing before three failures in a row: %v", rates)
+	}
+	if rates["prov-a"] != 111 || rates["prov-c"] != 333 {
+		t.Fatalf("the oversized list froze the pass for its neighbours: %v", rates)
+	}
+	r7bRefreshedRates(t, f)
+	rates = r7bRefreshedRates(t, f)
 	if rates["prov-b_state"] != 1 {
-		t.Fatalf("the oversized listing was not suspended: %v", rates)
+		t.Fatalf("the oversized listing was not suspended on the third failure: %v", rates)
 	}
 	if rates["prov-a"] != 111 || rates["prov-c"] != 333 {
 		t.Fatalf("the oversized list froze the pass for its neighbours: %v", rates)
@@ -268,6 +307,32 @@ func TestR7bMoreThan500ActiveSnapshotsKeepTheFirst500ByName(t *testing.T) {
 	}
 	if _, has := snaps["prov-b"]["snap-498"]; !has {
 		t.Fatal("snap-498 was truncated although it is within the first 500 by name")
+	}
+}
+
+func TestR7bTheSnapshotCallIsLimitedToItsTenSeconds(t *testing.T) {
+	setLimit(t, &providerReadLimit, 300*time.Millisecond)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/snapshots" {
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	info := &HTTPInfoClient{}
+	start := time.Now()
+	if _, err := info.FetchSnapshots(context.Background(), srv.URL, nil); err == nil {
+		t.Fatal("a hanging snapshot call came back without an error")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("a hanging snapshot call took %s, want the provider read limit", elapsed)
+	}
+	if _, err := info.FetchInfo(context.Background(), srv.URL, nil); err == nil {
+		t.Fatal("a hanging info call came back without an error")
+	}
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("a hanging info call took %s, want the provider read limit", elapsed)
 	}
 }
 
