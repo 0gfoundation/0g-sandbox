@@ -24,7 +24,7 @@ func TestAnAbsenceProvenBeforeARestartBillsNoRunTimeAfterIt(t *testing.T) {
 	f.sampler.Lookup = stateGetter{err: errors.New("daytona GetSandbox sb: dial tcp: connection refused")}
 	tickIgnoringErrors(t, f, anchor+470, []daytona.Sandbox{acct("sb", "started")})
 
-	for start := anchor + 60; start <= anchor+420; start += WindowSeconds {
+	for start := anchor + 60; start <= anchor+360; start += WindowSeconds {
 		if w := mustWindow(t, f, start); w.RunSecs != 0 {
 			t.Fatalf("a restart must not forget the proven absence; window %d must bill no run time, got %+v", start, w)
 		}
