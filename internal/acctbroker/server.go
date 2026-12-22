@@ -254,6 +254,7 @@ type Broker struct {
 	SignerAddress       common.Address
 	ProviderGateway     ProviderGateway
 	ReportItemsPerCall  int
+	ReportCallsAtOnce   int
 	userNonces          appauth.NonceStore
 	appNonces           appauth.NonceStore
 	orderIDs            func() string
@@ -283,10 +284,11 @@ type Broker struct {
 	reportRefusalMu     sync.Mutex
 	reportRefusalLogged map[string]time.Time
 	reportRefusalStreak map[string]int
-	// Which accounts did not answer the last report of charges, by the order of their failures.
-	reportFailMu          sync.Mutex
-	reportFailures        int64
-	reportFailedAt        map[string]int64
+
+	reportTurnsMu         sync.Mutex
+	reportTurns           map[string]reportTurn
+	reportCalls           int64
+	reportPasses          int64
 	chargesWaitingAlerted time.Time
 	acctLockMu            sync.Mutex
 	acctLocks             map[string]*keyedLock

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"time"
 
@@ -282,73 +281,6 @@ func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verd
 	}
 }
 
-func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
-	if limit <= 0 {
-		limit = 100
-	}
-	accounts, err := b.Store.PendingOutboxAccounts(ctx)
-	if err != nil {
-		return err
-	}
-	var firstErr error
-	var tally chargeTally
-	cursors := map[string]int64{}
-	for _, group := range b.answeredFirst(accounts) {
-		for len(group) > 0 {
-			var again []string
-			for _, account := range group {
-				more, err := b.drainAccountOutbox(ctx, account, limit, &tally, cursors)
-				if err != nil && firstErr == nil {
-					firstErr = err
-				}
-				if more {
-					again = append(again, account)
-				}
-			}
-			group = again
-		}
-	}
-	if tally.windows > 0 {
-		zap.L().Info("usage charged", zap.Int("accounts", len(tally.accounts)), zap.Int("windows", tally.windows),
-			zap.Int64("micros", tally.micros), zap.Int64("oldest_window", tally.oldest), zap.Int64("newest_window", tally.newest))
-	}
-	b.alertChargesWaiting(ctx)
-	return firstErr
-}
-
-// answeredFirst puts the accounts whose last call failed into a second group, the one that waited longest first: calls that hang
-// use up what is left of a pass, never the turn of an account that answers.
-func (b *Broker) answeredFirst(accounts []string) [2][]string {
-	b.reportFailMu.Lock()
-	defer b.reportFailMu.Unlock()
-	var groups [2][]string
-	for _, account := range accounts {
-		if b.reportFailedAt[account] == 0 {
-			groups[0] = append(groups[0], account)
-		} else {
-			groups[1] = append(groups[1], account)
-		}
-	}
-	sort.SliceStable(groups[1], func(i, j int) bool {
-		return b.reportFailedAt[groups[1][i]] < b.reportFailedAt[groups[1][j]]
-	})
-	return groups
-}
-
-func (b *Broker) noteReportCall(account string, failed bool) {
-	b.reportFailMu.Lock()
-	defer b.reportFailMu.Unlock()
-	if !failed {
-		delete(b.reportFailedAt, account)
-		return
-	}
-	if b.reportFailedAt == nil {
-		b.reportFailedAt = map[string]int64{}
-	}
-	b.reportFailures++
-	b.reportFailedAt[account] = b.reportFailures
-}
-
 const KindAccountChargesWaiting alert.Kind = "account_charges_waiting"
 
 var chargesWaitingAlertEvery = time.Hour
@@ -369,12 +301,12 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 		return
 	}
 	now := b.Now()
-	b.reportFailMu.Lock()
+	b.reportTurnsMu.Lock()
 	due := now.Sub(b.chargesWaitingAlerted) >= chargesWaitingAlertEvery
 	if due {
 		b.chargesWaitingAlerted = now
 	}
-	b.reportFailMu.Unlock()
+	b.reportTurnsMu.Unlock()
 	if !due {
 		return
 	}
@@ -413,99 +345,6 @@ func (t *chargeTally) add(entries []chargedWindow) {
 	}
 }
 
-// How much of one account a pass sends before the other accounts get their turn.
-var drainItemsPerAccount = 1000
-
-const reportItemsPerCallDefault = 200
-
-var drainWriteTimeout = 5 * time.Second
-
-var reportCallTimeout = 15 * time.Second
-
-func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int, tally *chargeTally, cursors map[string]int64) (more bool, err error) {
-	perCall := b.ReportItemsPerCall
-	if perCall <= 0 {
-		perCall = reportItemsPerCallDefault
-	}
-	itemsSent := 0
-	afterSeq := cursors[account]
-	for {
-		pending, err := b.Store.PendingOutboxForAccount(ctx, account, limit, afterSeq)
-		if err != nil {
-			return false, err
-		}
-		if len(pending) == 0 {
-			return false, nil
-		}
-		var batch []OutboxEntry
-		var emptied []int64
-		batchItems := 0
-		turnOver := false
-		for i := range pending {
-			entry := pending[i]
-			if len(entry.Items) == 0 {
-				emptied = append(emptied, entry.Seq)
-				afterSeq = entry.Seq
-				continue
-			}
-			if len(batch) > 0 && batchItems+len(entry.Items) > perCall {
-				break
-			}
-			if itemsSent+batchItems > 0 && itemsSent+batchItems+len(entry.Items) > drainItemsPerAccount {
-				turnOver = true
-				break
-			}
-			batch = append(batch, entry)
-			batchItems += len(entry.Items)
-			afterSeq = entry.Seq
-		}
-		if len(batch) == 0 && len(emptied) == 0 {
-			return false, nil
-		}
-		var sent []SentOutbox
-		var poisoned []int64
-		var charged []chargedWindow
-		if len(batch) > 0 {
-			itemsSent += batchItems
-			var sentNow []SentOutbox
-			var poisonedNow []int64
-			var chargedNow []chargedWindow
-			sentNow, poisonedNow, chargedNow, err = b.reportWindows(ctx, account, batch)
-			if err != nil {
-				if ctx.Err() == nil {
-					b.noteReportCall(account, true)
-				}
-				zap.L().Warn("account report failed; windows kept for retry",
-					zap.String("account", account), zap.Int("windows", len(batch)), zap.Error(err))
-				return false, err
-			}
-			b.noteReportCall(account, false)
-			sent = append(sent, sentNow...)
-			poisoned = append(poisoned, poisonedNow...)
-			charged = chargedNow
-		}
-		for _, seq := range emptied {
-			sent = append(sent, SentOutbox{Seq: seq})
-		}
-		cursors[account] = afterSeq
-		if len(sent) > 0 || len(poisoned) > 0 {
-			writeCtx, cancel := context.WithTimeout(context.Background(), drainWriteTimeout)
-			werr := b.Store.MarkOutboxOutcomes(writeCtx, sent, poisoned)
-			cancel()
-			if werr != nil {
-				return false, werr
-			}
-			tally.add(charged)
-		}
-		if ctx.Err() != nil {
-			return false, nil
-		}
-		if turnOver {
-			return true, nil
-		}
-	}
-}
-
 type chargedWindow struct {
 	entry   OutboxEntry
 	refused map[string]bool
@@ -535,11 +374,20 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, reportCallTimeout)
-	outcomes, verdicts, rerr := b.Accounts.ReportUsage(callCtx, items)
+	outcomes, verdicts, err := b.Accounts.ReportUsage(callCtx, items)
+	timedOut := callCtx.Err() != nil
 	cancel()
-	if rerr != nil {
-		return nil, nil, nil, rerr
+	if err != nil {
+		switch {
+		case ctx.Err() != nil: // the pass is over; the account keeps its place for the next one
+		case timedOut:
+			b.noteCall(account, len(items), callTimedOut)
+		default:
+			b.noteCall(account, len(items), callFailed)
+		}
+		return nil, nil, nil, err
 	}
+	b.noteCall(account, len(items), callAnswered)
 	triples := []TripleVerdict{}
 	seenTriple := map[TripleVerdict]bool{}
 	for i := range batch {

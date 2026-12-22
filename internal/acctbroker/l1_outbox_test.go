@@ -295,7 +295,7 @@ func TestL1AHangingAccountCannotStarveTheOthers(t *testing.T) {
 	}
 }
 
-func TestL1BTimedOutAccountsGoLastAndTheSeventhIsServed(t *testing.T) {
+func TestL1BSixAccountsThatHangDoNotHoldUpTheSeventh(t *testing.T) {
 	reportCallTimeout = 30 * time.Millisecond
 	t.Cleanup(func() { reportCallTimeout = 15 * time.Second })
 	now := int64(1800000000 / 60 * 60)
@@ -319,27 +319,14 @@ func TestL1BTimedOutAccountsGoLastAndTheSeventhIsServed(t *testing.T) {
 		if got := l1Pending(t, store, "acc-7"); got != 0 {
 			t.Fatalf("pass %d: acc-7 backlog = %d, the healthy account lost its turn", pass, got)
 		}
-		calls := svc.calls()
-		if pass == 1 {
-			if len(calls) == 0 || calls[0][0].AccountID != "acc-1" {
-				t.Fatalf("pass 1 should start with the oldest account, started with %+v", calls[0][0])
+		tried := map[string]int{}
+		for _, call := range svc.calls() {
+			tried[call[0].AccountID]++
+		}
+		for _, acc := range accounts {
+			if tried[acc] != 1 {
+				t.Fatalf("pass %d called %s %d times, want once: %v", pass, acc, tried[acc], tried)
 			}
-			continue
-		}
-		if calls[0][0].AccountID != "acc-7" {
-			t.Fatalf("pass %d started with %s; the failed accounts come after the healthy one", pass, calls[0][0].AccountID)
-		}
-		acc7Calls := 0
-		for _, call := range calls {
-			for _, it := range call {
-				if it.AccountID == "acc-7" {
-					acc7Calls++
-					break
-				}
-			}
-		}
-		if acc7Calls != 1 {
-			t.Fatalf("pass %d: acc-7 was called %d times, want 1", pass, acc7Calls)
 		}
 	}
 }
@@ -547,6 +534,7 @@ func TestL1HFailedAccountsTakeTurns(t *testing.T) {
 	accounts := []string{"acc-1", "acc-2", "acc-3", "acc-4", "acc-5", "acc-6"}
 	svc := l1Service(clock)
 	store, br := l1Broker(t, accounts, svc, alert.Nop{}, clock)
+	br.ReportCallsAtOnce = 1
 	for _, acc := range accounts {
 		svc.hang[acc] = true
 	}
@@ -585,40 +573,35 @@ func TestL1HFailedAccountsTakeTurns(t *testing.T) {
 	}
 }
 
-func TestL1IABigBacklogGoesOutBeforeTheAccountsThatHang(t *testing.T) {
+func TestL1IABigBacklogGoesOutBesideAnAccountThatHangs(t *testing.T) {
 	oldCall := reportCallTimeout
 	reportCallTimeout = 60 * time.Millisecond
 	t.Cleanup(func() { reportCallTimeout = oldCall })
-	oldTurn := drainItemsPerAccount
-	drainItemsPerAccount = 3
-	t.Cleanup(func() { drainItemsPerAccount = oldTurn })
-	now := int64(1800000000 / 60 * 60)
-	clock := func() time.Time { return time.Unix(now, 0) }
-	svc := l1Service(clock)
-	store, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alert.Nop{}, clock)
-	svc.hang["acc-1"] = true
-	l1ReportMinute(t, br, now-1200, "acc-1")
-	run := func(limit time.Duration) {
-		ctx, cancel := context.WithTimeout(context.Background(), limit)
-		defer cancel()
-		_ = br.DrainOutbox(ctx, 100)
-	}
-	run(time.Minute)
-	for m := int64(1); m <= 5; m++ {
-		l1ReportMinute(t, br, now-m*60, "acc-2")
-	}
-	svc.resetCalls()
-	run(time.Minute)
-	if got := l1Pending(t, store, "acc-2"); got != 0 {
-		t.Fatalf("acc-2 still has %d minutes", got)
-	}
-	calls := svc.calls()
-	if len(calls) != 6 || calls[5][0].AccountID != "acc-1" {
-		order := []string{}
-		for _, c := range calls {
-			order = append(order, c[0].AccountID)
+	for _, atOnce := range []int{1, 8} {
+		now := int64(1800000000 / 60 * 60)
+		clock := func() time.Time { return time.Unix(now, 0) }
+		svc := l1Service(clock)
+		store, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alert.Nop{}, clock)
+		br.ReportCallsAtOnce = atOnce
+		br.ReportItemsPerCall = 3
+		svc.hang["acc-1"] = true
+		l1ReportMinute(t, br, now-1200, "acc-1")
+		for m := int64(1); m <= 5; m++ {
+			l1ReportMinute(t, br, now-m*60, "acc-2")
 		}
-		t.Fatalf("the account that hangs was called before the other one was done: %v", order)
+		if err := br.DrainOutbox(context.Background(), 100); err == nil {
+			t.Fatal("a pass with a hanging account should report the failure")
+		}
+		if got := l1Pending(t, store, "acc-2"); got != 0 {
+			t.Fatalf("%d at once: acc-2 still has %d minutes", atOnce, got)
+		}
+		calls := map[string]int{}
+		for _, c := range svc.calls() {
+			calls[c[0].AccountID]++
+		}
+		if calls["acc-1"] != 1 || calls["acc-2"] != 5 {
+			t.Fatalf("%d at once: calls %v, want one for the account that hangs and five for the other", atOnce, calls)
+		}
 	}
 }
 
@@ -630,6 +613,7 @@ func TestL1JAPassThatEndsIsNotTheAccountsFailure(t *testing.T) {
 	clock := func() time.Time { return time.Unix(now, 0) }
 	svc := l1Service(clock)
 	_, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alert.Nop{}, clock)
+	br.ReportCallsAtOnce = 1
 	l1ReportMinute(t, br, now-120, "acc-1")
 	l1ReportMinute(t, br, now-60, "acc-2")
 	svc.hang["acc-1"] = true
