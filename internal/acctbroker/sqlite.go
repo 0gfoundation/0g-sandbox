@@ -135,7 +135,8 @@ var migrations = []string{
 		updated_at INTEGER NOT NULL,
 		opened_at INTEGER NOT NULL DEFAULT 0,
 		closed_at INTEGER NOT NULL DEFAULT 0,
-		stop_count INTEGER NOT NULL DEFAULT 0
+		stop_count INTEGER NOT NULL DEFAULT 0,
+		started_at INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS orders_provider_sandbox ON orders(provider_app_id, sandbox_id) WHERE sandbox_id != ''`,
 	`CREATE INDEX IF NOT EXISTS orders_sandbox_reuse ON orders(sandbox_id) WHERE sandbox_id != ''`,
@@ -159,6 +160,7 @@ var migrations = []string{
 	`ALTER TABLE usage_windows ADD COLUMN run_secs INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN stop_capped INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE usage_windows ADD COLUMN item_closed INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE orders ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE listings ADD COLUMN refresh_note TEXT NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS feed_state (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -231,6 +233,13 @@ var migrations = []string{
 		alerted INTEGER NOT NULL DEFAULT 0,
 		UNIQUE (order_id, provider_app_id, sandbox_id)
 	)`,
+	// These tables keep every minute, order and delete: without an index each
+	// report and each pass would read the whole history.
+	`CREATE INDEX IF NOT EXISTS usage_windows_minute ON usage_windows(provider_app_id, window_start)`,
+	`CREATE INDEX IF NOT EXISTS usage_windows_item_closed ON usage_windows(provider_app_id, sandbox_id) WHERE item_closed=1`,
+	`CREATE INDEX IF NOT EXISTS account_outbox_pending ON account_outbox(account_id, seq) WHERE sent_at=0 AND never_resend=0`,
+	`CREATE INDEX IF NOT EXISTS orders_state ON orders(state, provider_app_id)`,
+	`CREATE INDEX IF NOT EXISTS provider_deletes_due ON provider_deletes(next_try_at) WHERE done=0 AND alerted=0`,
 }
 
 func (s *SQLiteStore) Migrate() error {
@@ -435,14 +444,14 @@ func (s *SQLiteStore) ConsumeListingNonce(ctx context.Context, nonce string, exp
 	return true, nil
 }
 
-const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count`
+const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at`
 
 func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 	o := &Order{}
 	err := row.Scan(&o.ID, &o.ProviderAppID, &o.SandboxID, &o.AccountID, &o.PrincipalID, &o.KeyID,
 		&o.CPU, &o.MemGB, &o.DiskGB,
 		&o.Rate.CPUKSecMicros, &o.Rate.MemGBKSecMicros, &o.Rate.DiskGBKMinMicros,
-		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount)
+		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount, &o.StartedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -639,6 +648,46 @@ func (s *SQLiteStore) RestoreOrderOwner(ctx context.Context, order *Order, from 
 	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?, key_id=?, updated_at=? WHERE id=? AND principal_id=? AND key_id=?`,
 		order.PrincipalID, order.KeyID, now, order.ID, from.PrincipalID, from.KeyID)
 	return err
+}
+
+func (s *SQLiteStore) MarkOrderStarted(ctx context.Context, orderID string, startedAt int64) error {
+	s.queries.Add(1)
+	res, err := s.db.ExecContext(ctx, `UPDATE orders SET started_at=?, updated_at=? WHERE id=? AND state=?`,
+		startedAt, startedAt, orderID, string(OrderOpen))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrBackwardState
+	}
+	return nil
+}
+
+func (s *SQLiteStore) NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error) {
+	rows, err := s.query(ctx, `SELECT o.provider_app_id, o.sandbox_id, w.window_start, w.run_secs
+		FROM orders o JOIN usage_windows w
+		ON w.provider_app_id = o.provider_app_id AND w.sandbox_id = o.sandbox_id
+		WHERE o.account_id = ? AND o.state IN (?, ?)
+		AND w.window_start = (SELECT MAX(x.window_start) FROM usage_windows x
+			WHERE x.provider_app_id = o.provider_app_id AND x.sandbox_id = o.sandbox_id)`,
+		accountID, string(OrderPlacing), string(OrderOpen))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[OrderWindowKey]OrderWindow{}
+	for rows.Next() {
+		var w OrderWindow
+		if err := rows.Scan(&w.ProviderAppID, &w.SandboxID, &w.WindowStart, &w.RunSecs); err != nil {
+			return nil, err
+		}
+		out[OrderWindowKey{ProviderAppID: w.ProviderAppID, SandboxID: w.SandboxID}] = w
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLiteStore) GetOrder(ctx context.Context, id string) (*Order, error) {
@@ -1320,7 +1369,7 @@ func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, w
 	placeholders := " AND 0"
 	args := []any{providerAppID}
 	orderIDArgs := []any{}
-	sandboxPlaceholders := ""
+	sandboxPlaceholders := " AND 0"
 	sandboxArgs := []any{}
 	if len(sandboxIDs) > 0 {
 		ph := make([]string, len(sandboxIDs))
@@ -1341,13 +1390,14 @@ func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, w
 	}
 	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count FROM orders WHERE provider_app_id=?` + placeholders + `
 UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=? AND window_start=?
-UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts tv WHERE EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=?` + placeholders + ` AND o.account_id=tv.account_id AND o.principal_id=tv.principal_id AND o.key_id=tv.key_id)
+UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM triple_verdicts tv WHERE (tv.account_id, tv.principal_id, tv.key_id) IN (SELECT account_id, principal_id, key_id FROM orders WHERE provider_app_id=?` + placeholders + `)
 UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM listings WHERE app_id=?
-UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0
+UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM key_states WHERE usable=0 AND key_id IN (SELECT key_id FROM orders WHERE provider_app_id=?` + placeholders + `)
 UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0 FROM usage_windows WHERE provider_app_id=?` + sandboxPlaceholders + ` AND item_closed=1`
 	args = append(args, providerAppID, windowStart, providerAppID)
 	args = append(args, orderIDArgs...)
-	args = append(args, providerAppID)
+	args = append(args, providerAppID, providerAppID)
+	args = append(args, orderIDArgs...)
 	args = append(args, providerAppID)
 	args = append(args, sandboxArgs...)
 	rows, err := s.db.QueryContext(ctx, query, args...)

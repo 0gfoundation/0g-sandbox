@@ -209,6 +209,8 @@ type Broker struct {
 	deleteInflight   map[int64]bool
 	passLimsMu       sync.Mutex
 	passLims         map[string]*deleteLimiter
+	acctLockMu       sync.Mutex
+	acctLocks        map[string]*keyedLock
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp
