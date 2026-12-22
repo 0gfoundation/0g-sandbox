@@ -543,9 +543,6 @@ func (s *SQLiteStore) addChargedColumn() error {
 	return tx.Commit()
 }
 
-// addRefusedItemsColumn marks what a database from before the column has
-// refused_items; there is nothing to backfill, so one cheap ALTER is enough,
-// whatever state the charged column is in.
 func (s *SQLiteStore) addRefusedItemsColumn() error {
 	if _, err := s.db.Exec(`ALTER TABLE usage_windows ADD COLUMN refused_items BLOB NOT NULL DEFAULT '[]'`); err != nil {
 		if strings.Contains(err.Error(), "duplicate column name") {
