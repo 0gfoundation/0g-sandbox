@@ -66,9 +66,13 @@ func TestB6AFailedCreateSaysWhatEachProviderAnswered(t *testing.T) {
 
 func TestB6TheProviderErrorTextIsCleanedAndCapped(t *testing.T) {
 	long := strings.Repeat("x", 230) + "\x01\n" + strings.Repeat("y", 30)
+	payload, err := json.Marshal(map[string]any{"error": long})
+	if err != nil {
+		t.Fatal(err)
+	}
 	code, parsed, body := b6TryProviders(t, func(c b9Call) (int, []byte, error) {
 		if c.listing.AppID == "prov-1" {
-			return http.StatusServiceUnavailable, []byte(fmt.Sprintf(`{"error":%q}`, long)), nil
+			return http.StatusServiceUnavailable, payload, nil
 		}
 		return http.StatusConflict, []byte(`{"error":"rate_mismatch","rate":{"cpu_ksec_micros":1,"mem_gb_ksec_micros":2,"disk_gb_kmin_micros":3}}`), nil
 	})

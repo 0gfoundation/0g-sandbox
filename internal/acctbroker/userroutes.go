@@ -272,7 +272,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		Memory int64  `json:"memory"`
 		Disk   int64  `json:"disk"`
 	}
-	var lastStatus int
+	var tried []createTry
 	for i, cand := range cands {
 		cost, ok := checkedPrecheckCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
 		covered := ok
@@ -313,11 +313,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			return statusBody(http.StatusInternalServerError), http.StatusInternalServerError
 		}
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodPost, "/api/sandbox", forwardBody, payload)
-		lastStatus = status
 		if err != nil {
 			status = 0
 			saveCtx := context.WithoutCancel(ctx)
 			if errors.Is(err, ErrRequestUnsent) {
+				tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: 0})
 				if cerr := b.Store.SetOrderForward(saveCtx, orderID, OrderAbandoned, now); cerr != nil {
 					zap.L().Warn("could not abandon the order of an unsent create; the reaper settles it",
 						zap.String("order", orderID), zap.Error(cerr))
@@ -400,6 +400,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				}
 			}
 		}
+		tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: status, Error: providerErrorField(respBody)})
 		if err := b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now); err != nil {
 			zap.L().Warn("could not abandon the order after the provider's answer; the reaper settles it",
 				zap.String("order", orderID), zap.Error(err))
@@ -413,10 +414,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		}
 		return statusBody(http.StatusBadGateway), http.StatusBadGateway
 	}
-	if lastStatus == http.StatusServiceUnavailable {
-		return statusBody(http.StatusServiceUnavailable), http.StatusServiceUnavailable
+	if tried == nil {
+		tried = []createTry{}
 	}
-	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed"}), http.StatusServiceUnavailable
+	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed", "tried": tried}), http.StatusServiceUnavailable
 }
 
 func (b *Broker) seedTripleVerdict(ctx context.Context, key Key, verdict Verdict) {
@@ -522,6 +523,37 @@ func isRateMismatch(respBody []byte) bool {
 	}
 	json.Unmarshal(respBody, &conflict)
 	return conflict.Error == "rate_mismatch"
+}
+
+type createTry struct {
+	ProviderAppID string `json:"provider_app_id"`
+	Status        int    `json:"status"`
+	Error         string `json:"error"`
+}
+
+func providerErrorField(body []byte) string {
+	var probe struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return ""
+	}
+	return cleanProviderText(probe.Error, 200)
+}
+
+func cleanProviderText(s string, limit int) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	runes := []rune(b.String())
+	if len(runes) > limit {
+		runes = runes[:limit]
+	}
+	return string(runes)
 }
 
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
