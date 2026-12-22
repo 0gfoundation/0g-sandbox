@@ -214,6 +214,15 @@ func splitCreateBody(body []byte) (createRequest, []byte, string, error) {
 	if err := strictDecode(brokerJSON, &req); err != nil {
 		return req, nil, "", err
 	}
+	if raw, ok := fields["max_rate"]; ok {
+		var present map[string]json.RawMessage
+		if json.Unmarshal(raw, &present) == nil {
+			req.maxRateNames = map[string]bool{}
+			for name := range present {
+				req.maxRateNames[name] = true
+			}
+		}
+	}
 	sort.Strings(names)
 	var forward bytes.Buffer
 	forward.WriteByte('{')
@@ -236,6 +245,9 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			return writeJSON(http.StatusBadRequest, map[string]any{"error": "name must not contain a dot", "field": name}), http.StatusBadRequest
 		}
 		return writeJSON(http.StatusBadRequest, map[string]any{"error": createSizeError, "field": name}), http.StatusBadRequest
+	}
+	if field, refused := refusedCreateLimit(body); refused {
+		return writeJSON(http.StatusBadRequest, map[string]any{"error": "bad_request", "field": field}), http.StatusBadRequest
 	}
 	req, forwardBody, unknown, err := splitCreateBody(body)
 	if err != nil {

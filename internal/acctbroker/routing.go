@@ -2,6 +2,8 @@ package acctbroker
 
 import (
 	"context"
+	"bytes"
+	"encoding/json"
 	"math"
 	"math/big"
 	"math/rand"
@@ -76,6 +78,93 @@ type createRequest struct {
 	Providers       []string      `json:"providers"`
 	MaxRate         *appauth.Rate `json:"max_rate"`
 	MaxHourlyMicros int64         `json:"max_hourly_micros"`
+
+	maxRateNames map[string]bool
+}
+
+var rateFieldNames = map[string]bool{"cpu_ksec_micros": true, "mem_gb_ksec_micros": true, "disk_gb_kmin_micros": true}
+
+func refusedCreateLimit(body []byte) (string, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return "", false
+	}
+	if raw, ok := fields["providers"]; ok {
+		var ps []string
+		if json.Unmarshal(raw, &ps) != nil || len(ps) == 0 {
+			return "providers", true
+		}
+	}
+	if raw, ok := fields["max_hourly_micros"]; ok {
+		if !wholePositiveJSON(raw) {
+			return "max_hourly_micros", true
+		}
+	}
+	if raw, ok := fields["max_rate"]; ok {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
+			return "max_rate", true
+		}
+		for name, v := range m {
+			if !rateFieldNames[name] {
+				return name, true
+			}
+			if !wholeNonNegativeJSON(v) {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+func wholePositiveJSON(raw []byte) bool {
+	if !rawIsNumber(raw) {
+		return false
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) != nil {
+		return false
+	}
+	f, err := n.Float64()
+	if err != nil {
+		return false
+	}
+	if f != float64(int64(f)) {
+		return false
+	}
+	if f > 1<<62 {
+		return false
+	}
+	return f > 0
+}
+
+func wholeNonNegativeJSON(raw []byte) bool {
+	if !rawIsNumber(raw) {
+		return false
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) != nil {
+		return false
+	}
+	f, err := n.Float64()
+	if err != nil {
+		return false
+	}
+	if f != float64(int64(f)) {
+		return false
+	}
+	if f > 1<<62 {
+		return false
+	}
+	return f >= 0
+}
+
+func rawIsNumber(raw []byte) bool {
+	s := string(bytes.TrimSpace(raw))
+	if s == "" {
+		return false
+	}
+	return s[0] == '-' || s[0] >= '0' && s[0] <= '9'
 }
 
 type candidate struct {
@@ -126,12 +215,25 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 			counts.Providers++
 			continue
 		}
-		if r.MaxRate != nil &&
-			(l.Rate.CPUKSecMicros > r.MaxRate.CPUKSecMicros ||
-				l.Rate.MemGBKSecMicros > r.MaxRate.MemGBKSecMicros ||
-				l.Rate.DiskGBKMinMicros > r.MaxRate.DiskGBKMinMicros) {
-			counts.MaxRate++
-			continue
+		if r.MaxRate != nil {
+			over := false
+			for name, listed := range r.maxRateNames {
+				if !listed {
+					continue
+				}
+				switch name {
+				case "cpu_ksec_micros":
+					over = over || l.Rate.CPUKSecMicros > r.MaxRate.CPUKSecMicros
+				case "mem_gb_ksec_micros":
+					over = over || l.Rate.MemGBKSecMicros > r.MaxRate.MemGBKSecMicros
+				case "disk_gb_kmin_micros":
+					over = over || l.Rate.DiskGBKMinMicros > r.MaxRate.DiskGBKMinMicros
+				}
+			}
+			if over {
+				counts.MaxRate++
+				continue
+			}
 		}
 		sz, ok := snaps[l.AppID][r.Snapshot]
 		if !ok {
