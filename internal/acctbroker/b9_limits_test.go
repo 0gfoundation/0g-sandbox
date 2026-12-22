@@ -22,14 +22,24 @@ type b9Call struct {
 }
 
 type b9Gateway struct {
-	mu     sync.Mutex
-	calls  []b9Call
-	script func(call b9Call) (int, []byte, error)
+	mu            sync.Mutex
+	calls         []b9Call
+	deletePayload []byte
+	script        func(call b9Call) (int, []byte, error)
+}
+
+func (g *b9Gateway) payloads() []byte {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.deletePayload
 }
 
 func (g *b9Gateway) Forward(ctx context.Context, l *Listing, method, pathAndQuery string, body, payload []byte) (int, []byte, error) {
 	g.mu.Lock()
 	g.calls = append(g.calls, b9Call{listing: l, method: method, path: pathAndQuery})
+	if method == http.MethodDelete {
+		g.deletePayload = payload
+	}
 	g.mu.Unlock()
 	if g.script == nil {
 		return http.StatusOK, []byte(`{"id":"sbx-b9","cpu":2,"memory":4,"disk":10}`), nil
