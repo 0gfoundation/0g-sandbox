@@ -121,8 +121,15 @@ func newR7bListingsFixture(t *testing.T) *r7bListingsFixture {
 
 func r7bRefreshedRates(t *testing.T, f *r7bListingsFixture) map[string]int64 {
 	t.Helper()
-	if err := f.br.RefreshListings(context.Background()); err != nil {
-		t.Fatalf("RefreshListings returned %v", err)
+	return r7bRefreshedRatesAfter(t, f, 1)
+}
+
+func r7bRefreshedRatesAfter(t *testing.T, f *r7bListingsFixture, passes int) map[string]int64 {
+	t.Helper()
+	for i := 0; i < passes; i++ {
+		if err := f.br.RefreshListings(context.Background()); err != nil {
+			t.Fatalf("RefreshListings returned %v", err)
+		}
 	}
 	out := map[string]int64{}
 	for _, appID := range []string{"prov-a", "prov-b", "prov-c"} {
@@ -167,8 +174,8 @@ func TestR7bOneProvidersDuplicateNamesDoNotFreezeThePass(t *testing.T) {
 	if rates["prov-a"] != 222 || rates["prov-c"] != 444 {
 		t.Fatalf("a failing snapshot list after duplicates still froze the pass for its neighbours: %v", rates)
 	}
-	if rates["prov-b_state"] != 1 {
-		t.Fatalf("the failing listing was not suspended after the duplicate pass: %v", rates)
+	if rates["prov-b_state"] != 0 || rates["prov-b"] != 200 {
+		t.Fatalf("one failing list changed the suspended listing before three failures: %v", rates)
 	}
 }
 
@@ -177,7 +184,7 @@ func TestR7bOneProvidersFailingListSuspendsOnlyIt(t *testing.T) {
 	f.srvB.failList.Store(true)
 	f.srvA.rate.Store(111)
 	f.srvC.rate.Store(333)
-	rates := r7bRefreshedRates(t, f)
+	rates := r7bRefreshedRatesAfter(t, f, 3)
 	if rates["prov-a"] != 111 || rates["prov-c"] != 333 {
 		t.Fatalf("a failing snapshot list still froze the pass for its neighbours: %v", rates)
 	}
@@ -191,7 +198,7 @@ func TestR7bAnOversizedSnapshotListSuspendsOnlyThatListing(t *testing.T) {
 	f.srvB.oversize.Store(true)
 	f.srvA.rate.Store(111)
 	f.srvC.rate.Store(333)
-	rates := r7bRefreshedRates(t, f)
+	rates := r7bRefreshedRatesAfter(t, f, 3)
 	if rates["prov-b_state"] != 1 {
 		t.Fatalf("the oversized listing was not suspended: %v", rates)
 	}
@@ -271,7 +278,7 @@ func TestR7bASlowSnapshotListSuspendsOnlyThatListing(t *testing.T) {
 	f.srvB.slowList.Store(true)
 	f.srvA.rate.Store(111)
 	f.srvC.rate.Store(333)
-	rates := r7bRefreshedRates(t, f)
+	rates := r7bRefreshedRatesAfter(t, f, 3)
 	if rates["prov-b_state"] != 1 {
 		t.Fatalf("the slow listing was not suspended: %v", rates)
 	}

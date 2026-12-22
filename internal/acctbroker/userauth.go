@@ -88,13 +88,29 @@ func (b *Broker) AuthenticateUser(req *http.Request, body []byte) (common.Addres
 }
 
 const (
-	createBodyLimit     = 256 << 10
-	userBodyLimit       = 64 << 10
-	providerAnswerLimit = 1 << 20
-	usageBodyLimit      = 4 << 20
+	createBodyLimit = 256 << 10
+	userBodyLimit   = 64 << 10
+	usageBodyLimit  = 4 << 20
+)
+
+var (
+	infoBodyLimit       = int64(64 << 10)
+	snapshotBodyLimit   = int64(8 << 20)
+	providerAnswerLimit = int64(1 << 20)
 )
 
 var errBodyTooLarge = errors.New("acctbroker: request body too large")
+
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, errBodyTooLarge
+	}
+	return body, nil
+}
 
 func readAll(r *http.Request) ([]byte, error) {
 	return readAllLimit(r, userBodyLimit)

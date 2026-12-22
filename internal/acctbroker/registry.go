@@ -3,8 +3,8 @@ package acctbroker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -36,12 +36,22 @@ func NewChainOwnerReader(rpcURL, registryAddress string) (*ChainOwnerReader, err
 	return &ChainOwnerReader{client: client, tapp: tapp}, nil
 }
 
+var ErrAppNotVerified = errors.New("acctbroker: the app is not verified")
+
 func (c *ChainOwnerReader) AppOwner(ctx context.Context, appID string) (common.Address, error) {
 	info, err := c.tapp.GetAppInfo(&bind.CallOpts{Context: ctx}, appID)
 	if err != nil {
+		if isChainNotFound(err) {
+			return common.Address{}, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
+		}
 		return common.Address{}, fmt.Errorf("tapp.GetAppInfo: %w", err)
 	}
 	return info.Owner, nil
+}
+
+func isChainNotFound(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "execution reverted") || strings.Contains(msg, "revert")
 }
 
 func (c *ChainOwnerReader) Close() error {
@@ -143,8 +153,11 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 		return nil, fmt.Errorf("acctbroker: /api/info status %d", resp.StatusCode)
 	}
 	var body providerInfoBody
-	dec := json.NewDecoder(resp.Body)
-	if err := dec.Decode(&body); err != nil {
+	raw, err := readLimitedBody(resp.Body, infoBodyLimit)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
 	}
 	return &ProviderInfo{
@@ -186,7 +199,7 @@ func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("acctbroker: /api/snapshots status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := readLimitedBody(resp.Body, snapshotBodyLimit)
 	if err != nil {
 		return nil, err
 	}

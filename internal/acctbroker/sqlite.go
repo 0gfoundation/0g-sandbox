@@ -276,6 +276,100 @@ func (s *SQLiteStore) SetListingState(ctx context.Context, appID string, state L
 	return err
 }
 
+func (s *SQLiteStore) UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error) {
+	kept, duplicates, truncated := prepareSnapshots(snaps)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, "", err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE listings
+		SET cpu_ksec_micros=?, mem_gb_ksec_micros=?, disk_gb_kmin_micros=?, sealed_only=?, broker_app_id=?, state=?, refresh_note=?, updated_at=?
+		WHERE app_id=? AND nonce=? AND state!='removed'`,
+		rate.CPUKSecMicros, rate.MemGBKSecMicros, rate.DiskGBKMinMicros, boolInt(sealedOnly), brokerAppID,
+		string(state), snapshotNote(duplicates, truncated), updatedAt, appID, nonce)
+	if err != nil {
+		return false, "", err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, "", err
+	}
+	if affected == 0 {
+		return false, "", nil
+	}
+	if err := replaceSnapshotsTx(ctx, tx, appID, kept); err != nil {
+		return false, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, "", err
+	}
+	return true, snapshotNote(duplicates, truncated), nil
+}
+
+func (s *SQLiteStore) UpdateListingOutcome(ctx context.Context, appID, nonce string, state ListingState, note string, updatedAt int64) (bool, error) {
+	res, err := s.exec(ctx, `UPDATE listings SET state=?, refresh_note=?, updated_at=? WHERE app_id=? AND nonce=? AND state!='removed'`,
+		string(state), note, updatedAt, appID, nonce)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+func (s *SQLiteStore) UpdateListingNote(ctx context.Context, appID, nonce string, note string) error {
+	_, err := s.exec(ctx, `UPDATE listings SET refresh_note=? WHERE app_id=? AND nonce=? AND state!='removed'`, note, appID, nonce)
+	return err
+}
+
+func snapshotNote(duplicates, truncated int) string {
+	var parts []string
+	if duplicates > 0 {
+		parts = append(parts, fmt.Sprintf("duplicates=%d", duplicates))
+	}
+	if truncated > 0 {
+		parts = append(parts, fmt.Sprintf("truncated=%d", truncated))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func prepareSnapshots(snaps []SnapshotSize) ([]SnapshotSize, int, int) {
+	kept := make([]SnapshotSize, 0, len(snaps))
+	seen := map[string]bool{}
+	duplicates := 0
+	for _, sn := range snaps {
+		if seen[sn.Name] {
+			duplicates++
+			continue
+		}
+		seen[sn.Name] = true
+		kept = append(kept, sn)
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].Name < kept[j].Name })
+	truncated := 0
+	if len(kept) > 500 {
+		truncated = len(kept) - 500
+		kept = kept[:500]
+	}
+	return kept, duplicates, truncated
+}
+
+func replaceSnapshotsTx(ctx context.Context, tx *sql.Tx, appID string, snaps []SnapshotSize) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, appID); err != nil {
+		return err
+	}
+	for _, sn := range snaps {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb) VALUES (?,?,?,?,?)`,
+			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func boolInt(b bool) int64 {
 	if b {
 		return 1
@@ -359,48 +453,19 @@ func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 }
 
 func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error) {
-	kept := make([]SnapshotSize, 0, len(snaps))
-	seen := map[string]bool{}
-	duplicates := 0
-	for _, sn := range snaps {
-		if seen[sn.Name] {
-			duplicates++
-			continue
-		}
-		seen[sn.Name] = true
-		kept = append(kept, sn)
-	}
-	sort.Slice(kept, func(i, j int) bool { return kept[i].Name < kept[j].Name })
-	truncated := 0
-	if len(kept) > 500 {
-		truncated = len(kept) - 500
-		kept = kept[:500]
-	}
+	kept, duplicates, truncated := prepareSnapshots(snaps)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, appID); err != nil {
+	if err := replaceSnapshotsTx(ctx, tx, appID, kept); err != nil {
 		return "", err
-	}
-	for _, sn := range kept {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb) VALUES (?,?,?,?,?)`,
-			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB); err != nil {
-			return "", err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
-	var parts []string
-	if duplicates > 0 {
-		parts = append(parts, fmt.Sprintf("duplicates=%d", duplicates))
-	}
-	if truncated > 0 {
-		parts = append(parts, fmt.Sprintf("truncated=%d", truncated))
-	}
-	return strings.Join(parts, "; "), nil
+	return snapshotNote(duplicates, truncated), nil
 }
 
 func (s *SQLiteStore) AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error) {
