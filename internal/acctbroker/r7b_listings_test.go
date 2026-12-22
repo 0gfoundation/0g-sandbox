@@ -159,6 +159,16 @@ func TestR7bOneProvidersDuplicateNamesDoNotFreezeThePass(t *testing.T) {
 	if snaps["prov-b"]["dup"].CPU != 2 {
 		t.Fatalf("the duplicate did not keep the first entry: %v", snaps["prov-b"])
 	}
+	f.srvB.failList.Store(true)
+	f.srvA.rate.Store(222)
+	f.srvC.rate.Store(444)
+	rates = r7bRefreshedRates(t, f)
+	if rates["prov-a"] != 222 || rates["prov-c"] != 444 {
+		t.Fatalf("a failing snapshot list after duplicates still froze the pass for its neighbours: %v", rates)
+	}
+	if rates["prov-b_state"] != 1 {
+		t.Fatalf("the failing listing was not suspended after the duplicate pass: %v", rates)
+	}
 }
 
 func TestR7bOneProvidersFailingListSuspendsOnlyIt(t *testing.T) {
