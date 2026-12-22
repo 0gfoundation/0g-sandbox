@@ -207,6 +207,8 @@ type Broker struct {
 	unanswered       map[string]time.Time
 	deleteInflightMu sync.Mutex
 	deleteInflight   map[int64]bool
+	passLimsMu       sync.Mutex
+	passLims         map[string]*deleteLimiter
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

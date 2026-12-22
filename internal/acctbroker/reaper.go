@@ -22,29 +22,51 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 		return err
 	}
 	now := b.Now()
-	limiter := newDeleteLimiter()
+	due := pend[:0:0]
+	for _, pf := range pend {
+		if pf.UpdatedAt <= now.Add(-reaperQuietAfter).Unix() {
+			due = append(due, pf)
+		}
+	}
 	deadline := b.PassDeadline
 	if deadline <= 0 {
 		deadline = 50 * time.Second
 	}
 	passDeadline := time.Now().Add(deadline)
+	groups, order := groupByProvider(due, func(pf PlacingForward) string { return pf.ProviderAppID })
+	limiter := b.passLimiter("reaper")
+	global := make(chan struct{}, maxPassInflight)
 	var wg sync.WaitGroup
-	for _, pf := range pend {
-		pf := pf
-		if pf.UpdatedAt > now.Add(-reaperQuietAfter).Unix() {
-			continue
-		}
-		listing, err := b.Store.GetListing(ctx, pf.ProviderAppID)
+	for _, prov := range order {
+		wg.Add(1)
+		go func(prov string, group []PlacingForward) {
+			defer wg.Done()
+			b.reapProviderGroup(ctx, limiter, prov, group, global, passDeadline, now)
+		}(prov, groups[prov])
+	}
+	return waitPass(ctx, &wg, deadline, "reaper pass hit its deadline; stragglers continue in the background")
+}
+
+func (b *Broker) reapProviderGroup(ctx context.Context, limiter *deleteLimiter, prov string, group []PlacingForward, global chan struct{}, passDeadline time.Time, now time.Time) {
+	saveCtx := context.WithoutCancel(ctx)
+	var wg sync.WaitGroup
+	for i := range group {
+		pf := group[i]
+		listing, err := b.Store.GetListing(saveCtx, pf.ProviderAppID)
 		if err != nil {
 			continue
 		}
-		if !limiter.acquireUntil(pf.ProviderAppID, passDeadline) {
+		if !limiter.acquireUntil(prov, passDeadline) {
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer limiter.release(pf.ProviderAppID)
+			defer limiter.release(prov)
+			if !acquireChanUntil(global, passDeadline) {
+				return
+			}
+			defer func() { <-global }()
 			defer func() {
 				if r := recover(); r != nil {
 					zap.L().Error("a reaper child panicked; the order is retried on its next pass",
@@ -53,22 +75,10 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 						map[string]any{"worker": "reaper", "order": pf.OrderID, "panic": fmt.Sprint(r)})
 				}
 			}()
-			b.reapOnePlacing(context.WithoutCancel(ctx), listing, pf, now)
+			b.reapOnePlacing(saveCtx, listing, pf, now)
 		}()
 	}
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(deadline):
-		zap.L().Warn("reaper pass hit its deadline; stragglers continue in the background")
-	}
-	return nil
+	wg.Wait()
 }
 
 func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf PlacingForward, now time.Time) {
@@ -100,6 +110,8 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 	json.Unmarshal(respBody, &pr)
 	defer b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 	switch {
+	case status >= 200 && status < 300 && !validSandboxID(pr.ID):
+		b.Store.SavePlacingForward(saveCtx, pf.OrderID, pf.ProviderAppID, pf.ForwardBody, pf.Payload, b.Now().Add(deleteRetrySamePeriod).Unix())
 	case status >= 200 && status < 300 && pr.ID != "":
 		fresh, err := b.Store.GetOrder(saveCtx, pf.OrderID)
 		if err != nil {

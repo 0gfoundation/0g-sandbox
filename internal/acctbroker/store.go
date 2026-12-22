@@ -205,6 +205,8 @@ type Store interface {
 	ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error)
 	ReleaseOrderWork(ctx context.Context, orderID string) error
 	EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
+	OpenOrderHoldingSandbox(ctx context.Context, providerAppID, sandboxID, exceptOrderID string) (string, error)
+	ProviderDeletesQueuedForOrder(ctx context.Context, orderID string) (int64, error)
 	DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error)
 	SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error
 	FinishProviderDelete(ctx context.Context, id int64) error
@@ -224,7 +226,8 @@ type Store interface {
 	OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error
 	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
-	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
+	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error)
+	PendingDeleteForAccount(ctx context.Context, accountID, sandboxID string) (bool, error)
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error
 	KeyUnusable(ctx context.Context, keyID string) (bool, error)

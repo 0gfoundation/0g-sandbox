@@ -10,7 +10,7 @@ func closeWindowOrder(t *testing.T, f *usageFixture, sbx, orderID string, closed
 	if err := f.store.CreateOrder(context.Background(), openOrder(orderID, "prov-1", sbx, "acc-1", "pr-1", "key-1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.CloseOrderWithDelete(context.Background(), orderID, "prov-1", "", nil, closedAt); err != nil {
+	if _, _, err := f.store.CloseOrderWithDelete(context.Background(), orderID, "prov-1", "", nil, closedAt); err != nil {
 		t.Fatal(err)
 	}
 }
