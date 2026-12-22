@@ -96,5 +96,6 @@ func pinnedTransport(pins []string) (*http.Transport, error) {
 		TLSClientConfig:   cfg,
 		DialContext:       guardedDialer().DialContext,
 		ForceAttemptHTTP2: false,
+		IdleConnTimeout:   gatewayIdleConnTimeout,
 	}, nil
 }

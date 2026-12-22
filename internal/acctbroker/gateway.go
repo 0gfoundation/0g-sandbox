@@ -29,6 +29,8 @@ var (
 	providerReadLimit = 10 * time.Second
 	reaperQuietAfter  = 180 * time.Second
 	orderClaimSpan    = 150 * time.Second
+
+	gatewayIdleConnTimeout = 30 * time.Second
 )
 
 var (
@@ -70,7 +72,7 @@ type GatewayClient struct {
 }
 
 func NewGateway(key *ecdsa.PrivateKey, appID string, pinned bool) *GatewayClient {
-	tr := &http.Transport{TLSHandshakeTimeout: connectCallLimit}
+	tr := &http.Transport{TLSHandshakeTimeout: connectCallLimit, IdleConnTimeout: gatewayIdleConnTimeout}
 	return &GatewayClient{key: key, appID: appID, pinned: pinned,
 		client: &http.Client{Transport: tr, CheckRedirect: noRedirect}}
 }
@@ -97,7 +99,6 @@ func (g *GatewayClient) pinnedClient(appID string, pins []string) (*http.Client,
 	if err != nil {
 		return nil, err
 	}
-	tr.IdleConnTimeout = 90 * time.Second
 	tr.TLSHandshakeTimeout = connectCallLimit
 	if g.dialOverride != nil {
 		tr.DialContext = g.dialOverride
