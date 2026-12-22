@@ -83,6 +83,7 @@ type fakeProviderServer struct {
 	answerCpuDelta int64
 	answerExtra    int
 	oneShotStatus  int
+	forcedID       atomic.Value
 	owner          string
 	pins           []string
 	rate           appauth.Rate
@@ -191,6 +192,9 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 			return
 		}
 		id := fmt.Sprintf("sbx-%s-%d", p.appID, p.creates.Load())
+		if fid, ok := p.forcedID.Load().(string); ok && fid != "" {
+			id = fid
+		}
 		answer := fmt.Sprintf(`{"id":%q,"name":"sbx","cpu":%d,"memory":%d,"disk":%d,"state":"started","labels":{"daytona-owner":"acct:acc-1"},"snapshot":"agentdna-base","filler":"%s"`,
 			id, snap.CPU+p.answerCpuDelta, snap.Mem, snap.Disk, strings.Repeat("x", p.answerExtra))
 		if extraEnv, ok := p.answerEnv.Load().(string); ok && extraEnv != "" {
