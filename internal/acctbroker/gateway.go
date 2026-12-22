@@ -12,6 +12,7 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -111,45 +112,42 @@ func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, p
 	client := g.client
 	if g.pinned {
 		if err := validateProviderURL(listing.URL); err != nil {
-			return 0, nil, err
+			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
 		}
 		if g.pinSource == nil {
-			return 0, nil, errNoTLSPins
+			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, errNoTLSPins)
 		}
 		pins, err := g.pinSource(ctx, listing.AppID)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
 		}
 		if len(pins) == 0 {
-			return 0, nil, errNoTLSPins
+			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, errNoTLSPins)
 		}
 		pinned, err := g.pinnedClient(listing.AppID, pins)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
 		}
 		client = pinned
 	}
 	headers, err := appauth.Sign(g.key, g.appID, listing.AppID, method, pathAndQuery, body, payload, time.Now())
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
 	}
-	wrote := false
-	trace := httptrace.ClientTrace{WroteHeaders: func() { wrote = true }}
+	var wrote atomic.Bool
+	trace := httptrace.ClientTrace{WroteHeaders: func() { wrote.Store(true) }}
 	callCtx, cancel := context.WithTimeout(httptrace.WithClientTrace(ctx, &trace), callLimitFor(method, pathAndQuery))
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, method, listing.URL+pathAndQuery, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && !wrote {
-			return 0, nil, fmt.Errorf("%w: %v", ErrRequestUnsent, err)
-		}
-		if !wrote {
+		if !wrote.Load() {
 			return 0, nil, fmt.Errorf("%w: %v", ErrRequestUnsent, err)
 		}
 		return 0, nil, fmt.Errorf("%w: %v", ErrRequestUnanswered, err)
