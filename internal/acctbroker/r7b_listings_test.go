@@ -310,6 +310,32 @@ func TestR7bMoreThan500ActiveSnapshotsKeepTheFirst500ByName(t *testing.T) {
 	}
 }
 
+func TestR7bTheSnapshotCallIsLimitedToItsTenSeconds(t *testing.T) {
+	setLimit(t, &providerReadLimit, 300*time.Millisecond)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/snapshots" {
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	info := &HTTPInfoClient{}
+	start := time.Now()
+	if _, err := info.FetchSnapshots(context.Background(), srv.URL, nil); err == nil {
+		t.Fatal("a hanging snapshot call came back without an error")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("a hanging snapshot call took %s, want the provider read limit", elapsed)
+	}
+	if _, err := info.FetchInfo(context.Background(), srv.URL, nil); err == nil {
+		t.Fatal("a hanging info call came back without an error")
+	}
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("a hanging info call took %s, want the provider read limit", elapsed)
+	}
+}
+
 func TestR7bASlowSnapshotListSuspendsOnlyThatListing(t *testing.T) {
 	setLimit(t, &providerReadLimit, 500*time.Millisecond)
 	f := newR7bListingsFixture(t)
