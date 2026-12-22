@@ -292,7 +292,7 @@ func TestEndToEndWithFake(t *testing.T) {
 			},
 		}
 		reportRaw, _ := json.Marshal(report)
-		headers, err := appauth.Sign(provKey, provApp, "broker-1", http.MethodPost, "/v1/usage", reportRaw, nil, time.Now())
+		headers, err := appauth.Sign(provKey, provApp, "broker-1", http.MethodPost, "/v1/usage", reportRaw, nil, clockNow)
 		if err != nil {
 			t.Fatal(err)
 		}
