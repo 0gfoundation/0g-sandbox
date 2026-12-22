@@ -407,6 +407,15 @@ func (s *Sampler) Tick(ctx context.Context) error {
 			continue
 		}
 		if rec.Closed {
+			if order, ok := s.ledger.GetOrderState(ctx, rec.OrderID); !ok || order.State != "closed" {
+				if err := s.closeOrder(ctx, rec, now); err != nil {
+					s.log.Error("acctusage: resume the interrupted close", zap.String("order", rec.OrderID), zap.Error(err))
+				}
+			} else if s.ledger.HasDeleteIntent(ctx, rec.SandboxID) {
+				if err := s.ledger.ClearDeleteIntent(ctx, rec.SandboxID); err != nil {
+					s.log.Error("acctusage: resume the interrupted intent clear", zap.String("sandbox", rec.SandboxID), zap.Error(err))
+				}
+			}
 			if sb, ok := raw[rec.SandboxID]; ok && strings.EqualFold(sb.State, "started") {
 				if order, ok := s.ledger.GetOrderState(ctx, rec.OrderID); ok && order.State == "closed" {
 					s.stopClosedOrder(ctx, rec.SandboxID, now)
@@ -775,8 +784,19 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 	if rec == nil {
 		return nil, ErrOrderNotFound
 	}
+	now := s.clock.Now().Unix()
 	if rec.Closed {
-		return nil, ErrOrderClosed
+		if order, ok := s.ledger.GetOrderState(ctx, rec.OrderID); ok && order.State == "closed" &&
+			!s.ledger.HasDeleteIntent(ctx, rec.SandboxID) {
+			return nil, ErrOrderClosed
+		}
+		s.forgetState(rec.SandboxID)
+		if err := s.closeOrder(ctx, rec, now); err != nil {
+			s.log.Error("acctusage: retire could not finish the interrupted close", zap.String("order", orderID), zap.Error(err))
+			return nil, err
+		}
+		s.notifyRetired(ctx, orderID, reason, rec, false, false)
+		return &RetireResult{Record: rec}, nil
 	}
 	if s.Lookup == nil {
 		return nil, ErrLookupUnavailable
@@ -797,7 +817,6 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 			stopQueued = true
 		}
 	}
-	now := s.clock.Now().Unix()
 	win := now - now%WindowSeconds
 	if win <= rec.AckedWindow {
 		win = rec.AckedWindow + WindowSeconds
@@ -807,6 +826,11 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 		s.log.Error("acctusage: retire could not close the order", zap.String("order", orderID), zap.Error(cerr))
 		return nil, cerr
 	}
+	s.notifyRetired(ctx, orderID, reason, rec, force, stopQueued)
+	return &RetireResult{Record: rec, StopQueued: stopQueued}, nil
+}
+
+func (s *Sampler) notifyRetired(ctx context.Context, orderID, reason string, rec *Record, force, stopQueued bool) {
 	s.log.Warn("acctusage: an operator retired a stuck account order",
 		zap.String("order", orderID), zap.String("sandbox", rec.SandboxID), zap.String("reason", reason),
 		zap.Bool("forced", force), zap.Bool("stop_queued", stopQueued))
@@ -814,7 +838,6 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 		"acctusage: an operator retired a stuck account order",
 		map[string]any{"order": orderID, "sandbox": rec.SandboxID, "reason": reason,
 			"forced": force, "stop_queued": stopQueued})
-	return &RetireResult{Record: rec, StopQueued: stopQueued}, nil
 }
 
 func accountLabeled(sb daytona.Sandbox) bool {

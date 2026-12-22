@@ -362,7 +362,7 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 		for _, w := range windows {
 			r.deps.Ledger.MoveQueuedAside(ctx, w) //nolint:errcheck
 			if w.Closed {
-				r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
+				r.retireClosedRecord(ctx, w)
 			}
 		}
 		r.deps.Log.Error("acctusage: report refused by the broker; moved aside", zap.Int("status", resp.StatusCode), zap.Int("windows", len(windows)))
@@ -396,10 +396,20 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 		}
 		r.deps.Ledger.RemoveQueued(ctx, w) //nolint:errcheck
 		if w.Closed {
-			r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
+			r.retireClosedRecord(ctx, w)
 		}
 	}
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
+}
+
+func (r *Reporter) retireClosedRecord(ctx context.Context, w Window) {
+	rec, err := r.deps.Ledger.Get(ctx, w.SandboxID)
+	if err == nil && !rec.Closed {
+		r.deps.Log.Error("acctusage: a closed window was acked while its record is still open; the record stays for the close to resume",
+			zap.String("sandbox", w.SandboxID), zap.String("order", w.OrderID))
+		return
+	}
+	r.deps.Ledger.RetireRecord(ctx, w.SandboxID) //nolint:errcheck
 }
 
 func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
