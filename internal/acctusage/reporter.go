@@ -236,6 +236,12 @@ func (r *Reporter) report(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A connection that dies without a word (a NAT or load balancer restarts) would
+	// hold up every later report: none is kept for the next minute, and pings end
+	// one that dies during a report.
+	if !r.deps.Mock {
+		defer httpClient.CloseIdleConnections()
+	}
 	accountIDs, err := r.accountSandboxes(ctx)
 	if err != nil {
 		r.deps.Log.Error("acctusage: could not list sandboxes for verdicts; nothing is reported or acknowledged", zap.Error(err))
@@ -438,6 +444,8 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
 }
 
+var reportSilence = 15 * time.Second
+
 func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	if r.deps.Mock {
 		if r.mockClient == nil {
@@ -471,6 +479,7 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 		DialContext:       (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
 		TLSClientConfig:   tlsCfg,
 		ForceAttemptHTTP2: true,
+		HTTP2:             &http.HTTP2Config{SendPingTimeout: reportSilence, PingTimeout: reportSilence},
 	}
 	r.client = &http.Client{Transport: transport, Timeout: 2 * time.Minute}
 	r.clientPins = key
