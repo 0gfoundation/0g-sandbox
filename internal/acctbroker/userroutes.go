@@ -25,7 +25,8 @@ func (b *Broker) Handler() http.Handler {
 		w.Write([]byte(`ok`))
 	})
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
-		w.Write(writeJSON(http.StatusOK, map[string]any{"app_id": b.AppID, "signer": strings.ToLower(b.SignerAddress.Hex())}))
+		signer := strings.ToLower(b.SignerAddress.Hex())
+		w.Write(writeJSON(http.StatusOK, map[string]any{"app_id": b.AppID, "signer": signer, "provider_address": signer}))
 	})
 	mux.HandleFunc("POST /api/sandbox", b.serveCreate)
 	mux.HandleFunc("GET /api/sandbox", b.serveListSandboxes)

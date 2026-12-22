@@ -32,7 +32,7 @@ A required setting that is missing stops the start with a message that names it.
 | Route | Who | What |
 |---|---|---|
 | `GET /healthz` | any | liveness |
-| `GET /api/info` | any | app id and signer address |
+| `GET /api/info` | any | `app_id`, `signer`, and `provider_address`, the same address under the name that the clients of the wallet route sign for |
 | `POST /v1/listings`, `DELETE /v1/listings/:app_id`, `GET /v1/listings` | provider owner, public for GET | contract §4 listing management |
 | `POST /v1/usage` | listed providers, app-signed per §1 | contract §5 usage reports |
 | `POST /api/sandbox`, `GET /api/sandbox`, `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`, `DELETE /api/sandbox/:id` | users (§6 wallet signature) | sandbox lifecycle, forwarded to the provider on the account route (§2) |
@@ -67,7 +67,7 @@ Every other route answers 403. Background loops: listings refresh every 10 minut
 
 3. A provider lists itself with `POST /v1/listings`, body per contract §4 and header `X-Owner-Signature` = EIP-191 signature of the body bytes by the app's current TappRegistry owner.
 
-4. A user creates a sandbox with `POST /api/sandbox` and the §6 wallet headers (`X-Wallet-Address`, `X-Signed-Message`, `X-Wallet-Signature`); the signed message must carry `body_sha256` and `provider` = the broker's signer address from `GET /api/info`.
+4. A user creates a sandbox with `POST /api/sandbox` and the wallet headers of §6 (`X-Wallet-Address`, `X-Signed-Message`, `X-Wallet-Signature`), the same as on a provider's wallet route; the signed message must carry `body_sha256` (with or without `0x`) and `provider` = the broker's address from `GET /api/info`. `cmd/user` signs like this: `USER_KEY=<the account's key> go run ./cmd/user create --api http://localhost:8080 --snapshot <name>`; `list`, `start`, `stop` and `delete` work the same way.
 
 5. Providers report usage every 60 s with `POST /v1/usage`, app-signed per §1, named after their `X-App-Id`. The broker answers with per-sandbox verdicts and, once the outbox drains, reduces the fake account's balances.
 

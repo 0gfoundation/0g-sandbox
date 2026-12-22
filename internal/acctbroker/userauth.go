@@ -63,7 +63,7 @@ func (b *Broker) AuthenticateUser(req *http.Request, body []byte) (common.Addres
 	if m.ExpiresAt <= now || m.ExpiresAt > now+300 {
 		return common.Address{}, nil, ErrUserAuth
 	}
-	if m.BodySHA256 != appauth.BodySum(body) {
+	if !strings.EqualFold(strings.TrimPrefix(m.BodySHA256, "0x"), appauth.BodySum(body)) {
 		return common.Address{}, nil, ErrUserAuth
 	}
 	sig, err := hex.DecodeString(strings.TrimPrefix(sigHex, "0x"))

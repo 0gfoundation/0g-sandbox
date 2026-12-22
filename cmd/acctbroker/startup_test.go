@@ -32,11 +32,11 @@ import (
 
 type fakeTapp struct {
 	tapp_service.UnimplementedTappServiceServer
-	mu           sync.Mutex
+	mu            sync.Mutex
 	secretKeySeen bool
-	signerKey    *ecdsa.PrivateKey
-	certPEM      string
-	keyPEM       string
+	signerKey     *ecdsa.PrivateKey
+	certPEM       string
+	keyPEM        string
 }
 
 func (f *fakeTapp) GetAppSecretKey(ctx context.Context, req *tapp_service.GetAppSecretKeyRequest) (*tapp_service.GetAppSecretKeyResponse, error) {
@@ -208,7 +208,9 @@ func TestStartupProductionServesTLSWithAppSigner(t *testing.T) {
 		t.Fatalf("https info: %v", err)
 	}
 	defer resp.Body.Close()
-	var info struct{ Signer string `json:"signer"` }
+	var info struct {
+		Signer string `json:"signer"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		t.Fatal(err)
 	}
@@ -334,14 +336,14 @@ func contains(s, sub string) bool {
 
 type cmdAlertRecorder struct {
 	alerts []struct {
-		kind alert.Kind
+		kind     alert.Kind
 		severity alert.Severity
 	}
 }
 
 func (r *cmdAlertRecorder) Notify(ctx context.Context, kind alert.Kind, severity alert.Severity, message string, details map[string]any) {
 	r.alerts = append(r.alerts, struct {
-		kind alert.Kind
+		kind     alert.Kind
 		severity alert.Severity
 	}{kind, severity})
 }
