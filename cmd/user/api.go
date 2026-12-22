@@ -72,7 +72,7 @@ func readBody(action string, resp *http.Response) []byte {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		fatalf("%s: HTTP %d: %s", action, resp.StatusCode, body)
+		fatalf("%s", statusFailure(action, resp.StatusCode, body))
 	}
 	return body
 }
