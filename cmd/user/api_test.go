@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,7 +28,10 @@ func selfSignedKey(t *testing.T) (tls.Certificate, string) {
 		t.Fatal(err)
 	}
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "broker"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+		NotBefore:   time.Now().Add(-time.Hour),
+		NotAfter:    time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +113,7 @@ func TestProviderAddressForGoesThroughTheSharedClient(t *testing.T) {
 	if addr := providerAddressFor(client, srv.URL); addr != "0x47a8C0Ca5cCEC440b17fd859Dee6a72438aCc31e" {
 		t.Fatalf("provider_address = %q through the pinned client", addr)
 	}
+	delete(providerAddrCache, srv.URL)
 	bare := userHTTPClient("", otherWait)
 	defer bare.CloseIdleConnections()
 	if addr := providerAddressFor(bare, srv.URL); addr != "" {
