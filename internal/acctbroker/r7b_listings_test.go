@@ -42,7 +42,8 @@ func (s *r7bListingServer) handler() http.Handler {
 		case "/api/snapshots":
 			s.listCalled.Add(1)
 			if s.slowList.Load() {
-				time.Sleep(11 * time.Second)
+				<-r.Context().Done()
+				return
 			}
 			if s.oversize.Load() {
 				w.Write([]byte(`["` + strings.Repeat("x", 9<<20) + `"]`))
@@ -264,6 +265,7 @@ func TestR7bMoreThan500ActiveSnapshotsKeepTheFirst500ByName(t *testing.T) {
 }
 
 func TestR7bASlowSnapshotListSuspendsOnlyThatListing(t *testing.T) {
+	setLimit(t, &providerReadLimit, 500*time.Millisecond)
 	f := newR7bListingsFixture(t)
 	f.br.InfoClient = &HTTPInfoClient{}
 	f.srvB.slowList.Store(true)

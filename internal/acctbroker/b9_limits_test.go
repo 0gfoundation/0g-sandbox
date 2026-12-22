@@ -154,9 +154,11 @@ func TestB9CreateAnsweredAfterTheOldLimitSucceeds(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
-	slow := &b9SlowProvider{delay: 17 * time.Second}
+	slow := &b9SlowProvider{delay: 900 * time.Millisecond}
 	addSlowListing(t, f, slow, "prov-slow")
 	refreshWithSlow(t, f)
+	setLimit(t, &otherCallLimit, 300*time.Millisecond)
+	setLimit(t, &actionCallLimit, 300*time.Millisecond)
 	code, body := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, func(b map[string]any) {
 		b["provider_app_id"] = "prov-slow"
 	}), nil)
@@ -177,9 +179,9 @@ func TestB9UnansweredCreateIs504AndTheReaperSettlesIt(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	oldCreate := createCallLimit
-	createCallLimit = 600 * time.Millisecond
+	createCallLimit = 400 * time.Millisecond
 	t.Cleanup(func() { createCallLimit = oldCreate })
-	slow := &b9SlowProvider{delay: 5 * time.Second}
+	slow := &b9SlowProvider{delay: 1200 * time.Millisecond}
 	addSlowListing(t, f, slow, "prov-slow")
 	refreshWithSlow(t, f)
 	code, body := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, func(b map[string]any) {

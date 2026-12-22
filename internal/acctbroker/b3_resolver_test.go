@@ -143,6 +143,7 @@ func TestB3NoLookupInsideARequestAfterTheFirst(t *testing.T) {
 }
 
 func TestB3HangingLookupAnswers503AndLeavesOtherProvidersAlone(t *testing.T) {
+	setLimit(t, &resolveWaitLimit, 400*time.Millisecond)
 	f := newHTTPUsageFixture(t)
 	provSigner := crypto.PubkeyToAddress(f.provKey.PublicKey)
 	prov2Key, err := crypto.GenerateKey()
@@ -182,6 +183,7 @@ func TestB3HangingLookupAnswers503AndLeavesOtherProvidersAlone(t *testing.T) {
 }
 
 func TestB3CreateAgainstAHangingLookupAnswers503InTime(t *testing.T) {
+	setLimit(t, &resolveWaitLimit, 400*time.Millisecond)
 	f := newUserFixture(t)
 	f.addListings()
 	setLimit(t, &createCallLimit, 30*time.Second)

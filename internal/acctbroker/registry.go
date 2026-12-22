@@ -90,7 +90,7 @@ func (h *HTTPInfoClient) transportClient(url string, pins []string) (*http.Clien
 	if h.Timeout > 0 {
 		transport.TLSHandshakeTimeout = h.Timeout
 	}
-	c := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+	c := &http.Client{Transport: transport, Timeout: providerReadLimit, CheckRedirect: noRedirect}
 	h.pinnedClients[url] = c
 	h.pinnedMap[url] = key
 	return c, nil
@@ -128,7 +128,7 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 			return nil, err
 		}
 	default:
-		client = &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+		client = &http.Client{Transport: &http.Transport{}, Timeout: providerReadLimit, CheckRedirect: noRedirect}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/info", nil)
 	if err != nil {
@@ -172,7 +172,7 @@ func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []
 			return nil, err
 		}
 	default:
-		client = &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+		client = &http.Client{Transport: &http.Transport{}, Timeout: providerReadLimit, CheckRedirect: noRedirect}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/snapshots", nil)
 	if err != nil {
