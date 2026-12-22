@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -104,7 +105,12 @@ type Webhook struct {
 	dedupWindow time.Duration
 	httpClient  *http.Client
 	log         *zap.Logger
+
+	memDedupMu   sync.Mutex
+	memDedupKeys map[string]time.Time
 }
+
+var memDedupMaxKeys = 10000
 
 // NewWebhook returns a Webhook alerter. dedupWindow is the per-(kind,
 // subject) suppression window; pass 0 to disable dedup.
@@ -295,7 +301,7 @@ func subject(details map[string]any) string {
 // one-per-window behaviour the dedup was built for.
 func (w *Webhook) claimDedup(ctx context.Context, kind Kind, details map[string]any) bool {
 	if w.rdb == nil {
-		return true
+		return w.claimMemoryDedup(kind, details)
 	}
 	key := "alert:dedup:" + string(kind) + subject(details)
 	ok, err := w.rdb.SetNX(ctx, key, "1", w.dedupWindow).Result()
@@ -305,6 +311,39 @@ func (w *Webhook) claimDedup(ctx context.Context, kind Kind, details map[string]
 		return true
 	}
 	return ok
+}
+
+func (w *Webhook) claimMemoryDedup(kind Kind, details map[string]any) bool {
+	if w.dedupWindow <= 0 {
+		return true
+	}
+	key := string(kind) + subject(details)
+	now := time.Now()
+	w.memDedupMu.Lock()
+	defer w.memDedupMu.Unlock()
+	for k, expires := range w.memDedupKeys {
+		if now.After(expires) {
+			delete(w.memDedupKeys, k)
+		}
+	}
+	if _, held := w.memDedupKeys[key]; held {
+		return false
+	}
+	if w.memDedupKeys == nil {
+		w.memDedupKeys = map[string]time.Time{}
+	}
+	if len(w.memDedupKeys) >= memDedupMaxKeys {
+		oldest := ""
+		var oldestAt time.Time
+		for k, expires := range w.memDedupKeys {
+			if oldest == "" || expires.Before(oldestAt) {
+				oldest, oldestAt = k, expires
+			}
+		}
+		delete(w.memDedupKeys, oldest)
+	}
+	w.memDedupKeys[key] = now.Add(w.dedupWindow)
+	return true
 }
 
 func (w *Webhook) dispatch(p payload) {
