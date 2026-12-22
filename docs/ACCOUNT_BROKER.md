@@ -2,7 +2,13 @@
 
 `cmd/acctbroker` is the account broker: users holding a 0G Account signed key ask it for sandboxes; it picks a listed provider, places the sandbox there, checks the usage each provider reports and bills the 0G Account service. Providers are third parties and are not trusted to compute money: the broker computes every amount from the rate it quoted.
 
-This round the account service is an in-process fake (`internal/acctbroker/accountfake`) driven by a JSON file. When a real account client exists it implements the same `AccountClient` interface in `internal/acctbroker`.
+Until the account service can be reached, the only implementation of `AccountClient` (`internal/acctbroker`) is an in-process fake driven by a JSON file (`internal/acctbroker/accountfake`), refused on mainnet.
+
+## For users
+
+Users reach this broker with `cmd/user`, exactly as they reach a provider: the same `create`, `list`, `start`, `stop` and `delete` commands, with `--api` pointing at the broker. What differs — pinning the broker's TLS key, choosing between providers, limiting the price, reading the price list, and what the error codes mean — is documented in [CLI.md](CLI.md): `listings`, the new `create` flags, `--tls-pin` and a worked example against a broker.
+
+The TLS pin a user needs for `--tls-pin` (or `USER_TLS_PIN`) is the SHA-256 of the TLS key of the broker's app id, from the scan: the broker serves the app's own attested TLS certificate, which no public authority signed, and the tool refuses the connection until the user names that key.
 
 ## Environment
 
