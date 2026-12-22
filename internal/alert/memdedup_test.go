@@ -49,6 +49,18 @@ func TestDedup_MemoryHoldsTheSameAlertForTheWindow(t *testing.T) {
 	waitReceived(t, received, 3)
 }
 
+func TestDedup_EachAppAccountAndWorkerHasItsOwnWindow(t *testing.T) {
+	for _, key := range []string{"app", "account", "worker", "pass"} {
+		t.Run(key, func(t *testing.T) {
+			w, received := newMemWebhook(t, time.Hour)
+			for _, who := range []string{"one", "two", "one", "two"} {
+				w.Notify(context.Background(), KindListingSuspended, SeverityCritical, "suspended", map[string]any{key: who})
+			}
+			waitReceived(t, received, 2)
+		})
+	}
+}
+
 func TestDedup_MemoryWithoutAWindowHoldsNothing(t *testing.T) {
 	w, received := newMemWebhook(t, 0)
 	for range 3 {

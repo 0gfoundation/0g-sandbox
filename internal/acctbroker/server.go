@@ -133,7 +133,10 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 
 var reportRefusalLogEvery = time.Minute
 
-const reportRefusalAlertAt = 3
+const (
+	reportRefusalAlertAt = 3
+	refusalLookupLimit   = 2 * time.Second
+)
 
 // noteReportRefusal counts one refusal a minute. Anybody can send bad reports in
 // a provider's name; the provider's own accepted report starts the count again.
@@ -141,8 +144,16 @@ func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int
 	if appID == "" {
 		return
 	}
-	if _, err := b.Store.GetListing(ctx, appID); err != nil {
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalLookupLimit)
+	defer cancel()
+	listing, err := b.Store.GetListing(lookup, appID)
+	if err != nil {
 		return
+	}
+	if listing.State == ListingRemoved {
+		if open, err := b.Store.ProviderHasOpenOrders(lookup, appID); err != nil || !open {
+			return
+		}
 	}
 	errText := http.StatusText(status)
 	if reportErr != nil {

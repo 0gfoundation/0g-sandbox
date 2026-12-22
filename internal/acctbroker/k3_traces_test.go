@@ -137,6 +137,40 @@ func TestAReportFromAFastClockLeavesAWarning(t *testing.T) {
 	}
 }
 
+func TestARefusalNobodyWaitedForLeavesAWarning(t *testing.T) {
+	logs := k3Logs(t)
+	f := newHTTPUsageFixture(t)
+	ctx, hangUp := context.WithCancel(context.Background())
+	hangUp()
+	f.br.noteReportRefusal(ctx, "prov-1", http.StatusServiceUnavailable, errLookupTimedOut)
+	if got := logs.FilterMessageSnippet("refused").Len(); got != 1 {
+		t.Fatalf("a provider that hung up before its answer left %d warnings, want 1", got)
+	}
+}
+
+func TestARemovedProviderWarnsOnlyWhileItHasOpenOrders(t *testing.T) {
+	logs := k3Logs(t)
+	f := newHTTPUsageFixture(t)
+	if err := f.store.SetListingState(context.Background(), "prov-1", ListingRemoved); err != nil {
+		t.Fatal(err)
+	}
+	refused := func() int {
+		f.br.reportRefusalLogged = nil
+		before := logs.FilterMessageSnippet("refused").Len()
+		f.br.noteReportRefusal(context.Background(), "prov-1", http.StatusUnauthorized, nil)
+		return logs.FilterMessageSnippet("refused").Len() - before
+	}
+	if got := refused(); got != 1 {
+		t.Fatalf("a provider that left with open orders: %d warnings, want 1", got)
+	}
+	if _, err := f.store.db.Exec(`UPDATE orders SET state='closed'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := refused(); got != 0 {
+		t.Fatalf("anybody can warn in the name of a provider that is gone: %d warnings", got)
+	}
+}
+
 func TestAStrangersRefusedReportDoesNotFillTheLog(t *testing.T) {
 	logs := k3Logs(t)
 	f := newHTTPUsageFixture(t)

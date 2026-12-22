@@ -443,12 +443,15 @@ func mockModeStartupError(mockTee bool, chainID int64) error {
 	return nil
 }
 
-const usageKeepDaysMin = 7
+const (
+	usageKeepDaysMin = 7
+	usageKeepDaysMax = 3650
+)
 
 func parseUsageKeepDays(raw string) (int, error) {
 	days, err := strconv.Atoi(raw)
-	if err != nil || days < usageKeepDaysMin {
-		return 0, fmt.Errorf("bad USAGE_KEEP_DAYS %q: a whole number of at least %d days", raw, usageKeepDaysMin)
+	if err != nil || days < usageKeepDaysMin || days > usageKeepDaysMax {
+		return 0, fmt.Errorf("bad USAGE_KEEP_DAYS %q: a whole number of days from %d to %d", raw, usageKeepDaysMin, usageKeepDaysMax)
 	}
 	return days, nil
 }

@@ -117,7 +117,7 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 					zap.L().Error("a triple refresh worker panicked",
 						zap.String("account", k.account), zap.String("key", k.key), zap.Any("panic", r))
 					b.alertNow(alert.KindWorkerPanic, "a triple refresh worker panicked; the triple keeps its backoff",
-						map[string]any{"worker": "triple_refresh", "account": k.account, "key": k.key, "panic": fmt.Sprint(r)})
+						map[string]any{"worker": "triple_refresh", "triple": k.account + "/" + k.key, "panic": fmt.Sprint(r)})
 					b.refreshBackoff.record(k, true, now)
 					mu.Lock()
 					failed++

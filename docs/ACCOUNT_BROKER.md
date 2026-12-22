@@ -27,7 +27,7 @@ Everything the program reads.
 | `PORT` | the port the program listens on | `8080` | serves TLS |
 | `ALERT_WEBHOOK_URL` | webhook for alerts | empty: alerts are only logged | recommended |
 | `ALERT_DEDUP_WINDOW_SECS` | how long the same alert is held back | `300` | |
-| `USAGE_KEEP_DAYS` | how many days of per-minute usage windows are kept; a whole number of at least 7 | `30` | bigger means a bigger file, smaller means a shorter audit trail |
+| `USAGE_KEEP_DAYS` | how many days of per-minute usage windows are kept; a whole number from 7 to 3650 | `30` | bigger means a bigger file, smaller means a shorter audit trail |
 | `MOCK_TEE` | development: the key from `MOCK_APP_PRIVATE_KEY`, identities from `APP_SIGNERS`, plain HTTP, no TLS pins. **Any** value switches it on, `false` too | empty | leave it empty; refused on mainnet |
 | `MOCK_APP_PRIVATE_KEY` | with `MOCK_TEE`: the signing key, hex | — | never |
 | `APP_SIGNERS` | with `MOCK_TEE`: `<app id>=<address>,…` | — | never |

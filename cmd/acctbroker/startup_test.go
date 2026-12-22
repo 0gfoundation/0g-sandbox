@@ -241,6 +241,7 @@ func TestStartupErrorsNameTheSetting(t *testing.T) {
 		{"account fake file on mainnet", func(e map[string]string) { e["CHAIN_ID"] = "16661" }, "ACCOUNT_FAKE_FILE"},
 		{"usage keep days not a whole number", func(e map[string]string) { e["USAGE_KEEP_DAYS"] = "7.5" }, "USAGE_KEEP_DAYS"},
 		{"usage keep days below seven", func(e map[string]string) { e["USAGE_KEEP_DAYS"] = "6" }, "USAGE_KEEP_DAYS"},
+		{"usage keep days above ten years", func(e map[string]string) { e["USAGE_KEEP_DAYS"] = "3651" }, "USAGE_KEEP_DAYS"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
