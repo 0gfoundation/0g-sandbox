@@ -74,6 +74,11 @@ create, `rate` on start). The routes served:
   lookup fails, or the labels do not decide and the ledger record cannot be
   read, the answer is 503, not 403.
 
+An app-signed request whose identity lookup fails answers 503
+`{"error":"identity lookup failed"}` (a failed nonce store 503
+`{"error":"nonce store unavailable"}`), with the failure's detail in the log
+only, so the broker retries rather than taking the request as finally refused.
+
 Wallet users never see account sandboxes: they answer as a sandbox the caller
 does not own, and they are excluded from wallet lists, chain billing, the
 generator's billable set and the legacy broker session hooks. Admin routes
