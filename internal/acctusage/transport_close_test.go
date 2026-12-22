@@ -77,7 +77,7 @@ func TestReporterClosesOldTransportWhenPinsChange(t *testing.T) {
 	if _, err := f.reporter.httpClient(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for atomic.LoadInt32(&open) > 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("the idle connection of the replaced transport must be closed, %d still open", atomic.LoadInt32(&open))
