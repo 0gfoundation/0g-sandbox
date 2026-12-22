@@ -163,52 +163,6 @@ func (a *r4P7Account) ReclaimCheck(ctx context.Context, accountID string) (bool,
 	return false, nil
 }
 
-func (a *r4P7Account) reported() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return len(a.seen)
-}
-
-func r4P7OutboxRows(t *testing.T, f *usageFixture, n int) {
-	t.Helper()
-	items := []AccountItem{
-		{EventID: "e-cpu", SKU: "sandbox.cpu", QuantityMicros: 1, AmountMicros: 1},
-		{EventID: "e-mem", SKU: "sandbox.mem", QuantityMicros: 1, AmountMicros: 1},
-		{EventID: "e-disk", SKU: "sandbox.disk", QuantityMicros: 1, AmountMicros: 1},
-	}
-	raw, _ := json.Marshal(items)
-	for i := 0; i < n; i++ {
-		if _, err := f.store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
-			VALUES ('prov-1','sbx-p7',?,?,?,strftime('%s','now'))`,
-			1800000000-60*int64(i), "acc-1", raw); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestR4DrainSendsAtMostThousandItemsPerAccountPerPass(t *testing.T) {
-	f := newUsageFixture(t)
-	acct := &r4P7Account{}
-	f.br.Accounts = acct
-	r4P7OutboxRows(t, f, 400)
-	if err := f.br.DrainOutbox(context.Background(), 1000); err != nil {
-		t.Fatal(err)
-	}
-	if got := acct.reported(); got > 1000 {
-		t.Fatalf("one pass sent %d items for one account, want at most 1000", got)
-	}
-	pending := 0
-	rows, err := f.store.db.Query(`SELECT * FROM account_outbox LIMIT 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		pending++
-	}
-	rows.Close()
-	_ = pending
-}
-
 func TestR4HeldOutcomesAlertOncePerAccountPerHour(t *testing.T) {
 	f := newUsageFixture(t)
 	cl := &k6Clock{t: f.br.Now()}

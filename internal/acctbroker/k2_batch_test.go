@@ -302,3 +302,42 @@ func TestALargeWindowGoesAlone(t *testing.T) {
 		t.Fatalf("%d calls, each window should still have gone out", acct.calls())
 	}
 }
+
+func TestALongBacklogIsSentInOnePassAndNobodyWaitsForAllOfIt(t *testing.T) {
+	store, br, acct := newK2Fixture(t, 1, "acc-1")
+	const windows = 400
+	base := int64(1800000000 / 60 * 60)
+	for w := 0; w < windows; w++ {
+		k2ReportWindow(t, br, base-60*int64(windows-w), 1, "acc-1")
+	}
+	if err := store.CreateOrder(context.Background(), tbOpenOrder("ord-b", "prov-1", "sbx-b", "acc-2", "pr-1", "key-1")); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"window_start": base - 60, "window_end": base, "items": []map[string]any{{
+		"sandbox_id": "sbx-b", "order_id": "ord-b", "account_id": "acc-2",
+		"cpu": 2, "mem_gb": 4, "disk_gb": 10, "run_secs": 60, "present": true, "closed": false}}})
+	if code, _, _, _, err := br.HandleUsage(context.Background(), "prov-1", raw); err != nil || code != 200 {
+		t.Fatalf("handle usage %d %v", code, err)
+	}
+	if err := br.DrainOutbox(context.Background(), 1000); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.PendingOutbox(context.Background(), 1_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("%d of %d minutes are left after a pass that had time for all: an account with this many sandboxes never catches up", len(pending), windows)
+	}
+	before, turn := 0, -1
+	for i, call := range acct.perCall {
+		if call[0].AccountID == "acc-2" {
+			turn = i
+			break
+		}
+		before += len(call)
+	}
+	if turn < 0 || before > 1000 {
+		t.Fatalf("the second account was served in call %d, after %d items of the first; its turn comes after 1000 at the latest", turn+1, before)
+	}
+}

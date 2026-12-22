@@ -53,6 +53,9 @@ func newHistoryStore(t *testing.T, minutes, others int) *historyStore {
 			INSERT INTO orders (id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at)
 			SELECT 'old-'||i, 'prov-1', 'old-'||i, 'acc-'||(i%4), 'pr', 'key', 2, 4, 10, 1, 1, 1, 'closed', 1, 1 FROM n`, others},
 		{`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+			INSERT INTO usage_windows (provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,item_closed)
+			SELECT 'prov-1', 'old-'||i, 1600000000+i*60, '{}', '{}', '[]', 1, 60, 1 FROM n`, others},
+		{`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
 			INSERT INTO triple_verdicts (account_id,principal_id,key_id,serve,refreshed_at) SELECT 'user-'||i, 'pr', 'key-'||i, 1, 1 FROM n`, others},
 		{`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
 			INSERT INTO key_states (key_id,usable,refreshed_at) SELECT 'key-'||i, 0, 1 FROM n`, others / 4},

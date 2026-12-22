@@ -44,21 +44,28 @@ var (
 )
 
 const oldWindowsQuery = `SELECT w.sandbox_id, w.window_start, w.account_items, w.charged
-	FROM usage_windows AS w INDEXED BY usage_windows_minute
+	FROM usage_windows AS w INDEXED BY usage_windows_cleanable
 	WHERE w.provider_app_id=? AND w.window_start<? AND w.item_closed=0
 	AND NOT EXISTS (SELECT 1 FROM account_outbox p WHERE p.provider_app_id=w.provider_app_id
 		AND p.sandbox_id=w.sandbox_id AND p.window_start=w.window_start AND p.sent_at=0 AND p.never_resend=0)
 	AND NOT EXISTS (SELECT 1 FROM orders od WHERE od.provider_app_id=w.provider_app_id
-		AND od.sandbox_id=w.sandbox_id AND od.state IN (?, ?)
+		AND od.sandbox_id=w.sandbox_id AND od.sandbox_id != '' AND od.state IN (?, ?)
 		AND w.window_start=(SELECT MAX(x.window_start) FROM usage_windows x
 			WHERE x.provider_app_id=od.provider_app_id AND x.sandbox_id=od.sandbox_id))
 	ORDER BY w.window_start LIMIT ?`
+
+// One index step per provider, however many minutes each of them has.
+const windowProvidersQuery = `WITH RECURSIVE p(id) AS (
+	SELECT MIN(provider_app_id) FROM usage_windows
+	UNION ALL
+	SELECT (SELECT MIN(w.provider_app_id) FROM usage_windows w WHERE w.provider_app_id>p.id) FROM p WHERE p.id IS NOT NULL)
+	SELECT id FROM p WHERE id IS NOT NULL`
 
 func (s *SQLiteStore) CleanOldRows(ctx context.Context, usageKeepDays int, now int64) (int64, error) {
 	deadline := time.Now().Add(cleanPassBudget)
 	cutoff := now - int64(usageKeepDays)*86400
 	providers := []string{}
-	prows, err := s.query(ctx, `SELECT DISTINCT provider_app_id FROM usage_windows INDEXED BY usage_windows_age WHERE window_start<?`, cutoff)
+	prows, err := s.query(ctx, windowProvidersQuery)
 	if err != nil {
 		return 0, err
 	}
@@ -481,7 +488,7 @@ var migrations = []string{
 	// These tables keep every minute, order and delete: without an index each
 	// report and each pass would read the whole history.
 	`CREATE INDEX IF NOT EXISTS usage_windows_minute ON usage_windows(provider_app_id, window_start)`,
-	`CREATE INDEX IF NOT EXISTS usage_windows_age ON usage_windows(window_start)`,
+	`CREATE INDEX IF NOT EXISTS usage_windows_cleanable ON usage_windows(provider_app_id, window_start) WHERE item_closed=0`,
 	`CREATE INDEX IF NOT EXISTS usage_windows_item_closed ON usage_windows(provider_app_id, sandbox_id) WHERE item_closed=1`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_pending ON account_outbox(account_id, seq) WHERE sent_at=0 AND never_resend=0`,
 	`CREATE INDEX IF NOT EXISTS orders_state ON orders(state, provider_app_id)`,
@@ -497,10 +504,28 @@ var migrations = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_sent_age ON account_outbox(sent_at) WHERE sent_at>0`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_refused_age ON account_outbox(created_at) WHERE never_resend=1`,
-	`ALTER TABLE usage_windows ADD COLUMN charged INTEGER NOT NULL DEFAULT 0`,
-	`UPDATE usage_windows SET charged=1 WHERE charged=0 AND EXISTS
+}
+
+// addChargedColumn marks what a database from before the column has charged,
+// once: the update reads every minute there is.
+func (s *SQLiteStore) addChargedColumn() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE usage_windows ADD COLUMN charged INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if strings.Contains(err.Error(), "duplicate column name") {
+			return nil
+		}
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE usage_windows SET charged=1 WHERE EXISTS
 		(SELECT 1 FROM account_outbox o WHERE o.provider_app_id=usage_windows.provider_app_id
-			AND o.sandbox_id=usage_windows.sandbox_id AND o.window_start=usage_windows.window_start AND o.sent_at>0)`,
+			AND o.sandbox_id=usage_windows.sandbox_id AND o.window_start=usage_windows.window_start AND o.sent_at>0)`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) Migrate() error {
@@ -511,6 +536,9 @@ func (s *SQLiteStore) Migrate() error {
 			}
 			return fmt.Errorf("migrate: %w", err)
 		}
+	}
+	if err := s.addChargedColumn(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
 	}
 	s.QueryCountReset()
 	return nil
@@ -1069,35 +1097,6 @@ func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID str
 		return nil, err
 	}
 	return s.scanPendingOutbox(rows)
-}
-
-func (s *SQLiteStore) MarkOutboxSent(ctx context.Context, seqs []int64) error {
-	return s.markOutbox(ctx, seqs, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq`)
-}
-
-func (s *SQLiteStore) markOutbox(ctx context.Context, seqs []int64, prefix string) error {
-	if len(seqs) == 0 {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	ph := make([]string, len(seqs))
-	args := make([]any, len(seqs))
-	for i, v := range seqs {
-		ph[i] = "?"
-		args[i] = v
-	}
-	if _, err := tx.ExecContext(ctx, prefix+` IN (`+strings.Join(ph, ",")+`)`, args...); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (s *SQLiteStore) MarkOutboxPoisoned(ctx context.Context, seqs []int64) error {
-	return s.markOutbox(ctx, seqs, `UPDATE account_outbox SET never_resend=1 WHERE seq`)
 }
 
 func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []int64) error {

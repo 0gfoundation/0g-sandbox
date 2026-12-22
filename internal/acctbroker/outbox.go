@@ -291,29 +291,38 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	}
 	var firstErr error
 	var tally chargeTally
-	for _, account := range accounts {
-		before := tally.windows
-		if err := b.drainAccountOutbox(ctx, account, limit, &tally); err != nil && firstErr == nil {
-			firstErr = err
+	for len(accounts) > 0 {
+		var again []string
+		for _, account := range accounts {
+			more, err := b.drainAccountOutbox(ctx, account, limit, &tally)
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			if more {
+				again = append(again, account)
+			}
 		}
-		if tally.windows > before {
-			tally.accounts++
-		}
+		accounts = again
 	}
 	if tally.windows > 0 {
-		zap.L().Info("usage charged", zap.Int("accounts", tally.accounts), zap.Int("windows", tally.windows),
+		zap.L().Info("usage charged", zap.Int("accounts", len(tally.accounts)), zap.Int("windows", tally.windows),
 			zap.Int64("micros", tally.micros), zap.Int64("oldest_window", tally.oldest), zap.Int64("newest_window", tally.newest))
 	}
 	return firstErr
 }
 
 type chargeTally struct {
-	accounts, windows      int
+	accounts               map[string]bool
+	windows                int
 	micros, oldest, newest int64
 }
 
 func (t *chargeTally) add(entries []OutboxEntry) {
+	if t.accounts == nil {
+		t.accounts = map[string]bool{}
+	}
 	for i := range entries {
+		t.accounts[entries[i].AccountID] = true
 		if t.windows == 0 || entries[i].WindowStart < t.oldest {
 			t.oldest = entries[i].WindowStart
 		}
@@ -325,13 +334,14 @@ func (t *chargeTally) add(entries []OutboxEntry) {
 	}
 }
 
+// How much of one account a pass sends before the other accounts get their turn.
 const drainItemsPerAccount = 1000
 
 const reportItemsPerCallDefault = 200
 
 var drainWriteTimeout = 5 * time.Second
 
-func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int, tally *chargeTally) error {
+func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int, tally *chargeTally) (more bool, err error) {
 	perCall := b.ReportItemsPerCall
 	if perCall <= 0 {
 		perCall = reportItemsPerCallDefault
@@ -340,16 +350,15 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 	for {
 		pending, err := b.Store.PendingOutboxForAccount(ctx, account, limit)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if len(pending) == 0 {
-			return nil
+			return false, nil
 		}
 		var batch []OutboxEntry
 		var emptied []int64
 		batchItems := 0
-		callCapped := false
-		passCapped := false
+		turnOver := false
 		for i := range pending {
 			entry := pending[i]
 			if len(entry.Items) == 0 {
@@ -357,11 +366,10 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 				continue
 			}
 			if len(batch) > 0 && batchItems+len(entry.Items) > perCall {
-				callCapped = true
 				break
 			}
 			if itemsSent+batchItems > 0 && itemsSent+batchItems+len(entry.Items) > drainItemsPerAccount {
-				passCapped = true
+				turnOver = true
 				break
 			}
 			batch = append(batch, entry)
@@ -379,7 +387,7 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 			if err != nil {
 				zap.L().Warn("account report failed; windows kept for retry",
 					zap.String("account", account), zap.Int("windows", len(batch)), zap.Error(err))
-				return err
+				return false, err
 			}
 			sent = append(sent, sentNow...)
 			poisoned = append(poisoned, poisonedNow...)
@@ -393,18 +401,15 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 			werr := b.Store.MarkOutboxOutcomes(writeCtx, sent, poisoned)
 			cancel()
 			if werr != nil {
-				return werr
+				return false, werr
 			}
 			tally.add(charged)
 		}
-		if err := ctx.Err(); err != nil {
-			return nil
+		if ctx.Err() != nil || blocked {
+			return false, nil
 		}
-		if blocked {
-			return nil
-		}
-		if passCapped || !callCapped && !passCapped && len(batch)+len(emptied) == 0 {
-			return nil
+		if turnOver {
+			return true, nil
 		}
 	}
 }

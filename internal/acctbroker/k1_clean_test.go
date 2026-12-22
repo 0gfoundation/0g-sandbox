@@ -238,30 +238,6 @@ func TestTheCleanupPassKeepsWhatMustStayAndTotalsTheDays(t *testing.T) {
 	}
 }
 
-func TestTheCleanupPassQueryUsesTheMinuteIndex(t *testing.T) {
-	_, s := k1OpenStore(t)
-	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+oldWindowsQuery,
-		"prov-1", k1Now-30*86400, string(OrderOpen), string(OrderPlacing), cleanBatchRows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	detail := ""
-	for rows.Next() {
-		var id, parent, notused int64
-		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
-			t.Fatal(err)
-		}
-		if detail != "" {
-			break
-		}
-	}
-	if detail == "" {
-		t.Fatal("no plan detail")
-	}
-	t.Log(detail)
-}
-
 func TestAReportOfAMinuteOlderThanTheItemAgeIsRefused(t *testing.T) {
 	f := newUsageFixture(t)
 	raw, _ := json.Marshal(UsageReport{WindowStart: k1Now - 7200, WindowEnd: k1Now - 7140, Items: []UsageItem{
@@ -277,77 +253,61 @@ func TestAReportOfAMinuteOlderThanTheItemAgeIsRefused(t *testing.T) {
 }
 
 func TestTotalsSurviveAKillBetweenEveryStatement(t *testing.T) {
-	_, s := k1OpenStore(t)
-	rng := rand.New(rand.NewSource(31))
-	keepDays := 30
-	totalCharged := map[string]k1Totals{}
-	for i := 0; i < 60; i++ {
-		provider := "prov-1"
-		sbx := fmt.Sprintf("sbx-r-%02d", i)
-		acc := "acc-1"
-		if i%3 == 0 {
-			acc = "acc-2"
-		}
-		ws := k1Now - int64(rng.Intn(90*24*60))*60
-		amt := [][2]int64{{int64(rng.Intn(5000)) + 1, int64(rng.Intn(4000))}}
-		var status k1Status
-		switch rng.Intn(4) {
-		case 0:
-			status = k1Pending
-		case 1, 2:
-			status = k1Settled
-		default:
-			status = k1Refused
-		}
-		itemClosed := rng.Intn(10) == 0
-		k1InsertWindow(t, s, provider, sbx, acc, ws, status, amt, itemClosed)
-		if status == k1Settled {
-			tt := totalCharged[acc]
-			tt.minutes++
-			tt.accountMicros += amt[0][0]
-			tt.providerMicros += amt[0][1]
-			totalCharged[acc] = tt
-		}
-	}
-
-	killed := 0
-	s.cleanHook = func() error { return nil }
+	const keepDays = 30
 	oldBatch := cleanBatchRows
 	cleanBatchRows = 5
 	t.Cleanup(func() { cleanBatchRows = oldBatch })
-	for k := 1; k <= 600; k++ {
+	fill := func(t *testing.T) (*SQLiteStore, map[string]k1Totals) {
+		_, s := k1OpenStore(t)
+		rng := rand.New(rand.NewSource(31))
+		charged := map[string]k1Totals{}
+		for i := 0; i < 40; i++ {
+			acc := fmt.Sprintf("acc-%d", i%3)
+			ws := k1Now - int64(rng.Intn(60*24*60))*60
+			amt := [][2]int64{{int64(rng.Intn(5000)) + 1, int64(rng.Intn(4000))}}
+			status := []k1Status{k1Pending, k1Settled, k1Settled, k1Refused}[rng.Intn(4)]
+			k1InsertWindow(t, s, "prov-1", fmt.Sprintf("sbx-r-%02d", i), acc, ws, status, amt, rng.Intn(10) == 0)
+			if status == k1Settled {
+				tt := charged[acc]
+				charged[acc] = k1Totals{tt.minutes + 1, tt.accountMicros + amt[0][0], tt.providerMicros + amt[0][1]}
+			}
+		}
+		return s, charged
+	}
+	steps, deletedBefore := 0, map[int64]bool{}
+	for k := 1; ; k++ {
+		s, charged := fill(t)
+		at := 0
 		s.cleanHook = func() error {
-			killed++
-			if killed >= k {
+			if at++; at == k {
 				return errK1Killed
 			}
 			return nil
 		}
 		_, err := s.CleanOldRows(context.Background(), keepDays, k1Now)
+		k1AssertCharged(t, s, charged)
+		deletedBefore[k1Count(t, s, `SELECT COUNT(*) FROM usage_windows`)] = true
 		if err == nil {
+			steps = k - 1
 			break
 		}
 		if !errors.Is(err, errK1Killed) {
-			t.Fatalf("pass %d: %v", k, err)
+			t.Fatalf("killed at step %d: %v", k, err)
 		}
-		k1AssertCharged(t, s, totalCharged)
+		s.cleanHook = nil
+		if _, err := s.CleanOldRows(context.Background(), keepDays, k1Now); err != nil {
+			t.Fatal(err)
+		}
+		k1AssertCharged(t, s, charged)
+		if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE window_start < ? AND item_closed=0
+			AND NOT EXISTS (SELECT 1 FROM account_outbox o WHERE o.provider_app_id=usage_windows.provider_app_id
+				AND o.sandbox_id=usage_windows.sandbox_id AND o.window_start=usage_windows.window_start AND o.sent_at=0 AND o.never_resend=0)`,
+			k1Now-keepDays*86400); got != 0 {
+			t.Fatalf("killed at step %d: %d old minutes are left after the next pass", k, got)
+		}
 	}
-	if killed == 0 {
-		t.Fatal("the pass never hit the kill hook")
-	}
-	s.cleanHook = nil
-	if _, err := s.CleanOldRows(context.Background(), keepDays, k1Now); err != nil {
-		t.Fatal(err)
-	}
-	k1AssertCharged(t, s, totalCharged)
-	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_days`); got == 0 {
-		t.Fatal("the random windows left nothing to delete; the pass deleted nothing")
-	}
-	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE window_start < ? AND item_closed=0
-		AND NOT EXISTS (SELECT 1 FROM account_outbox o WHERE o.provider_app_id=usage_windows.provider_app_id
-			AND o.sandbox_id=usage_windows.sandbox_id AND o.window_start=usage_windows.window_start AND o.sent_at=0 AND o.never_resend=0)`,
-		k1Now-int64(keepDays)*86400); got != 0 {
-		t.Fatalf("%d old deletable minutes left after a full pass", got)
+	if steps < 30 || len(deletedBefore) < 3 {
+		t.Fatalf("the pass was killed at %d steps with %d different numbers of minutes left: the kill does not reach its later steps", steps, len(deletedBefore))
 	}
 }
 
@@ -362,33 +322,57 @@ func k1AssertCharged(t *testing.T, s *SQLiteStore, charged map[string]k1Totals) 
 	}
 }
 
-func TestAnOldDatabaseWithoutUsageDaysOpensAndIsCleaned(t *testing.T) {
+func TestAnOldDatabaseGetsItsChargesOnce(t *testing.T) {
 	path, s := k1OpenStore(t)
 	old := k1Now - 40*86400
-	k1InsertWindow(t, s, "prov-1", "sbx-a", "acc-1", old, k1Settled, [][2]int64{{400, 300}}, false)
-	k1InsertWindow(t, s, "prov-1", "sbx-b", "acc-1", k1Now-60, k1Settled, [][2]int64{{50, 40}}, false)
-	if _, err := s.db.Exec(`DROP TABLE usage_days`); err != nil {
+	k1InsertWindow(t, s, "prov-1", "sbx-sent", "acc-1", old, k1Settled, [][2]int64{{400, 300}}, false)
+	k1InsertWindow(t, s, "prov-1", "sbx-refused", "acc-1", old, k1Refused, [][2]int64{{70, 60}}, false)
+	k1InsertWindow(t, s, "prov-1", "sbx-unsent", "acc-1", old, k1Pending, [][2]int64{{9, 8}}, false)
+	for _, stmt := range []string{`DROP TABLE usage_days`, `ALTER TABLE usage_windows DROP COLUMN charged`} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopen := func() {
+		t.Helper()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if s, err = OpenSQLite(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Migrate(); err != nil {
+			t.Fatalf("the database does not open: %v", err)
+		}
+	}
+	reopen()
+	t.Cleanup(func() { s.Close() })
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE charged=1 AND sandbox_id='sbx-sent'`); got != 1 {
+		t.Fatal("a minute that was charged before the update does not count as charged")
+	}
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE charged=1`); got != 1 {
+		t.Fatalf("%d minutes count as charged, only one was", got)
+	}
+	k1InsertWindow(t, s, "prov-1", "sbx-marker", "acc-1", k1Now-60, k1Settled, [][2]int64{{1, 1}}, false)
+	if _, err := s.db.Exec(`UPDATE usage_windows SET charged=0 WHERE sandbox_id='sbx-marker'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Close(); err != nil {
+	reopen()
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE charged=1 AND sandbox_id='sbx-marker'`); got != 0 {
+		t.Fatal("every start goes through the whole history again")
+	}
+	if _, err := s.CleanOldRows(context.Background(), 30, k1Now); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := OpenSQLite(path)
-	if err != nil {
+	var tt k1Totals
+	if err := s.db.QueryRow(`SELECT minutes, account_micros, provider_micros FROM usage_days`).Scan(&tt.minutes, &tt.accountMicros, &tt.providerMicros); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { fresh.Close() })
-	if err := fresh.Migrate(); err != nil {
-		t.Fatalf("an old database does not migrate: %v", err)
+	if tt != (k1Totals{1, 400, 300}) {
+		t.Fatalf("the day holds %+v, want the one charged minute", tt)
 	}
-	if _, err := fresh.CleanOldRows(context.Background(), 30, k1Now); err != nil {
-		t.Fatalf("an old database is not cleaned: %v", err)
-	}
-	var minutes, amt, prov int64
-	if err := fresh.db.QueryRow(`SELECT minutes, account_micros, provider_micros FROM usage_days`).Scan(&minutes, &amt, &prov); err != nil {
-		t.Fatal(err)
-	}
-	if minutes != 1 || amt != 400 || prov != 300 {
-		t.Fatalf("the deleted minute did not reach usage_days: minutes=%d amt=%d prov=%d", minutes, amt, prov)
+	if got := k1Count(t, s, `SELECT COUNT(*) FROM usage_windows WHERE sandbox_id='sbx-unsent'`); got != 1 {
+		t.Fatal("a minute that is still to be charged was deleted")
 	}
 }

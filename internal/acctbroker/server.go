@@ -124,6 +124,8 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 	}
 	if code >= 200 && code < 300 {
 		b.noteReportAccepted(providerAppID)
+	} else {
+		b.noteReportRefusal(r.Context(), providerAppID, code, nil)
 	}
 	w.WriteHeader(code)
 	w.Write(resp)
@@ -133,6 +135,8 @@ var reportRefusalLogEvery = time.Minute
 
 const reportRefusalAlertAt = 3
 
+// noteReportRefusal counts one refusal a minute. Anybody can send bad reports in
+// a provider's name; the provider's own accepted report starts the count again.
 func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int, reportErr error) {
 	if appID == "" {
 		return
@@ -140,11 +144,9 @@ func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int
 	if _, err := b.Store.GetListing(ctx, appID); err != nil {
 		return
 	}
-	errText := ""
+	errText := http.StatusText(status)
 	if reportErr != nil {
 		errText = reportErr.Error()
-	} else {
-		errText = fmt.Sprintf("status %d", status)
 	}
 	now := b.Now()
 	b.reportRefusalMu.Lock()
@@ -154,18 +156,16 @@ func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int
 	if b.reportRefusalStreak == nil {
 		b.reportRefusalStreak = map[string]int{}
 	}
-	last, seen := b.reportRefusalLogged[appID]
-	due := !seen || now.Sub(last) >= reportRefusalLogEvery
-	if due {
-		b.reportRefusalLogged[appID] = now
+	if last, seen := b.reportRefusalLogged[appID]; seen && now.Sub(last) < reportRefusalLogEvery {
+		b.reportRefusalMu.Unlock()
+		return
 	}
+	b.reportRefusalLogged[appID] = now
 	streak := b.reportRefusalStreak[appID] + 1
 	b.reportRefusalStreak[appID] = streak
 	b.reportRefusalMu.Unlock()
-	if due {
-		zap.L().Warn("provider usage report refused",
-			zap.String("app", appID), zap.Int("status", status), zap.String("error", errText))
-	}
+	zap.L().Warn("provider usage report refused",
+		zap.String("app", appID), zap.Int("status", status), zap.String("error", errText))
 	if streak == reportRefusalAlertAt {
 		b.alertNow(alert.KindProviderReportsRefused, "a listed provider's usage reports keep being refused",
 			map[string]any{"app": appID, "status": status, "error": errText})

@@ -70,70 +70,70 @@ func (f *httpUsageFixture) postAs(appID string, key *ecdsa.PrivateKey, body map[
 	return rec.Code
 }
 
-func TestARefusedReportLeavesOneWarningAndAnAlertAtTheThird(t *testing.T) {
+func TestRefusedReportsAlertInTheThirdMinuteWithoutAnAcceptedOne(t *testing.T) {
 	logs := k3Logs(t)
 	f := newHTTPUsageFixture(t)
 	rec := &d10Alerter{}
 	f.br.SetAlerter(rec)
-	oldEvery := reportRefusalLogEvery
-	reportRefusalLogEvery = time.Hour
-	t.Cleanup(func() { reportRefusalLogEvery = oldEvery })
-
+	var later time.Duration
+	f.br.Now = func() time.Time { return time.Now().Add(later) }
 	body := acctJSON{"window_start": alignedNow() - 60, "window_end": alignedNow(), "items": []acctJSON{}}
-	if code := f.postBadSignature(body); code != 401 {
-		t.Fatalf("bad signature answered %d, want 401", code)
+	refused := func(times int) {
+		t.Helper()
+		for range times {
+			if code := f.postBadSignature(body); code != 401 {
+				t.Fatalf("a bad signature answered %d, want 401", code)
+			}
+		}
 	}
-	if code := f.postBadSignature(body); code != 401 {
-		t.Fatalf("bad signature answered %d, want 401", code)
+	check := func(when string, warnings, alerts int) {
+		t.Helper()
+		if got := logs.FilterMessageSnippet("refused").Len(); got != warnings {
+			t.Fatalf("%s: %d warnings, want %d", when, got, warnings)
+		}
+		if got := rec.ofKind(alert.KindProviderReportsRefused); len(got) != alerts {
+			t.Fatalf("%s: %d alerts, want %d", when, len(got), alerts)
+		}
 	}
-	warns := logs.FilterMessageSnippet("refused").All()
-	if len(warns) != 1 {
-		t.Fatalf("%d warnings for two refusals in one minute, want 1", len(warns))
-	}
-	if warns[0].ContextMap()["status"] != int64(401) {
-		t.Fatalf("the warning does not name the status: %v", warns[0].ContextMap())
-	}
-	if warns[0].ContextMap()["app"] != "prov-1" {
-		t.Fatalf("the warning does not name the app id: %v", warns[0].ContextMap())
-	}
-	if got := rec.ofKind(alert.KindProviderReportsRefused); len(got) != 0 {
-		t.Fatalf("%d alerts after two refusals, want none", len(got))
-	}
-	if code := f.postBadSignature(body); code != 401 {
-		t.Fatalf("bad signature answered %d, want 401", code)
-	}
-	refused := rec.ofKind(alert.KindProviderReportsRefused)
-	if len(refused) != 1 {
-		t.Fatalf("%d alerts at the third refusal in a row, want 1", len(refused))
-	}
-	if refused[0].Details["app"] != "prov-1" {
-		t.Fatalf("the alert does not name the app id: %v", refused[0].Details)
-	}
-	if _, ok := refused[0].Details["error"]; !ok {
-		t.Fatalf("the alert does not carry the error: %v", refused[0].Details)
-	}
-	warns = logs.FilterMessageSnippet("refused").All()
-	if len(warns) != 1 {
-		t.Fatalf("%d warnings after three refusals in one minute, want 1", len(warns))
-	}
-
+	refused(20)
+	check("twenty bad reports in one minute, which anybody can send in a provider's name", 1, 0)
+	later += time.Minute
+	refused(1)
 	if code, _ := f.post(body); code != 200 {
 		t.Fatalf("a good report answered %d, want 200", code)
 	}
-	if code := f.postBadSignature(body); code != 401 {
-		t.Fatalf("bad signature answered %d, want 401", code)
+	later += time.Minute
+	refused(20)
+	check("the provider's own report came through in between", 3, 0)
+	later += time.Minute
+	refused(1)
+	check("the second minute without an accepted report", 4, 0)
+	later += time.Minute
+	refused(1)
+	check("the third minute without an accepted report", 5, 1)
+	later += time.Minute
+	refused(1)
+	check("still refused", 6, 1)
+	first := logs.FilterMessageSnippet("refused").All()[0].ContextMap()
+	if first["status"] != int64(401) || first["app"] != "prov-1" {
+		t.Fatalf("the warning does not name the app id and the status: %v", first)
 	}
-	if code := f.postBadSignature(body); code != 401 {
-		t.Fatalf("bad signature answered %d, want 401", code)
+	details := rec.ofKind(alert.KindProviderReportsRefused)[0].Details
+	if details["app"] != "prov-1" || details["error"] == nil {
+		t.Fatalf("the alert does not name the app id and the error: %v", details)
 	}
-	if got := rec.ofKind(alert.KindProviderReportsRefused); len(got) != 1 {
-		t.Fatalf("an accepted report did not reset the refusal count: %d alerts", len(got))
+}
+
+func TestAReportFromAFastClockLeavesAWarning(t *testing.T) {
+	logs := k3Logs(t)
+	f := newHTTPUsageFixture(t)
+	body := acctJSON{"window_start": alignedNow() + 60, "window_end": alignedNow() + 120, "items": []acctJSON{}}
+	if code, _ := f.post(body); code != http.StatusTooEarly {
+		t.Fatalf("a minute that is not over answered %d, want 425", code)
 	}
-	if code := f.postBadSignature(body); code != 401 {
-		t.Fatalf("bad signature answered %d, want 401", code)
-	}
-	if got := rec.ofKind(alert.KindProviderReportsRefused); len(got) != 2 {
-		t.Fatalf("the third refusal after a reset raised %d alerts, want a second one", len(got))
+	warns := logs.FilterMessageSnippet("refused").All()
+	if len(warns) != 1 || warns[0].ContextMap()["status"] != int64(http.StatusTooEarly) {
+		t.Fatalf("a provider whose clock runs ahead leaves no trace: %v", warns)
 	}
 }
 
