@@ -51,13 +51,14 @@ func envOrFunc(getenv func(string) string, key, dflt string) string {
 var loopAlerter alert.Alerter
 
 type brokerApp struct {
-	broker   *acctbroker.Broker
-	srv      *http.Server
-	listener net.Listener
-	addr     string
-	store    *acctbroker.SQLiteStore
-	dialer   *acctbroker.ChainOwnerReader
-	tlsOn    bool
+	broker         *acctbroker.Broker
+	srv            *http.Server
+	listener       net.Listener
+	addr           string
+	store          *acctbroker.SQLiteStore
+	dialer         *acctbroker.ChainOwnerReader
+	tlsOn          bool
+	restoreGlobals func()
 }
 
 func (a *brokerApp) CloseStores() error {
@@ -137,6 +138,12 @@ func mockTeeSet(getenv func(string) string) bool {
 }
 
 func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) string) (app *brokerApp, err error) {
+	restoreGlobals := zap.ReplaceGlobals(log)
+	defer func() {
+		if err != nil {
+			restoreGlobals()
+		}
+	}()
 	appID := envOrFunc(getenv, "BROKER_APP_ID", "")
 	if appID == "" {
 		return nil, errors.New("BROKER_APP_ID is required")
@@ -289,7 +296,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	if err != nil {
 		return nil, err
 	}
-	return &brokerApp{broker: broker, srv: srv, listener: ln, addr: ln.Addr().String(), store: store, dialer: dialer, tlsOn: !mockTee}, nil
+	return &brokerApp{broker: broker, srv: srv, listener: ln, addr: ln.Addr().String(), store: store, dialer: dialer, tlsOn: !mockTee, restoreGlobals: restoreGlobals}, nil
 }
 
 type passTracker struct {

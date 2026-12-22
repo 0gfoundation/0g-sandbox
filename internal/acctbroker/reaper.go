@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -37,6 +38,14 @@ func (b *Broker) ReapPlacingOrders(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			defer limiter.release(pf.ProviderAppID)
+			defer func() {
+				if r := recover(); r != nil {
+					zap.L().Error("a reaper child panicked; the order is retried on its next pass",
+						zap.String("order", pf.OrderID), zap.Any("panic", r))
+					b.alertNow(alert.KindWorkerPanic, "a reaper child panicked; the order is retried on its next pass",
+						map[string]any{"worker": "reaper", "order": pf.OrderID, "panic": fmt.Sprint(r)})
+				}
+			}()
 			b.reapOnePlacing(ctx, listing, pf, now)
 		}()
 	}

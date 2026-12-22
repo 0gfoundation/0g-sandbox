@@ -2,9 +2,11 @@ package acctbroker
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"go.uber.org/zap"
 )
 
@@ -114,6 +116,8 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 				if r := recover(); r != nil {
 					zap.L().Error("a triple refresh worker panicked",
 						zap.String("account", k.account), zap.String("key", k.key), zap.Any("panic", r))
+					b.alertNow(alert.KindWorkerPanic, "a triple refresh worker panicked; the triple keeps its backoff",
+						map[string]any{"worker": "triple_refresh", "account": k.account, "key": k.key, "panic": fmt.Sprint(r)})
 					b.refreshBackoff.record(k, true, now)
 					mu.Lock()
 					failed++

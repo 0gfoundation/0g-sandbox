@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -118,6 +119,13 @@ func (b *Broker) ProcessProviderDeletes(ctx context.Context) error {
 				if r := recover(); r != nil {
 					zap.L().Error("a provider delete worker panicked; the delete is retried on its next schedule",
 						zap.Int64("id", row.ID), zap.Any("panic", r))
+					attempts := row.Attempts + 1
+					if err := b.Store.SaveProviderDeleteAttempt(context.WithoutCancel(ctx), row.ID, attempts,
+						b.Now().Unix()+deleteBackoff(attempts)); err != nil {
+						zap.L().Warn("could not schedule the next provider delete try", zap.Int64("id", row.ID), zap.Error(err))
+					}
+					b.alertNow(alert.KindWorkerPanic, "a provider delete worker panicked; the delete was counted as a failed attempt",
+						map[string]any{"worker": "provider_delete", "id": row.ID, "panic": fmt.Sprint(r)})
 				}
 			}()
 			b.tryProviderDelete(ctx, listing, &row, payload)

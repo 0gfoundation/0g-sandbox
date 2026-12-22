@@ -48,6 +48,7 @@ const (
 	KindFeedEventStuck       Kind = "feed_event_stuck"
 	KindAccountItemHeld      Kind = "acct_item_held"
 	KindIdempotencyConflict  Kind = "idempotency_conflict"
+	KindWorkerPanic          Kind = "worker_panic"
 )
 
 // Severity is included in the webhook payload so receivers can route or

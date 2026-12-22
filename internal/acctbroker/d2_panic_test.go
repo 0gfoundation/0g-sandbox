@@ -89,7 +89,10 @@ func TestD2PanicInARefresherChildAlerts(t *testing.T) {
 	f.br.ProviderGateway = r7bPanicGateway{}
 	now := time.Now()
 	f.br.Now = func() time.Time { return now }
-	if err := f.store.CreateOrder(context.Background(), openOrder("ord-d2f", "prov-1", "sbx-d2f", "acc-1", "pr-1", "k-d2f")); err != nil {
+	if err := f.store.CreateOrder(context.Background(), &Order{ID: "ord-d2f", ProviderAppID: "prov-1",
+		SandboxID: "sbx-d2f", AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "k-d2f", CPU: 1, MemGB: 1, DiskGB: 1,
+		State: OrderOpen, CreatedAt: now.Add(-10 * time.Minute).Unix(),
+		UpdatedAt: now.Add(-10 * time.Minute).Unix(), OpenedAt: now.Add(-10 * time.Minute).Unix()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "k-d2f",

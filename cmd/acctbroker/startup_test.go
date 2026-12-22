@@ -372,7 +372,7 @@ func TestStartupPipesTheBrokerLogsToTheLogger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startup: %v", err)
 	}
-	t.Cleanup(func() { zap.ReplaceGlobals(zap.NewNop()) })
+	t.Cleanup(func() { app.restoreGlobals(); zap.ReplaceGlobals(zap.NewNop()) })
 	serveApp(t, app)
 
 	now := time.Now()
@@ -395,7 +395,7 @@ func TestStartupPipesTheBrokerLogsToTheLogger(t *testing.T) {
 	if err := app.broker.ProcessProviderDeletes(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if n := logs.FilterMessage("a provider delete worker panicked").Len(); n == 0 {
+	if n := logs.FilterMessage("a provider delete worker panicked; the delete is retried on its next schedule").Len(); n == 0 {
 		t.Fatal("no line from internal/acctbroker reached the logger; the broker's own package logs are dropped")
 	}
 }
