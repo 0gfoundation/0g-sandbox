@@ -79,6 +79,7 @@ type fakeProviderServer struct {
 	failN          atomic.Int64
 	creates        atomic.Int64
 	deletes        atomic.Int64
+	starts         atomic.Int64
 	lastCreateBody atomic.Value
 	answerCpuDelta int64
 	answerExtra    int
@@ -226,6 +227,9 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {
+		if strings.HasSuffix(r.URL.Path, "/start") {
+			p.starts.Add(1)
+		}
 		if gate, ok := p.actionGate.Load().(chan struct{}); ok {
 			p.gateWaiting.Add(1)
 			<-gate
