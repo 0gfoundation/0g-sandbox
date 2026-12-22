@@ -76,11 +76,13 @@ late and bills no run time for the gap.
 
 Two rules fill the windows a gap leaves (contract section 5):
 
-- The record itself stores `missing_since` when the sandbox is absent from a
-  successful list (cleared when it is listed again), so the mark survives a
-  provider restart, a Redis outage or a sampler restart. When a gap of more
-  than five minutes was one during which the record was missing and
-  unconfirmed for over five minutes, its windows are billed as not running.
+- The record itself stores `missing_since` (the first) and `absent_last`
+  (the most recent) when the sandbox is absent from a successful list
+  (both cleared when it is listed again), so the marks survive a provider
+  restart, a Redis outage or a sampler restart. When a gap of more than
+  five minutes was one during which the record was missing and unconfirmed
+  — more than five minutes between `missing_since` and `absent_last` — its
+  windows are billed as not running.
 - Every other gap — a provider outage, a Redis outage, a failing Daytona
   list — follows contract section 5: `run_secs` = 60 for each gap window if
   the last sample before and the first after both saw the sandbox
@@ -89,7 +91,9 @@ Two rules fill the windows a gap leaves (contract section 5):
 Whenever windows are filled for a gap longer than five minutes exactly one
 alert says which rule was applied and how many windows it filled:
 `acctusage_reappearance_gap` for the missing-and-unconfirmed rule,
-`acctusage_gap_filled` for the contract rule. A sandbox missing and
+`acctusage_gap_filled` for the contract rule. A batched alert carries the
+first order id as its subject, so a second batch within the hour still
+reaches the operator. A sandbox missing and
 unconfirmed that repeats fires `acctusage_missing_unconfirmed` again every
 six hours naming the order, the sandbox and how long it has been missing.
 Windows are
@@ -109,12 +113,17 @@ stops are stop only — the stop handler never archives an account sandbox.
 | `acct:win:idx`, `acct:win:q` | ZSET indexes of windows; `q` holds the unsent ones. |
 | `acctorder:<orderID>` | `inflight`, the sandbox id, or `closed`. |
 | `acct:report:last_ok` | Unix time of the last successful usage report (drives the stale rule). |
+| `acct:hand:<sandboxID>` | The start of the last window handed to a report (`AddWindow` refuses starts at or below it). |
+| `acct:aside:<sandboxID>` | The start of the last window moved aside after a broker refusal. |
+| `acct:retint:<orderID>` | A retire whose request was cut off midway, finished by the request or a tick. |
 | `auth:appnonce:<nonce>` | Seen app-request nonces (separate from the wallet store). |
 | `identity:broker:<chain>:<registry>:<appID>:instance` | The broker app's pinned registration instance. |
 
 The shared stop marker `stop:sandbox:<sandboxID>` also changes in this PR: its value
 is now `reason|token`, not a bare reason. The token lets a give-up delete only the
-marker its own signal chain owns.
+marker its own signal chain owns. A stop queued by the account route appends a third
+segment (`reason|token|account`): the stop handler then stops, never archives, without
+asking anyone; markers without it are decided by labels plus the ledger as before.
 
 ### Rollback note
 
@@ -137,16 +146,24 @@ gone (`acctusage_missing_unconfirmed` keeps firing every six hours):
 - `POST /api/account/orders/:order_id/retire` — wallet-signed, admin only. The
   signature must be request-bound (action `POST:/api/account/orders/<order>/retire`,
   `body_sha256`, resource id = the order) and must name this provider, whatever
-  `AUTH_STRICT` says. Body: `{"reason":"…", "force":false}`. Retire looks the
-  sandbox up by id: a 404 retires the order; any other lookup answer refuses
-  with 409 `sandbox_exists` carrying the sandbox's state; a lookup error
-  answers 503 and changes nothing. With `"force":true` a stop (stop only) is
-  queued for the sandbox before the record is closed, and the audit entry and
-  the response say so (`"stop_queued":true`). Refused with 409 if the order is
-  already closed; it closes the record through the sampler's one closing path
-  (one `closed` item with `run_secs` 0 in the current window, the order key
-  `closed`, the delete intent cleared) and answers 500, writing no audit entry,
-  when the close itself fails. Retire runs under the sampler's one mutex (the
+  `AUTH_STRICT` says. Body: `{"reason":"…", "force":false}`. The retire intent
+  (order, reason, wallet, force and time) is stored before the first write;
+  whichever of the request or a tick completes the close, the audit entry and
+  the alert carry the first request's reason, wallet and force, and the intent
+  is removed only then. A repeated request while the intent is there continues
+  the retire and answers 200; afterwards 409 `order_closed`. Retire looks the
+  sandbox up by id: a 404 or a `destroyed` answer retires the order; any other
+  lookup answer refuses with 409 `sandbox_exists` carrying the sandbox's
+  state; a lookup error answers 503 and changes nothing without force. With
+  `"force":true` a stop (stop only) is queued for the sandbox before the
+  record is closed — also when the lookup itself keeps erroring — and the
+  audit entry and the response say so (`"stop_queued":true`). Refused with 409
+  if the order is already closed (and no intent is pending); it closes the
+  record through the sampler's one closing path (one `closed` item with
+  `run_secs` 0 in the own closed window or, when that minute was already
+  handed to a report, the next one, the order key `closed`, the delete intent
+  cleared) and answers 500, leaving the intent for the tick or a repeat, when
+  the close itself fails. Retire runs under the sampler's one mutex (the
   route waits at most 20 s and answers 503 `sampler busy` if the tick is
   mid-flight), and answers 404 when this provider runs without the account
   route's sampler. The reason goes to the audit log (`GET /api/audit-log`), and
