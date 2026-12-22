@@ -327,7 +327,15 @@ func (t *chargeTally) add(entries []OutboxEntry) {
 
 const drainItemsPerAccount = 1000
 
+const reportItemsPerCallDefault = 200
+
+var drainWriteTimeout = 5 * time.Second
+
 func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int, tally *chargeTally) error {
+	perCall := b.ReportItemsPerCall
+	if perCall <= 0 {
+		perCall = reportItemsPerCallDefault
+	}
 	itemsSent := 0
 	for {
 		pending, err := b.Store.PendingOutboxForAccount(ctx, account, limit)
@@ -337,99 +345,107 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 		if len(pending) == 0 {
 			return nil
 		}
-		sent := []int64{}
-		var charged []OutboxEntry
-		var poisoned []int64
-		var accountErr error
-		blockedHere := false
-		capReached := false
+		var batch []OutboxEntry
+		var emptied []int64
+		batchItems := 0
+		callCapped := false
+		passCapped := false
 		for i := range pending {
 			entry := pending[i]
-			if len(entry.Items) > 0 && itemsSent > 0 && itemsSent+len(entry.Items) > drainItemsPerAccount {
-				capReached = true
-				break
-			}
-			itemsSent += len(entry.Items)
 			if len(entry.Items) == 0 {
-				sent = append(sent, entry.Seq)
+				emptied = append(emptied, entry.Seq)
 				continue
 			}
-			settled, kept, err := b.reportEntry(ctx, &entry)
+			if len(batch) > 0 && batchItems+len(entry.Items) > perCall {
+				callCapped = true
+				break
+			}
+			if itemsSent+batchItems > 0 && itemsSent+batchItems+len(entry.Items) > drainItemsPerAccount {
+				passCapped = true
+				break
+			}
+			batch = append(batch, entry)
+			batchItems += len(entry.Items)
+		}
+		var sent, poisoned []int64
+		var charged []OutboxEntry
+		blocked := false
+		if len(batch) > 0 {
+			itemsSent += batchItems
+			var sentNow []int64
+			var poisonedNow []int64
+			var chargedNow []OutboxEntry
+			sentNow, poisonedNow, chargedNow, blocked, err = b.reportWindows(ctx, account, batch)
 			if err != nil {
-				zap.L().Warn("account report failed; window kept for retry",
-					zap.String("provider", entry.ProviderAppID),
-					zap.String("sandbox", entry.SandboxID),
-					zap.Int64("window_start", entry.WindowStart),
-					zap.String("account", account),
-					zap.Error(err))
-				accountErr = err
-				blockedHere = true
-				break
-			}
-			if !settled {
-				if kept {
-					poisoned = append(poisoned, entry.Seq)
-				} else {
-					blockedHere = true
-				}
-				break
-			}
-			sent = append(sent, entry.Seq)
-			charged = append(charged, entry)
-		}
-		if len(poisoned) > 0 {
-			if err := b.Store.MarkOutboxPoisoned(ctx, poisoned); err != nil {
+				zap.L().Warn("account report failed; windows kept for retry",
+					zap.String("account", account), zap.Int("windows", len(batch)), zap.Error(err))
 				return err
 			}
+			sent = append(sent, sentNow...)
+			poisoned = append(poisoned, poisonedNow...)
+			charged = chargedNow
 		}
-		if len(sent) > 0 {
-			if err := b.Store.MarkOutboxSent(ctx, sent); err != nil {
-				return err
+		if len(emptied) > 0 {
+			sent = append(sent, emptied...)
+		}
+		if len(sent) > 0 || len(poisoned) > 0 {
+			writeCtx, cancel := context.WithTimeout(context.Background(), drainWriteTimeout)
+			werr := b.Store.MarkOutboxOutcomes(writeCtx, sent, poisoned)
+			cancel()
+			if werr != nil {
+				return werr
 			}
 			tally.add(charged)
 		}
-		if blockedHere {
-			return accountErr
+		if err := ctx.Err(); err != nil {
+			return nil
 		}
-		if capReached {
+		if blocked {
+			return nil
+		}
+		if passCapped || !callCapped && !passCapped && len(batch)+len(emptied) == 0 {
 			return nil
 		}
 	}
 }
 
-func (b *Broker) reportEntry(ctx context.Context, entry *OutboxEntry) (settled bool, kept bool, err error) {
-	items := make([]UsageItemReport, 0, len(entry.Items))
-	for j := range entry.Items {
-		it := entry.Items[j]
-		items = append(items, UsageItemReport{
-			EventID:        it.EventID,
-			WindowStart:    it.WindowStart,
-			WindowEnd:      it.WindowEnd,
-			AccountID:      it.AccountID,
-			PrincipalID:    it.PrincipalID,
-			KeyID:          it.KeyID,
-			SKU:            it.SKU,
-			Unit:           it.Unit,
-			QuantityMicros: it.QuantityMicros,
-			RateMicros:     it.RateMicros,
-			AmountMicros:   it.AmountMicros,
-			ProviderMicros: it.ProviderMicros,
-			ProviderID:     it.ProviderID,
-			Resource:       it.Resource,
-		})
+func (b *Broker) reportWindows(ctx context.Context, account string, batch []OutboxEntry) (sent, poisoned []int64, charged []OutboxEntry, blocked bool, err error) {
+	items := make([]UsageItemReport, 0, 64)
+	for i := range batch {
+		for j := range batch[i].Items {
+			it := batch[i].Items[j]
+			items = append(items, UsageItemReport{
+				EventID:        it.EventID,
+				WindowStart:    it.WindowStart,
+				WindowEnd:      it.WindowEnd,
+				AccountID:      it.AccountID,
+				PrincipalID:    it.PrincipalID,
+				KeyID:          it.KeyID,
+				SKU:            it.SKU,
+				Unit:           it.Unit,
+				QuantityMicros: it.QuantityMicros,
+				RateMicros:     it.RateMicros,
+				AmountMicros:   it.AmountMicros,
+				ProviderMicros: it.ProviderMicros,
+				ProviderID:     it.ProviderID,
+				Resource:       it.Resource,
+			})
+		}
 	}
-	outcomes, verdicts, err := b.Accounts.ReportUsage(ctx, items)
-	if err != nil {
-		return false, false, err
+	outcomes, verdicts, rerr := b.Accounts.ReportUsage(ctx, items)
+	if rerr != nil {
+		return nil, nil, nil, false, rerr
 	}
 	triples := []TripleVerdict{}
 	seenTriple := map[TripleVerdict]bool{}
-	for j := range entry.Items {
-		it := entry.Items[j]
-		tv := TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID}
-		if !seenTriple[tv] {
-			seenTriple[tv] = true
-			triples = append(triples, tv)
+	for i := range batch {
+		for j := range batch[i].Items {
+			it := batch[i].Items[j]
+			tv := TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID}
+			if !seenTriple[tv] {
+				seenTriple[tv] = true
+				triples = append(triples, tv)
+			}
 		}
 	}
 	b.refreshTriplesFromVerdicts(ctx, verdicts, triples)
@@ -437,37 +453,63 @@ func (b *Broker) reportEntry(ctx context.Context, entry *OutboxEntry) (settled b
 	for _, oc := range outcomes {
 		byEventID[oc.EventID] = oc
 	}
-	for _, it := range entry.Items {
-		oc, ok := byEventID[it.EventID]
-		if !ok {
-			zap.L().Warn("account answered without an outcome for an item",
-				zap.String("event_id", it.EventID))
-			return false, false, nil
-		}
-		switch oc.Outcome {
-		case "applied", "duplicate":
-		case "held":
-			b.alertHeldOnce(entry.AccountID)
-			zap.L().Warn("account held a usage item",
-				zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
-		case "rejected", "event_id_collision":
-			kind := alert.KindAccountItemRejected
-			if oc.Outcome == "event_id_collision" {
-				kind = alert.KindAccountItemCollision
+	for i := range batch {
+		entry := batch[i]
+		verdict := windowSettled
+		for j := range entry.Items {
+			it := entry.Items[j]
+			oc, ok := byEventID[it.EventID]
+			if !ok {
+				zap.L().Warn("account answered without an outcome for an item",
+					zap.String("event_id", it.EventID),
+					zap.String("provider", entry.ProviderAppID),
+					zap.String("sandbox", entry.SandboxID),
+					zap.Int64("window_start", entry.WindowStart))
+				return sent, poisoned, charged, true, nil
 			}
-			b.alertNow(kind, "account refused a usage item; kept and never re-sent unchanged",
-				map[string]any{"event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
-			zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
-				zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
-			return false, true, nil
-		default:
-			zap.L().Warn("account returned an unknown outcome",
-				zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
-			return false, false, nil
+			switch oc.Outcome {
+			case "applied", "duplicate":
+			case "held":
+				if verdict == windowSettled {
+					verdict = windowHeld
+				}
+				b.alertHeldOnce(entry.AccountID)
+				zap.L().Warn("account held a usage item",
+					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
+			case "rejected", "event_id_collision":
+				kind := alert.KindAccountItemRejected
+				if oc.Outcome == "event_id_collision" {
+					kind = alert.KindAccountItemCollision
+				}
+				b.alertNow(kind, "account refused a usage item; kept and never re-sent unchanged",
+					map[string]any{"event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
+				zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
+					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
+				verdict = windowPoisoned
+			default:
+				zap.L().Warn("account returned an unknown outcome",
+					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
+				return sent, poisoned, charged, true, nil
+			}
+		}
+		switch verdict {
+		case windowSettled, windowHeld:
+			sent = append(sent, entry.Seq)
+			charged = append(charged, entry)
+		case windowPoisoned:
+			poisoned = append(poisoned, entry.Seq)
 		}
 	}
-	return true, false, nil
+	return sent, poisoned, charged, false, nil
 }
+
+type windowVerdict int
+
+const (
+	windowSettled windowVerdict = iota
+	windowHeld
+	windowPoisoned
+)
 
 const heldAlertEveryAccount = time.Hour
 

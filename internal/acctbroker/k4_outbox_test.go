@@ -223,8 +223,19 @@ func TestK4MissingOutcomeKeepsItemPendingAndBlocksOnlyItsAccount(t *testing.T) {
 	if got := pendingFor(t, store, "acc-1"); got != 0 {
 		t.Fatalf("after the outcome returns: acc-1 pending = %d, want 0", got)
 	}
-	if len(acct.perCall) != 5 {
-		t.Fatalf("only %d report calls, want window 1 and window 2 to go now", len(acct.perCall))
+	if got := len(acct.perCall); got != 3 {
+		t.Fatalf("only %d report calls, want window 1 and window 2 to go now", got)
+	}
+	last := acct.perCall[len(acct.perCall)-1]
+	wantWindows := map[int64]bool{base - 120: true, base - 60: true}
+	saw := map[int64]bool{}
+	for _, it := range last {
+		saw[it.WindowStart] = true
+	}
+	for w := range wantWindows {
+		if !saw[w] {
+			t.Fatalf("window %d missing from the last acc-1 call: %+v", w, last)
+		}
 	}
 	_ = ids2
 }

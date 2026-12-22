@@ -839,6 +839,39 @@ func (s *SQLiteStore) MarkOutboxPoisoned(ctx context.Context, seqs []int64) erro
 	return s.markOutbox(ctx, seqs, `UPDATE account_outbox SET never_resend=1 WHERE seq`)
 }
 
+func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent, poisoned []int64) error {
+	if len(sent) == 0 && len(poisoned) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, group := range []struct {
+		seqs  []int64
+		query string
+	}{
+		{sent, `UPDATE account_outbox SET sent_at=strftime('%s','now') WHERE seq`},
+		{poisoned, `UPDATE account_outbox SET never_resend=1 WHERE seq`},
+	} {
+		if len(group.seqs) == 0 {
+			continue
+		}
+		ph := make([]string, len(group.seqs))
+		args := make([]any, len(group.seqs))
+		for i, v := range group.seqs {
+			ph[i] = "?"
+			args[i] = v
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, group.query+` IN (`+strings.Join(ph, ",")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) error {
 	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
 		VALUES (?,?,?,?,?,?)

@@ -168,49 +168,50 @@ type ownerEntry struct {
 }
 
 type Broker struct {
-	Store            Store
-	AppID            string
-	ChainID          int64
-	Registry         string
-	Resolver         appauth.Resolver
-	OwnerReader      OwnerReader
-	InfoClient       InfoClient
-	Accounts         AccountClient
-	Alerter          alert.Alerter
-	PassDeadline     time.Duration
-	MaxItemAge       int64
-	Now              func() time.Time
-	Key              *ecdsa.PrivateKey
-	SignerAddress    common.Address
-	ProviderGateway  ProviderGateway
-	userNonces       appauth.NonceStore
-	appNonces        appauth.NonceStore
-	orderIDs         func() string
-	trustMu          sync.Mutex
-	trusted          map[string]bool
-	feedCursor       string
-	insecureListings bool
-	refreshBackoff   refreshBackoff
-	refreshDeficit   atomic.Int64
-	listingStateMu   sync.Mutex
-	listingFailMu    sync.Mutex
-	listingFails     map[string]int
-	listingInFlight  sync.Map
-	reportLocks      sync.Map
-	feedStuckMu      sync.Mutex
-	feedStuckSince   map[string]time.Time
-	feedStuckAlerted map[string]bool
-	feedApplied      map[string]bool
-	heldAlertsMu     sync.Mutex
-	heldAlerts       map[string]int64
-	unansweredMu     sync.Mutex
-	unanswered       map[string]time.Time
-	deleteInflightMu sync.Mutex
-	deleteInflight   map[int64]bool
-	passLimsMu       sync.Mutex
-	passLims         map[string]*deleteLimiter
-	acctLockMu       sync.Mutex
-	acctLocks        map[string]*keyedLock
+	Store              Store
+	AppID              string
+	ChainID            int64
+	Registry           string
+	Resolver           appauth.Resolver
+	OwnerReader        OwnerReader
+	InfoClient         InfoClient
+	Accounts           AccountClient
+	Alerter            alert.Alerter
+	PassDeadline       time.Duration
+	MaxItemAge         int64
+	Now                func() time.Time
+	Key                *ecdsa.PrivateKey
+	SignerAddress      common.Address
+	ProviderGateway    ProviderGateway
+	ReportItemsPerCall int
+	userNonces         appauth.NonceStore
+	appNonces          appauth.NonceStore
+	orderIDs           func() string
+	trustMu            sync.Mutex
+	trusted            map[string]bool
+	feedCursor         string
+	insecureListings   bool
+	refreshBackoff     refreshBackoff
+	refreshDeficit     atomic.Int64
+	listingStateMu     sync.Mutex
+	listingFailMu      sync.Mutex
+	listingFails       map[string]int
+	listingInFlight    sync.Map
+	reportLocks        sync.Map
+	feedStuckMu        sync.Mutex
+	feedStuckSince     map[string]time.Time
+	feedStuckAlerted   map[string]bool
+	feedApplied        map[string]bool
+	heldAlertsMu       sync.Mutex
+	heldAlerts         map[string]int64
+	unansweredMu       sync.Mutex
+	unanswered         map[string]time.Time
+	deleteInflightMu   sync.Mutex
+	deleteInflight     map[int64]bool
+	passLimsMu         sync.Mutex
+	passLims           map[string]*deleteLimiter
+	acctLockMu         sync.Mutex
+	acctLocks          map[string]*keyedLock
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp
@@ -228,16 +229,17 @@ func (b *Broker) SetAlerter(a alert.Alerter) {
 func NewBroker(store Store, appID string, chainID int64, registry string, resolver appauth.Resolver, owners OwnerReader, info InfoClient, accounts AccountClient, now func() time.Time) *Broker {
 	return &Broker{
 		Store: store, AppID: appID, ChainID: chainID, Registry: registry,
-		Resolver:      resolver,
-		OwnerReader:   owners,
-		InfoClient:    info,
-		Accounts:      accounts,
-		MaxItemAge:    3600,
-		Now:           now,
-		resolverCache: map[string]resolvedApp{},
-		ownerCache:    map[string]ownerEntry{},
-		ownerCacheTTL: 10 * time.Minute,
-		resolverLease: 10 * time.Minute,
+		Resolver:           resolver,
+		OwnerReader:        owners,
+		InfoClient:         info,
+		Accounts:           accounts,
+		MaxItemAge:         3600,
+		ReportItemsPerCall: 200,
+		Now:                now,
+		resolverCache:      map[string]resolvedApp{},
+		ownerCache:         map[string]ownerEntry{},
+		ownerCacheTTL:      10 * time.Minute,
+		resolverLease:      10 * time.Minute,
 	}
 }
 

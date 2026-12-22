@@ -237,6 +237,7 @@ type Store interface {
 	PendingOutboxForAccount(ctx context.Context, accountID string, limit int) ([]OutboxEntry, error)
 	MarkOutboxSent(ctx context.Context, seqs []int64) error
 	MarkOutboxPoisoned(ctx context.Context, seqs []int64) error
+	MarkOutboxOutcomes(ctx context.Context, sent, poisoned []int64) error
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
 	OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error)
