@@ -10,6 +10,9 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type l1Accounts struct {
@@ -430,6 +433,8 @@ func TestL1DAnUnknownOutcomeLeavesOnlyItsWindowPending(t *testing.T) {
 }
 
 func TestL1EChargesWaitingAlertAtMostOnceAnHour(t *testing.T) {
+	core, logs := observer.New(zapcore.ErrorLevel)
+	defer zap.ReplaceGlobals(zap.New(core))()
 	now := int64(1800000000 / 60 * 60)
 	clock := func() time.Time { return time.Unix(now, 0) }
 	svc := l1Service(clock)
@@ -441,6 +446,14 @@ func TestL1EChargesWaitingAlertAtMostOnceAnHour(t *testing.T) {
 	svc.fail["acc-2"] = true
 	if err := br.DrainOutbox(context.Background(), 100); err == nil {
 		t.Fatal("the drain should surface the injected failure")
+	}
+	logLines := logs.FilterMessage("usage minutes wait for the account service past half their lifetime").All()
+	if len(logLines) != 1 {
+		t.Fatalf("the waiting charges were logged %d times, want 1", len(logLines))
+	}
+	logLine := logLines[0].ContextMap()
+	if logLine["accounts"] != int64(2) || logLine["minutes"] != int64(2) || logLine["oldest_minute"] != oldest {
+		t.Fatalf("the log line = %v, want accounts=2 minutes=2 oldest_minute=%d", logLine, oldest)
 	}
 	const waiting = alert.Kind("account_charges_waiting")
 	entries := alerter.ofKind(waiting)
