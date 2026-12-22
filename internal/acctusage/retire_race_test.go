@@ -73,7 +73,7 @@ func TestRetireDuringATickIsSerialized(t *testing.T) {
 		blockOn: 2, entered: make(chan struct{}), block: make(chan struct{}),
 	}
 	getter := &hookGetter{entered: make(chan struct{}, 1), block: make(chan struct{})}
-	waited := make(chan struct{})
+	waited := make(chan struct{}, 1)
 	f.sampler = NewSampler(f.ledger, lister, f.clock, zap.NewNop(), nil)
 	f.sampler.Lookup = getter
 	f.sampler.lockWaited = onceSignal(waited)

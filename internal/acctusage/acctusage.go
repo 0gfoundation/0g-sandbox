@@ -311,7 +311,7 @@ type Sampler struct {
 	closedOrderAlerts map[string]int64
 	adoptionAlerts    map[string]int64
 
-	mu             sync.Mutex
+	lockCh         chan struct{}
 	lockWaited     func()
 	missingAlertAt map[string]int64
 	lookupCursor   int
@@ -321,12 +321,15 @@ func NewSampler(ledger *Ledger, lister SandboxLister, clock Clock, log *zap.Logg
 	if alerter == nil {
 		alerter = alert.Nop{}
 	}
+	lockCh := make(chan struct{}, 1)
+	lockCh <- struct{}{}
 	return &Sampler{
 		ledger: ledger, lister: lister, clock: clock, log: log, alerter: alerter,
 		RetireLockWait:   DefaultRetireLockWait,
 		closedOrderStops: map[string]int64{}, closedOrderAlerts: map[string]int64{},
 		adoptionAlerts: map[string]int64{},
 		missingAlertAt: map[string]int64{},
+		lockCh:         lockCh,
 	}
 }
 
@@ -345,9 +348,19 @@ func (s *Sampler) Run(ctx context.Context) {
 	}
 }
 
+func (s *Sampler) lock() {
+	<-s.lockCh
+}
+
+func (s *Sampler) unlock() {
+	s.lockCh <- struct{}{}
+}
+
 func (s *Sampler) lockFor(ctx context.Context) bool {
-	if s.mu.TryLock() {
+	select {
+	case <-s.lockCh:
 		return true
+	default:
 	}
 	if s.lockWaited != nil {
 		s.lockWaited()
@@ -356,29 +369,21 @@ func (s *Sampler) lockFor(ctx context.Context) bool {
 	if wait <= 0 {
 		wait = DefaultRetireLockWait
 	}
-	deadline := time.Now().Add(wait)
-	for {
-		if s.mu.TryLock() {
-			return true
-		}
-		var timer <-chan time.Time
-		if time.Now().Before(deadline) {
-			timer = time.After(10 * time.Millisecond)
-		}
-		if timer == nil {
-			return false
-		}
-		select {
-		case <-timer:
-		case <-ctx.Done():
-			return false
-		}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-s.lockCh:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
 	}
 }
 
 func (s *Sampler) Tick(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	startAt := s.clock.Now()
 	now := startAt.Unix()
 	win := now - now%WindowSeconds
@@ -769,7 +774,7 @@ func (s *Sampler) RetireOrder(ctx context.Context, orderID, reason string, force
 	if !s.lockFor(ctx) {
 		return nil, ErrLockBusy
 	}
-	defer s.mu.Unlock()
+	defer s.unlock()
 	recs, err := s.ledger.Records(ctx)
 	if err != nil {
 		return nil, err
