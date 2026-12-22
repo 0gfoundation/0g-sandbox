@@ -46,7 +46,7 @@ func TestReporterClosesOldTransportWhenPinsChange(t *testing.T) {
 
 	f := newReporterFixture(t, url)
 	f.reporter.deps.Mock = false
-	f.reporter.deps.TLSPins = func(context.Context) []string { return []string{pin} }
+	f.reporter.deps.TLSPins = func(context.Context) ([]string, error) { return []string{pin}, nil }
 	client, err := f.reporter.httpClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestReporterClosesOldTransportWhenPinsChange(t *testing.T) {
 	}
 	otherPin := fmt.Sprintf("%x", sha256.Sum256(otherCert.RawSubjectPublicKeyInfo))
 
-	f.reporter.deps.TLSPins = func(context.Context) []string { return []string{otherPin} }
+	f.reporter.deps.TLSPins = func(context.Context) ([]string, error) { return []string{otherPin}, nil }
 	if _, err := f.reporter.httpClient(context.Background()); err != nil {
 		t.Fatal(err)
 	}

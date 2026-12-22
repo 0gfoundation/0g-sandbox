@@ -71,7 +71,7 @@ func (fb *pinBroker) seen() int {
 	return len(fb.reports)
 }
 
-func reporterOverPins(t *testing.T, url string, pins func(context.Context) []string) *reporterFixture {
+func reporterOverPins(t *testing.T, url string, pins func(context.Context) ([]string, error)) *reporterFixture {
 	t.Helper()
 	f := newReporterFixture(t, url)
 	f.reporter.deps.Mock = false
@@ -82,7 +82,7 @@ func reporterOverPins(t *testing.T, url string, pins func(context.Context) []str
 func TestAReportReachesASelfSignedBrokerWhoseKeyIsPinned(t *testing.T) {
 	serve, pin := selfSignedCert(t, "the-broker")
 	fb := newPinBroker(t, serve)
-	f := reporterOverPins(t, fb.srv.URL, func(context.Context) []string { return []string{pin} })
+	f := reporterOverPins(t, fb.srv.URL, func(context.Context) ([]string, error) { return []string{pin}, nil })
 	w := seededWindow("sb-1", anchor, 60, false)
 	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestNoReportReachesAServerWhoseOwnKeyDiffersButAppendsThePinnedCertificate(
 	own, _ := selfSignedCert(t, "someone-else")
 	chain := tls.Certificate{Certificate: [][]byte{own.Certificate[0], pinned.Certificate[0]}, PrivateKey: own.PrivateKey}
 	fb := newPinBroker(t, chain)
-	f := reporterOverPins(t, fb.srv.URL, func(context.Context) []string { return []string{pin} })
+	f := reporterOverPins(t, fb.srv.URL, func(context.Context) ([]string, error) { return []string{pin}, nil })
 	w := seededWindow("sb-1", anchor, 60, false)
 	if err := f.ledger.AddWindow(context.Background(), w); err != nil {
 		t.Fatal(err)

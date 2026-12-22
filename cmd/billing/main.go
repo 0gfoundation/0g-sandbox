@@ -677,12 +677,15 @@ func main() {
 			QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
 				return settler.QueueStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
 			},
-			TLSPins: func(pinCtx context.Context) []string {
+			TLSPins: func(pinCtx context.Context) ([]string, error) {
 				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
-				if err != nil || signer == (common.Address{}) {
-					return nil
+				if err != nil {
+					return nil, err
 				}
-				return pins
+				if signer == (common.Address{}) {
+					return nil, errors.New("the broker's app id has no app signer")
+				}
+				return pins, nil
 			},
 			Now: time.Now, Log: log.Named("acctusage"),
 		}).Run(ctx)

@@ -72,7 +72,7 @@ type ReporterDeps struct {
 	Mock         bool
 	Alerter      alert.Alerter
 	QueueStop    func(ctx context.Context, sandboxID, reason string) error
-	TLSPins      func(ctx context.Context) []string
+	TLSPins      func(ctx context.Context) ([]string, error)
 	Now          func() time.Time
 	Log          *zap.Logger
 }
@@ -438,7 +438,11 @@ func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	}
 	var pins []string
 	if r.deps.TLSPins != nil {
-		pins = r.deps.TLSPins(ctx)
+		var err error
+		pins, err = r.deps.TLSPins(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(pins) == 0 {
 		return nil, errNoPin

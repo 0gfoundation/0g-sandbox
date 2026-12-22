@@ -801,7 +801,7 @@ func TestReporterReusesOneTransportPerPinSet(t *testing.T) {
 	_, pinA := selfSignedCert(t, "a")
 	_, pinB := selfSignedCert(t, "b")
 	_, pinC := selfSignedCert(t, "c")
-	f.reporter.deps.TLSPins = func(context.Context) []string { return []string{pinA, pinB} }
+	f.reporter.deps.TLSPins = func(context.Context) ([]string, error) { return []string{pinA, pinB}, nil }
 	c1, err := f.reporter.httpClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -813,7 +813,7 @@ func TestReporterReusesOneTransportPerPinSet(t *testing.T) {
 	if c1 != c2 {
 		t.Error("the same pins must reuse one HTTP client and transport")
 	}
-	f.reporter.deps.TLSPins = func(context.Context) []string { return []string{pinC} }
+	f.reporter.deps.TLSPins = func(context.Context) ([]string, error) { return []string{pinC}, nil }
 	c3, err := f.reporter.httpClient(context.Background())
 	if err != nil {
 		t.Fatal(err)

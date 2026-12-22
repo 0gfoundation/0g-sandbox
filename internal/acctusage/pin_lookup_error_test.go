@@ -9,8 +9,8 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 )
 
-func failingLookup(err error) func(context.Context) []string {
-	return func(context.Context) []string { return nil }
+func failingLookup(err error) func(context.Context) ([]string, error) {
+	return func(context.Context) ([]string, error) { return nil, err }
 }
 
 func TestAPinLookupFailureNamesItsCauseInTheCycleAndTheStaleAlert(t *testing.T) {
