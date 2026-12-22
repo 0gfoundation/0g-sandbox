@@ -1,6 +1,7 @@
 package main_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -23,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -278,6 +281,116 @@ func TestTheUserCommandLinePrintsTheFourCreateAndDeleteOutputs(t *testing.T) {
 	}
 	if !strings.Contains(out, "Deleted sandbox sbx-plain") {
 		t.Fatalf("a confirmed delete printed:\n%s", out)
+	}
+}
+
+func listingsWorld(t *testing.T) string {
+	t.Helper()
+	store, err := acctbroker.OpenSQLite(filepath.Join(t.TempDir(), "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	rated := appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
+	cheaper := appauth.Rate{CPUKSecMicros: 500, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
+	seed := func(appID string, state acctbroker.ListingState, rate appauth.Rate, note string, sealedOnly bool) {
+		l := &acctbroker.Listing{AppID: appID, URL: "https://" + appID, Registry: "0x1234567890123456789012345678901234567890",
+			ChainID: 16602, Nonce: strings.Repeat("0", 32), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+			State: state, Rate: rate, SealedOnly: sealedOnly, RefreshNote: note,
+			CreatedAt: now, UpdatedAt: now}
+		if err := store.UpsertListing(context.Background(), l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed("prov-1", acctbroker.ListingListed, rated, "", false)
+	seed("prov-2", acctbroker.ListingListed, cheaper, "", true)
+	seed("prov-3", acctbroker.ListingSuspended, rated, "the registry lookup failed", false)
+	snaps := map[string][]acctbroker.SnapshotSize{
+		"prov-1": {
+			{Name: "s-small", State: "active", CPU: 1, MemGB: 2, DiskGB: 10},
+			{Name: "s-base", State: "active", CPU: 2, MemGB: 4, DiskGB: 10},
+		},
+		"prov-2": {{Name: "s-big", State: "active", CPU: 4, MemGB: 8, DiskGB: 50}},
+	}
+	for appID, list := range snaps {
+		if _, err := store.ReplaceProviderSnapshots(context.Background(), appID, list); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broker := acctbroker.NewBroker(store, "broker-1", 16602, "0x1234567890123456789012345678901234567890", nil, nil, nil, nil, time.Now)
+	srv := httptest.NewServer(broker.Handler())
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestTheUserCommandLineListsWhatABrokerOffers(t *testing.T) {
+	url := listingsWorld(t)
+	out, err := runUser(t, "listings", "--api", url)
+	if err != nil {
+		t.Fatalf("listings: %v\n%s", err, out)
+	}
+	want := []string{
+		"prov-1  s-small  1 cpu  2 GB mem  10 GB disk  $0.0198 per hour",
+		"prov-1  s-base  2 cpu  4 GB mem  10 GB disk  $0.0378 per hour",
+		"prov-2  s-big  4 cpu  8 GB mem  50 GB disk  $0.0666 per hour  sealed only",
+		"prov-3  suspended: the registry lookup failed",
+	}
+	for i, line := range want {
+		if !strings.Contains(out, line) {
+			t.Fatalf("line %d %q is missing from:\n%s", i, line, out)
+		}
+	}
+	if strings.Index(out, want[0]) > strings.Index(out, want[1]) || strings.Index(out, want[1]) > strings.Index(out, want[2]) {
+		t.Fatalf("the listings are not cheapest first:\n%s", out)
+	}
+}
+
+func TestTheUserCommandLinePrintsTheListingsAnswerAsItIs(t *testing.T) {
+	url := listingsWorld(t)
+	out, err := runUser(t, "listings", "--api", url, "--json")
+	if err != nil {
+		t.Fatalf("listings --json: %v\n%s", err, out)
+	}
+	var answer struct {
+		Listings []map[string]any `json:"listings"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &answer); err != nil {
+		t.Fatalf("listings --json did not print the answer as it is:\n%s", out)
+	}
+	if len(answer.Listings) != 3 {
+		t.Fatalf("listings --json printed %d providers, want 3:\n%s", len(answer.Listings), out)
+	}
+}
+
+func TestListingsAgainstAProviderSaysItIsNotABroker(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/listings" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	out, err := runUser(t, "listings", "--api", srv.URL)
+	if err == nil || !strings.Contains(out, "is not an account broker") {
+		t.Fatalf("listings against a provider: %v\n%s", err, out)
+	}
+
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/listings" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv2.Close)
+	out, err = runUser(t, "listings", "--api", srv2.URL)
+	if err == nil || !strings.Contains(out, "is not an account broker") {
+		t.Fatalf("listings against a refusing server: %v\n%s", err, out)
 	}
 }
 
