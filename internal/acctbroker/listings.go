@@ -122,15 +122,15 @@ func (b *Broker) PinsFor(ctx context.Context, appID string) ([]string, error) {
 
 func (b *Broker) currentOwner(ctx context.Context, appID string) (common.Address, error) {
 	now := b.Now()
-	if b.ownerCacheTTL == 0 {
-		b.ownerCacheTTL = 10 * time.Minute
-	}
+	ttl := 10 * time.Minute
 	b.ownerMu.Lock()
+	if b.ownerCacheTTL > 0 {
+		ttl = b.ownerCacheTTL
+	}
 	if b.ownerCache == nil {
 		b.ownerCache = map[string]ownerEntry{}
 	}
 	cached, ok := b.ownerCache[appID]
-	ttl := b.ownerCacheTTL
 	b.ownerMu.Unlock()
 	if ok && now.Sub(cached.at) < ttl {
 		return cached.owner, nil
