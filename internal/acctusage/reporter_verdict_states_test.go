@@ -2,6 +2,7 @@ package acctusage
 
 import (
 	"context"
+	"sort"
 	"testing"
 	"time"
 
@@ -50,6 +51,7 @@ func TestStopVerdictQueuesOnlySandboxesNotAtRest(t *testing.T) {
 	if len(stops) != 2 {
 		t.Fatalf("only the started and starting sandboxes may be queued for a stop, got %v", stops)
 	}
+	sort.Strings(stops)
 	if stops[0] != "sb-started|no_money" || stops[1] != "sb-starting|no_money" {
 		t.Fatalf("wrong stops queued, got %v", stops)
 	}
