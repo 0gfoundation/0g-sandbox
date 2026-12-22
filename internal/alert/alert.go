@@ -48,6 +48,7 @@ const (
 	KindFeedEventStuck       Kind = "feed_event_stuck"
 	KindAccountItemHeld      Kind = "acct_item_held"
 	KindIdempotencyConflict  Kind = "idempotency_conflict"
+	KindSandboxIdReused      Kind = "sandbox_id_reused"
 	KindWorkerPanic          Kind = "worker_panic"
 )
 
