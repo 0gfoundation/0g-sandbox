@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -372,12 +373,14 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		b.tryAsUsual(cand.AppID)
 		if status >= 200 && status < 300 {
 			var pr providerResp
-			if err := json.Unmarshal(respBody, &pr); err != nil || pr.ID == "" {
+			if err := json.Unmarshal(respBody, &pr); err != nil || !validSandboxID(pr.ID) {
 				b.Store.ReleaseOrderWork(ctx, orderID)
-				return writeJSON(http.StatusBadGateway, map[string]any{"error": "create_failed"}), http.StatusBadGateway
+				b.alertWarn(alert.KindInvalidSandboxID, "a create answer named no usable sandbox id",
+					map[string]any{"order": orderID, "provider": cand.AppID, "id_len": len(pr.ID)})
+				return userErrorBody(http.StatusBadGateway, "create_failed", nil), http.StatusBadGateway
 			}
 			if pr.CPU != cand.CPU || pr.Memory != cand.MemGB || pr.Disk != cand.DiskGB {
-				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodDelete, "/api/sandbox/"+pr.ID, nil, payload)
+				delStatus, _, delErr := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodDelete, "/api/sandbox/"+url.PathEscape(pr.ID), nil, payload)
 				queueSandbox := ""
 				if delErr != nil || (delStatus < 200 || delStatus >= 300) && delStatus != http.StatusNotFound {
 					queueSandbox = pr.ID
@@ -639,13 +642,14 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	}
 	var payload map[string]any
 	var forwardPath string
+	escapedID := url.PathEscape(id)
 	switch {
 	case r.Method == http.MethodGet:
-		forwardPath = "/api/sandbox/" + id
+		forwardPath = "/api/sandbox/" + escapedID
 	case r.Method == http.MethodDelete:
-		forwardPath = "/api/sandbox/" + id
+		forwardPath = "/api/sandbox/" + escapedID
 	default:
-		forwardPath = "/api/sandbox/" + id + "/" + strings.TrimPrefix(r.URL.Path, "/api/sandbox/"+id+"/")
+		forwardPath = "/api/sandbox/" + escapedID + "/" + strings.TrimPrefix(r.URL.Path, "/api/sandbox/"+id+"/")
 	}
 	payload = map[string]any{
 		"account_id":   uc.key.AccountID,

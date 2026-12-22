@@ -49,6 +49,7 @@ const (
 	KindAccountItemHeld      Kind = "acct_item_held"
 	KindIdempotencyConflict  Kind = "idempotency_conflict"
 	KindSandboxIdReused      Kind = "sandbox_id_reused"
+	KindInvalidSandboxID     Kind = "invalid_sandbox_id"
 	KindWorkerPanic          Kind = "worker_panic"
 )
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -27,6 +28,28 @@ type deleteLimiter struct {
 
 func newDeleteLimiter() *deleteLimiter {
 	return &deleteLimiter{slots: map[string]chan struct{}{}}
+}
+
+func validSandboxID(id string) bool {
+	if len(id) < 1 || len(id) > 128 || !plainSandboxChar(id[0], false) {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		if !plainSandboxChar(id[i], true) {
+			return false
+		}
+	}
+	return true
+}
+
+func plainSandboxChar(c byte, separator bool) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	case separator && (c == '.' || c == '_' || c == '-'):
+		return true
+	}
+	return false
 }
 
 func (l *deleteLimiter) acquire(provider string) {
@@ -168,7 +191,7 @@ func (b *Broker) releaseDeleteInflight(id int64) {
 func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *ProviderDelete, payload []byte) {
 	saveCtx := context.WithoutCancel(ctx)
 	now := b.Now().Unix()
-	status, _, err := b.ProviderGateway.Forward(ctx, listing, http.MethodDelete, "/api/sandbox/"+row.SandboxID, nil, payload)
+	status, _, err := b.ProviderGateway.Forward(ctx, listing, http.MethodDelete, "/api/sandbox/"+url.PathEscape(row.SandboxID), nil, payload)
 	if err == nil && status >= 200 && status < 300 || err == nil && status == http.StatusNotFound {
 		if err := b.Store.FinishProviderDelete(saveCtx, row.ID); err != nil {
 			zap.L().Warn("could not mark a provider delete done", zap.Int64("id", row.ID), zap.Error(err))

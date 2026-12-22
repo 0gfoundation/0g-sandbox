@@ -100,6 +100,8 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 	json.Unmarshal(respBody, &pr)
 	defer b.Store.ReleaseOrderWork(saveCtx, pf.OrderID)
 	switch {
+	case status >= 200 && status < 300 && !validSandboxID(pr.ID):
+		b.Store.SavePlacingForward(saveCtx, pf.OrderID, pf.ProviderAppID, pf.ForwardBody, pf.Payload, b.Now().Add(deleteRetrySamePeriod).Unix())
 	case status >= 200 && status < 300 && pr.ID != "":
 		fresh, err := b.Store.GetOrder(saveCtx, pf.OrderID)
 		if err != nil {

@@ -51,7 +51,7 @@ func (w StoredWindow) Answer() ItemAnswer {
 }
 
 func (b *Broker) queueLeftoverDelete(ctx context.Context, snap *snapshot, providerAppID string, item *UsageItem, now int64) {
-	if item.OrderID == "" || item.SandboxID == "" {
+	if item.OrderID == "" || item.SandboxID == "" || !validSandboxID(item.SandboxID) {
 		return
 	}
 	for j := range snap.orders {
