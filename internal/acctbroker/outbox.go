@@ -290,17 +290,44 @@ func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 		return err
 	}
 	var firstErr error
+	var tally chargeTally
 	for _, account := range accounts {
-		if err := b.drainAccountOutbox(ctx, account, limit); err != nil && firstErr == nil {
+		before := tally.windows
+		if err := b.drainAccountOutbox(ctx, account, limit, &tally); err != nil && firstErr == nil {
 			firstErr = err
 		}
+		if tally.windows > before {
+			tally.accounts++
+		}
+	}
+	if tally.windows > 0 {
+		zap.L().Info("usage charged", zap.Int("accounts", tally.accounts), zap.Int("windows", tally.windows),
+			zap.Int64("micros", tally.micros), zap.Int64("oldest_window", tally.oldest), zap.Int64("newest_window", tally.newest))
 	}
 	return firstErr
 }
 
+type chargeTally struct {
+	accounts, windows      int
+	micros, oldest, newest int64
+}
+
+func (t *chargeTally) add(entries []OutboxEntry) {
+	for i := range entries {
+		if t.windows == 0 || entries[i].WindowStart < t.oldest {
+			t.oldest = entries[i].WindowStart
+		}
+		t.newest = max(t.newest, entries[i].WindowStart)
+		t.windows++
+		for j := range entries[i].Items {
+			t.micros += entries[i].Items[j].AmountMicros
+		}
+	}
+}
+
 const drainItemsPerAccount = 1000
 
-func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int) error {
+func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit int, tally *chargeTally) error {
 	itemsSent := 0
 	for {
 		pending, err := b.Store.PendingOutboxForAccount(ctx, account, limit)
@@ -311,6 +338,7 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 			return nil
 		}
 		sent := []int64{}
+		var charged []OutboxEntry
 		var poisoned []int64
 		var accountErr error
 		blockedHere := false
@@ -347,6 +375,7 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 				break
 			}
 			sent = append(sent, entry.Seq)
+			charged = append(charged, entry)
 		}
 		if len(poisoned) > 0 {
 			if err := b.Store.MarkOutboxPoisoned(ctx, poisoned); err != nil {
@@ -357,6 +386,7 @@ func (b *Broker) drainAccountOutbox(ctx context.Context, account string, limit i
 			if err := b.Store.MarkOutboxSent(ctx, sent); err != nil {
 				return err
 			}
+			tally.add(charged)
 		}
 		if blockedHere {
 			return accountErr

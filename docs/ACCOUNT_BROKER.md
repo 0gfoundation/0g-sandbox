@@ -38,7 +38,7 @@ A required setting that is missing stops the start with a message that names it.
 | `POST /api/sandbox`, `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`, `DELETE /api/sandbox/:id` | users (§6 wallet signature) | sandbox lifecycle, forwarded to the provider on the account route (§2) |
 | `GET /api/sandbox` | users (§6 wallet signature) | an array of the account's sandboxes, each as its provider describes it now, with the order's size, `provider_app_id`, `rate` and `hourly_micros`. The providers are asked side by side, 10 seconds in all; a sandbox whose provider does not answer or does not name it has the state `unknown`. A deleted one is no longer listed |
 
-Every other route answers 403 `not_offered`: the account route has no way into a sandbox, no commands, no files, no SSH. Background loops: listings refresh every 10 minutes (a failing or suspended listing is retried every minute), the account feed poll and the outbox drain every minute.
+Every other route answers 403 `not_offered`: the account route has no way into a sandbox, no commands, no files, no SSH. Background loops: listings refresh every 10 minutes (a failing or suspended listing is retried every minute), the account feed poll and the outbox drain every minute. Each drain that charged something logs one line, `usage charged`, with the number of accounts and windows, the sum in micro-USD and the oldest and newest window: on a TEE node nobody can open the database.
 
 ## Running locally with the fake
 
