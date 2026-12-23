@@ -43,6 +43,18 @@ const writes = stores.filter((s) => s.startsWith('setItem'));
 if (writes.some((w) => !/^setItem 'walletId'/.test(w))) problems.push(`account.js persists more than the chosen wallet's id: ${writes.join(', ')}`);
 if (/sessionStorage\.|document\.cookie|indexedDB/.test(screenCode)) problems.push('account.js stores something outside localStorage of the wallet id');
 
+const dashboard = fs.readFileSync(path.join(here, '../dashboard.html'), 'utf8');
+const dashRoot = dashboard.match(/:root\{([^}]*)\}/)?.[1] ?? '';
+const ourRoot = read('account.css').match(/:root\{([^}]*)\}/)?.[1] ?? '';
+const allowed = new Set(['--sans', '--mono', '--pd']);
+const flat = (text) => text.replace(/\s+/g, '');
+for (const m of dashRoot.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)) {
+  const [, name, value] = m;
+  if (allowed.has(name)) continue;
+  if (!flat(ourRoot).includes(flat(`${name}:${value}`))) problems.push(`account.css does not carry the dashboard token ${name} by value`);
+}
+if (/SSH|coming later|not yet offered by the broker/i.test(read('account.js'))) problems.push('account.js mentions SSH or a left placeholder');
+
 try {
   await import(pathToFileURL(path.join(here, 'lib.js')).href);
 } catch (err) {
