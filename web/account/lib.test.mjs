@@ -197,12 +197,14 @@ test('error sentences: keys and account', () => {
 });
 
 test('error sentences: no provider', () => {
-  assert.equal(errorSentence({ json: { error: 'no_provider', excluded: { price: 2, sealed_only: 1 } } }),
+  assert.equal(errorSentence({ json: { error: 'no_provider', excluded: { max_hourly: 2, sealed: 1 } } }),
     'No provider fits. 2 cost more than you want to pay, 1 takes only sealed sandboxes');
   assert.equal(errorSentence({ json: { error: 'no_provider', excluded: { snapshot: 4 } } }),
     'No provider fits. 4 do not have this image');
-  assert.equal(errorSentence({ json: { error: 'no_provider', excluded: { region: 3 } } }),
-    'No provider fits. region: 3');
+  assert.equal(errorSentence({ json: { error: 'no_provider', excluded: { not_listed: 1, sealed_only: 3, regions: 2 } } }),
+    'No provider fits. 1 takes no orders now, 3 also take sandboxes that are not sealed, 2 are in another region');
+  assert.equal(errorSentence({ json: { error: 'no_provider', excluded: { providers: 5, odd_name: 1 } } }),
+    'No provider fits. odd_name: 1');
   assert.equal(errorSentence({ json: { error: 'no_provider' } }), 'No provider fits.');
 });
 
