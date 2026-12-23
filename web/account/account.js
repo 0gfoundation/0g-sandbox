@@ -188,7 +188,7 @@ function openDialog(title, buildBody, foot) {
 
 function safeUrl(u) {
   try {
-    const url = new URL(String(u ?? ''), location.href);
+    const url = new URL(String(u ?? ''));
     return url.protocol === 'https:' ? url.href : null;
   } catch {
     return null;
@@ -890,8 +890,10 @@ function adminView() {
 }
 
 const agoWords = (at, now) => {
-  const s = Math.max(0, now - Number(at || 0));
-  return { text: timeWords(s), title: at ? fullLocal(new Date(Number(at) * 1000)) : '' };
+  const t = Number(at || 0);
+  if (!t) return { text: 'never', title: '' };
+  const s = Math.max(0, now - t);
+  return { text: timeWords(s), title: fullLocal(new Date(t * 1000)) };
 };
 
 function pendingCard(p, now, releases) {
@@ -906,7 +908,8 @@ function pendingCard(p, now, releases) {
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(p.owner)),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
       el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => s.name).join(' · ') || 'none' })),
-      el('dt', { text: 'Machines' }), el('dd', { text: apps.length ? `The machine has also started: ${apps.join(', ')}. They can reach into this provider's containers.` : 'The machine has started nothing else since it booted.' })),
+      el('dt', { text: 'Machines' }), el('dd', { text: 'The machine has started nothing else since it booted.' }),
+      apps.length ? el('dd', {}, el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `The machine has also started: ${apps.join(', ')}. They can reach into this provider's containers.` })))) : null),
     el('div', { class: 'foot' },
       el('button', { class: 'btn primary', type: 'button', text: 'Let in', onclick: () => admitDialog(p) }),
       el('button', { class: 'btn', type: 'button', text: 'Refuse', onclick: () => reasonDialog('refuse', p) })));
