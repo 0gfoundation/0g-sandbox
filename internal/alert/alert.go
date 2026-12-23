@@ -56,6 +56,8 @@ const (
 	KindWorkerPanic               Kind = "worker_panic"
 	KindProviderReportsRefused    Kind = "provider_reports_refused"
 	KindListingSuspended          Kind = "listing_suspended"
+	KindProviderWaits             Kind = "provider_waits"
+	KindProviderOtherApp          Kind = "provider_other_app"
 )
 
 // Severity is included in the webhook payload so receivers can route or

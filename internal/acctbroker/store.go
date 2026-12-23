@@ -120,6 +120,7 @@ type CheckWrite struct {
 	Note        string
 	State       ListingState
 	Suspended   bool
+	Admission   ListingAdmission
 	CheckedAt   int64
 }
 
@@ -293,6 +294,7 @@ type Store interface {
 	StopListing(ctx context.Context, appID, by, reason string, at int64) (bool, error)
 	TouchCheckin(ctx context.Context, appID string, at int64) error
 	TouchReport(ctx context.Context, appID string, at int64) error
+	MakeRoomForStranger(ctx context.Context, keepAppID string, max int) (string, error)
 	InsertProviderDecision(ctx context.Context, d Decision) error
 	ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error)
 	SetListingState(ctx context.Context, appID string, state ListingState) error

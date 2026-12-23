@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-const e2ComposeHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const e2ComposeHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 type e2Code struct {
 	err     error
@@ -123,9 +122,8 @@ func (f *e2Fixture) wired(t *testing.T, appID string, setRow bool) *ecdsa.Privat
 	url := "https://" + appID + ".example"
 	f.info.infos[url] = goodInfo()
 	if setRow {
-		l := &Listing{AppID: appID, URL: url, Owner: strings.ToLower(owner.Hex()), State: ListingListed,
-			Admission: AdmissionAdmitted, BrokerAppID: "broker-1", Rate: goodInfo().Rate,
-			FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1, AdmissionOwner: strings.ToLower(owner.Hex())}
+		l := &Listing{AppID: appID, URL: url, Owner: strings.ToLower(owner.Hex()),
+			BrokerAppID: "broker-1", Rate: goodInfo().Rate, CreatedAt: 1, UpdatedAt: 1}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
@@ -254,16 +252,21 @@ func TestCheckinRefusesBadSignaturesAndBodies(t *testing.T) {
 		t.Fatalf("wrong audience: %d", rec.Code)
 	}
 
-	f.post(t, "prov-1", "https://prov-1.example")
 	headers, _ = appauth.SignWithNonce(f.keys["prov-1"], "prov-1", "broker-1", http.MethodPost, "/v1/checkin", raw, nil, time.Now(), fmt.Sprintf("%032x", 3))
-	req, _ = http.NewRequest(http.MethodPost, "/v1/checkin", strings.NewReader(string(raw)))
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	rec = httptest.NewRecorder()
-	f.br.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("used nonce: %d", rec.Code)
+	for i := 0; i < 2; i++ {
+		req, _ = http.NewRequest(http.MethodPost, "/v1/checkin", strings.NewReader(string(raw)))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec = httptest.NewRecorder()
+		f.br.Handler().ServeHTTP(rec, req)
+		want := http.StatusOK
+		if i == 1 {
+			want = http.StatusUnauthorized
+		}
+		if rec.Code != want {
+			t.Fatalf("used nonce (try %d): %d, want %d", i, rec.Code, want)
+		}
 	}
 }
 
@@ -309,7 +312,7 @@ func TestCheckinTableOfRefusals(t *testing.T) {
 func TestCheckinRefusedStrangerWithoutLookupTwice(t *testing.T) {
 	f := newE2Fixture(t)
 	f.app(t, "gone", common.HexToAddress("0x"+strings.Repeat("66", 20)))
-	f.owners.errs["gone"] = errors.New("no such app")
+	f.owners.errs["gone"] = fmt.Errorf("%w: no such app", ErrAppNotVerified)
 	if code, _ := f.post(t, "gone", "https://gone.example"); code != http.StatusUnauthorized {
 		t.Fatalf("unknown app: %d", code)
 	}
@@ -319,7 +322,7 @@ func TestCheckinRefusedStrangerWithoutLookupTwice(t *testing.T) {
 	if code, _ := f.post(t, "gone", "https://gone.example"); code != http.StatusUnauthorized {
 		t.Fatalf("second refusal: %d", code)
 	}
-	if f.owners.calls.Load() != 2 {
+	if f.owners.calls.Load() != 1 {
 		t.Fatalf("the refusal of the last minute must be given again without a lookup; calls=%d", f.owners.calls.Load())
 	}
 }
@@ -327,13 +330,7 @@ func TestCheckinRefusedStrangerWithoutLookupTwice(t *testing.T) {
 func TestCheckinBusyWhenFourStrangerLookupsHang(t *testing.T) {
 	f := newE2Fixture(t)
 	block := make(chan struct{})
-	var blocked atomic.Bool
-	hang := func() {
-		if blocked.CompareAndSwap(false, true) {
-			<-block
-		}
-	}
-	f.owners.dial = hang
+	f.owners.dial = func() { <-block }
 	for i := 0; i < 5; i++ {
 		f.wired(t, "hang-"+strconv.Itoa(i), false)
 	}
@@ -346,17 +343,20 @@ func TestCheckinBusyWhenFourStrangerLookupsHang(t *testing.T) {
 		}()
 	}
 	var codes []int
+	sawBusy := false
 	deadline := time.After(15 * time.Second)
 	for len(codes) < 5 {
 		select {
 		case c := <-answers:
 			codes = append(codes, c)
+			if c == http.StatusTooManyRequests {
+				sawBusy = true
+				close(block)
+			}
 		case <-deadline:
-			close(block)
-			t.Fatalf("only %d of five strangers answered", len(codes))
+			t.Fatalf("only %d of five strangers answered (busy=%v)", len(codes), sawBusy)
 		}
 	}
-	close(block)
 	busy := 0
 	for _, c := range codes {
 		if c == http.StatusTooManyRequests {

@@ -778,12 +778,13 @@ func (s *SQLiteStore) WriteCheck(ctx context.Context, appID string, fromVersion 
 		sealed_only=?, broker_app_id=?, code=?, code_note=?, code_approved=?, running_code=?, code_read_at=?,
 		refresh_note=?, state=?, suspended=?, checked_at=?, updated_at=?,
 		first_listed_at=CASE WHEN ?='listed' AND first_listed_at=0 THEN ? ELSE first_listed_at END,
-		version=version+1
+		version=version+1,
+		admission=CASE WHEN ?='' THEN admission ELSE ? END
 		WHERE app_id=? AND version=?`,
 		w.URL, w.Owner, w.Payout, w.Region, w.Rate.CPUKSecMicros, w.Rate.MemGBKSecMicros, w.Rate.DiskGBKMinMicros,
 		boolInt(w.SealedOnly), w.BrokerAppID, w.Code, w.CodeNote, boolInt(w.CodeApproved), string(running), w.CodeReadAt,
 		w.Note, string(w.State), boolInt(w.Suspended), w.CheckedAt, w.CheckedAt,
-		string(w.State), w.CheckedAt, appID, fromVersion)
+		string(w.State), w.CheckedAt, string(w.Admission), string(w.Admission), appID, fromVersion)
 	if err != nil {
 		return false, err
 	}
@@ -893,6 +894,46 @@ func (s *SQLiteStore) InsertProviderDecision(ctx context.Context, d Decision) er
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *SQLiteStore) MakeRoomForStranger(ctx context.Context, keepAppID string, max int) (string, error) {
+	var count int64
+	row := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM listings l WHERE l.admission='pending'
+		AND l.app_id != ?
+		AND NOT EXISTS (SELECT 1 FROM provider_decisions d WHERE d.app_id=l.app_id AND d.action='admit')`, keepAppID)
+	if err := row.Scan(&count); err != nil {
+		return "", err
+	}
+	if count < int64(max) {
+		return "", nil
+	}
+	var victim string
+	err := s.db.QueryRowContext(ctx, `SELECT l.app_id FROM listings l WHERE l.admission='pending'
+		AND l.app_id != ?
+		AND NOT EXISTS (SELECT 1 FROM provider_decisions d WHERE d.app_id=l.app_id AND d.action='admit')
+		AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=l.app_id AND o.state IN ('placing','open'))
+		ORDER BY l.last_checkin_at, l.created_at, l.app_id LIMIT 1`, keepAppID).Scan(&victim)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, victim); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM listings WHERE app_id=? AND admission='pending'`, victim); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return victim, nil
 }
 
 func (s *SQLiteStore) ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error) {

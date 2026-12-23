@@ -21,6 +21,7 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/listings", b.serveListingSubmit)
 	mux.HandleFunc("DELETE /v1/listings/{app_id}", b.serveDelisting)
 	mux.HandleFunc("GET /v1/listings", b.serveListingList)
+	mux.HandleFunc("POST /v1/checkin", b.serveCheckin)
 	mux.HandleFunc("POST /v1/usage", b.serveUsageReport)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`ok`))

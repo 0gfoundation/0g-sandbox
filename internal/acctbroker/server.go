@@ -292,6 +292,12 @@ type Broker struct {
 	reportRefusalMu     sync.Mutex
 	reportRefusalLogged map[string]time.Time
 	reportRefusalStreak map[string]int
+	strangerMu          sync.Mutex
+	strangerRefused     map[string]time.Time
+	strangerLane        chan struct{}
+	checkInFlight       sync.Map
+	waitsMu             sync.Mutex
+	waitsAlerted        map[string]bool
 
 	reportTurnsMu         sync.Mutex
 	reportTurns           map[string]reportTurn
