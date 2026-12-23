@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"github.com/0gfoundation/0g-sandbox/internal/config"
 )
@@ -20,7 +22,7 @@ func TestAccountInfoObjectCheckinFields(t *testing.T) {
 		if got == nil {
 			t.Fatalf("account object missing for answer %+v", answer)
 		}
-		checkin, ok := got["checkin"].(map[string]any)
+		checkin, ok := got["checkin"].(gin.H)
 		if !ok {
 			t.Fatalf("checkin object missing for answer %+v", answer)
 		}

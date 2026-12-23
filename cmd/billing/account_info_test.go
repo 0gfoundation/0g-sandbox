@@ -3,12 +3,14 @@ package main
 import (
 	"testing"
 
+	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
+
 	"github.com/0gfoundation/0g-sandbox/internal/config"
 )
 
 func TestAccountInfoObject(t *testing.T) {
 	off := config.AccountConfig{}
-	if got := accountInfoObject(off); got != nil {
+	if got := accountInfoObject(off, acctusage.CheckinState{}); got != nil {
 		t.Errorf("account object absent when BROKER_APP_ID unset, got %v", got)
 	}
 	on := config.AccountConfig{
@@ -17,7 +19,7 @@ func TestAccountInfoObject(t *testing.T) {
 		PriceMemGBKSecMicros:  2000,
 		PriceDiskGBKMinMicros: 3000,
 	}
-	got := accountInfoObject(on)
+	got := accountInfoObject(on, acctusage.CheckinState{})
 	if got == nil {
 		t.Fatal("account object missing with broker configured")
 	}

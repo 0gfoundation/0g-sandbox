@@ -461,7 +461,7 @@ func main() {
 			"signer":                signer,
 			"settler":               settler,
 		}
-		if acctInfo := accountInfoObject(cfg.Account); acctInfo != nil {
+		if acctInfo := accountInfoObject(cfg.Account, accountCheckinState(accountCheckin)); acctInfo != nil {
 			info["account"] = acctInfo
 		}
 		if onchain.KmsProvider() {
@@ -1526,12 +1526,27 @@ type wallClock struct{}
 
 func (wallClock) Now() time.Time { return time.Now() }
 
-func accountInfoObject(a config.AccountConfig) gin.H {
+func accountCheckinState(c *acctusage.Checkin) acctusage.CheckinState {
+	if c == nil {
+		return acctusage.CheckinState{}
+	}
+	return c.State()
+}
+
+func accountInfoObject(a config.AccountConfig, checkin acctusage.CheckinState) gin.H {
 	if a.BrokerAppID == "" {
 		return nil
 	}
 	return gin.H{
 		"broker_app_id": a.BrokerAppID,
+		"payout":        a.Payout,
+		"region":        a.Region,
+		"checkin": gin.H{
+			"state": checkin.State,
+			"note":  checkin.Note,
+			"at":    checkin.At,
+			"error": checkin.Error,
+		},
 		"rate": map[string]int64{
 			"cpu_ksec_micros":     a.PriceCPUKSecMicros,
 			"mem_gb_ksec_micros":  a.PriceMemGBKSecMicros,
