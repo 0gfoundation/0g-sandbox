@@ -21,6 +21,11 @@ type AppIdentity struct {
 	TLSPins      []string
 	RegisteredAt uint64
 	ExpiresAt    time.Time
+	// Nodes are the signers of every current machine, also of a standby without a service signer yet.
+	Nodes []string
+	// ScanURL and ScanPin (the sha256 of its TLS key) name the scan that this lookup used.
+	ScanURL string
+	ScanPin string
 }
 
 func ResolveAppIdentity(ctx context.Context, chainID uint64, registry, appID string) (*AppIdentity, error) {
@@ -48,7 +53,8 @@ func appIdentityFromResponse(resp *tapp_service.ResolveAppIdentityResponse, chai
 		resp.RegisteredAt == 0 || len(resp.Nodes) == 0 {
 		return nil, fmt.Errorf("tee: identity response does not match app/chain/registry/instance")
 	}
-	out := &AppIdentity{AppID: appID, RegisteredAt: resp.RegisteredAt}
+	out := &AppIdentity{AppID: appID, RegisteredAt: resp.RegisteredAt, ScanURL: resp.ScanUrl,
+		ScanPin: strings.ToLower(strings.TrimPrefix(resp.ScanPublicKey, "0x"))}
 	seen := make(map[string]bool)
 	for _, node := range resp.Nodes {
 		if node == nil || node.CheckedAt <= 0 || node.CheckedAt > now.Unix()+30 || node.ExpiresAt <= now.Unix() ||
@@ -60,6 +66,7 @@ func appIdentityFromResponse(resp *tapp_service.ResolveAppIdentityResponse, chai
 		if err != nil || len(decoded) != 32 {
 			return nil, fmt.Errorf("tee: invalid app TLS pin")
 		}
+		out.Nodes = append(out.Nodes, strings.ToLower(node.NodeSigner))
 		// TLS can be initialized before the service signer on a current standby.
 		// Its observation must still be valid, but it contributes no service pin.
 		if node.AppSigner == "" {

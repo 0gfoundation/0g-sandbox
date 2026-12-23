@@ -358,17 +358,28 @@ type teeResolver struct {
 	chainID  int64
 	registry string
 	resolve  func(ctx context.Context, chainID uint64, registry, appID string) (*tee.AppIdentity, error)
+	last     sync.Map // app id → *tee.AppIdentity
 }
 
 func (t *teeResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
-	id, err := t.resolve(ctx, uint64(t.chainID), t.registry, appID)
-	if status.Code(err) == codes.NotFound {
-		return common.Address{}, nil, time.Time{}, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
-	}
+	id, err := t.lookUp(ctx, appID)
 	if err != nil {
 		return common.Address{}, nil, time.Time{}, err
 	}
 	return id.Signer, id.TLSPins, id.ExpiresAt, nil
+}
+
+func (t *teeResolver) lookUp(ctx context.Context, appID string) (*tee.AppIdentity, error) {
+	id, err := t.resolve(ctx, uint64(t.chainID), t.registry, appID)
+	if status.Code(err) == codes.NotFound {
+		t.last.Delete(appID)
+		return nil, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.last.Store(appID, id)
+	return id, nil
 }
 
 func (b *Broker) SetKeys(key *ecdsa.PrivateKey, signer common.Address) {

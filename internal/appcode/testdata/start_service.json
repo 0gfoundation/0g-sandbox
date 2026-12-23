@@ -1,0 +1,16 @@
+{
+ "app_id": "0g-agentic-id-sandbox-provider-dev",
+ "nodes": [
+  {
+   "checked_at": 1798012865,
+   "error": null,
+   "events": [],
+   "in_scope": 0,
+   "returned": 0,
+   "signer": "0x8d8ad3993a75e2f7b7cb35483e62213a19a119f0",
+   "trace_total": 147
+  }
+ ],
+ "now": 1798013064,
+ "scope": "all"
+}
