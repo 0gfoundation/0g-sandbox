@@ -297,3 +297,23 @@ func TestAccountEnter_ToolboxBodyStreamsInPieces(t *testing.T) {
 		t.Fatal("the runtime never saw the caller finish the first piece")
 	}
 }
+
+func TestWalletEnter_ParityToolbox(t *testing.T) {
+	f := newEnterFixture(t, func(walletOwner string) []daytona.Sandbox {
+		return []daytona.Sandbox{{ID: "sb-w", State: "started", Labels: map[string]string{ownerLabel: walletOwner}}}
+	})
+	w := doSignedWalletBody(t, f.r, f.walletKey, http.MethodPost, "/api/toolbox/sb-w/exec", `{"command":"ls","cwd":"/tmp"}`)
+	if w.Code != 218 || w.Body.String() != "hello toolbox answer" {
+		t.Errorf("wallet exec answer changed: %d %q", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-Toolbox-Marker"); got != "marker-9" {
+		t.Errorf("wallet exec lost the runtime's header: %q", got)
+	}
+	w2 := doWalletRequest(t, f.r, f.walletKey, http.MethodGet, "/api/toolbox/sb-w/file/f.txt")
+	if w2.Code != 218 || w2.Body.String() != "hello toolbox answer" {
+		t.Errorf("wallet file answer changed: %d %q", w2.Code, w2.Body.String())
+	}
+	if got := w2.Header().Get("X-Toolbox-Marker"); got != "marker-9" {
+		t.Errorf("wallet file read lost the runtime's header: %q", got)
+	}
+}
