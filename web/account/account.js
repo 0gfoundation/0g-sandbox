@@ -43,7 +43,7 @@ const S = {
   brokerAt: null,
   afterConnect: null,
   offers: { phase: 'loading', rows: [], regions: [], paused: [], q: '', region: '', sealedOnly: false, shown: 100, expanded: new Set() },
-  acct: { phase: 'gate', data: null, message: '', creating: null },
+  acct: { phase: 'gate', data: null, message: '', creating: [] },
   admin: { phase: 'gate', data: null, message: '' },
 };
 const nowBroker = () => brokerNow(S.skew);
@@ -322,7 +322,7 @@ function startPoll() {
 }
 
 function resetUserData() {
-  S.acct = { phase: 'gate', data: null, message: '', creating: null };
+  S.acct = { phase: 'gate', data: null, message: '', creating: [] };
   S.admin = { phase: 'gate', data: null, message: '' };
 }
 
@@ -600,7 +600,7 @@ function sandboxesView() {
     wrap.append(el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `Your account cannot start sandboxes now: ${account.reason || 'no reason given'}` }))));
   }
   wrap.append(stats);
-  if (!sandboxes.length && !st.creating) {
+  if (!sandboxes.length && !(st.creating ?? []).length) {
     wrap.append(el('div', { class: 'msg' },
       el('span', { text: 'Nothing runs on your account.' }),
       el('button', { class: 'btn primary', type: 'button', text: 'New sandbox', onclick: () => openCreateDialog(null) })));
@@ -608,7 +608,7 @@ function sandboxesView() {
   }
   const tbl = el('div', { class: 'tbl', role: 'table' },
     tableHead([{ text: 'Name' }, { text: 'State' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: 'Actions', srOnly: true }]));
-  if (st.creating) tbl.append(creatingRow(st.creating));
+  for (const pending of st.creating ?? []) tbl.append(creatingRow(pending));
   const providerRegion = {};
   for (const r of S.offers.rows) providerRegion[r.appId] = r.region;
   for (const sb of sandboxes.slice(0, st.shown ?? 100)) tbl.append(...sandboxRow(sb, providerRegion));
@@ -630,9 +630,17 @@ function statBlock(label, value) {
 }
 
 function creatingRow(pending) {
+  const stateCell = pending.error
+    ? el('div', { class: 'row-error' },
+        el('bdi', { text: pending.error }),
+        el('button', {
+          class: 'btn small', type: 'button', text: 'Dismiss',
+          onclick: () => { S.acct.creating = (S.acct.creating ?? []).filter((e) => e !== pending); render(); },
+        }))
+    : el('span', { class: 'state orange' }, el('span', { class: 'dot' }), el('bdi', { text: 'Creating…' }));
   return el('div', { class: 'row', role: 'row' },
     el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: pending.name || 'New sandbox' })),
-    el('span', { class: 'cell', role: 'cell' }, el('span', { class: 'state orange' }, el('span', { class: 'dot' }), el('bdi', { text: 'Creating…' }))),
+    el('span', { class: 'cell', role: 'cell' }, stateCell),
     el('span', { class: 'cell', role: 'cell', text: pending.size || '' }),
     el('span', { class: 'cell', role: 'cell', text: '' }),
     el('span', { class: 'cell num', role: 'cell', text: pending.price || '' }),
@@ -1225,40 +1233,54 @@ async function openCreateDialog(offer) {
     cancelButton.disabled = true;
     createButton.textContent = 'Confirm in your wallet…';
     try {
-      const pending = {
+      const entry = {
+        id: randNonce(),
         name: D.name || 'New sandbox',
         size: sizeLine(cheapest()),
         price: `${money(check.priceMicros)} per hour`,
+        error: null,
       };
+      const dropEntry = () => { S.acct.creating = (S.acct.creating ?? []).filter((e) => e !== entry); };
       const answer = await signedFetch({
         method: 'POST', target: '/api/sandbox', body,
         onSigned: () => {
-          S.acct.creating = pending;
+          S.acct.creating = [...(S.acct.creating ?? []), entry];
           createButton.textContent = 'Creating…';
           sentPanel();
         },
       });
-      S.acct.creating = null;
+      if (answer.stale) { dropEntry(); return; }
       if (answer.json && answer.json.error) {
-        errorLine.textContent = errorSentence({ status: answer.status, json: answer.json, address: S.address });
-        announceLive(errorLine.textContent);
+        const sentence = errorSentence({ status: answer.status, json: answer.json, address: S.address });
+        announceLive(sentence);
         if (!dialogClosed) {
+          dropEntry();
+          errorLine.textContent = sentence;
           createButton.disabled = false;
           cancelButton.disabled = false;
           createButton.textContent = 'Create';
+        } else {
+          entry.error = sentence;
+          render();
         }
         return;
       }
       if (!answer.json) {
-        errorLine.textContent = errorSentence({ status: answer.status, json: null, address: S.address });
-        announceLive(errorLine.textContent);
+        const sentence = errorSentence({ status: answer.status, json: null, address: S.address });
+        announceLive(sentence);
         if (!dialogClosed) {
+          dropEntry();
+          errorLine.textContent = sentence;
           createButton.disabled = false;
           cancelButton.disabled = false;
           createButton.textContent = 'Create';
+        } else {
+          entry.error = sentence;
+          render();
         }
         return;
       }
+      dropEntry();
       if (S.acct.data) {
         S.acct.data.sandboxes = [answer.json, ...(S.acct.data.sandboxes ?? [])];
       }
@@ -1266,18 +1288,15 @@ async function openCreateDialog(offer) {
       if (!dialogClosed) donePanel(answer.json);
       render();
     } catch (err) {
-      S.acct.creating = null;
-      render();
-      if (isDeclined(err)) {
-        errorLine.textContent = 'Not signed. Nothing was changed.';
-        announceLive('Not signed. Nothing was changed.');
-      } else {
-        errorLine.textContent = 'The broker cannot be reached. Check your connection and try again.';
-        announceLive(errorLine.textContent);
+      const sentence = isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.';
+      announceLive(sentence);
+      if (!dialogClosed) {
+        errorLine.textContent = sentence;
+        createButton.disabled = false;
+        cancelButton.disabled = false;
+        createButton.textContent = 'Create';
       }
-      createButton.disabled = false;
-      cancelButton.disabled = false;
-      createButton.textContent = 'Create';
+      render();
     }
   });
 
@@ -1341,7 +1360,7 @@ window.addEventListener('eip6963:announceProvider', (event) => {
   render();
 });
 window.addEventListener('beforeunload', (event) => {
-  if (S.acct.creating) { event.preventDefault(); event.returnValue = ''; }
+  if ((S.acct.creating ?? []).some((e) => !e.error)) { event.preventDefault(); event.returnValue = ''; }
 });
 
 async function init() {
