@@ -545,7 +545,7 @@ function offerRow(r) {
     el('bdi', {}, el('bdi', { text: r.appId })),
     r.region && !r.sealedOnly ? el('span', { class: 'line2', text: ` · ${r.region}` }) : null,
     r.sealedOnly ? el('div', { class: 'line2' }, el('bdi', { text: `${r.region ? `${r.region} · ` : ''}sealed only` })) : null);
-  const main = el('div', { class: 'row', role: 'row' },
+  const main = el('div', { class: 'row', role: 'row', 'data-row-key': key },
     el('span', { class: 'cell image-cell', role: 'cell' },
       el('button', {
         class: 'expand', type: 'button', 'aria-expanded': isOpen ? 'true' : 'false', 'aria-label': isOpen ? `Close ${r.snapshot} at ${r.appId}` : `Open ${r.snapshot} at ${r.appId}`,
@@ -652,7 +652,7 @@ function creatingRow(pending) {
           onclick: () => { S.acct.creating = (S.acct.creating ?? []).filter((e) => e !== pending); render(); },
         }))
     : el('span', { class: 'state orange' }, el('span', { class: 'dot' }), el('bdi', { text: 'Creating…' }));
-  return el('div', { class: 'row', role: 'row' },
+  return el('div', { class: 'row', role: 'row', 'data-row-key': pending.id },
     el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: pending.name || 'New sandbox' })),
     el('span', { class: 'cell', role: 'cell' }, stateCell),
     el('span', { class: 'cell', role: 'cell', text: pending.size || '' }),
@@ -697,7 +697,7 @@ function sandboxRow(sb, providerRegion) {
     sb.__note ? el('div', { class: 'row-hint' }, el('bdi', { text: sb.__note })) : null,
     sb.__error ? el('div', { class: 'row-error' }, el('bdi', { text: sb.__error })) : null,
     busy ? el('div', { class: 'row-hint', text: busy }) : null);
-  const main = el('div', { class: 'row', role: 'row' },
+  const main = el('div', { class: 'row', role: 'row', 'data-row-key': sb.id },
     el('span', { class: 'cell image-cell', role: 'cell' },
       el('button', {
         class: 'expand', type: 'button', 'aria-expanded': isOpen ? 'true' : 'false',
@@ -927,7 +927,7 @@ function providerRow(p, now, releases) {
     : admission === 'pending'
       ? el('button', { class: 'btn small', type: 'button', text: 'Refuse', onclick: () => reasonDialog('refuse', p) })
       : el('button', { class: 'btn small', type: 'button', text: 'Let in again', onclick: () => admitDialog(p, true) });
-  const main = el('div', { class: 'row', role: 'row' },
+  const main = el('div', { class: 'row', role: 'row', 'data-row-key': p.app_id },
     el('span', { class: 'cell image-cell', role: 'cell' },
       el('button', {
         class: 'expand', type: 'button', 'aria-expanded': isOpen ? 'true' : 'false',
@@ -1381,6 +1381,32 @@ function currentHash() {
   return VIEWS[name] ? name : 'offers';
 }
 
+function focusFootprint(el) {
+  if (!el || el === document.body || !el.isConnected || !VIEW_ID.contains(el)) return null;
+  const row = el.closest('[data-row-key]');
+  return {
+    rowKey: row ? row.getAttribute('data-row-key') : null,
+    tag: el.tagName,
+    name: el.getAttribute('aria-label') || el.textContent.trim(),
+  };
+}
+
+function nameOf(n) { return n.getAttribute('aria-label') || n.textContent.trim(); }
+
+function restoreFocus(f) {
+  if (!f) return;
+  const row = f.rowKey ? VIEW_ID.querySelector(`[data-row-key="${CSS.escape(f.rowKey)}"]`) : null;
+  if (row) {
+    const same = [...row.querySelectorAll('button, input, select, textarea')].find((n) => n.tagName === f.tag && nameOf(n) === f.name && !n.disabled);
+    if (same) { same.focus(); return; }
+    row.setAttribute('tabindex', '-1');
+    row.focus();
+    return;
+  }
+  const loose = [...VIEW_ID.querySelectorAll('button, input, select, textarea')].find((n) => n.tagName === f.tag && nameOf(n) === f.name && !n.disabled);
+  if (loose) loose.focus();
+}
+
 function render() {
   const name = currentHash();
   S.current = name === 'admin' ? 'admin' : name === 'sandboxes' ? 'acct' : name;
@@ -1391,9 +1417,11 @@ function render() {
       else link.removeAttribute('aria-current');
     }
   }
+  const footprint = focusFootprint(document.activeElement);
   walletArea();
   VIEW_ID.replaceChildren();
   VIEW_ID.append(VIEWS[name]());
+  restoreFocus(footprint);
   if (name === 'offers' && S.offers.phase === 'loaded' && !S.offers.pending && Date.now() - (S.offers.loadedAt ?? 0) > 60000) loadOffers(true);
 }
 
