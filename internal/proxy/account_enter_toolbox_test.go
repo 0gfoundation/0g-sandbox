@@ -34,6 +34,13 @@ func (f *enterFixture) appDoP(t *testing.T, method, signPath, requestPath string
 	return w
 }
 
+func toolboxSealedSeen(blocks bool, id string) []string {
+	if blocks {
+		return []string{"GET /api/sandbox/" + id}
+	}
+	return []string{"GET /api/sandbox/" + id, "POST /api/toolbox/" + id + "/x"}
+}
+
 func accountEnterSandbox(id string) daytona.Sandbox {
 	return daytona.Sandbox{ID: id, State: "started", Labels: map[string]string{
 		ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-1", rateLabel: "1000:2000:3000"}}
@@ -75,13 +82,13 @@ func TestAccountEnter_ToolboxBothRoutes(t *testing.T) {
 		{"app unknown", "app", http.MethodPost, "/api/toolbox/sb-none/x", http.StatusNotFound, "sandbox not found",
 			[]string{"GET /api/sandbox/sb-none"}},
 		{"app sealed", "app", http.MethodPost, "/api/toolbox/sb-sealed/x", sealedStatus, sealedBodyText,
-			[]string{"GET /api/sandbox/sb-sealed"}},
+			toolboxSealedSeen(blocks, "sb-sealed")},
 		{"wallet plain", "wallet", http.MethodPost, "/api/toolbox/sb-wallet/x", 218, "hello toolbox answer",
 			[]string{"GET /api/sandbox/sb-wallet", "POST /api/toolbox/sb-wallet/x"}},
 		{"wallet on account sandbox", "wallet", http.MethodPost, "/api/toolbox/sb-a/x", http.StatusForbidden, "forbidden",
 			[]string{"GET /api/sandbox/sb-a"}},
 		{"wallet sealed", "wallet", http.MethodPost, "/api/toolbox/sb-sealed-w/x", sealedStatus, sealedBodyText,
-			[]string{"GET /api/sandbox/sb-sealed-w"}},
+			toolboxSealedSeen(blocks, "sb-sealed-w")},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -226,8 +233,7 @@ func TestAccountEnter_ToolboxBodyStreamsInPieces(t *testing.T) {
 	f := newEnterFixture(t, func(string) []daytona.Sandbox { return []daytona.Sandbox{accountEnterSandbox("sb-a")} })
 	firstSeen := make(chan struct{})
 	second := make(chan string, 1)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/toolbox/sb-a/log", func(w http.ResponseWriter, r *http.Request) {
+	f.rt.toolboxFn = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(200)
 		w.Write([]byte("part-one;")) //nolint:errcheck
@@ -242,12 +248,7 @@ func TestAccountEnter_ToolboxBodyStreamsInPieces(t *testing.T) {
 		}
 		w.Write([]byte("part-two")) //nolint:errcheck
 		second <- ""
-	})
-	rt2 := httptest.NewServer(mux)
-	defer rt2.Close()
-	f.rt.srv.Config.Handler.(*http.ServeMux).Handle("/api/toolbox/sb-a/log", mux) //nolint:unused
-	f.rt.srv.Close()
-	f.rt.srv = rt2
+	}
 
 	proxySrv := httptest.NewServer(f.r)
 	defer proxySrv.Close()

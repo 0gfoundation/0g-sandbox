@@ -29,6 +29,7 @@ type enterRuntime struct {
 	lastHeader http.Header
 	lastLen    int64
 	lookupFail bool
+	toolboxFn  func(http.ResponseWriter, *http.Request)
 }
 
 func (rt *enterRuntime) record(r *http.Request) {
@@ -96,6 +97,10 @@ func newEnterRuntime(t *testing.T, sandboxes []daytona.Sandbox) *enterRuntime {
 	})
 	mux.HandleFunc("/api/toolbox/", func(w http.ResponseWriter, r *http.Request) {
 		rt.record(r)
+		if rt.toolboxFn != nil {
+			rt.toolboxFn(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain")
 		w.Header().Set("X-Toolbox-Marker", "marker-9")
 		w.WriteHeader(218)

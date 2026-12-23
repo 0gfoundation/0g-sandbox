@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
@@ -574,6 +575,26 @@ func (h *Handler) accountSSHAccess(c *gin.Context) {
 		return
 	}
 	h.grantSSHAccess(c, id)
+}
+
+func (h *Handler) accountToolbox(c *gin.Context) {
+	id := c.Param("id")
+	_, sb, ok := h.accountSandboxFor(c, id)
+	if !ok {
+		return
+	}
+	if sealBlocksAccess(sb) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "sealed sandbox: external access not allowed"})
+		return
+	}
+	if c.Request.Header.Get("Upgrade") != "" || strings.Contains(strings.ToLower(c.Request.Header.Get("Connection")), "upgrade") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "upgrades are not available on the account route"})
+		return
+	}
+	for _, name := range []string{appauth.AppIDHeader, appauth.MessageHeader, appauth.SignatureHeader} {
+		c.Request.Header.Del(name)
+	}
+	h.forward(c)
 }
 
 func (h *Handler) forwardAccount(c *gin.Context) gin.ResponseWriter {

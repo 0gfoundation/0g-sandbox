@@ -425,7 +425,6 @@ func TestAccountRoute_EverythingElseForbidden(t *testing.T) {
 		{http.MethodPut, "/api/sandbox/sb-a/labels"},
 		{http.MethodGet, "/api/sandbox/sb-a/usage"},
 		{http.MethodGet, "/api/sandbox/sb-a/ports/8080/preview-url"},
-		{http.MethodGet, "/api/toolbox/sb-a/x"},
 		{http.MethodPost, "/api/sandbox/sb-a/ensure-billing"},
 	}
 	for _, rt := range routes {
@@ -624,7 +623,7 @@ func TestAllThreeCallerKindsOnEveryIdRoute(t *testing.T) {
 		{"ports", http.MethodGet, "/api/sandbox/sb-r/ports/8080/preview-url", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
 		{"force-stop", http.MethodPost, "/api/sandbox/sb-r/force-stop", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusForbidden},
 		{"force", http.MethodDelete, "/api/sandbox/sb-r/force", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusForbidden},
-		{"toolbox", http.MethodGet, "/api/toolbox/sb-r/x", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
+		{"toolbox", http.MethodGet, "/api/toolbox/sb-r/x", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusNotFound},
 	}
 
 	for _, rt := range routes {
@@ -666,9 +665,9 @@ func TestAppRequestOutsideAccountRoutesForbiddenEarly(t *testing.T) {
 		{http.MethodPost, "/api/snapshots"},
 		{http.MethodPost, "/api/archive-all"},
 		{http.MethodGet, "/api/sessions"},
-		{http.MethodGet, "/api/toolbox/sb-r/x"},
 		{http.MethodPost, "/api/sandbox/sb-r/labels"},
 		{http.MethodPost, "/api/sandbox/sb-r/force-stop"},
+		{http.MethodGet, "/api/account/orders"},
 		{http.MethodGet, "/api/sandbox/paginated"},
 	}
 	for _, rt := range routes {

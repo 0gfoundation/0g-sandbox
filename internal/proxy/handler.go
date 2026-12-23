@@ -67,6 +67,12 @@ var overrideHeaders = []string{
 	"X-Wallet-Address",
 	"X-Signed-Message",
 	"X-Wallet-Signature",
+	// The app caller's own signature triple: consumed by the gate, and a
+	// broker-signed request replayed inside the runtime would widen the
+	// capture surface exactly as the wallet triple above does.
+	"X-App-Id",
+	"X-App-Signed-Message",
+	"X-App-Signature",
 }
 
 // BillingHooks is satisfied by billing.EventHandler.
@@ -349,7 +355,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	rg.GET("/sandbox/:id", h.withAppFallback(h.withOwnerOrAdmin(h.forward), h.accountGet))
 
 	// ── Toolbox API (/api/toolbox/:id/*) — owner check + sealed check + transparent forward
-	rg.Any("/toolbox/:id/*action", h.withOwnerNotSealed(h.forward))
+	rg.Any("/toolbox/:id/*action", h.withAppFallback(h.withOwnerNotSealed(h.forward), h.accountToolbox))
 
 	// ── Admin-only: archive all running sandboxes (pre-deploy) ─────────────
 	rg.POST("/archive-all", h.handleArchiveAll)
@@ -1607,6 +1613,8 @@ func AppRouteGate() gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusMethodNotAllowed, gin.H{"error": "ssh-access requires POST"})
 				return
 			}
+		case "/toolbox/:id/*action", "/api/toolbox/:id/*action":
+			allowed = true
 		}
 		if !allowed {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "the account route does not serve this path"})
