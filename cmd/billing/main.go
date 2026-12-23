@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -380,6 +381,10 @@ func main() {
 		}
 		return owner
 	}
+	var accountCheckin *acctusage.Checkin
+	snapshotDigests := registry.NewDigestCache(func(ctx context.Context, img proxy.SnapshotImage) (string, error) {
+		return img.CertifiedHash(ctx, log)
+	})
 
 	rpcOrigin := cfg.Chain.RPCURL
 	if u, err := url.Parse(cfg.Chain.RPCURL); err == nil {
@@ -460,7 +465,7 @@ func main() {
 			"signer":                signer,
 			"settler":               settler,
 		}
-		if acctInfo := accountInfoObject(cfg.Account); acctInfo != nil {
+		if acctInfo := accountInfoObject(cfg.Account, accountCheckinState(accountCheckin)); acctInfo != nil {
 			info["account"] = acctInfo
 		}
 		if onchain.KmsProvider() {
@@ -501,17 +506,7 @@ func main() {
 
 	// Public snapshots list — no signing required; snapshots are provider-managed
 	// base images visible to all users.
-	r.GET("/api/snapshots", func(c *gin.Context) {
-		snaps, err := dtona.ListSnapshots(c.Request.Context())
-		if err != nil {
-			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
-			return
-		}
-		if snaps == nil {
-			snaps = []daytona.Snapshot{}
-		}
-		c.JSON(http.StatusOK, snaps)
-	})
+	r.GET("/api/snapshots", snapshotListHandler(dtona, snapshotDigests))
 
 	// Registry images — lists Docker images in the internal registry.
 	// Used by the provider dashboard to populate the snapshot image dropdown.
@@ -690,6 +685,22 @@ func main() {
 			},
 			Now: time.Now, Log: log.Named("acctusage"),
 		}).Run(ctx)
+		accountCheckin = acctusage.NewCheckin(acctusage.CheckinDeps{
+			SignKey: onchain.ProviderKey(), OwnAppID: backendAppName,
+			BrokerAppID: cfg.Account.BrokerAppID, BrokerURL: cfg.Account.BrokerURL,
+			PublicURL: cfg.Account.PublicURL, Mock: os.Getenv("MOCK_TEE") == "true",
+			Alerter: alerter, Now: time.Now, Log: log.Named("acctusage"),
+			TLSPins: func(pinCtx context.Context) ([]string, error) {
+				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
+				if err != nil {
+					return nil, err
+				}
+				if signer == (common.Address{}) {
+					return nil, errors.New("the broker's app id has no app signer")
+				}
+				return pins, nil
+			},
+		})
 		log.Info("account usage sampler on", zap.String("broker_app_id", cfg.Account.BrokerAppID), zap.String("broker_url", cfg.Account.BrokerURL))
 	}
 
@@ -973,16 +984,14 @@ func main() {
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	}
 
-	go func() {
-		log.Info("HTTP server starting", zap.Int("port", cfg.Server.Port), zap.Bool("tls", cfg.Server.TLSEnabled))
-		serve := srv.ListenAndServe
-		if cfg.Server.TLSEnabled {
-			serve = func() error { return srv.ListenAndServeTLS("", "") }
-		}
-		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal("HTTP server error", zap.Error(err))
-		}
-	}()
+	log.Info("HTTP server starting", zap.Int("port", cfg.Server.Port), zap.Bool("tls", cfg.Server.TLSEnabled))
+	if err := listenThenServe(srv, cfg.Server.TLSEnabled, func(err error) { log.Fatal("HTTP server error", zap.Error(err)) }); err != nil {
+		log.Fatal("HTTP server error", zap.Error(err))
+	}
+	// The broker answers a check-in by calling this server, so it has to listen first.
+	if accountCheckin != nil {
+		go accountCheckin.Run(ctx)
+	}
 
 	// ── Graceful shutdown ─────────────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)
@@ -1004,6 +1013,25 @@ func main() {
 		log.Error("HTTP server shutdown error", zap.Error(err))
 	}
 	log.Info("shutdown complete")
+}
+
+// listenThenServe returns once the port accepts connections; failed hears of an
+// error after that.
+func listenThenServe(srv *http.Server, withTLS bool, failed func(error)) error {
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+	go func() {
+		serve := srv.Serve
+		if withTLS {
+			serve = func(l net.Listener) error { return srv.ServeTLS(l, "", "") }
+		}
+		if err := serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			failed(err)
+		}
+	}()
+	return nil
 }
 
 // archiveRunningOnShutdown archives all started/starting/stopped sandboxes so
@@ -1504,16 +1532,69 @@ func (d daytonaBillable) ConfirmGone(ctx context.Context, sandboxID string) bool
 	return classifySandbox(ctx, d.c, sandboxID) == dispositionGone
 }
 
+type snapshotListSource interface {
+	ListSnapshots(ctx context.Context) ([]daytona.Snapshot, error)
+}
+
+type snapshotWithImageHash struct {
+	daytona.Snapshot
+	ImageHash string `json:"image_hash"`
+}
+
+func snapshotListHandler(list snapshotListSource, digests *registry.DigestCache[proxy.SnapshotImage]) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		snaps, err := list.ListSnapshots(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
+			return
+		}
+		if snaps == nil {
+			snaps = []daytona.Snapshot{}
+		}
+		images := make([]proxy.SnapshotImage, 0, len(snaps))
+		for _, s := range snaps {
+			if img, ok := proxy.ImageOf(s); ok {
+				images = append(images, img)
+			}
+		}
+		hashes := digests.Hashes(c.Request.Context(), images)
+		out := make([]snapshotWithImageHash, len(snaps))
+		for i, s := range snaps {
+			out[i].Snapshot = s
+			if img, ok := proxy.ImageOf(s); ok {
+				out[i].ImageHash = hashes[img]
+			}
+		}
+		c.JSON(http.StatusOK, out)
+	}
+}
+
 type wallClock struct{}
 
 func (wallClock) Now() time.Time { return time.Now() }
 
-func accountInfoObject(a config.AccountConfig) gin.H {
+func accountCheckinState(c *acctusage.Checkin) acctusage.CheckinState {
+	if c == nil {
+		return acctusage.CheckinState{}
+	}
+	return c.State()
+}
+
+func accountInfoObject(a config.AccountConfig, checkin acctusage.CheckinState) gin.H {
 	if a.BrokerAppID == "" {
 		return nil
 	}
 	return gin.H{
 		"broker_app_id": a.BrokerAppID,
+		"payout":        a.Payout,
+		"region":        a.Region,
+		"checkin": gin.H{
+			"state":     checkin.State,
+			"note":      checkin.Note,
+			"at":        checkin.At,
+			"error":     checkin.Error,
+			"failed_at": checkin.FailedAt,
+		},
 		"rate": map[string]int64{
 			"cpu_ksec_micros":     a.PriceCPUKSecMicros,
 			"mem_gb_ksec_micros":  a.PriceMemGBKSecMicros,

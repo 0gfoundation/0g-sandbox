@@ -15,11 +15,14 @@ provider answers every app-signed request with 401 and behaves as before.
 | Variable | Default | Meaning |
 |---|---|---|
 | `BROKER_APP_ID` | empty (off) | The broker's tapp app id. The provider accepts app requests only from this id. |
-| `ACCOUNT_BROKER_URL` | (none) | Where usage reports are sent (`POST <ACCOUNT_BROKER_URL>/v1/usage`). Required with `BROKER_APP_ID`, and `https://` outside `MOCK_TEE`: the process refuses to start otherwise. |
+| `ACCOUNT_BROKER_URL` | (none) | Where usage reports and check-ins are sent (`POST <ACCOUNT_BROKER_URL>/v1/usage`, `POST <ACCOUNT_BROKER_URL>/v1/checkin`). Required with `BROKER_APP_ID`, and `https://` outside `MOCK_TEE`: the process refuses to start otherwise. |
+| `ACCOUNT_PUBLIC_URL` | (none) | The address at which users and the broker reach this provider (`https://provider.example`). Required with `BROKER_APP_ID`; `https://` with a public host (no `localhost`, no private or reserved address), port 443 or 1024 to 65535, no user, query or fragment; a trailing `/` is dropped. The broker applies the same rule, so an address it would refuse stops the start. Under `MOCK_TEE` also `http://` and a local host. It is the url the check-in carries. |
+| `ACCOUNT_REGION` | empty | One of `us-east`, `us-central`, `us-west`, `canada`, `south-america`, `eu-west`, `eu-central`, `eu-north`, `middle-east`, `africa`, `india`, `asia-east`, `asia-southeast`, `australia`. The provider's own claim; empty = not named. |
+| `ACCOUNT_PAYOUT` | empty | The address the broker pays the provider's earnings to: `0x` and 40 hex digits, not the zero address, and in mixed case only with the right checksum, which finds a mistyped character; empty = the app's owner is paid. |
 | `BROKER_INSTANCE` | empty | `<registeredAt>:<owner>` of the broker app registration this provider authorizes. Empty pins the instance first seen (kept in Redis). A re-registration or ownership transfer stops app requests until it is set. |
-| `PRICE_USD_CPU_KSEC_MICROS` | 0 | Micro-USD per 1000 CPU-seconds. Integer ≥ 0. |
-| `PRICE_USD_MEM_GB_KSEC_MICROS` | 0 | Micro-USD per 1000 GB-seconds of memory. Integer ≥ 0. |
-| `PRICE_USD_DISK_GB_KMIN_MICROS` | 0 | Micro-USD per 1000 GB-minutes of disk. Integer ≥ 0. |
+| `PRICE_USD_CPU_KSEC_MICROS` | (none) | Micro-USD per 1000 CPU-seconds. Integer ≥ 0. Required with `BROKER_APP_ID`: a price that was forgotten would sell for nothing, so 0 has to be written. |
+| `PRICE_USD_MEM_GB_KSEC_MICROS` | (none) | Micro-USD per 1000 GB-seconds of memory. Integer ≥ 0, required likewise. |
+| `PRICE_USD_DISK_GB_KMIN_MICROS` | (none) | Micro-USD per 1000 GB-minutes of disk. Integer ≥ 0, required likewise. |
 | `ACCOUNT_MAX_STALE_SECS` | 600 | Seconds without a successful usage report after which every started account sandbox is stopped (reason `broker_unreachable`) and account-route create and start answer 503, until a report succeeds. Integer ≥ 0. |
 | `APP_SIGNERS` | empty | Dev/test only (`MOCK_TEE=true`): `<app id>=<address>,…` used as the app-signer resolver instead of the tapp app-identity discovery. |
 
@@ -30,12 +33,72 @@ With `BROKER_APP_ID` set, outside `MOCK_TEE` the account route cannot work
 without the rest of the production identity, so the process refuses to start
 naming the setting: `PROVIDER_KEY_SOURCE` must be `kms` (the broker cannot
 verify a local key's signature), `TLS_ENABLED` must be true (the broker cannot
-pin this provider's TLS key), and `BACKEND_TAPP_SOCKET` must be set (app
-identity discovery and the app TLS certificate both need the tapp daemon).
-In `MOCK_TEE=true` all combinations load.
+pin this provider's TLS key), `BACKEND_TAPP_SOCKET` must be set (app
+identity discovery and the app TLS certificate both need the tapp daemon),
+and `ACCOUNT_PUBLIC_URL` must be the provider's public address (the check-in
+carries it and the broker reads everything else from it). In `MOCK_TEE=true`
+all combinations load, except a missing or malformed `ACCOUNT_PUBLIC_URL`, a
+missing price, an `ACCOUNT_REGION` outside the names above and an
+`ACCOUNT_PAYOUT` that is not an address.
 
 The three prices also appear in `GET /api/info` as
 `account.rate` (with `account.broker_app_id`) when `BROKER_APP_ID` is set.
+
+## Joining the broker
+
+Nobody signs a listing. A provider that wants to join sets `BROKER_APP_ID`
+(and `ACCOUNT_BROKER_URL`, `ACCOUNT_PUBLIC_URL` and its prices); when the
+provider starts it sends `POST <ACCOUNT_BROKER_URL>/v1/checkin` with only its
+public url, app-signed like a usage report. Until the first 200 it retries
+every minute, then every 10 minutes, and every minute again after a failure.
+The broker reads the rest — prices, region, payout, `sealed_only`, the
+snapshot list — from the provider's own public routes (`GET /api/info` gives
+`account.broker_app_id`, `account.rate`, `account.payout`, `account.region`
+and `account.checkin`; `GET /api/snapshots` gives each snapshot an
+`image_hash`).
+
+`image_hash` is the digest in the certificate of a sealed sandbox of that
+snapshot, found by the same check as a sealed create: the runner starts the copy
+that Daytona made when the snapshot was created, so the copy has to hold the
+image that the tag names. It is empty for a snapshot whose sealed creates are
+refused: not active, built from a Dockerfile, with an entrypoint of its own, or
+made before its tag moved to another image (create the snapshot again). The log
+then says why. A hash is read at most every ten minutes. While the registry
+cannot be read, the last one stands for up to an hour.
+
+A new provider with approved code waits for the broker's admin, so the first
+status is `pending`. The dashboard shows how the broker sees this provider on
+the "0G Account" card: broker, status with the broker's note, prices, region
+and payout. Each status and what to do:
+
+| Status | Meaning | What to do |
+|---|---|---|
+| not checked in yet | No answer has come back from the broker. | Read the error line on the card; check that `ACCOUNT_BROKER_URL` is reachable. |
+| pending | The broker knows this provider and is waiting for its admin to let it in. | Wait; the broker's admin admits or refuses it. Nothing is wrong on this side. |
+| listed | Admitted and healthy: the broker can place sandboxes on this provider. | Nothing. |
+| paused (suspended) | The broker suspended this provider (its last check failed for good, or three times for a passing reason). | Read the note on the card; fix what it names (often the code release or the identity) and let the next check-in end the suspension. |
+| stopped (stopped) | A broker admin stopped this provider. | Talk to the broker's admin; running sandboxes keep running, no new ones are placed. |
+
+A check-in that fails sets an error line on the card with its time
+(`account.checkin.error` and `failed_at`); the last good answer stays with its
+own time. The log has the cause.
+
+| Error | Meaning |
+|---|---|
+| `the broker's identity cannot be read` | The scan does not say which TLS key the broker has. |
+| `another machine answers in the broker's place: it has another TLS key` | What answers at `ACCOUNT_BROKER_URL` is not the machine the scan has verified. |
+| `the broker does not answer` | No connection, or no answer in time. |
+| `the broker refused it: <status>` | 401: the broker cannot verify this app; 400: it does not take `ACCOUNT_PUBLIC_URL`; 429, 503: it is busy or cannot ask the chain or the scan, the next try follows in a minute. |
+| `the answer cannot be read` | It is not an answer of an account broker. |
+| `the check-in cannot be written` | `ACCOUNT_BROKER_URL` is malformed. |
+
+While the page cannot reach `/api/info` the card keeps what it has, with its
+growing age, and says so. A pause raises `broker_suspended_us` and a stop
+`broker_stopped_us`, again when the broker's note changes; an hour without a
+successful check-in raises `checkin_silent` once. The check-in is its
+own loop, 45 s at most each, one at a time, and starts when the server listens,
+because the broker answers it by reading `/api/info` and `/api/snapshots`. A
+slow broker delays no usage report, no request and no shutdown.
 
 ## Restarting the provider, and switching the account route off
 
@@ -227,4 +290,6 @@ Alerts this route raises, and what each means:
 | `acctusage_provider_stale` | Usage reports have failed past `ACCOUNT_MAX_STALE_SECS`; started account sandboxes were stopped. |
 | `acctusage_provider_recovered` | The provider is reporting again after a stale episode. |
 | `acctusage_windows_dropped` | Aged windows were dropped after the aside expiry. |
+| `broker_suspended_us`, `broker_stopped_us` | The broker's answer moved this provider to `suspended` or `stopped`: it gets no new sandboxes, those that run go on. Once per change of the status or of the broker's note, which is in the alert. |
+| `checkin_silent` | No check-in has succeeded for an hour, once per silent episode. The alert carries the last error. |
 | `stop_label_decision_gave_up` | The stop handler could not decide account vs chain ten times in a row; the alert says whether the marker was removed, left to a newer signal, or the store errored. |

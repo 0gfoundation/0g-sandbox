@@ -2,10 +2,12 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/spf13/viper"
 )
@@ -18,6 +20,9 @@ type AccountConfig struct {
 	PriceCPUKSecMicros    int64  `mapstructure:"price_usd_cpu_ksec_micros"`
 	PriceMemGBKSecMicros  int64  `mapstructure:"price_usd_mem_gb_ksec_micros"`
 	PriceDiskGBKMinMicros int64  `mapstructure:"price_usd_disk_gb_kmin_micros"`
+	PublicURL             string `mapstructure:"public_url"`
+	Region                string `mapstructure:"region"`
+	Payout                string `mapstructure:"payout"`
 }
 
 type Config struct {
@@ -266,6 +271,9 @@ func Load() (*Config, error) {
 		"account.broker_url":               "ACCOUNT_BROKER_URL",
 		"account.broker_instance":          "BROKER_INSTANCE",
 		"account.max_stale_secs":           "ACCOUNT_MAX_STALE_SECS",
+		"account.public_url":               "ACCOUNT_PUBLIC_URL",
+		"account.region":                   "ACCOUNT_REGION",
+		"account.payout":                   "ACCOUNT_PAYOUT",
 	}
 	for key, env := range bindings {
 		if err := v.BindEnv(key, env); err != nil {
@@ -278,12 +286,8 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
 
-	ints := map[string]*int64{
-		"PRICE_USD_CPU_KSEC_MICROS":     &cfg.Account.PriceCPUKSecMicros,
-		"PRICE_USD_MEM_GB_KSEC_MICROS":  &cfg.Account.PriceMemGBKSecMicros,
-		"PRICE_USD_DISK_GB_KMIN_MICROS": &cfg.Account.PriceDiskGBKMinMicros,
-	}
-	for env, dst := range ints {
+	for i, dst := range []*int64{&cfg.Account.PriceCPUKSecMicros, &cfg.Account.PriceMemGBKSecMicros, &cfg.Account.PriceDiskGBKMinMicros} {
+		env := priceSettings[i]
 		raw := strings.TrimSpace(os.Getenv(env))
 		if raw == "" {
 			continue
@@ -376,6 +380,8 @@ func LoadBroker() (*Config, error) {
 	return cfg, nil
 }
 
+var priceSettings = [3]string{"PRICE_USD_CPU_KSEC_MICROS", "PRICE_USD_MEM_GB_KSEC_MICROS", "PRICE_USD_DISK_GB_KMIN_MICROS"}
+
 func (c *Config) validate() error {
 	type req struct {
 		val  string
@@ -418,6 +424,35 @@ func (c *Config) validate() error {
 	if c.Account.BrokerAppID != "" && c.Account.BrokerURL == "" {
 		return fmt.Errorf("ACCOUNT_BROKER_URL is required when BROKER_APP_ID is set")
 	}
+	publicURL := strings.TrimRight(strings.TrimSpace(c.Account.PublicURL), "/")
+	if publicURL != "" {
+		if err := checkPublicURL(publicURL); err != nil {
+			return fmt.Errorf("ACCOUNT_PUBLIC_URL %q does not work: %w", c.Account.PublicURL, err)
+		}
+		c.Account.PublicURL = publicURL
+	}
+	if c.Account.BrokerAppID != "" && publicURL == "" {
+		return fmt.Errorf("ACCOUNT_PUBLIC_URL is required when BROKER_APP_ID is set")
+	}
+	if c.Account.Region != "" && !appauth.KnownRegion(c.Account.Region) {
+		return fmt.Errorf("ACCOUNT_REGION must be one of %s, got %q", strings.Join(appauth.Regions, ", "), c.Account.Region)
+	}
+	if c.Account.Payout != "" {
+		given := strings.TrimSpace(c.Account.Payout)
+		payout := strings.ToLower(given)
+		if !strings.HasPrefix(payout, "0x") || !common.IsHexAddress(payout) || common.HexToAddress(payout) == (common.Address{}) {
+			return fmt.Errorf("ACCOUNT_PAYOUT must be an address that starts with 0x, got %q", c.Account.Payout)
+		}
+		if digits := given[2:]; digits != strings.ToLower(digits) && digits != strings.ToUpper(digits) && digits != common.HexToAddress(given).Hex()[2:] {
+			return fmt.Errorf("ACCOUNT_PAYOUT %q has a mistyped character: its upper and lower case letters are the checksum of another address", c.Account.Payout)
+		}
+		c.Account.Payout = payout
+	}
+	for _, env := range priceSettings {
+		if c.Account.BrokerAppID != "" && strings.TrimSpace(os.Getenv(env)) == "" {
+			return fmt.Errorf("%s is required when BROKER_APP_ID is set; write 0 to give it away for nothing", env)
+		}
+	}
 	if c.Account.BrokerAppID != "" && os.Getenv("MOCK_TEE") != "true" {
 		if c.Chain.ProviderKeySource != "kms" {
 			return fmt.Errorf("PROVIDER_KEY_SOURCE must be \"kms\" when BROKER_APP_ID is set, got %q", c.Chain.ProviderKeySource)
@@ -442,6 +477,21 @@ func (c *Config) validate() error {
 			return err
 		}
 		c.Chain.AttestorInstance = instance
+	}
+	return nil
+}
+
+// checkPublicURL lets a local broker and provider meet over http in mock mode.
+func checkPublicURL(raw string) error {
+	u, err := url.Parse(raw)
+	if os.Getenv("MOCK_TEE") != "true" {
+		if err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "localhost") {
+			return appauth.ErrPublicURL
+		}
+		return appauth.CheckPublicURL(raw)
+	}
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return appauth.ErrPublicURL
 	}
 	return nil
 }

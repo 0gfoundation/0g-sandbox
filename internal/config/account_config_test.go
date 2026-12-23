@@ -97,6 +97,7 @@ func TestAccountBrokerURL(t *testing.T) {
 	t.Run("BROKER_APP_ID without ACCOUNT_BROKER_URL is a startup error", func(t *testing.T) {
 		setRequiredEnv(t)
 		t.Setenv("BROKER_APP_ID", "the-broker")
+		setPrices(t)
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ACCOUNT_BROKER_URL") {
 			t.Fatalf("BROKER_APP_ID without ACCOUNT_BROKER_URL must be refused naming ACCOUNT_BROKER_URL, got %v", err)
 		}
@@ -141,7 +142,9 @@ func TestAccountBrokerURLScheme(t *testing.T) {
 		setRequiredEnv(t)
 		t.Setenv("MOCK_TEE", "true")
 		t.Setenv("BROKER_APP_ID", "the-broker")
+		setPrices(t)
 		t.Setenv("ACCOUNT_BROKER_URL", "http://broker.example")
+		t.Setenv("ACCOUNT_PUBLIC_URL", "https://provider.example")
 		if _, err := Load(); err != nil {
 			t.Fatalf("mock mode must allow an http broker URL, got %v", err)
 		}
