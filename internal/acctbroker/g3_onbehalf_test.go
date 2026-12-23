@@ -198,7 +198,7 @@ func TestG3AppTakenOffTheListCreatesNothing(t *testing.T) {
 	f, appKey, _ := g3GranteeFixture(t, "create")
 	f.br.SetGranteeApps(nil)
 	code, resp, _ := g3GranteeCreate(t, f, appKey, nil)
-	if code != http.StatusForbidden || !strings.Contains(string(resp), "no_grant") {
+	if code != http.StatusForbidden || g2ErrorText(resp) != "grantee_not_allowed" {
 		t.Fatalf("an app off the list must not create: %d %s", code, resp)
 	}
 	path := "/api/sandbox?on_behalf_of=" + f.addr

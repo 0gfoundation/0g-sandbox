@@ -186,8 +186,13 @@ func (b *Broker) payerByGrant(ctx context.Context, caller, owner, action string)
 		zap.L().Error("could not read a grant", zap.String("owner", owner), zap.String("grantee", caller), zap.Error(err))
 		return nil, internalError()
 	}
-	if grant == nil || grant.Ended(b.Now().Unix()) || !slices.Contains(b.granteeApps, grant.AppID) ||
-		(action != "account" && !slices.Contains(grant.Actions, action)) {
+	switch {
+	case grant == nil:
+		return nil, noGrant(action)
+	case !slices.Contains(b.granteeApps, grant.AppID):
+		// "No grant" would have the key sign one after the other in vain.
+		return nil, granteeNotAllowed()
+	case grant.Ended(b.Now().Unix()), action != "account" && !slices.Contains(grant.Actions, action):
 		return nil, noGrant(action)
 	}
 	key, refused := b.payingKey(ctx, owner)
@@ -305,7 +310,7 @@ func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start boo
 	case start:
 		uc, refused = b.payerByGrant(ctx, caller, order.ForKey, "start")
 		if refused == nil && uc.key.AccountID != order.AccountID {
-			refused = noGrant("start")
+			refused = &userRefusal{status: http.StatusForbidden, code: "payer_moved"}
 		}
 	default:
 		uc = &userContext{address: order.KeyID, orderer: caller, granteeApp: order.OrderedByApp, forKey: order.ForKey,

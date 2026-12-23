@@ -67,7 +67,7 @@ func TestAnAppTakenOffTheListReadsNoAccount(t *testing.T) {
 	f.br.SetGranteeApps([]string{"another-app"})
 	path := "/v1/account?on_behalf_of=" + f.addr
 	code, body := g2Call(t, f, http.MethodGet, path, nil, g2Sign(t, f, http.MethodGet, path, nil, appKey, "", nil))
-	if code != http.StatusForbidden || !strings.Contains(string(body), `"no_grant"`) || !strings.Contains(string(body), `"action":"account"`) {
+	if code != http.StatusForbidden || g2ErrorText(body) != "grantee_not_allowed" {
 		t.Fatalf("%d %s", code, body)
 	}
 }

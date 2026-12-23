@@ -426,6 +426,8 @@ func TestAnAppTakenOffTheListHasNoSayInWhatItOrdered(t *testing.T) {
 		{http.MethodPost, "/api/sandbox/" + sbx + "/archive"},
 		{http.MethodDelete, "/api/sandbox/" + sbx},
 		{http.MethodGet, "/api/sandbox?on_behalf_of=" + f.addr},
+		{http.MethodPost, "/api/sandbox?on_behalf_of=" + f.addr},
+		{http.MethodGet, "/v1/account?on_behalf_of=" + f.addr},
 	} {
 		code, body := g2Call(t, f, call.method, call.path, nil, g2Sign(t, f, call.method, call.path, nil, appKey, "", nil))
 		wantRefusal(t, call.method+" "+call.path, code, body, http.StatusForbidden, `"grantee_not_allowed"`)
@@ -435,6 +437,54 @@ func TestAnAppTakenOffTheListHasNoSayInWhatItOrdered(t *testing.T) {
 	}
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/stop", nil, nil); code != http.StatusOK {
 		t.Fatalf("the user's own stop: %d %s", code, body)
+	}
+}
+
+// Where the key has nothing to put right, no answer asks it for a permission:
+// it would sign one after the other in vain.
+func TestAGrantIsAskedForOnlyWhereOneIsMissing(t *testing.T) {
+	f, appKey, _ := g3GranteeFixture(t, "create", "start")
+	app := strings.ToLower(crypto.PubkeyToAddress(appKey.PublicKey).Hex())
+	ask := func(method, path string) string {
+		t.Helper()
+		code, body := g2Call(t, f, method, path, nil, g2Sign(t, f, method, path, nil, appKey, "", nil))
+		if code != http.StatusForbidden {
+			t.Fatalf("%s %s: %d %s", method, path, code, body)
+		}
+		return g2ErrorText(body)
+	}
+	create, account := "/api/sandbox?on_behalf_of="+f.addr, "/v1/account?on_behalf_of="+f.addr
+	put := func(until int64, actions ...string) {
+		t.Helper()
+		grant := Grant{Owner: f.addr, Grantee: app, AppID: "attestor", Actions: actions, ValidUntil: until, CreatedAt: 1}
+		if err := f.store.PutGrant(context.Background(), grant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, turn := range []struct {
+		name    string
+		apps    []string
+		grant   func()
+		create  string
+		account string
+	}{
+		{"it has ended", []string{"attestor"}, func() { put(f.br.Now().Unix(), "create") }, "no_grant", "no_grant"},
+		{"it has ended and the app is off the list", nil, func() {}, "grantee_not_allowed", "grantee_not_allowed"},
+		{"it names something else and the app is off the list", nil, func() { put(g2Future(), "stop") }, "grantee_not_allowed", "grantee_not_allowed"},
+		{"there is none", []string{"attestor"}, func() {
+			if _, err := f.store.DeleteGrant(context.Background(), f.addr, app); err != nil {
+				t.Fatal(err)
+			}
+		}, "no_grant", "no_grant"},
+	} {
+		f.br.SetGranteeApps(turn.apps)
+		turn.grant()
+		if got := ask(http.MethodPost, create); got != turn.create {
+			t.Errorf("%s: a create is refused with %q", turn.name, got)
+		}
+		if got := ask(http.MethodGet, account); got != turn.account {
+			t.Errorf("%s: the account's question is refused with %q", turn.name, got)
+		}
 	}
 }
 

@@ -30,6 +30,7 @@ func TestUserErrorsSayWhatAPersonCanDo(t *testing.T) {
 			"the provider did not answer the create in time: look at list in a few minutes before you create again; a sandbox that still appears is removed by the broker"},
 		{"no_grant", `{"error":"no_grant","action":"start"}`, "the key has not allowed this app to do that (start), or its grant has ended"},
 		{"grantee_not_allowed", `{"error":"grantee_not_allowed"}`, "the broker lets only the apps it names order for a key"},
+		{"payer_moved", `{"error":"payer_moved"}`, "the key that allowed this sandbox belongs to another account now"},
 		{"superseded", `{"error":"superseded"}`, "the key took this grant back or replaced it while it was being stored"},
 		{"registry_unavailable", `{"error":"registry_unavailable"}`, "try again in a minute"},
 	}

@@ -53,6 +53,8 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		return "the key has not allowed this app to do that (" + answer.Action + "), or its grant has ended", answer.Error, true
 	case "grantee_not_allowed":
 		return "the broker lets only the apps it names order for a key: grantee_apps in its /api/info", answer.Error, true
+	case "payer_moved":
+		return "the key that allowed this sandbox belongs to another account now: delete it from the account that pays for it, and create a new one", answer.Error, true
 	case "superseded":
 		return "the key took this grant back or replaced it while it was being stored: grant again if it is still wanted", answer.Error, true
 	case "registry_unavailable":

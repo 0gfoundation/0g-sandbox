@@ -110,7 +110,7 @@ func TestG4GranteeStartNeedsItsGrantAndTheSameAccount(t *testing.T) {
 	f.accounts.keys[f.addr] = Key{AccountID: "acc-2", PrincipalID: "pr-2", KeyID: f.addr, Products: []string{"sandbox"}}
 	f.accounts.verdicts["acc-2/pr-2/"+f.addr] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-2", LeftMicros: left(1_000_000_000)}}}
 	code3, body3 := g2Call(t, f, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, g2Sign(t, f, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, appKey, "", nil))
-	if code3 != http.StatusForbidden || !strings.Contains(string(body3), "no_grant") {
+	if code3 != http.StatusForbidden || g2ErrorText(body3) != "payer_moved" {
 		t.Fatalf("a start of a key that left the order's account: %d %s", code3, body3)
 	}
 }
