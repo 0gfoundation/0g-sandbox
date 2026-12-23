@@ -144,7 +144,7 @@ input[type="checkbox"]{width:18px;height:18px;accent-color:var(--pd)}
 .headline .notice{color:var(--red);font-size:13px}
 .headline .btn{min-height:32px}
 
-.menu{position:absolute;background:var(--surf);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--sh-lg);
+.menu{position:fixed;background:var(--surf);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--sh-lg);
   padding:6px;display:grid;gap:2px;min-width:220px;z-index:200}
 .menu button{font:inherit;font-size:14px;text-align:left;background:none;border:none;border-radius:var(--r-sm);
   padding:8px 10px;min-height:38px;cursor:pointer;color:var(--text);display:flex;align-items:center;gap:8px}

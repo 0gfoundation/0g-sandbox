@@ -129,25 +129,25 @@ function openMenu(anchor, build) {
   const place = () => {
     const r = anchor.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
-    menu.style.top = `${Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8)}px`;
+    menu.style.top = `${Math.max(8, Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`;
   };
   place();
   const onDoc = (event) => { if (!menu.contains(event.target)) close(); };
   const onKey = (event) => { if (event.key === 'Escape') close(); };
-  const onScroll = () => close();
+  const onMove = () => place();
   function close() {
     menu.remove();
     document.removeEventListener('mousedown', onDoc);
     document.removeEventListener('keydown', onKey, true);
-    window.removeEventListener('scroll', onScroll, true);
-    window.removeEventListener('resize', onScroll);
+    window.removeEventListener('scroll', onMove, true);
+    window.removeEventListener('resize', onMove);
     if (dismissMenu === close) dismissMenu = null;
     if (anchor instanceof HTMLElement && anchor.offsetParent) anchor.focus();
   }
   document.addEventListener('mousedown', onDoc);
   document.addEventListener('keydown', onKey, true);
-  window.addEventListener('scroll', onScroll, true);
-  window.addEventListener('resize', onScroll);
+  window.addEventListener('scroll', onMove, true);
+  window.addEventListener('resize', onMove);
   dismissMenu = close;
   const first = menu.querySelector('button');
   if (first) first.focus();
