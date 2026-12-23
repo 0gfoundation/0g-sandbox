@@ -79,11 +79,14 @@ input[type="checkbox"]{width:18px;height:18px;accent-color:var(--pd)}
 .btn:disabled{opacity:.6;cursor:default}
 .linkish{background:none;border:none;padding:0;font:inherit;color:var(--pd);cursor:pointer;text-decoration:underline;min-height:24px}
 
-.tbl{border:1px solid var(--border);border-radius:var(--r);overflow:hidden}
-.tbl-head{display:grid;grid-template-columns:minmax(150px,1.5fr) minmax(130px,1fr) minmax(180px,1.4fr) minmax(90px,auto) 128px;gap:12px;
+.tbl{border:1px solid var(--border);border-radius:var(--r);overflow:hidden;--grid:minmax(150px,1.5fr) minmax(130px,1fr) minmax(180px,1.4fr) minmax(90px,auto) 128px}
+.tbl-offers{--grid:minmax(150px,1.5fr) minmax(130px,1fr) minmax(180px,1.4fr) minmax(90px,auto) 128px}
+.tbl-mine{--grid:minmax(160px,1.4fr) minmax(150px,1.1fr) minmax(130px,0.9fr) minmax(170px,1.3fr) minmax(90px,auto) 128px}
+.tbl-admin{--grid:minmax(140px,1.3fr) minmax(150px,1.1fr) minmax(140px,1.1fr) minmax(90px,auto) minmax(100px,1fr) minmax(100px,1fr) 128px}
+.tbl-head{display:grid;grid-template-columns:var(--grid);gap:12px;
   background:var(--surf2);border-bottom:1px solid var(--border);padding:6px 14px;font-size:12px;color:var(--muted)}
 .tbl-head .num{text-align:right}
-.row{display:grid;grid-template-columns:minmax(150px,1.5fr) minmax(130px,1fr) minmax(180px,1.4fr) minmax(90px,auto) 128px;gap:12px;
+.row{display:grid;grid-template-columns:var(--grid);gap:12px;
   align-items:center;padding:6px 14px;min-height:44px;border-bottom:1px solid var(--border);background:var(--surf)}
 .row:last-child{border-bottom:none}
 .cell{min-width:0;overflow-wrap:anywhere}

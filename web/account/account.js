@@ -495,7 +495,7 @@ function offersView() {
         el('button', { class: 'btn', type: 'button', text: 'Clear filters', onclick: () => { S.offers.q = ''; S.offers.region = ''; S.offers.sealedOnly = false; S.offers.shown = 100; render(); } })));
       return;
     }
-    const tbl = el('div', { class: 'tbl', role: 'table' },
+    const tbl = el('div', { class: 'tbl tbl-offers', role: 'table' },
       tableHead([{ text: 'Image' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: 'Actions', srOnly: true }]));
     for (const r of rows.slice(0, S.offers.shown)) tbl.append(...offerRow(r));
     body.append(tbl);
@@ -620,7 +620,7 @@ function sandboxesView() {
       el('button', { class: 'btn primary', type: 'button', text: 'New sandbox', onclick: () => openCreateDialog(null) })));
     return wrap;
   }
-  const tbl = el('div', { class: 'tbl', role: 'table' },
+  const tbl = el('div', { class: 'tbl tbl-mine', role: 'table' },
     tableHead([{ text: 'Name' }, { text: 'State' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: 'Actions', srOnly: true }]));
   for (const pending of st.creating ?? []) tbl.append(creatingRow(pending));
   const providerRegion = {};
@@ -878,7 +878,7 @@ function adminView() {
   const tableProviders = (data.providers ?? []).filter((p) => p.state !== 'pending');
   if (tableProviders.length) {
     wrap.append(el('h2', { class: 'section-title', text: 'All providers' }));
-    const tbl = el('div', { class: 'tbl', role: 'table' },
+    const tbl = el('div', { class: 'tbl tbl-admin', role: 'table' },
       tableHead([
         { text: 'Provider' }, { text: 'State' }, { text: 'Code' },
         { text: 'Sandboxes', right: true }, { text: 'Checked in' }, { text: 'Reported' }, { text: 'Actions', srOnly: true },
