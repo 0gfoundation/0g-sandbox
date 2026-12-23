@@ -15,7 +15,7 @@ function fixtures() {
   const late = Math.floor(Date.now() / 1000) - JSON.parse(raw).now;
   return JSON.parse(raw, (key, value) => (/(^|_)at$/.test(key) && value > 0 ? value + late : value));
 }
-export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'refused', 'unanswered', 'hostile'];
+export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'closed', 'refused', 'unanswered', 'hostile'];
 export const WALLETS = ['user', 'admin', 'none', 'refuses', 'locked'];
 const keyOf = (who) => ethers.id(`stand-in ${who}`);
 export const addressOf = (who) => new ethers.Wallet(keyOf(who)).address.toLowerCase();
@@ -87,6 +87,7 @@ export function standin() {
 
   function world(scene) {
     if (scene === 'empty') return { ...state, listings: [], sandboxes: [], admin: { ...state.admin, providers: [] }, account: { ...state.account, open_orders: 0, running_hourly_micros: 0, left_micros: null, spent: { today_micros: 0, month_micros: 0 } } };
+    if (scene === 'closed') return { ...state, account: { ...state.account, serve: false, reason: 'closed' } };
     if (scene === 'many') return { ...state, listings: manyListings(state.listings[0]), sandboxes: Array.from({ length: 300 }, (_, i) => ({ ...state.sandboxes[i % state.sandboxes.length], id: `many-${i + 1}`, name: `job-${i + 1}` })) };
     if (scene === 'hostile') {
       const h = state.hostile;
@@ -154,6 +155,7 @@ export function standin() {
     if (method === 'GET' && parts.length === 1) return [200, sandbox];
     const next = { start: 'started', stop: 'stopped', archive: 'archiving' }[parts[1]];
     if (method !== 'POST' || !next || parts.length !== 2) return [403, { error: 'not_offered' }];
+    if (parts[1] === 'start' && scene === 'closed') return [403, { error: 'verdict', reason: 'closed' }];
     if (parts[1] === 'start' && scene === 'broke') return [403, { error: 'insufficient_balance', needed_micros: 13810, left_micros: 4200 }];
     if (parts[1] === 'archive' && sandbox.state !== 'stopped') return [400, { error: 'Sandbox is not stopped' }];
     sandbox.state = next;
@@ -161,6 +163,7 @@ export function standin() {
   }
 
   function create(w, scene, body) {
+    if (scene === 'closed') return [403, { error: 'verdict', reason: 'closed' }];
     if (scene === 'broke') return [403, { error: 'insufficient_balance', needed_micros: 13810, left_micros: 4200 }];
     if (scene === 'unanswered') return [504, { error: 'create_unanswered', provider_app_id: w.listings[0].app_id }];
     if (scene === 'refused') return [409, { error: 'no_provider', excluded: { max_hourly: 2, sealed: 1 } }];
