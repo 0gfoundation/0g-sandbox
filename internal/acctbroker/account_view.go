@@ -14,9 +14,7 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, status := b.handleAccount(r.Context(), uc.key)
-	if status >= 400 {
-		w.Header().Set("Content-Type", "application/json")
-	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(body)
 }

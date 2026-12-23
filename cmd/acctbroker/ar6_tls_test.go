@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,12 +142,7 @@ func ar6ChainChoice(t *testing.T, key *ecdsa.PrivateKey, chain []byte, logger *z
 	if err := os.WriteFile(chainPath, chain, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return newTLSChoice(func(name string) string {
-		if name == "TLS_CERT_FILE" {
-			return chainPath
-		}
-		return ""
-	}, key, ar6SelfSigned("appcert", key), logger, now)
+	return newTLSChoice(chainPath, ar6SelfSigned("appcert", key), logger, now)
 }
 
 func TestAR6TheChainOfTheKeyIsServed(t *testing.T) {
@@ -197,7 +194,7 @@ func TestAR6WrongKeyExpiredNotYetValidAndNotPEMAllServeTheAppCert(t *testing.T) 
 func TestAR6NoFileServesTheAppCertWithoutAWord(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	core, logs := observer.New(zap.InfoLevel)
-	choice := newTLSChoice(func(string) string { return "" }, key, ar6SelfSigned("appcert", key), zap.New(core), time.Now)
+	choice := newTLSChoice("", ar6SelfSigned("appcert", key), zap.New(core), time.Now)
 	addr := ar6Serve(t, choice)
 	conn := ar6PinnedClient(t, key, addr)
 	if got := ar6PeerCN(conn); got != "appcert" {
@@ -211,13 +208,7 @@ func TestAR6NoFileServesTheAppCertWithoutAWord(t *testing.T) {
 func TestAR6MissingFileServesTheAppCertWithOneLine(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	core, logs := observer.New(zap.InfoLevel)
-	dir := t.TempDir()
-	choice := newTLSChoice(func(name string) string {
-		if name == "TLS_CERT_FILE" {
-			return filepath.Join(dir, "no-such.pem")
-		}
-		return ""
-	}, key, ar6SelfSigned("appcert", key), zap.New(core), time.Now)
+	choice := newTLSChoice(filepath.Join(t.TempDir(), "no-such.pem"), ar6SelfSigned("appcert", key), zap.New(core), time.Now)
 	addr := ar6Serve(t, choice)
 	conn := ar6PinnedClient(t, key, addr)
 	if got := ar6PeerCN(conn); got != "appcert" {
@@ -228,21 +219,51 @@ func TestAR6MissingFileServesTheAppCertWithOneLine(t *testing.T) {
 	}
 }
 
-func TestAR6AnExpiredChainGoesBackWhileRunning(t *testing.T) {
+func TestAR6TheChainIsServedOnlyWhileItIsValid(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	core, _ := observer.New(zap.InfoLevel)
-	mutable := time.Now()
-	chain := ar6ChainPEM(t, key, "chainleaf", mutable.Add(-time.Minute), mutable.Add(2*time.Minute))
-	choice := ar6ChainChoice(t, key, chain, zap.New(core), func() time.Time { return mutable })
-	addr := ar6Serve(t, choice)
-	conn := ar6PinnedClient(t, key, addr)
-	if got := ar6PeerCN(conn); got != "chainleaf" {
-		t.Fatalf("served %q before expiry, want the chain leaf", got)
+	core, logs := observer.New(zap.InfoLevel)
+	var clock atomic.Pointer[time.Time]
+	at := func(now time.Time) { clock.Store(&now) }
+	start := time.Now()
+	at(start)
+	chain := ar6ChainPEM(t, key, "chainleaf", start.Add(time.Minute), start.Add(3*time.Minute))
+	addr := ar6Serve(t, ar6ChainChoice(t, key, chain, zap.New(core), func() time.Time { return *clock.Load() }))
+	for _, step := range []struct {
+		after time.Duration
+		want  string
+	}{{0, "appcert"}, {2 * time.Minute, "chainleaf"}, {5 * time.Minute, "appcert"}, {6 * time.Minute, "appcert"}} {
+		at(start.Add(step.after))
+		conn := ar6PinnedClient(t, key, addr)
+		if got := ar6PeerCN(conn); got != step.want {
+			t.Fatalf("after %s it served %q, want %q", step.after, got, step.want)
+		}
+		conn.Close()
 	}
-	conn.Close()
-	mutable = mutable.Add(5 * time.Minute)
-	conn2 := ar6PinnedClient(t, key, addr)
-	if got := ar6PeerCN(conn2); got != "appcert" {
-		t.Fatalf("served %q after expiry, want the app certificate", got)
+	if warns := ar6WarnLines(logs); len(warns) != 2 {
+		t.Fatalf("log lines = %v, want one at the start and one at the end", warns)
+	}
+}
+
+func TestAR6TheProgramServesTheChainIssuedForItsTLSKey(t *testing.T) {
+	fake, sock := startFakeTapp(t)
+	block, _ := pem.Decode([]byte(fake.keyPEM))
+	key, err := x509.ParseECPrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := prodEnv(sock, filepath.Join(t.TempDir(), "db.sqlite"), accountFakeFile(t))
+	env["APPROVED_CODE_FILE"] = approvedCodeFile(t)
+	env["TLS_CERT_FILE"] = filepath.Join(t.TempDir(), "chain.pem")
+	chain := ar6ChainPEM(t, key, "for browsers", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	if err := os.WriteFile(env["TLS_CERT_FILE"], chain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := startupBroker(context.Background(), zap.NewNop(), withEnv(t, env))
+	if err != nil {
+		t.Fatalf("startup: %v", err)
+	}
+	serveApp(t, app)
+	if got := ar6PeerCN(ar6PinnedClient(t, key, "127.0.0.1"+portOf(t, app.addr))); got != "for browsers" {
+		t.Fatalf("served %q", got)
 	}
 }

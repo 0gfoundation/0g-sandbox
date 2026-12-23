@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 	"testing"
+	"time"
 )
 
 var ar3Image = "sha256:" + strings.Repeat("aa", 32)

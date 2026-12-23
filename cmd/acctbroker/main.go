@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -344,118 +342,13 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		MaxHeaderBytes:    64 << 10,
 	}
 	if !mockTee {
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: newTLSChoice(getenv, key, certPEMKey, log, time.Now).certificate}
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: newTLSChoice(envOrFunc(getenv, "TLS_CERT_FILE", ""), certPEMKey, log, time.Now).certificate}
 	}
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		return nil, err
 	}
 	return &brokerApp{broker: broker, srv: srv, listener: ln, addr: ln.Addr().String(), store: store, dialer: dialer, tlsOn: !mockTee, restoreGlobals: restoreGlobals}, nil
-}
-
-// tlsChoice serves the certificate of TLS_CERT_FILE while its leaf belongs
-// to the attested key and is valid, and the attested app certificate at all
-// other times. Callers pin the key, so either certificate works for them.
-type tlsChoice struct {
-	chain  *tls.Certificate
-	leaf   *x509.Certificate
-	app    tls.Certificate
-	now    func() time.Time
-	mu     sync.Mutex
-	served bool
-}
-
-func newTLSChoice(getenv func(string) string, key *ecdsa.PrivateKey, app tls.Certificate, log *zap.Logger, now func() time.Time) *tlsChoice {
-	choice := &tlsChoice{app: app, now: now}
-	if path := envOrFunc(getenv, "TLS_CERT_FILE", ""); path != "" {
-		choice.takeChainFromFile(path, key, log, now)
-	}
-	return choice
-}
-
-func (c *tlsChoice) takeChainFromFile(path string, key *ecdsa.PrivateKey, log *zap.Logger, now func() time.Time) {
-	chain, why := readTLSChain(path, key)
-	if why != "" {
-		log.Warn("not serving the TLS_CERT_FILE chain; the app certificate is served instead", zap.String("reason", why), zap.String("file", path))
-		return
-	}
-	leaf, err := x509.ParseCertificate(chain.Certificate[0])
-	if err != nil {
-		log.Warn("not serving the TLS_CERT_FILE chain; the app certificate is served instead", zap.String("reason", err.Error()), zap.String("file", path))
-		return
-	}
-	at := now()
-	why = chainValidity(leaf, at)
-	if why != "" {
-		log.Warn("not serving the TLS_CERT_FILE chain; the app certificate is served instead", zap.String("reason", why), zap.String("file", path))
-		return
-	}
-	log.Info("serving the TLS_CERT_FILE chain", zap.String("file", path), zap.Time("expires", leaf.NotAfter))
-	c.chain = &chain
-	c.leaf = leaf
-}
-
-func chainValidity(leaf *x509.Certificate, at time.Time) string {
-	if at.Before(leaf.NotBefore) {
-		return "the chain is not valid yet"
-	}
-	if at.After(leaf.NotAfter) {
-		return "the chain is expired"
-	}
-	return ""
-}
-
-func (c *tlsChoice) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.chain == nil {
-		return &c.app, nil
-	}
-	if why := chainValidity(c.leaf, c.now()); why != "" {
-		if c.served {
-			c.served = false
-			zap.L().Warn("the TLS_CERT_FILE chain stopped holding; the app certificate is served again", zap.String("reason", why))
-		}
-		return &c.app, nil
-	}
-	c.served = true
-	return c.chain, nil
-}
-
-// readTLSChain turns the file's certificate chain into the pair the server
-// can serve, with the attested key as its private key.
-func readTLSChain(path string, key *ecdsa.PrivateKey) (tls.Certificate, string) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return tls.Certificate{}, "the file cannot be read: " + err.Error()
-	}
-	rest := raw
-	certs := []byte{}
-	found := false
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		certs = append(certs, pem.EncodeToMemory(block)...)
-		found = true
-	}
-	if !found {
-		return tls.Certificate{}, "the file is not a PEM chain"
-	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return tls.Certificate{}, "the attested key cannot be written: " + err.Error()
-	}
-	pair, err := tls.X509KeyPair(certs, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
-	if err != nil {
-		return tls.Certificate{}, "the leaf was not issued for the attested key"
-	}
-	return pair, ""
 }
 
 type passTracker struct {

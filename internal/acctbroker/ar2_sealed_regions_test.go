@@ -61,11 +61,11 @@ func TestAR2KnownWishesAreAccepted(t *testing.T) {
 }
 
 type ar2Provider struct {
-	id       string
-	state    ListingState
-	sealed   bool
-	region   string
-	cpuRate  int64
+	id      string
+	state   ListingState
+	sealed  bool
+	region  string
+	cpuRate int64
 }
 
 var ar2Providers = []ar2Provider{
