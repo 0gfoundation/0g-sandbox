@@ -2,7 +2,7 @@ export function clockSkew(serverMs, localMs) {
   return Math.floor(serverMs / 1000) - Math.floor(localMs / 1000);
 }
 
-export function brokerNow(skew, localMs) {
+export function brokerNow(skew, localMs = Date.now()) {
   return Math.floor(localMs / 1000) + Math.round(skew);
 }
 

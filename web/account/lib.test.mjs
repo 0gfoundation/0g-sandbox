@@ -329,6 +329,7 @@ test('P1.2 the kept wallet is found by its rdns, and only by it', () => {
 test('P1.3 the clock difference is kept at every answer and rides on Date.now()', () => {
   const skew = clockSkew(1_740_000_000_000, 1_739_999_000_000);
   assert.equal(skew, 1000);
+  assert.ok(Math.abs(brokerNow(skew) - Date.now() / 1000 - 1000) < 2);
   const later = brokerNow(skew, 1_739_999_120_000);
   assert.equal(later, 1_740_000_120);
   const again = clockSkew(1_740_000_500_000, 1_739_999_100_000);
