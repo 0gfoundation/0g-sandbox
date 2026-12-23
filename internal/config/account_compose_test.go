@@ -17,7 +17,7 @@ func TestTheComposeHandsOverEveryAccountSetting(t *testing.T) {
 	code := read("config.go") + read("../../cmd/billing/main.go")
 	compose, example := read("../../docker/sandbox/docker-compose.yml"), read("../../docker/sandbox/.env.example")
 	names := map[string]bool{}
-	for _, m := range regexp.MustCompile(`"((?:ACCOUNT|PRICE_USD)_[A-Z_]+|BROKER_APP_ID|BROKER_INSTANCE|ALERT_WEBHOOK_URL)"`).FindAllStringSubmatch(code, -1) {
+	for _, m := range regexp.MustCompile(`"((?:ACCOUNT|PRICE_USD)_[A-Z_]+|BROKER_APP_ID|BROKER_INSTANCE|SCAN_PUBLIC_KEY|ALERT_WEBHOOK_URL)"`).FindAllStringSubmatch(code, -1) {
 		names[m[1]] = true
 	}
 	if len(names) < 10 {
