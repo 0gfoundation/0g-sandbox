@@ -53,6 +53,8 @@ a.safe-link:hover,.safe-link:focus-visible{text-decoration:underline}
 
 .controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 16px}
 .controls .grow{flex:1 1 220px;min-width:180px}
+.controls .check{align-items:center}
+.controls .check input[type="checkbox"]{margin-top:0}
 .count{color:var(--muted);white-space:nowrap;margin-left:auto}
 
 input[type="text"],input[type="search"],select,textarea{
@@ -86,6 +88,7 @@ input[type="checkbox"]{width:18px;height:18px;accent-color:var(--pd)}
 .tbl-head{display:grid;grid-template-columns:var(--grid);gap:12px;
   background:var(--surf2);border-bottom:1px solid var(--border);padding:6px 14px;font-size:12px;color:var(--muted)}
 .tbl-head .num{text-align:right}
+.tbl-admin .num{padding-right:16px}
 .row{display:grid;grid-template-columns:var(--grid);gap:12px;
   align-items:center;padding:6px 14px;min-height:44px;border-bottom:1px solid var(--border);background:var(--surf)}
 .row:last-child{border-bottom:none}

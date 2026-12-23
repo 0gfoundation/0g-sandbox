@@ -970,7 +970,7 @@ function providerDetail(p, now, releases) {
     el('dt', { text: 'Region' }), el('dd', {}, el('bdi', { text: p.region || 'none' })),
     el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
     el('dt', { text: 'Sealed only' }), el('dd', { text: p.sealed_only ? 'This provider takes only sealed sandboxes.' : 'It takes sandboxes that are not sealed too.' }),
-    el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => `${s.name} · ${sizeLine(s)} · ${money(s.hourly_micros)} per hour`).join(' · ') || 'none' })),
+    el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => `${s.name} · ${sizeLine({ cpu: s.cpu, mem: s.mem_gb, disk: s.disk_gb })} · ${money(s.hourly_micros)} per hour`).join(' · ') || 'none' })),
     el('dt', { text: 'First seen' }), el('dd', { text: wordsAgo(p.first_seen_at, now).text, title: wordsAgo(p.first_seen_at, now).title }),
     el('dt', { text: 'Decisions' }),
     el('dd', {}, (p.decisions ?? []).length
@@ -1375,9 +1375,9 @@ function fieldBlock(label, control, err, hint) {
     const descs = [hintEl, err].filter(Boolean);
     for (const [k, d] of descs.entries()) if (!d.id) d.id = `${control.id}-d${k}`;
     if (descs.length) control.setAttribute('aria-describedby', descs.map((d) => d.id).join(' '));
-    field.append(el('label', { for: control.id, text: label }), control, hintEl ?? null, err ?? null);
+    field.append(...[el('label', { for: control.id, text: label }), control, hintEl, err].filter(Boolean));
   } else {
-    field.append(el('label', { text: label }), control, hintEl ?? null, err ?? null);
+    field.append(...[el('label', { text: label }), control, hintEl, err].filter(Boolean));
   }
   return field;
 }
