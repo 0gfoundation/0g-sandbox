@@ -42,7 +42,7 @@ func orderGroup(o Order) string {
 }
 
 func (b *Broker) granteeSandboxList(ctx context.Context, caller, forKey string) ([]map[string]any, error) {
-	orders, err := b.Store.ListOrdersByOrderer(ctx, caller, forKey, OrderOpen)
+	orders, err := b.Store.OpenOrdersFor(ctx, caller, forKey)
 	if err != nil {
 		return nil, err
 	}

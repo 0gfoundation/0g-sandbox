@@ -114,9 +114,7 @@ func (s *SQLiteStore) CleanOldRows(ctx context.Context, usageKeepDays int, now i
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM account_spend WHERE day < ?`, spendCutoff); err != nil {
 		return total, err
 	}
-	grantCutoff := now - 30*86400
-	s.queries.Add(1)
-	res, err := s.db.ExecContext(ctx, `DELETE FROM grants WHERE valid_until > 0 AND valid_until < ?`, grantCutoff)
+	res, err := s.exec(ctx, `DELETE FROM grants WHERE valid_until < ?`, now-30*86400)
 	if err != nil {
 		return total, err
 	}
@@ -375,11 +373,6 @@ func (s *SQLiteStore) query(ctx context.Context, query string, args ...any) (*sq
 	return s.db.QueryContext(ctx, query, args...)
 }
 
-func (s *SQLiteStore) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	s.queries.Add(1)
-	return s.db.QueryRowContext(ctx, query, args...)
-}
-
 var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS listings (
 		app_id TEXT PRIMARY KEY,
@@ -563,6 +556,8 @@ var migrations = []string{
 	`ALTER TABLE orders ADD COLUMN ordered_by_app TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE orders ADD COLUMN for_key TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS orders_by_orderer ON orders(ordered_by, sandbox_id) WHERE ordered_by != ''`,
+	`CREATE INDEX IF NOT EXISTS orders_for_key ON orders(ordered_by, for_key, state) WHERE ordered_by != ''`,
+	`CREATE INDEX IF NOT EXISTS grants_grantee ON grants(grantee)`,
 }
 
 var entryListingColumns = []string{
@@ -1556,7 +1551,6 @@ func (s *SQLiteStore) PutGrant(ctx context.Context, g Grant) error {
 	if err != nil {
 		return err
 	}
-	s.queries.Add(1)
 	_, err = s.exec(ctx, `INSERT INTO grants (owner,grantee,app_id,actions,valid_until,created_at) VALUES (?,?,?,?,?,?)
 		ON CONFLICT(owner,grantee) DO UPDATE SET app_id=excluded.app_id,actions=excluded.actions,
 		valid_until=excluded.valid_until,created_at=excluded.created_at`,
@@ -1564,37 +1558,8 @@ func (s *SQLiteStore) PutGrant(ctx context.Context, g Grant) error {
 	return err
 }
 
-func (s *SQLiteStore) GetGrant(ctx context.Context, owner, grantee string) (*Grant, error) {
-	var g Grant
-	var actions []byte
-	s.queries.Add(1)
-	err := s.queryRow(ctx, `SELECT owner,grantee,app_id,actions,valid_until,created_at FROM grants WHERE owner=? AND grantee=?`,
-		strings.ToLower(owner), strings.ToLower(grantee)).Scan(&g.Owner, &g.Grantee, &g.AppID, &actions, &g.ValidUntil, &g.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(actions, &g.Actions); err != nil {
-		return nil, err
-	}
-	return &g, nil
-}
-
-func (s *SQLiteStore) DeleteGrant(ctx context.Context, owner, grantee string) (bool, error) {
-	s.queries.Add(1)
-	res, err := s.exec(ctx, `DELETE FROM grants WHERE owner=? AND grantee=?`, strings.ToLower(owner), strings.ToLower(grantee))
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
-}
-
-func (s *SQLiteStore) GrantsOfOwner(ctx context.Context, owner string) ([]Grant, error) {
-	rows, err := s.query(ctx, `SELECT owner,grantee,app_id,actions,valid_until,created_at FROM grants WHERE owner=? ORDER BY created_at`,
-		strings.ToLower(owner))
+func (s *SQLiteStore) grants(ctx context.Context, where string, args ...any) ([]Grant, error) {
+	rows, err := s.query(ctx, `SELECT owner,grantee,app_id,actions,valid_until,created_at FROM grants WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1614,41 +1579,75 @@ func (s *SQLiteStore) GrantsOfOwner(ctx context.Context, owner string) ([]Grant,
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) GranteeKnown(ctx context.Context, grantee string) (bool, error) {
-	var known bool
-	s.queries.Add(1)
-	err := s.queryRow(ctx, `SELECT EXISTS(SELECT 1 FROM grants WHERE grantee=?) OR EXISTS(SELECT 1 FROM orders WHERE ordered_by=?)`,
-		strings.ToLower(grantee), strings.ToLower(grantee)).Scan(&known)
-	return known, err
+// GetGrant answers nil when there is none.
+func (s *SQLiteStore) GetGrant(ctx context.Context, owner, grantee string) (*Grant, error) {
+	found, err := s.grants(ctx, `owner=? AND grantee=?`, strings.ToLower(owner), strings.ToLower(grantee))
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	return &found[0], nil
 }
 
+func (s *SQLiteStore) GrantsOfOwner(ctx context.Context, owner string) ([]Grant, error) {
+	return s.grants(ctx, `owner=? ORDER BY created_at`, strings.ToLower(owner))
+}
+
+func (s *SQLiteStore) DeleteGrant(ctx context.Context, owner, grantee string) (bool, error) {
+	res, err := s.exec(ctx, `DELETE FROM grants WHERE owner=? AND grantee=?`, strings.ToLower(owner), strings.ToLower(grantee))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// SQLite uses the two partial indexes only for a query that repeats their
+// condition: without `ordered_by != ”` these read every order there is.
+const (
+	granteeKnownSQL = `SELECT EXISTS(SELECT 1 FROM grants WHERE grantee=?)
+		OR EXISTS(SELECT 1 FROM orders WHERE ordered_by != '' AND ordered_by=?)`
+	findOrderByOrdererSQL = `SELECT ` + orderCols + ` FROM orders WHERE ordered_by != '' AND ordered_by=? AND sandbox_id=?`
+	orderedForCond        = `ordered_by != '' AND ordered_by=? AND for_key=?`
+)
+
+// GranteeKnown: somebody allowed this address to order, or it has ordered.
+func (s *SQLiteStore) GranteeKnown(ctx context.Context, grantee string) (bool, error) {
+	grantee = strings.ToLower(grantee)
+	rows, err := s.query(ctx, granteeKnownSQL, grantee, grantee)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var known bool
+	if rows.Next() {
+		if err := rows.Scan(&known); err != nil {
+			return false, err
+		}
+	}
+	return known, rows.Err()
+}
+
+// FindOrderByOrderer finds the order of a sandbox an app created for a key,
+// also when it is closed by now.
 func (s *SQLiteStore) FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error) {
-	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders INDEXED BY orders_by_orderer
-		WHERE ordered_by != '' AND ordered_by=? AND sandbox_id=? AND state=?`,
-		strings.ToLower(orderer), sandboxID, string(OrderOpen))
+	rows, err := s.query(ctx, findOrderByOrdererSQL, strings.ToLower(orderer), sandboxID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 		return nil, ErrNotFound
 	}
 	return scanOrder(rows)
 }
 
-func (s *SQLiteStore) ListOrdersByOrderer(ctx context.Context, orderer, forKey string, states ...OrderState) ([]Order, error) {
-	where, args := `ordered_by=?`, []any{strings.ToLower(orderer)}
-	if forKey != "" {
-		where += ` AND for_key=?`
-		args = append(args, strings.ToLower(forKey))
-	}
-	if len(states) > 0 {
-		where += ` AND state IN (?` + strings.Repeat(`,?`, len(states)-1) + `)`
-		for _, st := range states {
-			args = append(args, string(st))
-		}
-	}
-	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE `+where+` ORDER BY created_at`, args...)
+// OpenOrdersFor are the open orders an app placed for a key.
+func (s *SQLiteStore) OpenOrdersFor(ctx context.Context, orderer, forKey string) ([]Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE `+orderedForCond+` AND state=? ORDER BY created_at`,
+		strings.ToLower(orderer), strings.ToLower(forKey), string(OrderOpen))
 	if err != nil {
 		return nil, err
 	}
@@ -1662,16 +1661,6 @@ func (s *SQLiteStore) ListOrdersByOrderer(ctx context.Context, orderer, forKey s
 		out = append(out, *o)
 	}
 	return out, rows.Err()
-}
-
-func (s *SQLiteStore) PendingDeleteOfOrderer(ctx context.Context, orderer, sandboxID string) (bool, error) {
-	var pending bool
-	s.queries.Add(1)
-	err := s.queryRow(ctx, `SELECT EXISTS(
-		SELECT 1 FROM orders o JOIN provider_deletes d ON d.order_id=o.id
-		WHERE o.ordered_by=? AND o.sandbox_id=? AND d.done=0)`,
-		strings.ToLower(orderer), sandboxID).Scan(&pending)
-	return pending, err
 }
 
 func (s *SQLiteStore) InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error {

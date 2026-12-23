@@ -1,13 +1,14 @@
 package acctbroker
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -15,13 +16,16 @@ import (
 	"go.uber.org/zap"
 )
 
-const grantBodyLimit = 4 << 10
+// One signature lets an app order for the key that signed (contract §6,
+// "Ordering for a key"). The key that allowed it pays, as if it had sent the
+// request itself.
 
-const grantMaxValidAhead = 366 * 86400
+const (
+	grantBodyLimit     = 4 << 10
+	grantMaxValidAhead = 366 * 86400
+)
 
-func grantActionKnown(a string) bool {
-	return a == "create" || a == "start" || a == "stop" || a == "delete"
-}
+var grantActions = []string{"create", "start", "stop", "delete"}
 
 type grantBody struct {
 	Actions    []string `json:"actions"`
@@ -30,68 +34,265 @@ type grantBody struct {
 
 func parseGrantBody(raw []byte, now int64) (grantBody, error) {
 	var p grantBody
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return p, fmt.Errorf("the grant body is not a grant: %v", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return p, fmt.Errorf("unexpected data after the grant object")
+		return p, errors.New("unexpected data after the grant object")
 	}
 	if len(p.Actions) == 0 {
-		return p, fmt.Errorf("actions must not be empty")
+		return p, errors.New("actions must not be empty")
 	}
-	seen := make(map[string]bool, len(p.Actions))
-	for _, a := range p.Actions {
-		if !grantActionKnown(a) {
+	for i, a := range p.Actions {
+		if !slices.Contains(grantActions, a) {
 			return p, fmt.Errorf("unknown action %q", a)
 		}
-		if seen[a] {
+		if slices.Contains(p.Actions[:i], a) {
 			return p, fmt.Errorf("duplicate action %q", a)
 		}
-		seen[a] = true
 	}
-	if p.ValidUntil == 0 {
-		return p, fmt.Errorf("valid_until is required")
-	}
-	if p.ValidUntil <= now {
-		return p, fmt.Errorf("valid_until must be in the future")
-	}
-	if p.ValidUntil > now+grantMaxValidAhead {
-		return p, fmt.Errorf("valid_until must be at most 366 days ahead")
+	switch {
+	case p.ValidUntil == 0:
+		return p, errors.New("valid_until is required")
+	case p.ValidUntil <= now:
+		return p, errors.New("valid_until must be in the future")
+	case p.ValidUntil > now+grantMaxValidAhead:
+		return p, errors.New("valid_until must be at most 366 days ahead")
 	}
 	return p, nil
 }
 
-func (b *Broker) SetGranteeApps(apps []string) {
-	b.granteeApps = apps
+// SetGranteeApps names the only apps a key may allow to order for it.
+func (b *Broker) SetGranteeApps(apps []string) { b.granteeApps = apps }
+
+func (b *Broker) GranteeApps() []string { return b.granteeApps }
+
+func lowerAddress(text string) string { return strings.ToLower(common.HexToAddress(text).Hex()) }
+
+type userRefusal struct {
+	status int
+	code   string
+	extra  map[string]any
 }
 
-func (b *Broker) GranteeApps() []string {
-	return b.granteeApps
+func (u *userRefusal) write(w http.ResponseWriter) { writeUserError(w, u.status, u.code, u.extra) }
+
+func badField(field string) *userRefusal {
+	return &userRefusal{http.StatusBadRequest, "bad_request", map[string]any{"field": field}}
 }
 
-func (b *Broker) granteeAppID(ctx context.Context, grantee string) (string, bool, int) {
-	signers := map[string]string{}
-	unanswered := false
-	for _, appID := range b.granteeApps {
-		resolved, err := b.resolveApp(ctx, appID)
-		if err != nil {
-			if !errors.Is(err, ErrAppNotVerified) {
-				unanswered = true
-			}
-			continue
+func noGrant(action string) *userRefusal {
+	return &userRefusal{http.StatusForbidden, "no_grant", map[string]any{"action": action}}
+}
+
+func internalError() *userRefusal {
+	return &userRefusal{status: http.StatusInternalServerError, code: "internal_error"}
+}
+
+// whoSigned is the address that signed the request. It has answered when ok is false.
+func (b *Broker) whoSigned(w http.ResponseWriter, r *http.Request) (caller string, m *walletMessage, ok bool) {
+	addr, msg, err := b.verifyWallet(r)
+	if errors.Is(err, appauth.ErrMixedAuth) {
+		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+		return "", nil, false
+	}
+	if err != nil {
+		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+		return "", nil, false
+	}
+	return strings.ToLower(addr.Hex()), &msg, true
+}
+
+// payingKey is the account's key behind an address, or why it may not order.
+func (b *Broker) payingKey(ctx context.Context, address string) (Key, *userRefusal) {
+	key, err := b.readKeyUsability(ctx, address)
+	switch {
+	case errors.Is(err, errKeyMarkUnwritten):
+		return key, internalError()
+	case errors.Is(err, ErrKeyUnknown):
+		return key, &userRefusal{status: http.StatusForbidden, code: "unknown_key"}
+	case err != nil:
+		return key, &userRefusal{status: http.StatusServiceUnavailable, code: "account_unavailable"}
+	case !keyUsableNow(key, b.Now().Unix()):
+		return key, &userRefusal{status: http.StatusForbidden, code: "key_not_usable"}
+	}
+	return key, nil
+}
+
+// payerByGrant is who pays for what caller asks for on behalf of owner. The
+// registry is not asked: it was when the grant was made.
+func (b *Broker) payerByGrant(ctx context.Context, caller, owner, action string) (*userContext, *userRefusal) {
+	grant, err := b.Store.GetGrant(ctx, owner, caller)
+	if err != nil {
+		zap.L().Error("could not read a grant", zap.String("owner", owner), zap.String("grantee", caller), zap.Error(err))
+		return nil, internalError()
+	}
+	if grant == nil || grant.Ended(b.Now().Unix()) || !slices.Contains(b.granteeApps, grant.AppID) ||
+		(action != "account" && !slices.Contains(grant.Actions, action)) {
+		return nil, noGrant(action)
+	}
+	key, refused := b.payingKey(ctx, owner)
+	if refused != nil {
+		return nil, refused
+	}
+	return &userContext{address: owner, key: key, orderer: caller, granteeApp: grant.AppID, forKey: owner}, nil
+}
+
+// logGrantee: every order and every start an app makes for a key is one line.
+func logGrantee(uc *userContext, action, orderID string) {
+	if uc.granteeApp == "" {
+		return
+	}
+	zap.L().Info("an app acted for a key that allowed it", zap.String("app", uc.granteeApp),
+		zap.String("action", action), zap.String("order", orderID), zap.String("key", uc.address))
+}
+
+// onBehalfOf is the key the query names. ok is false when it names none, two,
+// no address or the caller itself.
+func onBehalfOf(r *http.Request, caller string) (owner string, named, ok bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	values, named := query["on_behalf_of"]
+	if !named {
+		return "", false, err == nil
+	}
+	if err != nil || len(values) != 1 || !common.IsHexAddress(values[0]) {
+		return "", true, false
+	}
+	owner = lowerAddress(values[0])
+	return owner, true, owner != caller
+}
+
+// whoSignedForItself is whoSigned on a route where nobody orders for another key.
+func (b *Broker) whoSignedForItself(w http.ResponseWriter, r *http.Request) (string, *walletMessage, bool) {
+	caller, m, ok := b.whoSigned(w, r)
+	if !ok {
+		return "", nil, false
+	}
+	if r.URL.Query().Has("on_behalf_of") {
+		badField("on_behalf_of").write(w)
+		return "", nil, false
+	}
+	return caller, m, true
+}
+
+// authenticateUserRoute serves the routes a key uses for itself or, with
+// on_behalf_of, an app for a key that allowed it.
+func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, bodyLimit int64, wants string) (*userContext, []byte, bool) {
+	caller, m, ok := b.whoSigned(w, r)
+	if !ok {
+		return nil, nil, false
+	}
+	owner, named, ok := onBehalfOf(r, caller)
+	if !ok {
+		badField("on_behalf_of").write(w)
+		return nil, nil, false
+	}
+	var uc *userContext
+	var refused *userRefusal
+	switch {
+	case !named:
+		uc = &userContext{address: caller}
+		uc.key, refused = b.payingKey(r.Context(), caller)
+	case wants == "list":
+		uc = &userContext{address: owner, orderer: caller, forKey: owner}
+	default:
+		uc, refused = b.payerByGrant(r.Context(), caller, owner, wants)
+	}
+	if refused != nil {
+		refused.write(w)
+		return nil, nil, false
+	}
+	body, ok := b.holdUserBody(w, r, m, bodyLimit)
+	if !ok {
+		return nil, nil, false
+	}
+	return uc, body, true
+}
+
+// payerAndOrder finds the order of a request about one sandbox and who pays
+// for it. What an app created for a key it may see, stop and delete without a
+// grant and without the account service: that only ends spending.
+func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start bool) (*userContext, *Order, []byte, bool) {
+	caller, m, ok := b.whoSignedForItself(w, r)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	ctx, id := r.Context(), r.PathValue("id")
+	order, err := b.Store.FindOrderByOrderer(ctx, caller, id)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		internalError().write(w)
+		return nil, nil, nil, false
+	}
+	var uc *userContext
+	var refused *userRefusal
+	switch {
+	case err != nil:
+		order = nil
+		uc = &userContext{address: caller}
+		uc.key, refused = b.payingKey(ctx, caller)
+		if refused != nil && refused.code == "unknown_key" {
+			refused = b.unknownKeyOrGrantee(ctx, caller, refused)
 		}
-		signers[strings.ToLower(resolved.signer.Hex())] = appID
+	case order.State != OrderOpen:
+		b.answerGone(w, r, order.AccountID, id)
+		return nil, nil, nil, false
+	case start:
+		uc, refused = b.payerByGrant(ctx, caller, order.ForKey, "start")
+		if refused == nil && uc.key.AccountID != order.AccountID {
+			refused = noGrant("start")
+		}
+	default:
+		uc = &userContext{address: order.KeyID, orderer: caller, granteeApp: order.OrderedByApp, forKey: order.ForKey,
+			key: Key{AccountID: order.AccountID, PrincipalID: order.PrincipalID, KeyID: order.KeyID}}
 	}
-	if appID, ok := signers[strings.ToLower(grantee)]; ok {
-		return appID, true, 0
+	if refused != nil {
+		refused.write(w)
+		return nil, nil, nil, false
 	}
-	if unanswered {
-		return "", false, http.StatusServiceUnavailable
+	body, ok := b.holdUserBody(w, r, m, userBodyLimit)
+	if !ok {
+		return nil, nil, nil, false
 	}
-	return "", false, http.StatusForbidden
+	if order != nil {
+		return uc, order, body, true
+	}
+	order, err = b.findOrderForAccount(ctx, uc.key.AccountID, id)
+	if errors.Is(err, ErrNotFound) {
+		b.answerGone(w, r, uc.key.AccountID, id)
+		return nil, nil, nil, false
+	}
+	if err != nil {
+		internalError().write(w)
+		return nil, nil, nil, false
+	}
+	return uc, order, body, true
 }
+
+// unknownKeyOrGrantee: to an app that somebody allowed, a sandbox it cannot
+// find is gone; "unknown key" would tell it that something is wrong with itself.
+func (b *Broker) unknownKeyOrGrantee(ctx context.Context, caller string, unknown *userRefusal) *userRefusal {
+	known, err := b.Store.GranteeKnown(ctx, caller)
+	if err != nil {
+		return internalError()
+	}
+	if known {
+		return &userRefusal{status: http.StatusNotFound, code: "not_found"}
+	}
+	return unknown
+}
+
+func (b *Broker) answerGone(w http.ResponseWriter, r *http.Request, accountID, id string) {
+	if r.Method == http.MethodDelete {
+		b.answerPendingDelete(w, r.Context(), accountID, id)
+		return
+	}
+	writeUserError(w, http.StatusNotFound, "not_found", nil)
+}
+
+// The routes of the grants themselves keep the provider's words (its wallet
+// route, docs/API_REFERENCE.md "Owner Grants").
 
 func writeGrantJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -99,145 +300,118 @@ func writeGrantJSON(w http.ResponseWriter, status int, v any) {
 	w.Write(writeJSON(status, v))
 }
 
+func badGrant(w http.ResponseWriter, why string) {
+	writeGrantJSON(w, http.StatusBadRequest, map[string]any{"error": why})
+}
+
 func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
-	addr, m, err := b.verifyWallet(r)
-	if errors.Is(err, appauth.ErrMixedAuth) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+	owner, m, ok := b.whoSignedForItself(w, r)
+	if !ok {
 		return
 	}
-	if err != nil {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+	if _, refused := b.payingKey(r.Context(), owner); refused != nil {
+		refused.write(w)
 		return
 	}
-	key, err := b.readKeyUsability(r.Context(), strings.ToLower(addr.Hex()))
-	if err != nil {
-		if errors.Is(err, errKeyMarkUnwritten) {
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return
-		}
-		if errors.Is(err, ErrKeyUnknown) {
-			writeUserError(w, http.StatusForbidden, "unknown_key", nil)
-			return
-		}
-		writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
-		return
-	}
-	if !keyUsableNow(key, b.Now().Unix()) {
-		writeUserError(w, http.StatusForbidden, "key_not_usable", nil)
-		return
-	}
-	body, err := readAllLimit(r, grantBodyLimit)
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
-			return
-		}
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-		return
-	}
-	if !walletBodyMatches(m, body) {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+	body, ok := b.holdUserBody(w, r, m, grantBodyLimit)
+	if !ok {
 		return
 	}
 	now := b.Now().Unix()
-	parsed, perr := parseGrantBody(body, now)
-	if perr != nil {
-		writeGrantJSON(w, http.StatusBadRequest, map[string]any{"error": perr.Error()})
+	wanted, err := parseGrantBody(body, now)
+	if err != nil {
+		badGrant(w, err.Error())
 		return
 	}
-	var signed grantBody
-	if serr := strictDecode(m.Payload, &signed); serr != nil ||
-		!sameActions(signed.Actions, parsed.Actions) || signed.ValidUntil != parsed.ValidUntil {
-		writeGrantJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_request", "field": "payload"})
+	var shown grantBody
+	if err := strictDecode(m.Payload, &shown); err != nil || !slices.Equal(shown.Actions, wanted.Actions) || shown.ValidUntil != wanted.ValidUntil {
+		badField("payload").write(w)
 		return
 	}
-	grantee := m.ResourceID
-	if !common.IsHexAddress(grantee) {
-		writeGrantJSON(w, http.StatusBadRequest, map[string]any{"error": "grantee must be an address"})
+	if !common.IsHexAddress(m.ResourceID) {
+		badGrant(w, "grantee must be an address")
 		return
 	}
-	granteeAddr := common.HexToAddress(grantee)
-	if granteeAddr == (common.Address{}) {
-		writeGrantJSON(w, http.StatusBadRequest, map[string]any{"error": "grantee must not be the zero address"})
+	grantee := lowerAddress(m.ResourceID)
+	if common.HexToAddress(grantee) == (common.Address{}) {
+		badGrant(w, "grantee must not be the zero address")
 		return
 	}
-	if strings.EqualFold(grantee, addr.Hex()) {
-		writeGrantJSON(w, http.StatusBadRequest, map[string]any{"error": "grantee must not be the signer"})
+	if grantee == owner {
+		badGrant(w, "grantee must not be the signer")
 		return
 	}
-	appID, ok, status := b.granteeAppID(r.Context(), grantee)
-	if !ok {
-		if status == http.StatusServiceUnavailable {
-			writeUserError(w, http.StatusServiceUnavailable, "registry_unavailable", nil)
-			return
-		}
-		writeUserError(w, http.StatusForbidden, "grantee_not_allowed", nil)
+	appID, refused := b.appThatMayBeAllowed(r.Context(), grantee)
+	if refused != nil {
+		refused.write(w)
 		return
 	}
-	owner := strings.ToLower(addr.Hex())
-	grant := Grant{
-		Owner: owner, Grantee: strings.ToLower(grantee), AppID: appID,
-		Actions: parsed.Actions, ValidUntil: parsed.ValidUntil, CreatedAt: now,
-	}
+	grant := Grant{Owner: owner, Grantee: grantee, AppID: appID, Actions: wanted.Actions, ValidUntil: wanted.ValidUntil, CreatedAt: now}
 	if err := b.Store.PutGrant(r.Context(), grant); err != nil {
 		zap.L().Error("could not store a grant", zap.String("owner", owner), zap.String("app", appID), zap.Error(err))
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		internalError().write(w)
 		return
 	}
 	writeGrantJSON(w, http.StatusOK, grant)
 }
 
-func sameActions(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
+// appThatMayBeAllowed is which of the named apps signs with this address now.
+func (b *Broker) appThatMayBeAllowed(ctx context.Context, grantee string) (string, *userRefusal) {
+	unanswered := false
+	for _, appID := range b.granteeApps {
+		resolved, err := b.resolveApp(ctx, appID)
+		if err != nil {
+			unanswered = unanswered || !errors.Is(err, ErrAppNotVerified)
+			continue
+		}
+		if strings.EqualFold(resolved.signer.Hex(), grantee) {
+			return appID, nil
 		}
 	}
-	return true
+	if unanswered {
+		return "", &userRefusal{status: http.StatusServiceUnavailable, code: "registry_unavailable"}
+	}
+	return "", &userRefusal{status: http.StatusForbidden, code: "grantee_not_allowed"}
+}
+
+// signedWithoutBody is for the routes that need the signature only: neither a
+// suspended key nor an account service that does not answer keeps anybody from
+// taking a grant back.
+func (b *Broker) signedWithoutBody(w http.ResponseWriter, r *http.Request) (string, *walletMessage, bool) {
+	caller, m, ok := b.whoSignedForItself(w, r)
+	if !ok {
+		return "", nil, false
+	}
+	if !walletBodyMatches(*m, nil) {
+		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+		return "", nil, false
+	}
+	return caller, m, true
 }
 
 func (b *Broker) serveGrantList(w http.ResponseWriter, r *http.Request) {
-	addr, m, err := b.verifyWallet(r)
-	if errors.Is(err, appauth.ErrMixedAuth) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+	owner, _, ok := b.signedWithoutBody(w, r)
+	if !ok {
 		return
 	}
-	if err != nil {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
-		return
-	}
-	if !walletBodyMatches(m, nil) {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
-		return
-	}
-	owner := strings.ToLower(addr.Hex())
 	all, err := b.Store.GrantsOfOwner(r.Context(), owner)
 	if err != nil {
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		internalError().write(w)
 		return
 	}
 	now := b.Now().Unix()
 	live := []Grant{}
 	for _, g := range all {
-		if g.Ended(now) {
-			continue
+		if !g.Ended(now) {
+			live = append(live, g)
 		}
-		live = append(live, g)
 	}
 	writeGrantJSON(w, http.StatusOK, map[string]any{"grants": live})
 }
 
 func (b *Broker) serveGrantRevoke(w http.ResponseWriter, r *http.Request) {
-	addr, m, err := b.verifyWallet(r)
-	if errors.Is(err, appauth.ErrMixedAuth) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-		return
-	}
-	if err != nil {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+	owner, m, ok := b.signedWithoutBody(w, r)
+	if !ok {
 		return
 	}
 	grantee := r.PathValue("grantee")
@@ -246,224 +420,40 @@ func (b *Broker) serveGrantRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !common.IsHexAddress(grantee) {
-		writeGrantJSON(w, http.StatusBadRequest, map[string]any{"error": "grantee must be an address"})
+		badGrant(w, "grantee must be an address")
 		return
 	}
-	if !walletBodyMatches(m, nil) {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
-		return
-	}
-	revoked, err := b.Store.DeleteGrant(r.Context(), strings.ToLower(addr.Hex()), grantee)
+	revoked, err := b.Store.DeleteGrant(r.Context(), owner, lowerAddress(grantee))
 	if err != nil {
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		internalError().write(w)
 		return
 	}
 	writeGrantJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
 }
 
 func (b *Broker) serveGrantLookup(w http.ResponseWriter, r *http.Request) {
-	addr, m, err := b.verifyWallet(r)
-	if errors.Is(err, appauth.ErrMixedAuth) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+	caller, _, ok := b.signedWithoutBody(w, r)
+	if !ok {
 		return
 	}
-	if err != nil {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+	none := func() { writeGrantJSON(w, http.StatusNotFound, map[string]any{"error": "no grant"}) }
+	if !common.IsHexAddress(r.PathValue("owner")) || !common.IsHexAddress(r.PathValue("grantee")) {
+		none()
 		return
 	}
-	if !walletBodyMatches(m, nil) {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
-		return
-	}
-	owner := r.PathValue("owner")
-	grantee := r.PathValue("grantee")
-	if !common.IsHexAddress(owner) || !common.IsHexAddress(grantee) {
-		writeGrantJSON(w, http.StatusNotFound, map[string]any{"error": "no grant"})
-		return
-	}
-	caller := strings.ToLower(addr.Hex())
-	if caller != strings.ToLower(owner) && caller != strings.ToLower(grantee) {
-		writeGrantJSON(w, http.StatusNotFound, map[string]any{"error": "no grant"})
+	owner, grantee := lowerAddress(r.PathValue("owner")), lowerAddress(r.PathValue("grantee"))
+	if caller != owner && caller != grantee {
+		none()
 		return
 	}
 	g, err := b.Store.GetGrant(r.Context(), owner, grantee)
-	if err != nil || g == nil || g.Ended(b.Now().Unix()) {
-		writeGrantJSON(w, http.StatusNotFound, map[string]any{"error": "no grant"})
+	if err != nil {
+		internalError().write(w)
+		return
+	}
+	if g == nil || g.Ended(b.Now().Unix()) {
+		none()
 		return
 	}
 	writeGrantJSON(w, http.StatusOK, g)
 }
-
-func (b *Broker) grantAllows(ctx context.Context, owner, grantee, action string, now int64) bool {
-	g, err := b.Store.GetGrant(ctx, owner, grantee)
-	if err != nil || g == nil {
-		return false
-	}
-	if g.Ended(now) {
-		return false
-	}
-	if action == "" {
-		return true
-	}
-	for _, a := range g.Actions {
-		if a == action {
-			return true
-		}
-	}
-	return false
-}
-
-func onBehalfOfQuery(r *http.Request) (string, bool) {
-	values := r.URL.Query()["on_behalf_of"]
-	if len(values) == 0 {
-		return "", true
-	}
-	return values[0], false
-}
-
-
-type actingRefusal struct {
-	status int
-	body   []byte
-}
-
-func refusal(status int, code string, extra map[string]any) actingRefusal {
-	return actingRefusal{status: status, body: userErrorBody(status, code, extra)}
-}
-
-func writeRefusal(w http.ResponseWriter, ref actingRefusal) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(ref.status)
-	w.Write(ref.body)
-}
-
-type actingContext struct {
-	uc       *userContext
-	onBehalf string
-}
-
-var actingGrantAction = map[string]string{"create": "create", "start": "start", "account": ""}
-
-func (b *Broker) actingFor(ctx context.Context, caller, onBehalf string, wants string) (actingContext, actingRefusal, bool) {
-	onBehalf = strings.ToLower(onBehalf)
-	caller = strings.ToLower(caller)
-	uc := &userContext{address: onBehalf, orderer: caller}
-	if wants == "list" {
-		uc.granteeApp = b.appOfOrderer(ctx, caller)
-		return actingContext{uc: uc, onBehalf: onBehalf}, actingRefusal{}, true
-	}
-	appID := ""
-	if wants == "create" || wants == "start" {
-		resolved, ok, status := b.granteeAppID(ctx, caller)
-		if !ok {
-			if status == http.StatusServiceUnavailable {
-				return actingContext{}, refusal(http.StatusServiceUnavailable, "registry_unavailable", nil), false
-			}
-			return actingContext{}, refusal(http.StatusForbidden, "no_grant", map[string]any{"action": wants}), false
-		}
-		appID = resolved
-	}
-	if !b.grantAllows(ctx, onBehalf, caller, actingGrantAction[wants], b.Now().Unix()) {
-		return actingContext{}, refusal(http.StatusForbidden, "no_grant", map[string]any{"action": wants}), false
-	}
-	key, err := b.readKeyUsability(ctx, onBehalf)
-	if err != nil {
-		if errors.Is(err, errKeyMarkUnwritten) {
-			return actingContext{}, refusal(http.StatusInternalServerError, "internal_error", nil), false
-		}
-		if errors.Is(err, ErrKeyUnknown) {
-			return actingContext{}, refusal(http.StatusForbidden, "unknown_key", nil), false
-		}
-		return actingContext{}, refusal(http.StatusServiceUnavailable, "account_unavailable", nil), false
-	}
-	if !keyUsableNow(key, b.Now().Unix()) {
-		return actingContext{}, refusal(http.StatusForbidden, "key_not_usable", nil), false
-	}
-	uc.key = key
-	uc.granteeApp = appID
-	return actingContext{uc: uc, onBehalf: onBehalf}, actingRefusal{}, true
-}
-
-func (b *Broker) appOfOrderer(ctx context.Context, caller string) string {
-	orders, err := b.Store.ListOrdersByOrderer(ctx, caller, "")
-	if err != nil || len(orders) == 0 {
-		return ""
-	}
-	return orders[0].OrderedByApp
-}
-
-func onBehalfParam(r *http.Request) (string, bool, bool) {
-	values := r.URL.Query()["on_behalf_of"]
-	if len(values) == 0 {
-		return "", false, false
-	}
-	if len(values) > 1 {
-		return "", true, true
-	}
-	return values[0], true, false
-}
-
-func refusedOnBehalf(w http.ResponseWriter) {
-	refusedField(w, "on_behalf_of")
-}
-
-func refusedField(w http.ResponseWriter, field string) {
-	writeUserError(w, http.StatusBadRequest, "bad_request", map[string]any{"field": field})
-}
-
-func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, bodyLimit int64, wants string) (*userContext, []byte, bool) {
-	addr, m, err := b.verifyWallet(r)
-	if err != nil {
-		if errors.Is(err, appauth.ErrMixedAuth) {
-			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-			return nil, nil, false
-		}
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
-		return nil, nil, false
-	}
-	caller := strings.ToLower(addr.Hex())
-	onBehalf, wantsOther, malformed := onBehalfParam(r)
-	if malformed || (wantsOther && (onBehalf == "" || strings.EqualFold(onBehalf, caller) || !common.IsHexAddress(onBehalf))) {
-		refusedOnBehalf(w)
-		return nil, nil, false
-	}
-	if !wantsOther && len(r.URL.Query()["on_behalf_of"]) > 0 {
-		refusedOnBehalf(w)
-		return nil, nil, false
-	}
-	var uc *userContext
-	if !wantsOther {
-		key, kerr := b.readKeyUsability(r.Context(), caller)
-		if kerr != nil {
-			if errors.Is(kerr, errKeyMarkUnwritten) {
-				writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-				return nil, nil, false
-			}
-			if errors.Is(kerr, ErrKeyUnknown) {
-				writeUserError(w, http.StatusForbidden, "unknown_key", nil)
-				return nil, nil, false
-			}
-			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
-			return nil, nil, false
-		}
-		if !keyUsableNow(key, b.Now().Unix()) {
-			writeUserError(w, http.StatusForbidden, "key_not_usable", nil)
-			return nil, nil, false
-		}
-		uc = &userContext{address: caller, key: key}
-	} else {
-		act, ref, ok := b.actingFor(r.Context(), caller, onBehalf, wants)
-		if !ok {
-			writeRefusal(w, ref)
-			return nil, nil, false
-		}
-		uc = act.uc
-		uc.forKey = strings.ToLower(onBehalf)
-	}
-	body, ok := b.holdUserBody(w, r, &m, bodyLimit)
-	if !ok {
-		return nil, nil, false
-	}
-	return uc, body, true
-}
-

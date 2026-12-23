@@ -154,11 +154,12 @@ type Order struct {
 	ClosedAt      int64
 	StopCount     int64
 	StartedAt     int64
-	OrderedBy     string
-	OrderedByApp  string
-	ForKey        string
+	OrderedBy     string // the app signer that placed it for a key, "" when the key did it itself
+	OrderedByApp  string // the app id of that signer
+	ForKey        string // the key that allowed the app
 }
 
+// Grant lets an app order for the key Owner until ValidUntil.
 type Grant struct {
 	Owner      string   `json:"owner"`
 	Grantee    string   `json:"grantee"`
@@ -169,7 +170,7 @@ type Grant struct {
 }
 
 func (g Grant) Ended(now int64) bool {
-	return g.ValidUntil > 0 && g.ValidUntil <= now
+	return g.ValidUntil <= now
 }
 
 type OrderWindowKey struct {
@@ -386,8 +387,7 @@ type Store interface {
 	GrantsOfOwner(ctx context.Context, owner string) ([]Grant, error)
 	GranteeKnown(ctx context.Context, grantee string) (bool, error)
 	FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error)
-	ListOrdersByOrderer(ctx context.Context, orderer, forKey string, states ...OrderState) ([]Order, error)
-	PendingDeleteOfOrderer(ctx context.Context, orderer, sandboxID string) (bool, error)
+	OpenOrdersFor(ctx context.Context, orderer, forKey string) ([]Order, error)
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error
 	KeyUnusable(ctx context.Context, keyID string) (bool, error)

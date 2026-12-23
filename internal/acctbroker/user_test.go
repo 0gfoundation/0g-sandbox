@@ -43,7 +43,7 @@ func (s *stubAccount) LookupKey(ctx context.Context, address string) (Key, error
 	}
 	k, ok := s.keys[strings.ToLower(address)]
 	if !ok {
-		return Key{}, errors.New("unknown key")
+		return Key{}, ErrKeyUnknown
 	}
 	return k, nil
 }

@@ -21,8 +21,8 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(writeJSON(http.StatusOK, map[string]any{
-			"serve":  verdict.Serve,
-			"reason": verdict.Reason,
+			"serve":       verdict.Serve,
+			"reason":      verdict.Reason,
 			"left_micros": verdictLeft(verdict),
 		}))
 		return

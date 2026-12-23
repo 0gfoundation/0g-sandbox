@@ -97,34 +97,16 @@ func writeUserError(w http.ResponseWriter, status int, code string, extra map[st
 }
 
 func (b *Broker) authenticateMessage(w http.ResponseWriter, r *http.Request) (*userContext, *walletMessage, bool) {
-	addr, m, err := b.verifyWallet(r)
-	if errors.Is(err, appauth.ErrMixedAuth) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+	caller, m, ok := b.whoSigned(w, r)
+	if !ok {
 		return nil, nil, false
 	}
-	if err != nil {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+	key, refused := b.payingKey(r.Context(), caller)
+	if refused != nil {
+		refused.write(w)
 		return nil, nil, false
 	}
-	address := strings.ToLower(addr.Hex())
-	key, err := b.readKeyUsability(r.Context(), address)
-	if err != nil {
-		if errors.Is(err, errKeyMarkUnwritten) {
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return nil, nil, false
-		}
-		if errors.Is(err, ErrKeyUnknown) {
-			writeUserError(w, http.StatusForbidden, "unknown_key", nil)
-			return nil, nil, false
-		}
-		writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
-		return nil, nil, false
-	}
-	if !keyUsableNow(key, b.Now().Unix()) {
-		writeUserError(w, http.StatusForbidden, "key_not_usable", nil)
-		return nil, nil, false
-	}
-	return &userContext{address: address, key: key}, &m, true
+	return &userContext{address: caller, key: key}, m, true
 }
 
 func (b *Broker) holdUserBody(w http.ResponseWriter, r *http.Request, m *walletMessage, bodyLimit int64) ([]byte, bool) {
@@ -357,17 +339,13 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			}
 			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload)
 		}()
-		if err == nil && uc.granteeApp != "" {
-			zap.L().Info("a grantee placed an order for a key",
-				zap.String("app", uc.granteeApp), zap.String("action", "create"),
-				zap.String("order", orderID), zap.String("key", uc.address))
-		}
 		if err != nil {
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
 		if cover.Short {
 			return insufficientBalanceBody(cover), http.StatusForbidden
 		}
+		logGrantee(uc, "create", orderID)
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodPost, "/api/sandbox", forwardBody, payload)
 		if err != nil {
 			status = 0
@@ -702,21 +680,8 @@ func startRefused(status int, err error) bool {
 }
 
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
-	addr, m, err := b.verifyWallet(r)
-	if err != nil {
-		if errors.Is(err, appauth.ErrMixedAuth) {
-			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-			return
-		}
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
-		return
-	}
-	if _, present, malformed := onBehalfParam(r); malformed || present {
-		refusedOnBehalf(w)
-		return
-	}
-	caller := strings.ToLower(addr.Hex())
-	uc, order, body, ok := b.userAndOrderFor(w, r, caller, m)
+	start := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start")
+	uc, order, body, ok := b.payerAndOrder(w, r, start)
 	if !ok {
 		return
 	}
@@ -743,7 +708,6 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"principal_id": uc.key.PrincipalID,
 		"key_id":       uc.key.KeyID,
 	}
-	start := r.Method == http.MethodPost && strings.HasSuffix(forwardPath, "/start")
 	if start && listing.CodeReadAt > 0 && !listing.CodeApproved {
 		writeUserError(w, http.StatusForbidden, "provider_code_not_approved", nil)
 		return
@@ -796,6 +760,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			writeUserError(w, http.StatusNotFound, "not_found", nil)
 			return
 		}
+		logGrantee(uc, "start", order.ID)
 	}
 	payloadJSON, _ := json.Marshal(payload)
 	fwdBody := body
