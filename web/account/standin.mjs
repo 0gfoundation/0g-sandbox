@@ -32,13 +32,18 @@ const files = {
 const walletScript = (who) => `(() => {
   const who = ${JSON.stringify(who)};
   if (who === 'none') return;
-  const wallet = new ethers.Wallet(${JSON.stringify(keyOf(who === 'admin' ? 'admin' : 'user'))});
+  const wallets = ${JSON.stringify({ user: keyOf('user'), admin: keyOf('admin') })};
+  let wallet = new ethers.Wallet(wallets[who === 'admin' ? 'admin' : 'user']);
+  const heard = {};
   let open = sessionStorage.getItem('standin-connected') === '1';
   const refuse = () => Object.assign(new Error('User rejected the request.'), { code: 4001 });
   const human = () => new Promise((done) => setTimeout(done, 600));
   const provider = {
     signatures: 0,
-    on() {}, removeListener() {},
+    on(name, call) { (heard[name] ??= new Set()).add(call); return provider; },
+    removeListener(name, call) { heard[name]?.delete(call); return provider; },
+    // What a person does in the wallet itself: ethereum.switchTo('admin') or ethereum.switchTo('user') in the console.
+    switchTo(to) { wallet = new ethers.Wallet(wallets[to]); if (open) for (const call of heard.accountsChanged ?? []) call([wallet.address]); },
     async request({ method, params = [] }) {
       if (method === 'eth_accounts') return open ? [wallet.address] : [];
       if (method === 'eth_chainId') return '0x40da';
@@ -60,8 +65,9 @@ const walletScript = (who) => `(() => {
     },
   };
   window.ethereum = provider;
+  const uuid = crypto.randomUUID();
   const announce = () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({
-    info: { uuid: '6c1f2f0e-0000-4000-8000-000000000001', name: 'Stand-in Wallet', icon: 'data:,', rdns: 'example.standin' }, provider }) }));
+    info: { uuid, name: 'Stand-in Wallet', icon: 'data:,', rdns: 'example.standin' }, provider }) }));
   window.addEventListener('eip6963:requestProvider', announce);
   announce();
 })();`;
@@ -157,7 +163,7 @@ export function standin() {
   function create(w, scene, body) {
     if (scene === 'broke') return [403, { error: 'insufficient_balance', needed_micros: 13810, left_micros: 4200 }];
     if (scene === 'unanswered') return [504, { error: 'create_unanswered', provider_app_id: w.listings[0].app_id }];
-    if (scene === 'refused') return [409, { error: 'no_provider', excluded: { price: 2, sealed_only: 1 } }];
+    if (scene === 'refused') return [409, { error: 'no_provider', excluded: { max_hourly: 2, sealed: 1 } }];
     const offers = w.listings.filter((l) => l.state === 'listed' && (!body.provider_app_id || l.app_id === body.provider_app_id) && (body.sealed || !l.sealed_only))
       .flatMap((l) => l.snapshots.filter((s) => s.name === body.snapshot).map((s) => ({ l, s })))
       .filter(({ s }) => body.max_hourly_micros === undefined || micros(s) <= body.max_hourly_micros).sort((a, b) => micros(a.s) - micros(b.s));

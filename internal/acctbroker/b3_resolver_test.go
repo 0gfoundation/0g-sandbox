@@ -108,7 +108,7 @@ func TestB3FiftyConcurrentExpiredReportsShareOneLookup(t *testing.T) {
 func TestB3NoLookupInsideARequestAfterTheFirst(t *testing.T) {
 	f := newHTTPUsageFixture(t)
 	provSigner := crypto.PubkeyToAddress(f.provKey.PublicKey)
-	res := &b3Resolver{delay: 400 * time.Millisecond, signers: map[string]common.Address{"prov-1": provSigner}, lifetime: 300 * time.Second}
+	res := &b3Resolver{delay: 2 * time.Second, signers: map[string]common.Address{"prov-1": provSigner}, lifetime: 300 * time.Second}
 	f.br.Resolver = res
 
 	window := alignedNow() - 60
