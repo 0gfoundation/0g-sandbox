@@ -23,6 +23,10 @@ var (
 
 	strangerSilence = 7 * 24 * time.Hour
 	strangerAlive   = 25 * time.Minute
+
+	// One that gives another address during every check must not keep the pass
+	// over all providers from ending.
+	addressesInARow = 3
 )
 
 // finding is what one check has read about a provider. What is nil or empty was
@@ -60,8 +64,11 @@ func (b *Broker) readCode(ctx context.Context, l Listing) (*codeReading, error) 
 		return &codeReading{running: l.RunningCode, at: now, name: codeUnchecked, approved: true}, nil
 	}
 	running, err := b.CodeReader.RunningCode(ctx, l.AppID)
-	if err == nil {
+	switch {
+	case err == nil:
 		return b.judgeCode(running, now), nil
+	case errors.Is(err, appcode.ErrTooMuch):
+		return &codeReading{at: now, why: appcode.ErrTooMuch.Error()}, nil
 	}
 	if errors.Is(err, ErrAppNotVerified) || len(l.RunningCode.Nodes) == 0 || now-l.CodeReadAt >= int64(codeGrace/time.Second) {
 		return nil, err
@@ -185,7 +192,7 @@ func (b *Broker) check(ctx context.Context, appID, url string, failureCounts boo
 		return
 	}
 	defer b.releaseCheck(appID)
-	for {
+	for range addressesInARow {
 		l, err := b.Store.GetListing(ctx, appID)
 		if err != nil {
 			zap.L().Warn("could not read a provider that was to be checked", zap.String("app", appID), zap.Error(err))
@@ -264,11 +271,15 @@ func (b *Broker) storeFinding(ctx context.Context, l Listing, url string, f find
 			b.tellAdmin(ctx, l, w, f)
 			return
 		}
-		// An admin has decided in the meantime. What was read holds for the new row too.
+		// An admin has decided in the meantime. What was read holds for the new row
+		// too, but not the owner: the admission has asked for it after this check.
 		fresh, err := b.Store.GetListing(ctx, l.AppID)
 		if err != nil {
 			zap.L().Warn("a provider went away during its check", zap.String("app", l.AppID), zap.Error(err))
 			return
+		}
+		if fresh.AdmissionOwner != l.AdmissionOwner {
+			f.owner = fresh.AdmissionOwner
 		}
 		l = *fresh
 	}
@@ -293,18 +304,22 @@ func (b *Broker) setLookupFailures(appID string, fails int) {
 	b.listingFails[appID] = fails
 }
 
+func (b *Broker) tellSuspended(before Listing, after CheckWrite) {
+	if before.Admission == AdmissionAdmitted && after.Suspended && !before.Suspended {
+		b.alertNow(alert.KindListingSuspended, "a provider was suspended",
+			map[string]any{"app": before.AppID, "note": after.Note, "code_note": after.CodeNote, "event": after.Note})
+	}
+}
+
 // tellAdmin raises the alerts of one check. A provider that nobody has let in
 // can only say that it waits.
 func (b *Broker) tellAdmin(ctx context.Context, before Listing, after CheckWrite, f finding) {
 	appID, wasIn := before.AppID, before.Admission == AdmissionAdmitted
-	if wasIn && after.Suspended && !before.Suspended {
-		b.alertNow(alert.KindListingSuspended, "a provider was suspended",
-			map[string]any{"app": appID, "note": after.Note, "code_note": after.CodeNote})
-	}
+	b.tellSuspended(before, after)
 	if wasIn && f.code != nil && before.CodeReadAt > 0 {
-		if others := newOtherApps(before.RunningCode, f.code.running); len(others) > 0 {
+		if others := strings.Join(newOtherApps(before.RunningCode, f.code.running), ", "); others != "" {
 			b.alertNow(alert.KindProviderOtherApp, "a machine of a provider started another app",
-				map[string]any{"app": appID, "other": strings.Join(others, ", ")})
+				map[string]any{"app": appID, "other": others, "event": others})
 		}
 	}
 	if after.Admission != AdmissionPending {
@@ -318,7 +333,7 @@ func (b *Broker) tellAdmin(ctx context.Context, before Listing, after CheckWrite
 		return
 	}
 	if (wasIn || f.good()) && b.waits(appID, true) {
-		details := map[string]any{"app": appID, "owner": after.Owner, "code": after.Code}
+		details := map[string]any{"app": appID, "owner": after.Owner, "code": after.Code, "event": after.Owner}
 		if wasIn || before.AdmissionOwner != "" {
 			details["note"] = noteOwnerChanged
 		}

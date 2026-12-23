@@ -111,7 +111,7 @@ func TestEveryProviderThatHasCheckedInMaySayThatItIsAlive(t *testing.T) {
 		app        string
 		empty, all int
 	}{
-		{"listed", 200, 200}, {"stopped", 200, 401}, {"waiting", 200, 401}, {"unknown", 401, 401},
+		{"listed", 200, 200}, {"stopped", 200, 200}, {"waiting", 200, 401}, {"unknown", 401, 401},
 	} {
 		if status, body := w.report(t, tc.app, empty); status != tc.empty || status == 200 && body != `{"sandboxes":{}}` {
 			t.Errorf("%s, no items: %d %s", tc.app, status, body)

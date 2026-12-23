@@ -128,6 +128,13 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 		b.abandonPlacing(saveCtx, pf.OrderID, now)
 		return
 	}
+	// The body carries the customer's env, so it is not repeated to a provider that
+	// may get no new order. The order is given up in time, and the sandbox, if there
+	// is one, is deleted when it is reported.
+	if listing.State != ListingListed {
+		b.retryPlacingForward(saveCtx, pf)
+		return
+	}
 	status, respBody, err := b.ProviderGateway.Forward(ctx, listing, http.MethodPost, "/api/sandbox", pf.ForwardBody, pf.Payload)
 	if err != nil {
 		b.retryPlacingForward(saveCtx, pf)

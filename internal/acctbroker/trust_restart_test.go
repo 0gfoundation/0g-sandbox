@@ -172,7 +172,7 @@ func TestStoppedProviderGetsNoNewOrder(t *testing.T) {
 	}
 }
 
-func TestStoppedProviderReportsWhileOpenThen401AfterClose(t *testing.T) {
+func TestAStoppedProviderStillReportsAMinuteBeforeTheClose(t *testing.T) {
 	f := newTrustFixture(t)
 	if err := f.br.RebuildTrust(context.Background()); err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestStoppedProviderReportsWhileOpenThen401AfterClose(t *testing.T) {
 	if code := f.postReport(wsBase-60, true); code != http.StatusOK {
 		t.Fatalf("open-order report after delist: code %d", code)
 	}
-	if code := f.postReport(wsBase-120, false); code != http.StatusUnauthorized {
-		t.Fatalf("report after order closed: code %d", code)
+	if code := f.postReport(wsBase-120, false); code != http.StatusOK {
+		t.Fatalf("a minute before the close that comes after it: code %d", code)
 	}
 }

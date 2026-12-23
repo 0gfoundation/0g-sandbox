@@ -66,6 +66,24 @@ func (s *Scan) clientFor(pin string) (*http.Client, error) {
 	return c, nil
 }
 
+// ErrTooMuch is the one error of Running that is a fact about the application.
+var ErrTooMuch = errors.New("it has started more different code than can be judged")
+
+// readingLimit is the number of images and files in all starts together. A start
+// of the sandbox provider names about 25, and a restart of the same code adds none.
+var readingLimit = 5000
+
+func (r Running) size() int {
+	n := 0
+	for _, node := range r.Nodes {
+		n += len(node.Others)
+		for _, s := range node.Starts {
+			n += 1 + len(s.Images) + len(s.Files)
+		}
+	}
+	return n
+}
+
 // Running reads what every node has started since it booted. An error says that
 // the scan could not be read, never that the code is wrong.
 func (s *Scan) Running(ctx context.Context, scanURL, scanPin, appID string, nodes []string) (Running, error) {
@@ -95,6 +113,9 @@ func (s *Scan) Running(ctx context.Context, scanURL, scanPin, appID string, node
 		slices.Sort(node.Others)
 		node.Others = slices.Compact(node.Others)
 		out.Nodes = append(out.Nodes, node)
+		if out.size() > readingLimit {
+			return Running{}, ErrTooMuch
+		}
 	}
 	return out, nil
 }

@@ -42,12 +42,13 @@ type OwnerReader interface {
 	AppOwner(ctx context.Context, appID string) (common.Address, error)
 }
 
-// takesReportsFrom: usage may come from a provider that is listed or has open
-// orders. A report without items only says that the provider is alive, so every
-// provider that has checked in may send it.
+// takesReportsFrom: usage may come from every provider that was ever let in, also
+// for the last minutes of an order that is closed by now; each item is held
+// against its order. A report without items only says that the provider is alive,
+// so every provider that has checked in may send it.
 func (b *Broker) takesReportsFrom(ctx context.Context, appID string, empty bool) bool {
 	l, err := b.Store.GetListing(ctx, appID)
-	if err == nil && (empty || l.State == ListingListed) {
+	if err == nil && (empty || !l.neverAdmitted()) {
 		return true
 	}
 	open, err := b.Store.ProviderHasOpenOrders(ctx, appID)
@@ -295,6 +296,7 @@ type Broker struct {
 	ownerMu       sync.Mutex
 	ownerCache    map[string]ownerEntry
 	ownerCacheTTL time.Duration
+	checkinRest   time.Duration
 	resolverLease time.Duration
 }
 
@@ -314,7 +316,8 @@ func NewBroker(store Store, appID string, chainID int64, registry string, resolv
 		Now:                now,
 		resolverCache:      map[string]resolvedApp{},
 		ownerCache:         map[string]ownerEntry{},
-		ownerCacheTTL:      10 * time.Minute,
+		ownerCacheTTL:      checkEvery / 2,
+		checkinRest:        20 * time.Second,
 		resolverLease:      10 * time.Minute,
 	}
 }

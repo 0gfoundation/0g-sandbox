@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -330,5 +331,25 @@ func TestScanGivesUpInTime(t *testing.T) {
 	began := time.Now()
 	if _, err := (&Scan{PerCall: 50 * time.Millisecond}).Running(context.Background(), st.URL, st.pin(), scanApp, []string{scanNode}); err == nil || time.Since(began) > 5*time.Second {
 		t.Fatalf("after %s: %v", time.Since(began), err)
+	}
+}
+
+func TestAReadingHasALimit(t *testing.T) {
+	st := newScanStub(t, "")
+	r, err := st.running()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(old int) { readingLimit = old }(readingLimit)
+	readingLimit = r.size()
+	if _, err := st.running(); err != nil {
+		t.Fatalf("a reading of just the limit: %v", err)
+	}
+	readingLimit--
+	if _, err := st.running(); !errors.Is(err, ErrTooMuch) {
+		t.Fatalf("one more than the limit: %v", err)
+	}
+	if r.size() < 60 {
+		t.Fatalf("the size of a real reading is %d", r.size())
 	}
 }

@@ -45,6 +45,7 @@ func (b *Broker) RejudgeStoredCode(ctx context.Context) error {
 		if !stored {
 			return fmt.Errorf("judge the code of %s again: its row changed before the port opened", l.AppID)
 		}
+		b.tellSuspended(l, w)
 	}
 	return nil
 }

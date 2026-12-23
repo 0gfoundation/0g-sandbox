@@ -76,8 +76,11 @@ func (b *Broker) serveCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	b.checkNow(ctx, appID, url)
 	l, err := b.Store.GetListing(ctx, appID)
+	if err == nil && !b.checkedJustNow(l, url) {
+		b.checkNow(ctx, appID, url)
+		l, err = b.Store.GetListing(ctx, appID)
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
@@ -85,6 +88,13 @@ func (b *Broker) serveCheckin(w http.ResponseWriter, r *http.Request) {
 	w.Write(writeJSON(http.StatusOK, map[string]any{
 		"app_id": l.AppID, "state": string(l.State), "note": l.ShownNote(), "code": l.Code,
 	}))
+}
+
+// checkedJustNow: one that checks in all the time costs the scan and the registry
+// no more than one that does it now and then.
+func (b *Broker) checkedJustNow(l *Listing, url string) bool {
+	age := b.Now().Unix() - l.CheckedAt
+	return url == l.URL && age >= 0 && age < int64(b.checkinRest/time.Second)
 }
 
 // acceptCheckin proves who sends a check-in and keeps its time. Anybody can send
