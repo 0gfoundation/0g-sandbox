@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -318,4 +319,72 @@ func TestCheckinsInARowAreCheckedOnce(t *testing.T) {
 	if n := asked("https://prov-1.example"); n != 1 {
 		t.Errorf("20 s after the last check: %d readings", n)
 	}
+}
+
+func TestAnAdmissionLooksAtTheCodeWhenTheLastLookIsOld(t *testing.T) {
+	for _, tc := range []struct {
+		name, note string
+		code       func(c *e2Code)
+		status     int
+	}{
+		{"it still runs approved code", "", func(*e2Code) {}, http.StatusOK},
+		{"it runs other code now", "node-1: ", func(c *e2Code) { c.running = e3WrongRunning() }, http.StatusConflict},
+		{"the scan does not answer", noteCodeUnreadable, func(c *e2Code) { c.err = errors.New("down") }, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAdminWorld(t)
+			f.e4wired(t, "prov-1", false)
+			l, _ := f.store.GetListing(context.Background(), "prov-1")
+			f.br.InfoClient.(*e3Info).infos[l.URL] = goodInfo()
+			f.br.checkNow(context.Background(), "prov-1", "")
+			if _, err := f.store.exec(context.Background(), `UPDATE listings SET code_read_at=code_read_at-600`); err != nil {
+				t.Fatal(err)
+			}
+			tc.code(f.code)
+			code, body := f.admit(t, "prov-1", f.owners.owners["prov-1"])
+			if code != tc.status {
+				t.Fatalf("%d %v", code, body)
+			}
+			l, _ = f.store.GetListing(context.Background(), "prov-1")
+			if tc.status == http.StatusOK {
+				if l.State != ListingListed || f.br.codeReadLongAgo(l) {
+					t.Fatalf("%s, its code was read at %d", l.State, l.CodeReadAt)
+				}
+				return
+			}
+			if note, _ := body["note"].(string); body["error"] != "code_not_approved" || !strings.HasPrefix(note, tc.note) || l.Admission != AdmissionPending {
+				t.Fatalf("%v, admission %s", body, l.Admission)
+			}
+		})
+	}
+}
+
+func TestAProvidersAddressLeavesNothingBehind(t *testing.T) {
+	var open atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{}`)) }))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}
+	srv.StartTLS()
+	defer srv.Close()
+	client := &HTTPInfoClient{Pinned: true, dialOverride: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}}
+	var asked sync.WaitGroup
+	for i := range 40 {
+		asked.Add(1)
+		go func() {
+			defer asked.Done()
+			if _, err := client.FetchInfo(context.Background(), fmt.Sprintf("https://p%d.example", i), []string{pinOf(t, srv.Certificate())}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	asked.Wait()
+	waitFor(t, func() bool { return open.Load() == 0 })
 }

@@ -219,6 +219,12 @@ func (b *Broker) providerOf(w http.ResponseWriter, r *http.Request) *Listing {
 	return l
 }
 
+// codeReadLongAgo: one that has fallen silent is not checked any more, and may run
+// other code than days ago.
+func (b *Broker) codeReadLongAgo(l *Listing) bool {
+	return b.Now().Unix()-l.CodeReadAt >= int64(codeGrace/time.Second)
+}
+
 // serveAdmit lets a provider in, for the owner that the admin saw: the registry
 // is asked at this moment, so nobody who took the app over since gets in.
 func (b *Broker) serveAdmit(w http.ResponseWriter, r *http.Request, admin string, body []byte) {
@@ -233,7 +239,18 @@ func (b *Broker) serveAdmit(w http.ResponseWriter, r *http.Request, admin string
 	if l == nil {
 		return
 	}
-	if !l.CodeApproved {
+	ctx := context.WithoutCancel(r.Context())
+	if b.codeReadLongAgo(l) {
+		b.checkNow(ctx, l.AppID, "")
+		if l = b.providerOf(w, r); l == nil {
+			return
+		}
+	}
+	switch {
+	case b.codeReadLongAgo(l):
+		writeUserError(w, http.StatusConflict, "code_not_approved", map[string]any{"note": noteCodeUnreadable})
+		return
+	case !l.CodeApproved:
 		writeUserError(w, http.StatusConflict, "code_not_approved", map[string]any{"note": l.CodeNote})
 		return
 	}
@@ -248,11 +265,10 @@ func (b *Broker) serveAdmit(w http.ResponseWriter, r *http.Request, admin string
 		return
 	case owner != common.HexToAddress(sub.Owner):
 		// The list shall name the new owner when the admin looks again.
-		go b.checkNow(context.WithoutCancel(r.Context()), l.AppID, "")
+		go b.checkNow(ctx, l.AppID, "")
 		writeUserError(w, http.StatusConflict, "owner_changed", map[string]any{"owner": strings.ToLower(owner.Hex())})
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
 	if _, err := b.Store.AdmitListing(ctx, l.AppID, admin, strings.ToLower(owner.Hex()), b.Now().Unix()); err != nil {
 		zap.L().Error("could not store an admission", zap.String("app", l.AppID), zap.Error(err))
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)

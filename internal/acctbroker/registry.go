@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -65,56 +64,57 @@ func (c *ChainOwnerReader) Close() error {
 }
 
 type HTTPInfoClient struct {
-	Pinned        bool
-	Timeout       time.Duration
-	Client        *http.Client
-	dialOverride  func(ctx context.Context, network, addr string) (net.Conn, error)
-	mu            *sync.Mutex
-	pinnedMap     map[string]string
-	pinnedClients map[string]*http.Client
+	Pinned       bool
+	Timeout      time.Duration
+	Client       *http.Client
+	dialOverride func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-func (h *HTTPInfoClient) transportClient(url string, pins []string) (*http.Client, error) {
-	h.ensureMu()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.pinnedClients == nil {
-		h.pinnedClients = map[string]*http.Client{}
-		h.pinnedMap = map[string]string{}
+// clientFor keeps nothing for the next request: a provider is asked every few
+// minutes, and anybody can name one new address after the other.
+func (h *HTTPInfoClient) clientFor(url string, pins []string) (*http.Client, error) {
+	if h.Client != nil {
+		return h.Client, nil
 	}
-	key := strings.Join(pins, ",")
-	if c, ok := h.pinnedClients[url]; ok && h.pinnedMap[url] == key {
-		return c, nil
-	}
-	if old, ok := h.pinnedClients[url]; ok {
-		if tr, ok := old.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
+	transport := &http.Transport{DisableKeepAlives: true}
+	if h.Pinned {
+		if err := validateProviderURL(url); err != nil {
+			return nil, err
+		}
+		if len(pins) == 0 {
+			return nil, errNoTLSPins
+		}
+		pinned, err := appauth.PinnedTLSConfig(pins)
+		if err != nil {
+			return nil, err
+		}
+		transport.TLSClientConfig, transport.TLSHandshakeTimeout = pinned, h.Timeout
+		transport.DialContext = guardedDialer().DialContext
+		if h.dialOverride != nil {
+			transport.DialContext = h.dialOverride
 		}
 	}
-	pinCfg, err := appauth.PinnedTLSConfig(pins)
+	return &http.Client{Transport: transport, Timeout: providerReadLimit, CheckRedirect: noRedirect}, nil
+}
+
+func (h *HTTPInfoClient) read(ctx context.Context, url, path string, pins []string, limit int64) ([]byte, error) {
+	client, err := h.clientFor(url, pins)
 	if err != nil {
 		return nil, err
 	}
-	transport := &http.Transport{TLSClientConfig: pinCfg}
-	transport.IdleConnTimeout = 90 * time.Second
-	if h.dialOverride != nil {
-		transport.DialContext = h.dialOverride
-	} else {
-		transport.DialContext = guardedDialer().DialContext
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+path, nil)
+	if err != nil {
+		return nil, err
 	}
-	if h.Timeout > 0 {
-		transport.TLSHandshakeTimeout = h.Timeout
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
 	}
-	c := &http.Client{Transport: transport, Timeout: providerReadLimit, CheckRedirect: noRedirect}
-	h.pinnedClients[url] = c
-	h.pinnedMap[url] = key
-	return c, nil
-}
-
-func (h *HTTPInfoClient) ensureMu() {
-	if h.mu == nil {
-		h.mu = &sync.Mutex{}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("acctbroker: %s status %d", path, resp.StatusCode)
 	}
+	return readLimitedBody(resp.Body, limit)
 }
 
 type providerInfoBody struct {
@@ -133,42 +133,11 @@ var (
 )
 
 func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error) {
-	var client *http.Client
-	var err error
-	switch {
-	case h.Client != nil:
-		client = h.Client
-	case h.Pinned:
-		if err := validateProviderURL(url); err != nil {
-			return nil, err
-		}
-		if len(pins) == 0 {
-			return nil, errNoTLSPins
-		}
-		client, err = h.transportClient(url, pins)
-		if err != nil {
-			return nil, err
-		}
-	default:
-		client = &http.Client{Transport: &http.Transport{}, Timeout: providerReadLimit, CheckRedirect: noRedirect}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/info", nil)
+	raw, err := h.read(ctx, url, "/api/info", pins, infoBodyLimit)
 	if err != nil {
 		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("acctbroker: /api/info status %d", resp.StatusCode)
 	}
 	var body providerInfoBody
-	raw, err := readLimitedBody(resp.Body, infoBodyLimit)
-	if err != nil {
-		return nil, err
-	}
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
 	}
@@ -190,38 +159,7 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 }
 
 func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []string) ([]SnapshotSize, error) {
-	var client *http.Client
-	var err error
-	switch {
-	case h.Client != nil:
-		client = h.Client
-	case h.Pinned:
-		if err := validateProviderURL(url); err != nil {
-			return nil, err
-		}
-		if len(pins) == 0 {
-			return nil, errNoTLSPins
-		}
-		client, err = h.transportClient(url, pins)
-		if err != nil {
-			return nil, err
-		}
-	default:
-		client = &http.Client{Transport: &http.Transport{}, Timeout: providerReadLimit, CheckRedirect: noRedirect}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/snapshots", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("acctbroker: /api/snapshots status %d", resp.StatusCode)
-	}
-	body, err := readLimitedBody(resp.Body, snapshotBodyLimit)
+	body, err := h.read(ctx, url, "/api/snapshots", pins, snapshotBodyLimit)
 	if err != nil {
 		return nil, err
 	}
