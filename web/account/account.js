@@ -67,12 +67,13 @@ async function jfetch(url, options = {}) {
   return { status: res.status, json, ok: res.ok && json !== null };
 }
 
-async function signedFetch({ method, target, body }) {
+async function signedFetch({ method, target, body, onSigned }) {
   if (!S.wallet || !S.address) throw Object.assign(new Error('no wallet'), { code: 4001 });
   const bodyText = body === undefined ? '' : JSON.stringify(body);
   const sha = bodyText.length ? hex(await crypto.subtle.digest('SHA-256', encoder.encode(bodyText))) : EMPTY_SHA;
   const message = requestMessage({ method, target, bodySha256: sha, signer: S.signer, nonce: randNonce(), now: S.brokerNow });
   const signature = await S.wallet.provider.request({ method: 'personal_sign', params: ['0x' + hex(encoder.encode(message)), S.address] });
+  if (onSigned) onSigned();
   const headers = {
     'X-Wallet-Address': S.address,
     'X-Signed-Message': btoa(String.fromCharCode(...encoder.encode(message))),
@@ -268,6 +269,7 @@ function loadBtn(text, fn) {
     } catch (err) {
       if (isDeclined(err)) {
         announceLive('Not signed. Nothing was changed.');
+        S[S.current].phase = 'declined';
         render();
       } else {
         const st = S.current === 'admin' ? S.admin : S.acct;
@@ -282,12 +284,16 @@ function loadBtn(text, fn) {
 
 async function loadData(view, waitBtn) {
   const st = S[view];
-  const text = waitBtn ? waitBtn.textContent : null;
-  st.phase = waitBtn && st.data ? st.phase : 'loading';
+  st.refreshing = true;
+  if (!st.data) st.phase = 'loading';
   render();
   let answer;
-  if (view === 'acct') answer = await signedFetch({ method: 'GET', target: '/v1/account' });
-  else answer = await signedFetch({ method: 'GET', target: '/v1/admin/providers' });
+  try {
+    if (view === 'acct') answer = await signedFetch({ method: 'GET', target: '/v1/account' });
+    else answer = await signedFetch({ method: 'GET', target: '/v1/admin/providers' });
+  } finally {
+    st.refreshing = false;
+  }
   if (!answer.json || answer.json.error) {
     st.phase = 'failed';
     st.message = errorSentence({ status: answer.status, json: answer.json, address: S.address });
@@ -295,6 +301,8 @@ async function loadData(view, waitBtn) {
   } else {
     st.data = answer.json;
     st.phase = 'loaded';
+    st.shown = 100;
+    st.expanded = new Set();
   }
   render();
 }
@@ -487,9 +495,243 @@ function adminNoteView() {
 }
 
 function sandboxesView() {
-  const parts = el('div', {});
-  parts.append(...viewGate('acct'));
-  return parts;
+  const st = S.acct;
+  const gate = viewGate('acct');
+  if (!st.data) {
+    const wrap = el('div', {}, el('div', { class: 'view-head' }, el('h1', { class: 'view-title', text: 'My sandboxes' })));
+    wrap.append(...gate);
+    if (st.phase === 'loading' || st.phase === 'gate' || st.phase === 'declined' || st.phase === 'failed') return wrap;
+    return wrap;
+  }
+  const account = st.data;
+  const sandboxes = st.data.sandboxes ?? [];
+  const asOf = S.brokerAt ? clockTime(S.brokerAt) : '';
+  const head = el('div', { class: 'view-head' },
+    el('div', { class: 'headline' },
+      el('h1', { class: 'view-title', text: 'My sandboxes' }),
+      asOf ? el('span', { class: 'asof', title: S.brokerAt ? fullLocal(S.brokerAt) : '' }, `as of ${asOf}`) : null,
+      el('button', {
+        class: 'btn small', type: 'button', text: st.refreshing ? 'Refreshing…' : 'Refresh', disabled: st.refreshing,
+        onclick: () => { st.shown = 100; loadData('acct'); },
+      }),
+      el('button', { class: 'btn primary small', type: 'button', text: 'New sandbox', onclick: () => openCreateDialog(null) })));
+  const stats = el('div', { class: 'stats' },
+    statBlock('Left to spend', account.left_micros === null || account.left_micros === undefined ? 'No limit set' : sumMoney(account.left_micros)),
+    statBlock('Running now', `${money(account.running_hourly_micros ?? 0)} per hour`),
+    statBlock('Today', sumMoney(account.spent?.today_micros ?? 0)),
+    statBlock('This month', sumMoney(account.spent?.month_micros ?? 0)));
+  const wrap = el('div', {}, head);
+  if (st.refreshing) wrap.append(el('p', { class: 'view-note', text: 'Refreshing…' }));
+  if (st.phase === 'failed' && st.data) {
+    wrap.append(el('div', { class: 'msg bad' }, el('span', {}, el('bdi', { text: st.message }))));
+  }
+  if (account.serve === false) {
+    wrap.append(el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `Your account cannot start sandboxes now: ${account.reason || 'no reason given'}` }))));
+  }
+  wrap.append(stats);
+  if (!sandboxes.length && !st.creating) {
+    wrap.append(el('div', { class: 'msg' },
+      el('span', { text: 'Nothing runs on your account.' }),
+      el('button', { class: 'btn primary', type: 'button', text: 'New sandbox', onclick: () => openCreateDialog(null) })));
+    return wrap;
+  }
+  const tbl = el('div', { class: 'tbl', role: 'table' },
+    tableHead([{ text: 'Name' }, { text: 'State' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: '' }]));
+  if (st.creating) tbl.append(creatingRow(st.creating));
+  const providerRegion = {};
+  for (const r of S.offers.rows) providerRegion[r.appId] = r.region;
+  for (const sb of sandboxes.slice(0, st.shown ?? 100)) tbl.append(...sandboxRow(sb, providerRegion));
+  wrap.append(tbl);
+  if (sandboxes.length > (st.shown ?? 100)) {
+    wrap.append(el('button', {
+      class: 'btn more', type: 'button',
+      text: `Show ${Math.min(100, sandboxes.length - (st.shown ?? 100))} more`,
+      onclick: () => { st.shown = (st.shown ?? 100) + 100; render(); },
+    }));
+  }
+  return wrap;
+}
+
+function statBlock(label, value) {
+  return el('div', { class: 'stat' },
+    el('div', { class: 'k', text: label }),
+    el('div', { class: 'v' }, el('bdi', { text: value })));
+}
+
+function creatingRow(pending) {
+  return el('div', { class: 'row', role: 'row' },
+    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: pending.name || 'New sandbox' })),
+    el('span', { class: 'cell', role: 'cell' }, el('span', { class: 'state orange' }, el('span', { class: 'dot' }), el('bdi', { text: 'Creating…' }))),
+    el('span', { class: 'cell', role: 'cell', text: pending.size || '' }),
+    el('span', { class: 'cell', role: 'cell', text: '' }),
+    el('span', { class: 'cell num', role: 'cell', text: pending.price || '' }),
+    el('span', { class: 'actions', role: 'cell' }));
+}
+
+function sandboxRow(sb, providerRegion) {
+  const state = sandboxState(sb);
+  const isOpen = S.acct.expanded?.has(sb.id);
+  const region = providerRegion[sb.provider_app_id];
+  const diskMicros = stoppedDiskMonthMicros(sb.disk, sb.rate || {});
+  const priceText = state.word === 'Running' || state.changing
+    ? money(sb.hourly_micros ?? 0)
+    : (sb.state === 'stopped' || sb.state === 'archived') ? (diskMicros ? sumMoney(diskMicros) : 'disk free') : '';
+  const actions = [];
+  const busy = S.acct.busy?.[sb.id];
+  if (sb.state === 'started') {
+    actions.push(actionButton(sb, 'Stop', 'stop', 'Stopping…'));
+  } else if (sb.state === 'stopped' || sb.state === 'archived') {
+    actions.push(actionButton(sb, 'Start', 'start', 'Starting…'));
+  }
+  const menuBtn = el('button', {
+    class: 'btn small', type: 'button', 'aria-haspopup': 'menu', 'aria-label': `More actions for ${sb.name}`,
+    text: '⋯', disabled: !!S.acct.busy?.[sb.id],
+  });
+  menuBtn.addEventListener('click', () => {
+    openMenu(menuBtn, (menu) => {
+      if (sb.state === 'stopped') {
+        menu.append(el('button', { type: 'button', text: 'Archive', onclick: () => { closeMenus(); sandboxAction(sb, 'POST', `/api/sandbox/${encodeURIComponent(sb.id)}/archive`, undefined, 'Archiving…', null); } }));
+      }
+      menu.append(el('button', { type: 'button', text: 'Delete', onclick: () => { closeMenus(); deleteDialog(sb); } }));
+      menu.append(el('button', { type: 'button', text: 'Copy id', onclick: () => { closeMenus(); copyText(sb.id); } }));
+    });
+  });
+  actions.push(menuBtn);
+  const stateCell = el('span', { class: 'cell', role: 'cell' },
+    el('span', { class: `state ${state.tone}` }, el('span', { class: 'dot' }), el('bdi', { text: state.word })),
+    state.reason ? el('div', { class: 'row-hint' }, el('bdi', { text: state.reason })) : null,
+    state.changing ? el('div', { class: 'row-hint', text: 'Refresh to see the result' }) : null,
+    sb.__note ? el('div', { class: 'row-hint' }, el('bdi', { text: sb.__note })) : null,
+    sb.__error ? el('div', { class: 'row-error' }, el('bdi', { text: sb.__error })) : null,
+    busy ? el('div', { class: 'row-hint', text: busy }) : null);
+  const main = el('div', { class: 'row', role: 'row' },
+    el('span', { class: 'cell image-cell', role: 'cell' },
+      el('button', {
+        class: 'expand', type: 'button', 'aria-expanded': isOpen ? 'true' : 'false',
+        'aria-label': isOpen ? `Close ${sb.name}` : `Open ${sb.name}`,
+        onclick: () => {
+          S.acct.expanded = S.acct.expanded || new Set();
+          if (isOpen) S.acct.expanded.delete(sb.id); else S.acct.expanded.add(sb.id);
+          render();
+        },
+      }, isOpen ? '▾' : '▸'),
+      el('bdi', { text: sb.name || sb.id })),
+    stateCell,
+    el('span', { class: 'cell', role: 'cell', text: sizeLine({ cpu: sb.cpu, mem: sb.memory ?? sb.mem, disk: sb.disk }) }),
+    el('span', { class: 'cell', role: 'cell' },
+      el('bdi', { text: sb.provider_app_id || '' }),
+      region ? el('span', { class: 'line2', text: ` · ${region}` }) : null),
+    el('span', { class: 'cell num', role: 'cell', text: priceText }),
+    el('span', { class: 'actions', role: 'cell' }, ...actions));
+  if (!isOpen) return [main];
+  const labels = sb.labels || {};
+  const sealed = sandboxSealed(sb);
+  const detail = el('div', { class: 'detail', role: 'row' },
+    el('dl', {},
+      el('dt', { text: 'Id' }), el('dd', {}, copyLine(sb.id)),
+      el('dt', { text: 'Image' }), el('dd', {}, el('bdi', { class: 'mono', text: sb.snapshot || '' })),
+      el('dt', { text: 'Sealed' }), el('dd', { text: sealed ? 'Sealed: nobody can open a shell in it' : 'Not sealed' }),
+      sealed && labels['0g-seal-id'] ? el('dt', { text: 'Seal id' }) : null,
+      sealed && labels['0g-seal-id'] ? el('dd', {}, copyLine(labels['0g-seal-id'])) : null,
+      el('dt', { text: 'Created' }), el('dd', { text: sb.createdAt ? fullLocal(sb.createdAt) : '' }),
+      el('dt', { text: 'Key' }), el('dd', {}, copyLine(S.acct.data?.key_id || ''))));
+  return [main, detail];
+}
+
+function actionButton(sb, label, verb, busyText) {
+  const busy = S.acct.busy?.[sb.id];
+  const btn = el('button', { class: 'btn small', type: 'button', text: busy || label, disabled: !!busy });
+  btn.addEventListener('click', () => {
+    sandboxAction(sb, 'POST', `/api/sandbox/${encodeURIComponent(sb.id)}/${verb}`, undefined, busyText, btn);
+  });
+  return btn;
+}
+
+async function sandboxAction(sb, method, target, body, busyText, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Confirm in your wallet…'; }
+  delete sb.__error;
+  S.acct.busy = S.acct.busy || {};
+  try {
+    const answer = await signedFetch({ method, target, body, onSigned: () => { if (btn) btn.textContent = busyText; S.acct.busy[sb.id] = busyText; render(); } });
+    delete S.acct.busy[sb.id];
+    if (answer.json && answer.json.error) {
+      if (answer.json.error === 'not_found') {
+        S.acct.data.sandboxes = (S.acct.data.sandboxes ?? []).filter((x) => x.id !== sb.id);
+        announceLive(errorSentence({ status: answer.status, json: answer.json, address: S.address }));
+      } else {
+        sb.__error = errorSentence({ status: answer.status, json: answer.json, address: S.address });
+        announceLive(sb.__error);
+      }
+      render();
+      return;
+    }
+    if (!answer.json) {
+      sb.__error = errorSentence({ status: answer.status, json: null, address: S.address });
+      announceLive(sb.__error);
+      render();
+      return;
+    }
+    if (answer.status === 202) {
+      sb.__note = 'The provider has not confirmed it yet.';
+      Object.assign(sb, answer.json);
+    } else {
+      delete sb.__note;
+      Object.assign(sb, answer.json);
+      announceLive(`${sb.name || sb.id}: ${sandboxState(sb).word}`);
+    }
+    render();
+  } catch (err) {
+    delete S.acct.busy[sb.id];
+    if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
+    else { sb.__error = 'The broker cannot be reached. Check your connection and try again.'; announceLive(sb.__error); }
+    render();
+  }
+}
+
+function deleteDialog(sb) {
+  const close = openDialog(`Delete ${sb.name || sb.id}`,
+    el('div', { class: 'fields' },
+      el('p', {}, el('bdi', { text: `Delete ${sb.name || sb.id}? Its disk is deleted with it. This cannot be undone.` }))),
+    [
+      el('button', { class: 'btn', type: 'button', text: 'Keep it', onclick: () => close() }),
+      (() => {
+        const btn = el('button', { class: 'btn danger solid', type: 'button', text: 'Delete' });
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          btn.textContent = 'Confirm in your wallet…';
+          try {
+            const answer = await signedFetch({ method: 'DELETE', target: `/api/sandbox/${encodeURIComponent(sb.id)}`, onSigned: () => { btn.textContent = 'Deleting…'; } });
+            close();
+            if (answer.json && answer.json.error) {
+              if (answer.json.error === 'not_found') {
+                S.acct.data.sandboxes = (S.acct.data.sandboxes ?? []).filter((x) => x.id !== sb.id);
+                announceLive(errorSentence({ status: answer.status, json: answer.json, address: S.address }));
+              } else {
+                sb.__error = errorSentence({ status: answer.status, json: answer.json, address: S.address });
+                announceLive(sb.__error);
+              }
+              render();
+              return;
+            }
+            if (answer.status === 202) {
+              sb.__note = 'The provider has not confirmed it yet.';
+              Object.assign(sb, answer.json);
+              announceLive(`${sb.name || sb.id}: Deleting…`);
+              render();
+              return;
+            }
+            S.acct.data.sandboxes = (S.acct.data.sandboxes ?? []).filter((x) => x.id !== sb.id);
+            announceLive(`${sb.name || sb.id} is deleted.`);
+            render();
+          } catch (err) {
+            close();
+            if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
+            else { sb.__error = 'The broker cannot be reached. Check your connection and try again.'; announceLive(sb.__error); render(); }
+          }
+        });
+        return btn;
+      })(),
+    ]);
 }
 
 function adminView() {
@@ -498,7 +740,241 @@ function adminView() {
   return parts;
 }
 
-function openCreateDialog(offer) { }
+async function openCreateDialog(offer) {
+  if (!S.address) {
+    location.hash = '#sandboxes';
+    render();
+    return;
+  }
+  if (S.offers.phase !== 'loaded') {
+    S.offers.phase = 'loading';
+    render();
+    await loadOffers();
+    if (S.offers.phase !== 'loaded') return;
+  }
+  const rows = S.offers.rows;
+  const images = imagesOf(rows);
+  const D = {
+    image: offer ? offer.snapshot : '',
+    mode: offer ? 'this' : 'cheapest',
+    name: '',
+    sealed: offer ? offer.sealedOnly : false,
+    price: '',
+    priceDirty: false,
+    ports: '',
+    env: '',
+  };
+  const chosenOffer = () => (offer && D.image === offer.snapshot ? offer : null);
+  const cheapest = () => cheapestOf(rows, D.image);
+  const currentProvider = () => chosenOffer() ?? cheapest();
+
+  let close = null;
+  let dialogClosed = false;
+  const errorLine = el('div', { class: 'err', role: 'alert' });
+  const imageSel = el('select', { id: 'dlg-image', 'aria-label': 'Image' });
+  const sizeLineEl = el('span', { class: 'hint' });
+  const providerChoices = el('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Provider' });
+  const nameInput = el('input', { type: 'text', id: 'dlg-name', placeholder: 'optional' });
+  const sealedCheck = el('input', { type: 'checkbox', id: 'dlg-sealed' });
+  const sealedHint = el('span', { class: 'hint', text: 'Nobody can open a shell in a sealed sandbox, neither you nor the provider.' });
+  const priceInput = el('input', { type: 'text', id: 'dlg-price', 'aria-label': 'Pay at most, in dollars per hour' });
+  const portsInput = el('input', { type: 'text', id: 'dlg-ports', placeholder: '8080, 3000' });
+  const envInput = el('textarea', { id: 'dlg-env', rows: '3', placeholder: 'KEY=value, one a line' });
+  const imageErr = el('div', { class: 'err' });
+  const priceErr = el('div', { class: 'err' });
+  const portsErr = el('div', { class: 'err' });
+  const sealedErr = el('div', { class: 'err' });
+  const envErr = el('div', { class: 'err' });
+  const footArea = el('div', {});
+
+  const defaultPrice = () => {
+    const p = D.mode === 'this' && chosenOffer() ? chosenOffer().hourly : cheapest()?.hourly;
+    if (p === undefined || p === null) return '';
+    return (p / 1e6).toFixed(p < 1e6 ? 4 : 2);
+  };
+  const syncProvider = () => {
+    const thisOne = chosenOffer();
+    if (!thisOne && D.mode === 'this') D.mode = 'cheapest';
+    providerChoices.replaceChildren();
+    const make = (value, label) => {
+      const id = `dlg-provider-${value}`;
+      const radio = el('input', { type: 'radio', id, name: 'dlg-provider', value });
+      radio.checked = D.mode === value;
+      radio.addEventListener('change', () => {
+        D.mode = value;
+        if (!D.priceDirty) D.price = defaultPrice(), priceInput.value = D.price;
+        syncProvider();
+      });
+      return el('label', { class: 'choice', for: id }, radio, el('span', {}, el('bdi', { text: label })));
+    };
+    if (thisOne) {
+      providerChoices.append(make('this', `${thisOne.appId}${thisOne.region ? ` · ${thisOne.region}` : ''} · ${money(thisOne.hourly)} per hour`));
+    }
+    providerChoices.append(make('cheapest', D.image ? `the cheapest that has this image (${money(cheapest().hourly)} per hour)` : 'the cheapest that has this image'));
+    const p = currentProvider();
+    const locked = p ? p.sealedOnly : false;
+    sealedCheck.disabled = locked;
+    sealedCheck.checked = locked || D.sealed;
+    if (locked) { D.sealed = true; }
+    sealedHint.textContent = locked
+      ? 'This provider takes only sealed sandboxes.'
+      : 'Nobody can open a shell in a sealed sandbox, neither you nor the provider.';
+  };
+  imageSel.append(el('option', { value: '', text: 'Choose an image', disabled: true }));
+  for (const image of images) imageSel.append(el('option', { value: image, text: image }));
+  imageSel.value = D.image;
+  imageSel.addEventListener('change', () => {
+    D.image = imageSel.value;
+    const c = cheapest();
+    sizeLineEl.textContent = c ? sizeLine(c) : 'no provider has this image';
+    syncProvider();
+    if (!D.priceDirty) { D.price = defaultPrice(); priceInput.value = D.price; }
+  });
+  if (D.image) {
+    const c = cheapest();
+    sizeLineEl.textContent = c ? sizeLine(c) : '';
+  }
+  nameInput.addEventListener('input', () => { D.name = nameInput.value; });
+  sealedCheck.addEventListener('change', () => { D.sealed = sealedCheck.checked; });
+  priceInput.addEventListener('input', () => { D.price = priceInput.value; D.priceDirty = true; });
+  portsInput.addEventListener('input', () => { D.ports = portsInput.value; });
+  envInput.addEventListener('input', () => { D.env = envInput.value; });
+  D.price = defaultPrice();
+  priceInput.value = D.price;
+  syncProvider();
+
+  const fields = el('div', { class: 'fields' },
+    fieldBlock('Image', el('div', { class: 'field-row' }, imageSel, sizeLineEl), imageErr),
+    fieldBlock('Provider', providerChoices),
+    fieldBlock('Name', nameInput),
+    fieldBlock('Sealed', el('label', { class: 'check', for: 'dlg-sealed' }, sealedCheck, sealedHint), sealedErr),
+    fieldBlock('Pay at most', el('span', {}, priceInput, el('span', { class: 'hint', text: ' dollars per hour' })), priceErr),
+    el('details', { class: 'panel' },
+      el('summary', { text: 'Ports and environment' }),
+      el('div', { class: 'fields' },
+        fieldBlock('Open to everyone', portsInput, portsErr, 'up to 16 ports; empty: none'),
+        fieldBlock('Environment', envInput, envErr))),
+    errorLine,
+    footArea);
+
+  const cancelButton = el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => close() });
+  const createButton = el('button', { class: 'btn primary', type: 'button', text: 'Create' });
+  createButton.addEventListener('click', async () => {
+    imageErr.textContent = '';
+    priceErr.textContent = '';
+    portsErr.textContent = '';
+    sealedErr.textContent = '';
+    envErr.textContent = '';
+    errorLine.textContent = '';
+    const check = dialogCheck({ image: D.image, priceText: D.price, sealed: D.sealed, portsText: D.ports, envText: D.env });
+    if (Object.keys(check.errors).length) {
+      imageErr.textContent = check.errors.image || '';
+      priceErr.textContent = check.errors.price || '';
+      portsErr.textContent = check.errors.ports || '';
+      sealedErr.textContent = check.errors.sealed || '';
+      envErr.textContent = check.errors.env || '';
+      return;
+    }
+    const providerAppId = D.mode === 'this' && chosenOffer() ? chosenOffer().appId : '';
+    const body = dialogBody({
+      image: D.image,
+      priceMicros: check.priceMicros,
+      name: D.name,
+      sealed: D.sealed,
+      providerAppId,
+      ports: check.ports,
+      env: check.env,
+    });
+    createButton.disabled = true;
+    cancelButton.disabled = true;
+    createButton.textContent = 'Confirm in your wallet…';
+    try {
+      const pending = {
+        name: D.name || 'New sandbox',
+        size: sizeLine(cheapest()),
+        price: `${money(check.priceMicros)} per hour`,
+      };
+      const answer = await signedFetch({
+        method: 'POST', target: '/api/sandbox', body,
+        onSigned: () => {
+          S.acct.creating = pending;
+          createButton.textContent = 'Creating…';
+          sentPanel();
+        },
+      });
+      S.acct.creating = null;
+      if (answer.json && answer.json.error) {
+        errorLine.textContent = errorSentence({ status: answer.status, json: answer.json, address: S.address });
+        announceLive(errorLine.textContent);
+        if (!dialogClosed) {
+          createButton.disabled = false;
+          cancelButton.disabled = false;
+          createButton.textContent = 'Create';
+        }
+        return;
+      }
+      if (!answer.json) {
+        errorLine.textContent = errorSentence({ status: answer.status, json: null, address: S.address });
+        announceLive(errorLine.textContent);
+        if (!dialogClosed) {
+          createButton.disabled = false;
+          cancelButton.disabled = false;
+          createButton.textContent = 'Create';
+        }
+        return;
+      }
+      if (S.acct.data) {
+        S.acct.data.sandboxes = [answer.json, ...(S.acct.data.sandboxes ?? [])];
+      }
+      announceLive(`${answer.json.name || answer.json.id} is running.`);
+      if (!dialogClosed) donePanel(answer.json);
+      render();
+    } catch (err) {
+      S.acct.creating = null;
+      render();
+      if (isDeclined(err)) {
+        errorLine.textContent = 'Not signed. Nothing was changed.';
+        announceLive('Not signed. Nothing was changed.');
+      } else {
+        errorLine.textContent = 'The broker cannot be reached. Check your connection and try again.';
+        announceLive(errorLine.textContent);
+      }
+      createButton.disabled = false;
+      cancelButton.disabled = false;
+      createButton.textContent = 'Create';
+    }
+  });
+
+  const sentPanel = () => {
+    footArea.replaceChildren(el('p', { class: 'hint', text: 'Creating… this can take up to three minutes.' }));
+    cancelButton.textContent = 'Hide';
+    cancelButton.disabled = false;
+    cancelButton.onclick = () => { close(); render(); };
+  };
+  const donePanel = (sandbox) => {
+    fields.replaceChildren(
+      el('p', {}, el('bdi', { text: `${sandbox.name || sandbox.id} is running.` })),
+      el('div', { class: 'fields' },
+        ...Object.entries(sandbox.preview_urls || {}).map(([port, url]) =>
+          el('div', { class: 'field-row' },
+            el('span', { class: 'hint', text: `Port ${port}:` }),
+            linkOrText(url)))));
+    footArea.replaceChildren();
+    cancelButton.replaceWith(el('button', { class: 'btn primary', type: 'button', text: 'Done', onclick: () => { close(); } }));
+    createButton.remove();
+  };
+
+  const baseClose = openDialog('New sandbox', fields, [cancelButton, createButton]);
+  close = () => { dialogClosed = true; baseClose(); };
+}
+
+function fieldBlock(label, control, err, hint) {
+  return el('div', { class: 'field' },
+    el('label', { text: label }),
+    control,
+    hint ? el('div', { class: 'hint', text: hint }) : null,
+    err || null);
+}
 
 const VIEWS = { offers: offersView, sandboxes: sandboxesView, admin: adminView };
 
