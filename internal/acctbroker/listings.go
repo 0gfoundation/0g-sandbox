@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -153,6 +154,19 @@ func rateInRange(r *appauth.Rate) bool {
 		r.DiskGBKMinMicros >= 0 && r.DiskGBKMinMicros <= maxRateMicros
 }
 
+// knownSigner is the app signer the broker looked up last, "" before that.
+func (b *Broker) knownSigner(appID string) string {
+	b.resolverMu.Lock()
+	defer b.resolverMu.Unlock()
+	known, ok := b.resolverCache[appID]
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(known.signer.Hex())
+}
+
+// ListPublicListings names every provider an admin has let in once, whatever
+// its state is now: sandboxes made there before may still run.
 func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 	listings, err := b.Store.ListBriefListings(ctx)
 	if err != nil {
@@ -173,6 +187,7 @@ func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 	type publicListing struct {
 		AppID       string           `json:"app_id"`
 		URL         string           `json:"url"`
+		Signer      string           `json:"signer"`
 		State       string           `json:"state"`
 		Rate        appauth.Rate     `json:"rate"`
 		SealedOnly  bool             `json:"sealed_only"`
@@ -184,10 +199,10 @@ func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 	}
 	out := []publicListing{}
 	for _, l := range listings {
-		if l.Admission != AdmissionAdmitted {
+		if l.Admission != AdmissionAdmitted && l.AdmissionOwner == "" {
 			continue
 		}
-		entry := publicListing{AppID: l.AppID, URL: l.URL, State: string(l.State), Rate: l.Rate, SealedOnly: l.SealedOnly,
+		entry := publicListing{AppID: l.AppID, URL: l.URL, Signer: b.knownSigner(l.AppID), State: string(l.State), Rate: l.Rate, SealedOnly: l.SealedOnly,
 			RefreshNote: l.RefreshNote, Owner: l.Owner, Region: l.Region, Code: l.Code, Snapshots: []publicSnapshot{}}
 		if l.State != ListingListed {
 			out = append(out, entry)

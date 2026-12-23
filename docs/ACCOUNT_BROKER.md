@@ -46,7 +46,7 @@ A required setting that is missing stops the start with a message that names it.
 | `GET /healthz` | any | liveness |
 | `GET /api/info` | any | `app_id`, `signer`, and `provider_address`, the same address under the name that the clients of the wallet route sign for |
 | `POST /v1/checkin` | any app, app-signed per §1 | a provider reports itself; the broker checks it (contract §4) |
-| `GET /v1/listings` | public | the price list: admitted providers that are `listed` or `suspended`, with `owner`, `region`, `code`, `rate`, `sealed_only` and each snapshot's `image_hash` |
+| `GET /v1/listings` | public | the price list: every provider an admin has let in once, with its `state` (only `listed` ones take orders and show `snapshots`), `signer` (its app signer, empty until the broker has looked it up), `owner`, `region`, `code`, `rate`, `sealed_only` and each snapshot's `image_hash` |
 | `GET /v1/admin/providers`, `POST /v1/admin/providers/:app_id/admit`, `POST /v1/admin/providers/:app_id/stop` | the admin wallets | the admin view, admitting a provider and stopping it |
 | `POST /v1/usage` | listed providers, app-signed per §1 | contract §5 usage reports; at most 4 MiB and 20,000 items |
 | `POST /api/sandbox`, `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`, `DELETE /api/sandbox/:id` | users (§6 wallet signature) | sandbox lifecycle, forwarded to the provider on the account route (§2) |

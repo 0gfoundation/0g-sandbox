@@ -33,7 +33,12 @@ func (w *checkWorld) provider(t *testing.T, app string, admission ListingAdmissi
 	url := "https://" + app + ".example"
 	w.web.infos[url] = goodInfo()
 	w.web.snaps[url] = []SnapshotSize{{Name: "node-24", State: "active", CPU: 2, MemGB: 4, DiskGB: 10}}
-	e3Insert(t, w.e2Fixture, app, func(l *Listing) { l.Admission, l.CodeReadAt = admission, w.now.Load() })
+	e3Insert(t, w.e2Fixture, app, func(l *Listing) {
+		l.Admission, l.CodeReadAt = admission, w.now.Load()
+		if admission == AdmissionPending {
+			l.AdmissionOwner = ""
+		}
+	})
 	w.pass(t)
 }
 

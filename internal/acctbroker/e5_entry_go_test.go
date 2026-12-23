@@ -14,6 +14,7 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 func (f *userFixture) createSandboxAt(t *testing.T, provider string) (int, []byte) {
@@ -138,6 +139,19 @@ func TestPriceListForEachState(t *testing.T) {
 	e5SeedProvider(t, f, "p-susp", f.srv2.URL, ListingSuspended)
 	e5SeedProvider(t, f, "p-pend", f.srv1.URL, ListingPending)
 	e5SeedProvider(t, f, "p-stop", f.srv2.URL, ListingStopped)
+	for app, admission := range map[string]ListingAdmission{"p-new": AdmissionPending, "p-refused": AdmissionStopped} {
+		if err := f.store.UpsertListing(context.Background(), &Listing{AppID: app, URL: f.srv1.URL, Owner: strings.ToLower(f.ownerAddr.Hex()),
+			State: StateOf(admission, false), Admission: admission, BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signer := common.HexToAddress("0x" + strings.Repeat("a7", 20))
+	f.br.resolverMu.Lock()
+	f.br.resolverCache["p-stop"] = resolvedApp{signer: signer, expiresAt: time.Unix(1, 0)}
+	f.br.resolverMu.Unlock()
+	if _, err := f.store.ReplaceProviderSnapshots(context.Background(), "p-stop", []SnapshotSize{{Name: "small", CPU: 2, MemGB: 4, DiskGB: 10}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.store.ReplaceProviderSnapshots(context.Background(), "p-listed",
 		[]SnapshotSize{{Name: "small", CPU: 2, MemGB: 4, DiskGB: 10, ImageHash: "sha256:" + strings.Repeat("c", 64)}}); err != nil {
 		t.Fatal(err)
@@ -159,11 +173,22 @@ func TestPriceListForEachState(t *testing.T) {
 	for _, l := range parsed.Listings {
 		byApp[l["app_id"].(string)] = l
 	}
-	if _, shown := byApp["p-pend"]; shown {
-		t.Fatal("a pending provider is on the price list")
+	for _, app := range []string{"p-new", "p-refused"} {
+		if _, shown := byApp[app]; shown {
+			t.Fatalf("%s was never let in and is on the price list", app)
+		}
 	}
-	if _, shown := byApp["p-stop"]; shown {
-		t.Fatal("a stopped provider is on the price list")
+	for app, state := range map[string]string{"p-pend": "pending", "p-stop": "stopped", "p-susp": "suspended"} {
+		entry := byApp[app]
+		if entry == nil || entry["state"] != state {
+			t.Fatalf("%s was let in once and stands in the list as %v", app, entry)
+		}
+		if snaps, _ := entry["snapshots"].([]any); len(snaps) != 0 {
+			t.Fatalf("%s shows snapshots: %v", app, snaps)
+		}
+	}
+	if raw := string(resp); strings.Contains(raw, "operator asked") {
+		t.Fatalf("the list tells everybody why an admin stopped a provider: %s", raw)
 	}
 	listed := byApp["p-listed"]
 	if listed == nil {
@@ -180,12 +205,11 @@ func TestPriceListForEachState(t *testing.T) {
 	if sn["image_hash"] != "sha256:"+strings.Repeat("c", 64) {
 		t.Fatalf("snapshot %v", sn)
 	}
-	susp := byApp["p-susp"]
-	if susp == nil {
-		t.Fatal("a suspended provider is missing from the price list")
+	if got := byApp["p-stop"]["signer"]; got != strings.ToLower(signer.Hex()) {
+		t.Fatalf("the signer of a provider is %v", got)
 	}
-	if sSnaps, _ := susp["snapshots"].([]any); len(sSnaps) != 0 {
-		t.Fatalf("a suspended provider shows snapshots: %v", susp["snapshots"])
+	if got := byApp["p-listed"]["signer"]; got != "" {
+		t.Fatalf("a provider nobody has looked up yet has the signer %v", got)
 	}
 }
 

@@ -208,7 +208,7 @@ export function regionsOf(rows) {
 
 export function pausedListings(listings) {
   return (listings || [])
-    .filter((l) => l && l.state !== 'listed')
+    .filter((l) => l && l.state === 'suspended')
     .map((l) => `${l.app_id || '?'} (${l.refresh_note || l.note || 'paused'})`);
 }
 

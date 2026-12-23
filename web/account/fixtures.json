@@ -9,6 +9,7 @@
   {
    "app_id": "0g-sandbox-provider",
    "url": "https://sandbox.0g.example",
+   "signer": "0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
    "state": "listed",
    "refresh_note": "",
    "owner": "0x0da6a307c3098dc26e53aebbaf7fb2ddb2cb152e",
@@ -50,6 +51,7 @@
   {
    "app_id": "acme-sandbox",
    "url": "https://sandbox.acme.example",
+   "signer": "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
    "state": "listed",
    "refresh_note": "",
    "owner": "0x822b33ad87c148a0a20a5ba7cd5ebcaa68d36a18",
@@ -99,6 +101,7 @@
   {
    "app_id": "hinterland",
    "url": "https://hinterland.example",
+   "signer": "0xb3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
    "state": "listed",
    "refresh_note": "",
    "owner": "0xea07bd160461cdaa1ba25f4f9352ebdaa134a159",
@@ -124,6 +127,7 @@
   {
    "app_id": "north-node",
    "url": "https://north.example",
+   "signer": "0xb4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4",
    "state": "suspended",
    "refresh_note": "provider unreachable",
    "owner": "0xdc365e79d41cfae1c3c0d969319ae62165b81b18",
@@ -133,6 +137,23 @@
     "cpu_ksec_micros": 7800,
     "mem_gb_ksec_micros": 1400,
     "disk_gb_kmin_micros": 45
+   },
+   "sealed_only": false,
+   "snapshots": []
+  },
+  {
+   "app_id": "old-timer",
+   "url": "https://old.example",
+   "signer": "0xb5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+   "state": "stopped",
+   "refresh_note": "",
+   "owner": "0xcba06b5736faf67e54b07b561eae94395e774c51",
+   "region": "",
+   "code": "provider 0.5.4",
+   "rate": {
+    "cpu_ksec_micros": 12500,
+    "mem_gb_ksec_micros": 1100,
+    "disk_gb_kmin_micros": 80
    },
    "sealed_only": false,
    "snapshots": []
