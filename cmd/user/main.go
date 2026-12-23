@@ -531,8 +531,12 @@ func runCreate(args []string) {
 	size := fs.String("size", "", "The exact size of the sandbox: cpu,mem_gb,disk_gb (e.g. 2,4,10)")
 	var envArgs multiString
 	fs.Var(&envArgs, "env", "Env var KEY=VAL injected into container; repeatable")
+	onBehalf := fs.String("on-behalf-of", "", "Order for this key, through a grant an app holds (an address)")
 	_ = fs.Parse(args)
 
+	if *onBehalf != "" && !common.IsHexAddress(*onBehalf) {
+		fatalf("--on-behalf-of must be an address")
+	}
 	if *snapshot == "" && *imageHash == "" {
 		fatalf("--snapshot or --image-hash is required (custom cpu/memory is not supported; pick a snapshot from `list-snapshots`)")
 	}
@@ -632,9 +636,13 @@ func runCreate(args []string) {
 	}
 	payloadBytes, _ := json.Marshal(body)
 
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, "/api/sandbox", "", payloadBytes)
+	createPath := "/api/sandbox"
+	if *onBehalf != "" {
+		createPath += "?on_behalf_of=" + *onBehalf
+	}
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, createPath, "", payloadBytes)
 
-	req, err := http.NewRequest(http.MethodPost, *apiURL+"/api/sandbox", bytes.NewReader(payloadBytes))
+	req, err := http.NewRequest(http.MethodPost, *apiURL+createPath, bytes.NewReader(payloadBytes))
 	if err != nil {
 		fatalf("build request: %v", err)
 	}
@@ -660,13 +668,21 @@ func runAccount(args []string) {
 	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	jsonOut := fs.Bool("json", false, "Print the broker's answer as it came")
+	onBehalf := fs.String("on-behalf-of", "", "Read the account of this key, through a grant an app holds (an address)")
 	_ = fs.Parse(args)
 
+	if *onBehalf != "" && !common.IsHexAddress(*onBehalf) {
+		fatalf("--on-behalf-of must be an address")
+	}
 	privKey := mustLoadKey(*keyHex)
 	client := userHTTPClient(*tlsPin, otherWait)
 
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, "/v1/account", "", nil)
-	req, err := http.NewRequest(http.MethodGet, *apiURL+"/v1/account", nil)
+	accountPath := "/v1/account"
+	if *onBehalf != "" {
+		accountPath += "?on_behalf_of=" + *onBehalf
+	}
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, accountPath, "", nil)
+	req, err := http.NewRequest(http.MethodGet, *apiURL+accountPath, nil)
 	if err != nil {
 		fatalf("build request: %v", err)
 	}
@@ -719,13 +735,21 @@ func runList(args []string) {
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
 	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
+	onBehalf := fs.String("on-behalf-of", "", "List what this app ordered for this key (an address)")
 	_ = fs.Parse(args)
 
+	if *onBehalf != "" && !common.IsHexAddress(*onBehalf) {
+		fatalf("--on-behalf-of must be an address")
+	}
 	privKey := mustLoadKey(*keyHex)
 	client := userHTTPClient(*tlsPin, otherWait)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, "/api/sandbox", "", nil)
+	listPath := "/api/sandbox"
+	if *onBehalf != "" {
+		listPath += "?on_behalf_of=" + *onBehalf
+	}
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, listPath, "", nil)
 
-	req, err := http.NewRequest(http.MethodGet, *apiURL+"/api/sandbox", nil)
+	req, err := http.NewRequest(http.MethodGet, *apiURL+listPath, nil)
 	if err != nil {
 		fatalf("build request: %v", err)
 	}
@@ -1108,7 +1132,7 @@ func runGrant(args []string) {
 	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	grantee := fs.String("grantee", "", "Grantee wallet address (required)")
-	actions := fs.String("actions", "start,stop", "Comma-separated actions to allow (start, stop)")
+	actions := fs.String("actions", "start,stop", "Comma-separated actions to allow (create, start, stop, delete)")
 	validUntil := fs.Int64("valid-until", 0, "Grant end as unix seconds; 0 means no end")
 	_ = fs.Parse(args)
 
@@ -1126,7 +1150,7 @@ func runGrant(args []string) {
 
 	privKey := mustLoadKey(*keyHex)
 	client := userHTTPClient(*tlsPin, otherWait)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, "/api/grants", *grantee, payload)
+	msg, sig, walletAddr := signRequestPayload(privKey, providerAddressFor(client, *apiURL), http.MethodPost, "/api/grants", *grantee, payload, payload)
 
 	req, err := http.NewRequest(http.MethodPost, *apiURL+"/api/grants", bytes.NewReader(payload))
 	if err != nil {
@@ -1201,12 +1225,20 @@ func runRevokeGrant(args []string) {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+func signRequestPayload(privKey *ecdsa.PrivateKey, provider, method, path, resourceID string, body, messagePayload []byte) (signedMsg, sig, walletAddr string) {
+	return signRequestCore(privKey, provider, method, path, resourceID, body, messagePayload)
+}
+
 // signRequest builds the three auth headers required by the billing proxy,
 // bound to one request: path is the API path as the provider sees it
 // ("/api/...", query included) and body the exact bytes that will be sent
 // (nil for none) — the server rejects the signature for any other request.
 // Returns (X-Signed-Message value, X-Wallet-Signature value, X-Wallet-Address value).
 func signRequest(privKey *ecdsa.PrivateKey, provider, method, path, resourceID string, body []byte) (signedMsg, sig, walletAddr string) {
+	return signRequestCore(privKey, provider, method, path, resourceID, body, nil)
+}
+
+func signRequestCore(privKey *ecdsa.PrivateKey, provider, method, path, resourceID string, body, messagePayload []byte) (signedMsg, sig, walletAddr string) {
 	addr := crypto.PubkeyToAddress(privKey.PublicKey)
 
 	nonceBuf := make([]byte, 16)
@@ -1232,6 +1264,9 @@ func signRequest(privKey *ecdsa.PrivateKey, provider, method, path, resourceID s
 		Payload:    json.RawMessage(`{}`),
 		Provider:   provider,
 		ResourceID: resourceID,
+	}
+	if len(messagePayload) > 0 {
+		reqObj.Payload = json.RawMessage(messagePayload)
 	}
 	msgBytes, err := json.Marshal(reqObj)
 	if err != nil {

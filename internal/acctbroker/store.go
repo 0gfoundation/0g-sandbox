@@ -154,6 +154,22 @@ type Order struct {
 	ClosedAt      int64
 	StopCount     int64
 	StartedAt     int64
+	OrderedBy     string
+	OrderedByApp  string
+	ForKey        string
+}
+
+type Grant struct {
+	Owner      string   `json:"owner"`
+	Grantee    string   `json:"grantee"`
+	AppID      string   `json:"app_id"`
+	Actions    []string `json:"actions"`
+	ValidUntil int64    `json:"valid_until"`
+	CreatedAt  int64    `json:"created_at"`
+}
+
+func (g Grant) Ended(now int64) bool {
+	return g.ValidUntil > 0 && g.ValidUntil <= now
 }
 
 type OrderWindowKey struct {
@@ -364,6 +380,14 @@ type Store interface {
 	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
 	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error)
 	PendingDeleteForAccount(ctx context.Context, accountID, sandboxID string) (bool, error)
+	PutGrant(ctx context.Context, g Grant) error
+	GetGrant(ctx context.Context, owner, grantee string) (*Grant, error)
+	DeleteGrant(ctx context.Context, owner, grantee string) (bool, error)
+	GrantsOfOwner(ctx context.Context, owner string) ([]Grant, error)
+	GranteeKnown(ctx context.Context, grantee string) (bool, error)
+	FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error)
+	ListOrdersByOrderer(ctx context.Context, orderer, forKey string, states ...OrderState) ([]Order, error)
+	PendingDeleteOfOrderer(ctx context.Context, orderer, sandboxID string) (bool, error)
 	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
 	SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error
 	KeyUnusable(ctx context.Context, keyID string) (bool, error)

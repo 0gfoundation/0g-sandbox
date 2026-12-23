@@ -29,8 +29,16 @@ func (b *Broker) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		signer := strings.ToLower(b.SignerAddress.Hex())
-		w.Write(writeJSON(http.StatusOK, map[string]any{"app_id": b.AppID, "signer": signer, "provider_address": signer}))
+		apps := b.granteeApps
+		if apps == nil {
+			apps = []string{}
+		}
+		w.Write(writeJSON(http.StatusOK, map[string]any{"app_id": b.AppID, "signer": signer, "provider_address": signer, "grantee_apps": apps}))
 	})
+	mux.HandleFunc("POST /api/grants", b.serveGrantCreate)
+	mux.HandleFunc("GET /api/grants", b.serveGrantList)
+	mux.HandleFunc("DELETE /api/grants/{grantee}", b.serveGrantRevoke)
+	mux.HandleFunc("GET /api/grants/{owner}/{grantee}", b.serveGrantLookup)
 	mux.HandleFunc("POST /api/sandbox", b.serveCreate)
 	mux.HandleFunc("GET /api/sandbox", b.serveListSandboxes)
 	mux.HandleFunc("GET /v1/account", b.serveAccount)
@@ -66,9 +74,12 @@ func (b *Broker) serveListingList(w http.ResponseWriter, r *http.Request) {
 }
 
 type userContext struct {
-	address string
-	key     Key
-	verdict Verdict
+	address    string
+	key        Key
+	verdict    Verdict
+	orderer    string
+	granteeApp string
+	forKey     string
 }
 
 func userErrorBody(status int, code string, extra map[string]any) []byte {
@@ -133,20 +144,8 @@ func (b *Broker) holdUserBody(w http.ResponseWriter, r *http.Request, m *walletM
 	return body, true
 }
 
-func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit int64) (*userContext, []byte, bool) {
-	uc, m, ok := b.authenticateMessage(w, r)
-	if !ok {
-		return nil, nil, false
-	}
-	body, ok := b.holdUserBody(w, r, m, bodyLimit)
-	if !ok {
-		return nil, nil, false
-	}
-	return uc, body, true
-}
-
 func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
-	uc, body, ok := b.authenticate(w, r, createBodyLimit)
+	uc, body, ok := b.authenticateUserRoute(w, r, createBodyLimit, "create")
 	if !ok {
 		return
 	}
@@ -338,6 +337,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			CPU: cand.CPU, MemGB: cand.MemGB, DiskGB: cand.DiskGB,
 			Rate: cand.Rate, State: OrderPlacing,
 			CreatedAt: now, UpdatedAt: now,
+			OrderedBy: uc.orderer, OrderedByApp: uc.granteeApp, ForKey: uc.forKey,
 		}
 		sentAt := b.Now().Unix()
 		forwardBody := split.forwardFor(cand.SnapshotName)
@@ -357,6 +357,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			}
 			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload)
 		}()
+		if err == nil && uc.granteeApp != "" {
+			zap.L().Info("a grantee placed an order for a key",
+				zap.String("app", uc.granteeApp), zap.String("action", "create"),
+				zap.String("order", orderID), zap.String("key", uc.address))
+		}
 		if err != nil {
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
@@ -510,6 +515,7 @@ var sandboxFieldTypes = map[string]func(json.RawMessage) (any, bool){
 	"id":           decodeAs[string],
 	"name":         decodeAs[string],
 	"state":        decodeAs[string],
+	"desiredState": decodeAs[string],
 	"snapshot":     decodeAs[string],
 	"createdAt":    decodeAs[string],
 	"updatedAt":    decodeAs[string],
@@ -696,25 +702,26 @@ func startRefused(status int, err error) bool {
 }
 
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
-	uc, body, ok := b.authenticate(w, r, userBodyLimit)
+	addr, m, err := b.verifyWallet(r)
+	if err != nil {
+		if errors.Is(err, appauth.ErrMixedAuth) {
+			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+			return
+		}
+		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+		return
+	}
+	if _, present, malformed := onBehalfParam(r); malformed || present {
+		refusedOnBehalf(w)
+		return
+	}
+	caller := strings.ToLower(addr.Hex())
+	uc, order, body, ok := b.userAndOrderFor(w, r, caller, m)
 	if !ok {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	id := r.PathValue("id")
-	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			if r.Method == http.MethodDelete {
-				b.answerPendingDelete(w, r.Context(), uc.key.AccountID, id)
-				return
-			}
-			writeUserError(w, http.StatusNotFound, "not_found", nil)
-			return
-		}
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-		return
-	}
 	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)
 	if err != nil {
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)

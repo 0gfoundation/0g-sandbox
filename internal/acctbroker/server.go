@@ -352,6 +352,7 @@ type Broker struct {
 	enterMu               sync.Mutex
 	enterPlaces           map[string]int
 	enterTotal            int
+	granteeApps           []string
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

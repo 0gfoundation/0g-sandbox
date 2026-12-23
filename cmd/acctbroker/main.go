@@ -308,6 +308,10 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	if err != nil {
 		return nil, err
 	}
+	granteeApps, err := parseGranteeApps(envOrFunc(getenv, "GRANTEE_APPS", ""))
+	if err != nil {
+		return nil, err
+	}
 
 	broker := acctbroker.NewBroker(
 		store, appID, chainID, registry,
@@ -322,6 +326,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	broker.CodeUnchecked = mockTee
 	broker.AutoAdmit = autoAdmit
 	broker.AdminAddresses = admins
+	broker.SetGranteeApps(granteeApps)
 	broker.SetKeys(key, signerAddress)
 	broker.SetAlerter(alerter)
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
@@ -443,6 +448,26 @@ func parseAdminAddresses(raw string) ([]common.Address, error) {
 			return nil, fmt.Errorf("bad ADMIN_ADDRESSES entry %q", part)
 		}
 		out = append(out, common.HexToAddress(part))
+	}
+	return out, nil
+}
+
+func parseGranteeApps(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, errors.New("GRANTEE_APPS names an empty app id")
+		}
+		if seen[part] {
+			return nil, fmt.Errorf("GRANTEE_APPS names %q twice", part)
+		}
+		seen[part] = true
+		out = append(out, part)
 	}
 	return out, nil
 }

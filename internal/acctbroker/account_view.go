@@ -9,8 +9,22 @@ import (
 )
 
 func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
-	uc, _, ok := b.authenticate(w, r, userBodyLimit)
+	uc, _, ok := b.authenticateUserRoute(w, r, userBodyLimit, "account")
 	if !ok {
+		return
+	}
+	if uc.forKey != "" {
+		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
+		if err != nil {
+			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(writeJSON(http.StatusOK, map[string]any{
+			"serve":  verdict.Serve,
+			"reason": verdict.Reason,
+			"left_micros": verdictLeft(verdict),
+		}))
 		return
 	}
 	body, status := b.handleAccount(r.Context(), uc.key)
