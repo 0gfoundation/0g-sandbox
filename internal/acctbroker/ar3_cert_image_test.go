@@ -188,7 +188,8 @@ func TestAR3TheReaperFindsAndDeletesTheSandboxOfAKilledCheck(t *testing.T) {
 	if err := f.store.PlaceOrder(context.Background(), order, now+300, now, split.forwardFor("agentdna-base"), payload); err != nil {
 		t.Fatal(err)
 	}
-	later := f.br.Now().Add(reaperQuietAfter + time.Minute)
+	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
+	later := f.br.Now().Add(reaperQuietAfter + orderClaimSpan)
 	f.br.Now = func() time.Time { return later }
 	if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 		t.Fatal(err)
@@ -197,7 +198,14 @@ func TestAR3TheReaperFindsAndDeletesTheSandboxOfAKilledCheck(t *testing.T) {
 	if after.State != OrderAbandoned {
 		t.Fatalf("order = %s", after.State)
 	}
-	if f.prov1.deletes.Load() == 0 {
-		t.Fatal("the reaper did not delete the sandbox the dead check left")
+	deletes, _ := f.store.DueProviderDeletes(context.Background(), farFuture)
+	if len(deletes) != 1 || deletes[0].SandboxID == "" {
+		t.Fatalf("deletes = %+v", deletes)
+	}
+	if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.prov1.deletes.Load() != 1 {
+		t.Fatalf("the delete of the dead check's sandbox was not sent: %d", f.prov1.deletes.Load())
 	}
 }

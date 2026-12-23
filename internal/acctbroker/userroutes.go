@@ -381,6 +381,25 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 					"order":   map[string]any{"cpu": cand.CPU, "mem_gb": cand.MemGB, "disk_gb": cand.DiskGB},
 				}), http.StatusConflict
 			}
+			if req.Sealed {
+				certText, hasCert := sealAttestation(respBody)
+				certHash, certReadable := sealCertImageHash(certText, hasCert)
+				if (cand.ImageHash != "" && certReadable && certHash != cand.ImageHash) || (req.ImageHash != "" && !certReadable) {
+					b.alertSealedImageMismatchOnce(cand.AppID,
+						map[string]any{"order": orderID, "provider": cand.AppID,
+							"advertised": cand.ImageHash, "certified": certHash})
+					if err := b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, pr.ID, payload); err != nil {
+						zap.L().Warn("could not abandon the order of a mismatching image; the reaper settles it",
+							zap.String("order", orderID), zap.Error(err))
+					}
+					b.Store.ReleaseOrderWork(ctx, orderID)
+					return writeJSON(http.StatusConflict, map[string]any{
+						"error":   "image_mismatch",
+						"sandbox": certHash,
+						"order":   cand.ImageHash,
+					}), http.StatusConflict
+				}
+			}
 			if fresh, ferr := b.Store.GetListing(ctx, cand.AppID); ferr != nil || fresh.State != ListingListed {
 				if cerr := b.Store.AbandonPlacingWithDelete(context.WithoutCancel(ctx), orderID, now, cand.AppID, pr.ID, payload); cerr != nil {
 					zap.L().Warn("could not abandon the order of a provider stopped mid-create; the reaper settles it",
@@ -483,6 +502,40 @@ func decodeAs[T any](raw json.RawMessage) (any, bool) {
 		return nil, false
 	}
 	return v, true
+}
+
+const alertKindSealedImageMismatch alert.Kind = "sealed_image_mismatch"
+
+const sealedImageAlertEvery = int64(3600)
+
+func (b *Broker) alertSealedImageMismatchOnce(provider string, details map[string]any) {
+	now := b.Now().Unix()
+	b.imageMismatchMu.Lock()
+	if b.imageMismatchAt == nil {
+		b.imageMismatchAt = map[string]int64{}
+	}
+	last, seen := b.imageMismatchAt[provider]
+	due := !seen || now-last >= sealedImageAlertEvery
+	if due {
+		b.imageMismatchAt[provider] = now
+	}
+	b.imageMismatchMu.Unlock()
+	if due {
+		b.alertNow(alertKindSealedImageMismatch, "a sealed create's certificate names another image than the provider advertises", details)
+	}
+}
+
+func sealCertImageHash(certText string, hasCert bool) (string, bool) {
+	if !hasCert || certText == "" {
+		return "", false
+	}
+	var cert struct {
+		ImageHash string `json:"image_hash"`
+	}
+	if err := json.Unmarshal([]byte(certText), &cert); err != nil {
+		return "", false
+	}
+	return cert.ImageHash, true
 }
 
 func sealAttestation(body []byte) (string, bool) {
