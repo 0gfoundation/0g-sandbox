@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,9 +36,9 @@ func TestCLISaysWhenAnAnswerBreaksOff(t *testing.T) {
 }
 
 func TestCLISignsThePathItSends(t *testing.T) {
-	var atProvider string
+	var asked atomic.Value
 	f := newCLIFixtureAt(t, func(w http.ResponseWriter, r *http.Request) {
-		atProvider = r.RequestURI
+		asked.Store(r.RequestURI)
 		io.WriteString(w, `{"ok":true}`) //nolint:errcheck
 	})
 	gin.SetMode(gin.TestMode)
@@ -53,8 +54,8 @@ func TestCLISignsThePathItSends(t *testing.T) {
 				t.Errorf("%q at %s: %v %s", action, name, err, out)
 			}
 		}
-		if want := "/api/toolbox/" + f.sandboxID + "/toolbox/" + strings.NewReplacer(" ", "%20", "#", "%23").Replace(action); atProvider != want {
-			t.Errorf("the provider was asked for %q, want %q", atProvider, want)
+		if want := "/api/toolbox/" + f.sandboxID + "/toolbox/" + strings.NewReplacer(" ", "%20", "#", "%23").Replace(action); asked.Load() != want {
+			t.Errorf("the provider was asked for %q, want %q", asked.Load(), want)
 		}
 	}
 }
