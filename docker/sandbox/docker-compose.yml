@@ -44,6 +44,17 @@ services:
       SEALED_ONLY:             ${SEALED_ONLY:-false}
       SSH_GATEWAY_HOST:        ${SSH_GATEWAY_HOST:-}
       BROKER_URL:              ${BROKER_URL:-}
+      # Account route (docs/ACCOUNT_ROUTE.md): off without BROKER_APP_ID.
+      BROKER_APP_ID:           ${BROKER_APP_ID:-}
+      BROKER_INSTANCE:         ${BROKER_INSTANCE:-}
+      ACCOUNT_BROKER_URL:      ${ACCOUNT_BROKER_URL:-}
+      ACCOUNT_PUBLIC_URL:      ${ACCOUNT_PUBLIC_URL:-}
+      ACCOUNT_REGION:          ${ACCOUNT_REGION:-}
+      ACCOUNT_PAYOUT:          ${ACCOUNT_PAYOUT:-}
+      ACCOUNT_MAX_STALE_SECS:  ${ACCOUNT_MAX_STALE_SECS:-}
+      PRICE_USD_CPU_KSEC_MICROS:     ${PRICE_USD_CPU_KSEC_MICROS:-}
+      PRICE_USD_MEM_GB_KSEC_MICROS:  ${PRICE_USD_MEM_GB_KSEC_MICROS:-}
+      PRICE_USD_DISK_GB_KMIN_MICROS: ${PRICE_USD_DISK_GB_KMIN_MICROS:-}
       PORT:                    8080
       # TEE key — fetched from tapp-daemon via gRPC
       BACKEND_TAPP_IP:         ${BACKEND_TAPP_IP:-127.0.0.1}
