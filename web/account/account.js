@@ -430,20 +430,34 @@ function viewGate(view, note) {
   return parts;
 }
 
-async function loadOffers() {
-  const answer = await jfetch('/v1/listings');
-  if (!answer.json || !Array.isArray(answer.json.listings)) {
-    S.offers.phase = 'failed';
-    render();
-    return;
+function loadOffers(background = false) {
+  if (!S.offers.pending) {
+    S.offers.pending = (async () => {
+      if (!background) {
+        S.offers.phase = 'loading';
+        render();
+      }
+      const answer = await jfetch('/v1/listings');
+      S.offers.pending = null;
+      if (!answer.json || !Array.isArray(answer.json.listings)) {
+        if (!background || !S.offers.rows.length) {
+          S.offers.phase = 'failed';
+          announceLive('The offers could not be loaded.');
+        }
+        render();
+        return;
+      }
+      S.offers.rows = offersOf(answer.json.listings);
+      S.offers.regions = regionsOf(S.offers.rows);
+      S.offers.paused = pausedListings(answer.json.listings);
+      S.offers.phase = S.offers.rows.length ? 'loaded' : 'empty';
+      S.offers.shown = 100;
+      S.offers.expanded = new Set();
+      S.offers.loadedAt = Date.now();
+      render();
+    })();
   }
-  S.offers.rows = offersOf(answer.json.listings);
-  S.offers.regions = regionsOf(S.offers.rows);
-  S.offers.paused = pausedListings(answer.json.listings);
-  S.offers.phase = S.offers.rows.length ? 'loaded' : 'empty';
-  S.offers.shown = 100;
-  S.offers.expanded = new Set();
-  render();
+  return S.offers.pending;
 }
 
 function tableHead(cells) {
@@ -1088,12 +1102,28 @@ async function openCreateDialog(offer) {
     render();
     return;
   }
-  if (S.offers.phase !== 'loaded') {
-    S.offers.phase = 'loading';
-    render();
-    await loadOffers();
-    if (S.offers.phase !== 'loaded') return;
+  if (S.offers.phase === 'failed') {
+    const retry = el('button', { class: 'btn primary', type: 'button', text: 'Try again' });
+    const close = openDialog('New sandbox',
+      el('div', { class: 'fields' }, el('p', {}, el('bdi', { text: 'The offers could not be loaded.' }))),
+      [
+        el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => close() }),
+        retry,
+      ]);
+    retry.addEventListener('click', async () => {
+      retry.disabled = true;
+      retry.textContent = 'Loading…';
+      await loadOffers();
+      close();
+      openCreateDialog(offer);
+    });
+    return;
   }
+  if (S.offers.phase === 'loading') {
+    await loadOffers();
+    if (S.offers.phase !== 'loaded') return openCreateDialog(offer);
+  }
+  if (S.offers.phase === 'loaded' && Date.now() - (S.offers.loadedAt ?? 0) > 60000) loadOffers(true);
   const rows = S.offers.rows;
   const images = imagesOf(rows);
   const D = {
@@ -1351,6 +1381,7 @@ function render() {
   walletArea();
   VIEW_ID.replaceChildren();
   VIEW_ID.append(VIEWS[name]());
+  if (name === 'offers' && S.offers.phase === 'loaded' && !S.offers.pending && Date.now() - (S.offers.loadedAt ?? 0) > 60000) loadOffers(true);
 }
 
 window.addEventListener('hashchange', () => { closeMenus(); render(); });
