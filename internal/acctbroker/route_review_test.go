@@ -19,3 +19,17 @@ func TestTheAccountsOwnPageIsJSON(t *testing.T) {
 		t.Fatalf("%d %q", rec.Code, got)
 	}
 }
+
+func TestTheSmallestRemainderIsWhatIsLeft(t *testing.T) {
+	f := newUserFixture(t)
+	f.addListings()
+	left := func(micros int64) *int64 { return &micros }
+	f.accounts.verdicts["acc-1/pr-1/"+f.addr] = Verdict{Serve: true, Scopes: []Scope{
+		{Kind: "account", ID: "acc-1", LeftMicros: left(900)},
+		{Kind: "key", ID: "key-1", LeftMicros: left(300)},
+		{Kind: "principal", ID: "pr-1", LeftMicros: left(500)},
+	}}
+	if code, page := ar4Get(t, f); code != http.StatusOK || page["left_micros"] != float64(300) {
+		t.Fatalf("%d left %v, want 300", code, page["left_micros"])
+	}
+}
