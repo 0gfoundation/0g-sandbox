@@ -1087,7 +1087,7 @@ async function openCreateDialog(offer) {
     fieldBlock('Image', el('div', { class: 'field-row' }, imageSel, sizeLineEl), imageErr),
     fieldBlock('Provider', providerChoices),
     fieldBlock('Name', nameInput),
-    fieldBlock('Sealed', el('label', { class: 'check', for: 'dlg-sealed' }, sealedCheck, sealedHint), sealedErr),
+    fieldBlock('Sealed', el('span', {}, el('label', { class: 'check', for: 'dlg-sealed' }, sealedCheck, 'Sealed'), el('br'), sealedHint), sealedErr),
     fieldBlock('Pay at most', el('span', {}, priceInput, el('span', { class: 'hint', text: ' dollars per hour' })), priceErr),
     el('details', { class: 'panel' },
       el('summary', { text: 'Ports and environment' }),
