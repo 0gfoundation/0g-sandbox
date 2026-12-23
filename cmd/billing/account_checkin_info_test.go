@@ -15,7 +15,7 @@ func TestAccountInfoObjectCheckinFields(t *testing.T) {
 		{},
 		{State: "pending", At: 100},
 		{State: "listed", Note: "admitted", At: 200},
-		{State: "suspended", Note: "up", At: 300, Error: "the broker refused it: 400"},
+		{State: "suspended", Note: "up", At: 300, Error: "the broker refused it: 400", FailedAt: 400},
 	}
 	for _, answer := range answers {
 		got := accountInfoObject(base, answer)
@@ -45,6 +45,9 @@ func TestAccountInfoObjectCheckinFields(t *testing.T) {
 		}
 		if checkin["error"] != wantErr {
 			t.Errorf("error: got %v, want %q", checkin["error"], answer.Error)
+		}
+		if checkin["failed_at"] != answer.FailedAt {
+			t.Errorf("failed_at: got %v, want %d", checkin["failed_at"], answer.FailedAt)
 		}
 	}
 }

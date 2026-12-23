@@ -156,9 +156,9 @@ func (c *Checkin) ask(ctx context.Context) (state, note string, failure *checkin
 	if resp.StatusCode != http.StatusOK {
 		return "", "", &checkinFailure{says: "the broker refused it: " + strconv.Itoa(resp.StatusCode)}
 	}
-	answerBytes, err := io.ReadAll(io.LimitReader(resp.Body, checkinAnswerLimit+1))
+	answerBytes, err := io.ReadAll(io.LimitReader(resp.Body, checkinAnswerLimit))
 	var answer checkinAnswerBody
-	if err != nil || len(answerBytes) > checkinAnswerLimit || json.Unmarshal(answerBytes, &answer) != nil || !validCheckinState(answer.State) {
+	if err != nil || json.Unmarshal(answerBytes, &answer) != nil || !validCheckinState(answer.State) {
 		return "", "", &checkinFailure{"the answer cannot be read", err}
 	}
 	return answer.State, sanitizeNote(answer.Note), nil
