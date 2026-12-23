@@ -54,8 +54,10 @@ func (r *g6Recording) record(rw http.ResponseWriter, req *http.Request) {
 		rw.Write([]byte(`{"owner":"0xa","grantee":"0xb","app_id":"attestor","actions":["create","delete"],"valid_until":1,"created_at":1}`))
 	case req.URL.Path == "/api/sandbox" && req.Method == http.MethodPost:
 		rw.Write([]byte(`{"id":"sbx-g6","provider_app_id":"prov-1","state":"started"}`))
-	case req.URL.Path == "/api/sandbox" || req.URL.Path == "/v1/account":
+	case req.URL.Path == "/api/sandbox":
 		rw.Write([]byte(`[]`))
+	case req.URL.Path == "/v1/account":
+		rw.Write([]byte(`{"serve":true,"reason":"","left_micros":100}`))
 	default:
 		rw.Write([]byte(`{}`))
 	}
@@ -132,20 +134,21 @@ func TestG6CreateListAndAccountTakeOnBehalfOf(t *testing.T) {
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	want := []string{
+	wants := []string{
 		"POST /api/sandbox?on_behalf_of=" + onBehalf,
 		"GET /api/sandbox?on_behalf_of=" + onBehalf,
 		"GET /v1/account?on_behalf_of=" + onBehalf,
 	}
-	if len(rec.paths) != len(want) {
+	if len(rec.paths) != len(wants) {
 		t.Fatalf("paths %v", rec.paths)
 	}
-	for i := range want {
-		if rec.paths[i] != want[i] {
-			t.Fatalf("path %d = %s, want %s", i, rec.paths[i], want[i])
+	for i := range wants {
+		if rec.paths[i] != wants[i] {
+			t.Fatalf("path %d = %s, want %s", i, rec.paths[i], wants[i])
 		}
-		if rec.actions[i] == "" || !strings.HasSuffix(rec.actions[i], want[i]) {
-			t.Fatalf("action %d = %q must name the query: %s", i, rec.actions[i], want[i])
+		method, path, _ := strings.Cut(wants[i], " ")
+		if rec.actions[i] != method+":"+path {
+			t.Fatalf("action %d = %q must name the query: %s", i, rec.actions[i], wants[i])
 		}
 	}
 }
