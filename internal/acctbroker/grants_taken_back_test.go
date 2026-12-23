@@ -577,7 +577,7 @@ func TestAMessageNamesEachFieldOnce(t *testing.T) {
 			return strings.Replace(m, `"resource_id":`, `"resource_id":"0x`+strings.Repeat("22", 20)+`","Resource_ID":`, 1)
 		},
 		"an escaped name": func(m string) string {
-			return strings.Replace(m, `"payload":`+wide, `"payload":`+shown+`,"p\u0061yload":`+wide, 1)
+			return strings.Replace(m, `"payload":`, `"p\u0061yload":`, 1)
 		},
 		"another message behind it": func(m string) string {
 			return m + "\n" + strings.Replace(m, wide, shown, 1)
