@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -196,24 +197,33 @@ func TestGMatrixTwoGrantsAtOnceLeaveOne(t *testing.T) {
 	one := g2GrantBody([]string{"create"}, g2Future())
 	two := g2GrantBody([]string{"start"}, g2Future()+999)
 	var wg sync.WaitGroup
-	results := make([]int, 2)
+	results, stored := make([]int, 2), make([]Grant, 2)
 	for i, b := range [][]byte{one, two} {
 		wg.Add(1)
 		go func(i int, b []byte) {
 			defer wg.Done()
 			hdr := g2Sign(t, f, http.MethodPost, "/api/grants", b, f.key, appAddr, json.RawMessage(b))
-			c, _ := g2Call(t, f, http.MethodPost, "/api/grants", b, hdr)
+			c, answer := g2Call(t, f, http.MethodPost, "/api/grants", b, hdr)
 			results[i] = c
+			json.Unmarshal(answer, &stored[i]) //nolint:errcheck
 		}(i, b)
 	}
 	wg.Wait()
-	if results[0] != 200 || results[1] != 200 {
-		t.Fatalf("two grants at once: %v", results)
-	}
 	grants, err := f.store.GrantsOfOwner(context.Background(), f.addr)
 	if err != nil || len(grants) != 1 {
 		t.Fatalf("two grants at once left %d rows: %v", len(grants), err)
 	}
+	// The one that came in first is stored first, or is told that it is superseded.
+	for i, code := range results {
+		live := code == http.StatusOK && reflect.DeepEqual(stored[i], grants[0])
+		if code != http.StatusOK && code != http.StatusConflict || code == http.StatusConflict && results[1-i] != http.StatusOK {
+			t.Fatalf("two grants at once: %v", results)
+		}
+		if live {
+			return
+		}
+	}
+	t.Fatalf("what is stored was answered to nobody: %+v, answers %+v %v", grants[0], stored, results)
 }
 
 func TestGMatrixAGrantThatEndsUnderACreateDoesNotTakeItBack(t *testing.T) {
