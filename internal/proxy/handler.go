@@ -215,8 +215,10 @@ func NewHandler(dtona *daytona.Client, bh BillingHooks, balCheck BalanceChecker,
 		// read its signing key with one authenticated GET. The strip in
 		// handleCreate only covers the create response; scrubbing here covers
 		// every forwarded response, present and future. JSON only: streaming
-		// bodies (SSE toolbox logs) must not be buffered.
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.Contains(resp.Header.Get("Content-Type"), "json") {
+		// bodies (SSE toolbox logs) must not be buffered, and no answer of the
+		// toolbox is: a sealed sandbox, the only one with a key, has none.
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.Contains(resp.Header.Get("Content-Type"), "json") &&
+			!strings.HasPrefix(resp.Request.URL.Path, "/api/toolbox/") {
 			body, err := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			if err != nil {

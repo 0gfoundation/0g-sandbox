@@ -242,11 +242,17 @@ func TestAccountEnter_ToolboxBodyLimit(t *testing.T) {
 }
 
 func TestAccountEnter_ToolboxBodyStreamsInPieces(t *testing.T) {
+	for _, kind := range []string{"text/plain", "application/json"} {
+		t.Run(kind, func(t *testing.T) { toolboxStreamsInPieces(t, kind) })
+	}
+}
+
+func toolboxStreamsInPieces(t *testing.T, contentType string) {
 	f := newEnterFixture(t, func(string) []daytona.Sandbox { return []daytona.Sandbox{accountEnterSandbox("sb-a")} })
 	firstSeen := make(chan struct{})
 	second := make(chan string, 1)
 	f.rt.toolboxFn = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Type", contentType)
 		w.WriteHeader(200)
 		w.Write([]byte("part-one;")) //nolint:errcheck
 		if fl, ok := w.(http.Flusher); ok {
@@ -354,10 +360,10 @@ func TestAccountEnter_AHangingToolboxTransferStarvesNobody(t *testing.T) {
 func TestAccountEnter_TwentyLargeTransfersHoldNoMemory(t *testing.T) {
 	f := newEnterFixture(t, func(string) []daytona.Sandbox { return []daytona.Sandbox{accountEnterSandbox("sb-a")} })
 	const transfers = 20
-	const size = 100 << 20
+	const size = 30 << 20
 	chunk := make([]byte, 64<<10)
 	f.rt.toolboxFn = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
 		written := 0
 		for written < size {
@@ -372,9 +378,24 @@ func TestAccountEnter_TwentyLargeTransfersHoldNoMemory(t *testing.T) {
 	proxySrv := httptest.NewServer(f.r)
 	defer proxySrv.Close()
 	client := &http.Client{Timeout: 120 * time.Second}
-	var before, after runtime.MemStats
+	var before runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
+	stop, peak := make(chan struct{}), make(chan uint64, 1)
+	go func() {
+		var now runtime.MemStats
+		var most uint64
+		for {
+			runtime.ReadMemStats(&now)
+			most = max(most, now.HeapInuse)
+			select {
+			case <-stop:
+				peak <- most
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
 	var wg sync.WaitGroup
 	errs := make(chan error, transfers)
 	for i := 0; i < transfers; i++ {
@@ -410,9 +431,8 @@ func TestAccountEnter_TwentyLargeTransfersHoldNoMemory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	if grew := after.HeapInuse - before.HeapInuse; grew > 100<<20 {
-		t.Fatalf("%d transfers of %d bytes left %.1f MiB more heap in use", transfers, size, float64(grew)/(1<<20))
+	close(stop)
+	if most := <-peak; most > before.HeapInuse+100<<20 {
+		t.Fatalf("%d transfers of %d bytes at once took %.1f MiB of heap", transfers, size, float64(most-before.HeapInuse)/(1<<20))
 	}
 }
