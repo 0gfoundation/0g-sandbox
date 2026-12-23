@@ -44,16 +44,7 @@ func (b *Broker) checkAdmin(ctx context.Context, wallet common.Address) error {
 // adminRoute serves a request that an admin's wallet has signed. The wallet needs no account.
 func (b *Broker) adminRoute(serve func(w http.ResponseWriter, r *http.Request, admin string, body []byte)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		body, err := readAllLimit(r, adminBodyLimit)
-		if errors.Is(err, errBodyTooLarge) {
-			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
-			return
-		}
-		if err != nil {
-			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-			return
-		}
-		wallet, _, err := b.AuthenticateUser(r, body)
+		wallet, m, err := b.verifyWallet(r)
 		if errors.Is(err, appauth.ErrMixedAuth) {
 			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 			return
@@ -69,6 +60,19 @@ func (b *Broker) adminRoute(serve func(w http.ResponseWriter, r *http.Request, a
 		case err != nil:
 			zap.L().Warn("could not read who owns this broker", zap.Error(err))
 			writeUserError(w, http.StatusServiceUnavailable, "registry_unavailable", nil)
+			return
+		}
+		body, err := readAllLimit(r, adminBodyLimit)
+		if errors.Is(err, errBodyTooLarge) {
+			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
+			return
+		}
+		if err != nil {
+			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+			return
+		}
+		if !walletBodyMatches(m, body) {
+			writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
 			return
 		}
 		serve(w, r, strings.ToLower(wallet.Hex()), body)

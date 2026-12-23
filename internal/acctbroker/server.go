@@ -291,6 +291,9 @@ type Broker struct {
 	chargesWaitingAlerted time.Time
 	acctLockMu            sync.Mutex
 	acctLocks             map[string]*keyedLock
+	enterMu               sync.Mutex
+	enterPlaces           map[string]int
+	enterTotal            int
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

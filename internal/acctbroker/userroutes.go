@@ -38,6 +38,7 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sandbox/{id}/start", b.serveSandboxAction)
 	mux.HandleFunc("POST /api/sandbox/{id}/stop", b.serveSandboxAction)
 	mux.HandleFunc("POST /api/sandbox/{id}/archive", b.serveSandboxAction)
+	mux.HandleFunc("POST /api/sandbox/{id}/ssh-access", b.serveSSHAccess)
 	mux.HandleFunc("DELETE /api/sandbox/{id}", b.serveSandboxAction)
 	servePage(mux)
 	return withForbiddenDefault(mux)
@@ -83,17 +84,8 @@ func writeUserError(w http.ResponseWriter, status int, code string, extra map[st
 	w.Write(userErrorBody(status, code, extra))
 }
 
-func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit int64) (*userContext, []byte, bool) {
-	body, err := readAllLimit(r, bodyLimit)
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
-			return nil, nil, false
-		}
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-		return nil, nil, false
-	}
-	addr, _, err := b.AuthenticateUser(r, body)
+func (b *Broker) authenticateMessage(w http.ResponseWriter, r *http.Request) (*userContext, *walletMessage, bool) {
+	addr, m, err := b.verifyWallet(r)
 	if errors.Is(err, appauth.ErrMixedAuth) {
 		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 		return nil, nil, false
@@ -120,7 +112,36 @@ func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit 
 		writeUserError(w, http.StatusForbidden, "key_not_usable", nil)
 		return nil, nil, false
 	}
-	return &userContext{address: address, key: key}, body, true
+	return &userContext{address: address, key: key}, &m, true
+}
+
+func (b *Broker) holdUserBody(w http.ResponseWriter, r *http.Request, m *walletMessage, bodyLimit int64) ([]byte, bool) {
+	body, err := readAllLimit(r, bodyLimit)
+	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
+			return nil, false
+		}
+		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+		return nil, false
+	}
+	if !walletBodyMatches(*m, body) {
+		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+		return nil, false
+	}
+	return body, true
+}
+
+func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit int64) (*userContext, []byte, bool) {
+	uc, m, ok := b.authenticateMessage(w, r)
+	if !ok {
+		return nil, nil, false
+	}
+	body, ok := b.holdUserBody(w, r, m, bodyLimit)
+	if !ok {
+		return nil, nil, false
+	}
+	return uc, body, true
 }
 
 func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {

@@ -294,7 +294,7 @@ func TestEnterTheAnswerIsBuiltAnewFromParts(t *testing.T) {
 	rows := []struct{ command, want string }{
 		{"ssh tok@host.example.com", "ssh tok@host.example.com"},
 		{"ssh -p 2222 tok@host.example.com", "ssh -p 2222 tok@host.example.com"},
-		{"ssh tok@host.example.com -p 2222", "ssh tok@host.example.com -p 2222"},
+		{"ssh tok@host.example.com -p 2222", "ssh -p 2222 tok@host.example.com"},
 		{"ssh ssh@host", "ssh ssh@host"},
 	}
 	for _, row := range rows {
