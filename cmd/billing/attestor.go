@@ -65,8 +65,6 @@ func newAppIdentity(role string, chainID uint64, registry, appID, authorized str
 	}
 }
 
-// pinnedCheck reuses appauth's one-minute log rate limit shape: the same
-// refusal must not flood the log on every request.
 type scanMismatchLog struct {
 	mu       sync.Mutex
 	last     time.Time
@@ -88,11 +86,6 @@ func (l *scanMismatchLog) fire(appID, scanURL, pin string) {
 		zap.String("scan_public_key", pin))
 }
 
-// scanCheckedResolve answers only with identities read through the pinned
-// scan (SCAN_PUBLIC_KEY, the sha256 of that scan's TLS key); another scan is
-// a failed lookup, so nothing is cached, the stored registration instance is
-// never touched upstream of it, and requests get what a failed lookup gives
-// today. An empty pin passes every scan through, as before the setting.
 func scanCheckedResolve(pin string, resolve func(context.Context, uint64, string, string) (*tee.AppIdentity, error),
 	log *zap.Logger, alerter alert.Alerter, logInterval time.Duration) func(context.Context, uint64, string, string) (*tee.AppIdentity, error) {
 	if pin == "" {

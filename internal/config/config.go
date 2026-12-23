@@ -107,12 +107,8 @@ type ChainConfig struct {
 	// verified lookup; Load normalizes it to the stored form. Empty keeps the
 	// stored instance.
 	AttestorInstance string `mapstructure:"attestor_instance"`
-	// ScanPublicKey (SCAN_PUBLIC_KEY) pins which tapp scan may name the
-	// broker's identity: the sha256 of that scan's TLS key, 64 hex with or
-	// without 0x. Empty keeps today's behaviour: whatever scan the node's
-	// tapp names.
-	ScanPublicKey string `mapstructure:"scan_public_key"`
-	ChainID       int64  `mapstructure:"chain_id"`
+	ScanPublicKey    string `mapstructure:"scan_public_key"`
+	ChainID          int64  `mapstructure:"chain_id"`
 }
 
 // AdminList returns the parsed extra admin wallet addresses (lowercased hex).
