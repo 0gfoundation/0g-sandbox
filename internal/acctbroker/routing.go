@@ -76,6 +76,8 @@ type createRequest struct {
 	Snapshot        string        `json:"snapshot"`
 	Size            *sizeRequest  `json:"size"`
 	Sealed          bool          `json:"sealed"`
+	SealedOnly      *bool         `json:"sealed_only"`
+	Regions         []string      `json:"regions"`
 	ProviderAppID   string        `json:"provider_app_id"`
 	Providers       []string      `json:"providers"`
 	MaxRate         *appauth.Rate `json:"max_rate"`
@@ -110,6 +112,23 @@ func refusedCreateLimit(body []byte) (string, bool) {
 		var imageHash string
 		if json.Unmarshal(raw, &imageHash) != nil || !imageHashShape.MatchString(imageHash) {
 			return "image_hash", true
+		}
+	}
+	if raw, ok := fields["sealed_only"]; ok {
+		var sealedOnly bool
+		if json.Unmarshal(raw, &sealedOnly) != nil {
+			return "sealed_only", true
+		}
+	}
+	if raw, ok := fields["regions"]; ok {
+		var regions []string
+		if json.Unmarshal(raw, &regions) != nil || len(regions) == 0 {
+			return "regions", true
+		}
+		for _, name := range regions {
+			if !appauth.KnownRegion(name) {
+				return "regions", true
+			}
 		}
 	}
 	if raw, ok := fields["providers"]; ok {
@@ -204,12 +223,14 @@ func (c *candidate) matchesSize() bool {
 }
 
 type exclusionCounts struct {
-	NotListed int64 `json:"not_listed"`
-	Sealed    int64 `json:"sealed"`
-	Providers int64 `json:"providers"`
-	MaxRate   int64 `json:"max_rate"`
-	Snapshot  int64 `json:"snapshot"`
-	MaxHourly int64 `json:"max_hourly"`
+	NotListed  int64 `json:"not_listed"`
+	Sealed     int64 `json:"sealed"`
+	SealedOnly int64 `json:"sealed_only"`
+	Regions    int64 `json:"regions"`
+	Providers  int64 `json:"providers"`
+	MaxRate    int64 `json:"max_rate"`
+	Snapshot   int64 `json:"snapshot"`
+	MaxHourly  int64 `json:"max_hourly"`
 }
 
 func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[string]map[string]SnapshotSize) ([]candidate, exclusionCounts) {
@@ -222,6 +243,10 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 	for _, p := range r.Providers {
 		provSet[p] = true
 	}
+	regionSet := map[string]bool{}
+	for _, name := range r.Regions {
+		regionSet[name] = true
+	}
 	var out []candidate
 	for _, l := range listings {
 		if l.State != ListingListed {
@@ -230,6 +255,14 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 		}
 		if l.SealedOnly && !r.Sealed {
 			counts.Sealed++
+			continue
+		}
+		if r.SealedOnly != nil && *r.SealedOnly && !l.SealedOnly {
+			counts.SealedOnly++
+			continue
+		}
+		if len(regionSet) > 0 && !regionSet[l.Region] {
+			counts.Regions++
 			continue
 		}
 		if len(provSet) > 0 && !provSet[l.AppID] {

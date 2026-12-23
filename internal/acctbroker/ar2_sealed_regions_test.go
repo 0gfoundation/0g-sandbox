@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestAR2SealedOnlyRefusesOtherTypes(t *testing.T) {
 func TestAR2RegionsAreRefusedWhenEmptyOrUnknown(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
-	for _, bad := range []any{[]string{}, []string{"eu-west", "narnia"}, "eu-west", []any{"eu-west"}, []string{""}} {
+	for _, bad := range []any{[]string{}, []string{"eu-west", "narnia"}, "eu-west", []string{""}} {
 		code, parsed := ar2Create(t, f, map[string]any{"snapshot": "agentdna-base", "regions": bad})
 		if code != http.StatusBadRequest || parsed["field"] != "regions" {
 			t.Fatalf("regions %v: code %d body %v", bad, code, parsed)
@@ -45,12 +46,12 @@ func TestAR2RegionsAreRefusedWhenEmptyOrUnknown(t *testing.T) {
 
 func TestAR2KnownWishesAreAccepted(t *testing.T) {
 	f := newUserFixture(t)
-	f.addListings()
+	ar2Store(t, f)
 	for _, good := range []map[string]any{
-		{"snapshot": "agentdna-base"},
-		{"snapshot": "agentdna-base", "regions": []string{"eu-west"}},
-		{"snapshot": "agentdna-base", "regions": []string{"us-east", "australia"}, "sealed_only": true},
-		{"snapshot": "agentdna-base", "sealed_only": false},
+		{"snapshot": "gang"},
+		{"snapshot": "gang", "sealed": true, "regions": []string{"eu-west"}},
+		{"snapshot": "gang", "regions": []string{"eu-west", "eu-central"}, "sealed": true, "sealed_only": true},
+		{"snapshot": "gang", "sealed_only": false},
 	} {
 		code, parsed := ar2Create(t, f, good)
 		if code != http.StatusOK {
@@ -76,14 +77,23 @@ var ar2Providers = []ar2Provider{
 	{id: "p6", state: ListingListed, cpuRate: 500},
 }
 
-func ar2Store(t *testing.T, f *userFixture) {
+func ar2Store(t *testing.T, f *userFixture) map[string]*fakeProviderServer {
 	t.Helper()
+	resolver, err := appauth.NewStaticResolver("broker-1=" + f.br.SignerAddress.Hex())
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := f.br.Now()
+	provided := map[string]*fakeProviderServer{}
 	for _, p := range ar2Providers {
-		l := &Listing{AppID: p.id, URL: f.srv1.URL, Registry: f.br.Registry, ChainID: f.br.ChainID,
+		prov := &fakeProviderServer{appID: p.id, rate: appauth.Rate{CPUKSecMicros: p.cpuRate, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}
+		prov.snapshots.Store(`[{"name":"gang","state":"active","cpu":2,"mem":4,"disk":10}]`)
+		srv := httptest.NewServer(testProviderHandler(prov, resolver, newTestNonceStore(), t))
+		t.Cleanup(srv.Close)
+		provided[p.id] = prov
+		l := &Listing{AppID: p.id, URL: srv.URL, Registry: f.br.Registry, ChainID: f.br.ChainID,
 			Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: p.id, ExpiresAt: now.Add(time.Hour).Unix(),
-			State: p.state, Rate: appauth.Rate{CPUKSecMicros: p.cpuRate, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
-			SealedOnly: p.sealed, Region: p.region, BrokerAppID: "broker-1",
+			State: p.state, Rate: prov.rate, SealedOnly: p.sealed, Region: p.region, BrokerAppID: "broker-1",
 			FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
@@ -93,6 +103,7 @@ func ar2Store(t *testing.T, f *userFixture) {
 			t.Fatal(err)
 		}
 	}
+	return provided
 }
 
 func ar2CheckRow(t *testing.T, parsed map[string]any, want map[string]float64, providers int) {

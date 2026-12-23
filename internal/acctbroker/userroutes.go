@@ -139,7 +139,7 @@ const createSizeError = "the create must name a snapshot; size comes from the pr
 
 var refusedCreateFields = map[string]bool{"cpu": true, "mem_gb": true, "disk_gb": true, "memory": true, "disk": true}
 
-var brokerCreateFields = map[string]bool{"provider_app_id": true, "providers": true, "max_rate": true, "size": true, "max_hourly_micros": true, "image_hash": true}
+var brokerCreateFields = map[string]bool{"provider_app_id": true, "providers": true, "max_rate": true, "size": true, "max_hourly_micros": true, "image_hash": true, "sealed_only": true, "regions": true}
 
 var providerCreateFields = map[string]bool{
 	"snapshot": true, "name": true, "env": true, "labels": true, "sealed": true, "seal_id": true, "publicPorts": true,
