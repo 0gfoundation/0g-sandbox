@@ -34,8 +34,9 @@ type grantBody struct {
 	ValidUntil int64    `json:"valid_until"`
 }
 
-// spelledOnce refuses an object in which one of the names stands twice or in other
-// letters: Go would take the last of them, a wallet shows them all.
+// spelledOnce refuses what reads differently in a wallet, which shows every byte,
+// than here: one of the names twice or in other letters (Go takes the last of
+// them), an escaped name, anything behind the object.
 func spelledOnce(raw []byte, names ...string) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if open, err := dec.Token(); err != nil || open != json.Delim('{') {
@@ -43,9 +44,13 @@ func spelledOnce(raw []byte, names ...string) error {
 	}
 	seen := map[string]bool{}
 	for dec.More() {
+		before := dec.InputOffset()
 		token, err := dec.Token()
 		if err != nil {
 			return err
+		}
+		if bytes.ContainsRune(raw[before:dec.InputOffset()], '\\') {
+			return errors.New("the name of a field is written without escapes")
 		}
 		name, _ := token.(string)
 		for _, known := range names {
@@ -58,6 +63,12 @@ func spelledOnce(raw []byte, names ...string) error {
 		if err := dec.Decode(&value); err != nil {
 			return err
 		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("something stands behind the object")
 	}
 	return nil
 }
@@ -134,19 +145,21 @@ func internalError() *userRefusal {
 // whoSigned is the address that signed the request. It has answered when ok is false.
 func (b *Broker) whoSigned(w http.ResponseWriter, r *http.Request) (caller string, m *walletMessage, ok bool) {
 	addr, msg, err := b.verifyWallet(r)
-	if errors.Is(err, appauth.ErrMixedAuth) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-		return "", nil, false
-	}
-	if errors.Is(err, errNonceStore) {
-		internalError().write(w)
-		return "", nil, false
-	}
 	if err != nil {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+		notSigned(err).write(w)
 		return "", nil, false
 	}
 	return strings.ToLower(addr.Hex()), &msg, true
+}
+
+func notSigned(err error) *userRefusal {
+	switch {
+	case errors.Is(err, appauth.ErrMixedAuth):
+		return &userRefusal{status: http.StatusBadRequest, code: "bad_request"}
+	case errors.Is(err, errNonceStore):
+		return internalError()
+	}
+	return &userRefusal{status: http.StatusUnauthorized, code: "unauthorized"}
 }
 
 // payingKey is the account's key behind an address, or why it may not order.
@@ -211,14 +224,15 @@ func onBehalfOf(r *http.Request, caller string) (owner string, named, ok bool) {
 // whoSignedForItself is whoSigned on a route where nobody orders for another key.
 func (b *Broker) whoSignedForItself(w http.ResponseWriter, r *http.Request) (string, *walletMessage, bool) {
 	caller, m, ok := b.whoSigned(w, r)
-	if !ok {
-		return "", nil, false
-	}
-	if r.URL.Query().Has("on_behalf_of") {
+	return caller, m, ok && forItself(w, r)
+}
+
+func forItself(w http.ResponseWriter, r *http.Request) bool {
+	if _, named, ok := onBehalfOf(r, ""); named || !ok {
 		badField("on_behalf_of").write(w)
-		return "", nil, false
+		return false
 	}
-	return caller, m, true
+	return true
 }
 
 // authenticateUserRoute serves the routes a key uses for itself or, with
@@ -421,17 +435,27 @@ func (g *grantRequests) overtake(owner, grantee string, until *grantRequest) {
 }
 
 func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
-	owner, m, ok := b.whoSignedForItself(w, r)
-	if !ok {
+	addr, m, err := b.readWallet(r)
+	if err != nil {
+		notSigned(err).write(w)
 		return
 	}
+	owner := strings.ToLower(addr.Hex())
+	// It takes its turn before it waits for anything, its own nonce included.
 	request := b.grantRequests.enter(owner, lowerAddress(m.ResourceID))
 	defer b.grantRequests.leave(request)
+	if err := b.useNonce(r.Context(), m); err != nil {
+		notSigned(err).write(w)
+		return
+	}
+	if !forItself(w, r) {
+		return
+	}
 	if _, refused := b.payingKey(r.Context(), owner); refused != nil {
 		refused.write(w)
 		return
 	}
-	body, ok := b.holdUserBody(w, r, m, grantBodyLimit)
+	body, ok := b.holdUserBody(w, r, &m, grantBodyLimit)
 	if !ok {
 		return
 	}

@@ -56,6 +56,10 @@ func TestG3OnBehalfOfRefusedForTheCallerItselfTwiceAndElsewhere(t *testing.T) {
 	if code6 != http.StatusBadRequest || !strings.Contains(string(body6), "on_behalf_of") {
 		t.Fatalf("on_behalf_of on the route of one sandbox: %d %s", code6, body6)
 	}
+	code7, body7 := f.call(t, http.MethodPost, "/api/sandbox/sbx-1/start?on_behalf_of="+f.addr+";", nil, nil)
+	if code7 != http.StatusBadRequest || !strings.Contains(string(body7), "on_behalf_of") {
+		t.Fatalf("a query that cannot be read on the route of one sandbox: %d %s", code7, body7)
+	}
 }
 
 func TestG3GranteeListWithoutAGrantIsNotUnknownKey(t *testing.T) {

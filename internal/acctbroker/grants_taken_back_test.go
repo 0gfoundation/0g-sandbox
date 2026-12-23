@@ -254,6 +254,68 @@ func TestASlowGrantDoesNotUndoWhatCameLater(t *testing.T) {
 	})
 }
 
+// lateNonce holds the first nonce back while meanwhile runs.
+type lateNonce struct {
+	appauth.NonceStore
+	meanwhile func()
+}
+
+func (l *lateNonce) Use(ctx context.Context, nonce string, until time.Time) (bool, error) {
+	if meanwhile := l.meanwhile; meanwhile != nil {
+		l.meanwhile = nil
+		meanwhile()
+	}
+	return l.NonceStore.Use(ctx, nonce, until)
+}
+
+func TestAGrantThatWaitsForItsNonceDoesNotUndoWhatCameLater(t *testing.T) {
+	for name, tc := range map[string]struct {
+		later func(t *testing.T, f *userFixture, app string)
+		left  []string
+	}{
+		"a revocation": {func(t *testing.T, f *userFixture, app string) { takeBack(t, f, app) }, nil},
+		"a narrower grant": {func(t *testing.T, f *userFixture, app string) {
+			if code, body := allow(t, f, app, g2Future(), "stop"); code != http.StatusOK {
+				t.Fatalf("the newer grant: %d %s", code, body)
+			}
+		}, []string{"stop"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, app := g2GranteeFixture(t)
+			f.br.userNonces = &lateNonce{f.br.userNonces, func() { tc.later(t, f, app) }}
+			code, body := allow(t, f, app, g2Future(), "create", "start")
+			wantRefusal(t, "the older grant", code, []byte(body), http.StatusConflict, `"superseded"`)
+			var left []string
+			for _, g := range liveGrants(t, f) {
+				left = append(left, g.Actions...)
+			}
+			if !slices.Equal(left, tc.left) {
+				t.Fatalf("allowed now: %v, want %v", left, tc.left)
+			}
+			if n := len(f.br.grantRequests.open); n != 0 {
+				t.Fatalf("%d finished requests are still remembered", n)
+			}
+		})
+	}
+}
+
+// A message that is sent again takes a turn too, but decides nothing.
+func TestAGrantSentAgainOvertakesNobody(t *testing.T) {
+	f, _, app := g2GranteeFixture(t)
+	body := g2GrantBody([]string{"stop"}, g2Future())
+	headers := g2Sign(t, f, http.MethodPost, "/api/grants", body, f.key, app, json.RawMessage(body))
+	if code, answer := g2Call(t, f, http.MethodPost, "/api/grants", body, headers); code != http.StatusOK {
+		t.Fatalf("%d %s", code, answer)
+	}
+	f.br.userNonces = &lateNonce{f.br.userNonces, func() {
+		code, answer := g2Call(t, f, http.MethodPost, "/api/grants", body, headers)
+		wantRefusal(t, "the same message again", code, answer, http.StatusUnauthorized)
+	}}
+	if code, answer := allow(t, f, app, g2Future(), "create", "start"); code != http.StatusOK {
+		t.Fatalf("the grant it met: %d %s", code, answer)
+	}
+}
+
 type undeletable struct{ Store }
 
 func (undeletable) DeleteGrant(context.Context, string, string) (bool, error) {
@@ -498,7 +560,11 @@ func TestAMessageNamesEachFieldOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return signRaw(t, f.key, edit(string(raw)))
+		edited := edit(string(raw))
+		if edited == string(raw) {
+			t.Fatalf("the test did not change the message: %s", raw)
+		}
+		return signRaw(t, f.key, edited)
 	}
 	for name, edit := range map[string]func(string) string{
 		"a payload in another case": func(m string) string {
@@ -510,20 +576,23 @@ func TestAMessageNamesEachFieldOnce(t *testing.T) {
 		"another app in another case": func(m string) string {
 			return strings.Replace(m, `"resource_id":`, `"resource_id":"0x`+strings.Repeat("22", 20)+`","Resource_ID":`, 1)
 		},
+		"an escaped name": func(m string) string {
+			return strings.Replace(m, `"payload":`+wide, `"payload":`+shown+`,"p\u0061yload":`+wide, 1)
+		},
+		"another message behind it": func(m string) string {
+			return m + "\n" + strings.Replace(m, wide, shown, 1)
+		},
+		"words behind it": func(m string) string { return m + "\n\nThis allows nothing." },
 	} {
-		headers := sign(edit)
-		if raw, _ := base64.StdEncoding.DecodeString(headers["X-Signed-Message"]); len(raw) < 100 || !strings.Contains(string(raw), "22222222") && !strings.Contains(string(raw), `["stop"]`) {
-			t.Fatalf("%s: the test did not change the message: %s", name, raw)
-		}
-		code, answer := g2Call(t, f, http.MethodPost, "/api/grants", []byte(wide), headers)
+		code, answer := g2Call(t, f, http.MethodPost, "/api/grants", []byte(wide), sign(edit))
 		wantRefusal(t, name, code, answer, http.StatusUnauthorized)
 	}
 	if left := liveGrants(t, f); len(left) != 0 {
 		t.Fatalf("stored %+v", left)
 	}
-	// Fields the broker does not know are none of its business.
+	// Fields the broker does not know are none of its business, nor is a line's end.
 	code, answer := g2Call(t, f, http.MethodPost, "/api/grants", []byte(wide), sign(func(m string) string {
-		return strings.Replace(m, `{"action":`, `{"note":"mine","action":`, 1)
+		return strings.Replace(m, `{"action":`, `{"note":"mine","action":`, 1) + "\n"
 	}))
 	if code != http.StatusOK {
 		t.Fatalf("a message with a note of its own: %d %s", code, answer)

@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -49,6 +50,18 @@ func walletBodyMatches(m walletMessage, body []byte) bool {
 }
 
 func (b *Broker) verifyWallet(req *http.Request) (common.Address, walletMessage, error) {
+	addr, m, err := b.readWallet(req)
+	if err == nil {
+		err = b.useNonce(req.Context(), m)
+	}
+	if err != nil {
+		return common.Address{}, walletMessage{}, err
+	}
+	return addr, m, nil
+}
+
+// readWallet checks a signed request in everything but whether it is new.
+func (b *Broker) readWallet(req *http.Request) (common.Address, walletMessage, error) {
 	var zero walletMessage
 	if req.Header.Get(appauth.AppIDHeader) != "" && req.Header.Get("X-Wallet-Address") != "" {
 		return common.Address{}, zero, appauth.ErrMixedAuth
@@ -95,18 +108,22 @@ func (b *Broker) verifyWallet(req *http.Request) (common.Address, walletMessage,
 	if strings.ToLower(recovered.Hex()) != wallet {
 		return common.Address{}, zero, ErrUserAuth
 	}
+	return common.HexToAddress(wallet), m, nil
+}
+
+func (b *Broker) useNonce(ctx context.Context, m walletMessage) error {
 	if b.userNonces == nil {
-		return common.Address{}, zero, ErrUserAuth
+		return ErrUserAuth
 	}
-	fresh, err := b.userNonces.Use(req.Context(), m.Nonce, time.Unix(m.ExpiresAt, 0))
+	fresh, err := b.userNonces.Use(ctx, m.Nonce, time.Unix(m.ExpiresAt, 0))
 	if err != nil {
 		zap.L().Error("could not store the nonce of a signed request", zap.Error(err))
-		return common.Address{}, zero, errNonceStore
+		return errNonceStore
 	}
 	if !fresh {
-		return common.Address{}, zero, ErrUserAuth
+		return ErrUserAuth
 	}
-	return common.HexToAddress(wallet), m, nil
+	return nil
 }
 
 const (

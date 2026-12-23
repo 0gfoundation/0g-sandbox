@@ -45,16 +45,8 @@ func (b *Broker) checkAdmin(ctx context.Context, wallet common.Address) error {
 func (b *Broker) adminRoute(serve func(w http.ResponseWriter, r *http.Request, admin string, body []byte)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		wallet, m, err := b.verifyWallet(r)
-		if errors.Is(err, appauth.ErrMixedAuth) {
-			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-			return
-		}
-		if errors.Is(err, errNonceStore) {
-			internalError().write(w)
-			return
-		}
 		if err != nil {
-			writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+			notSigned(err).write(w)
 			return
 		}
 		switch err := b.checkAdmin(r.Context(), wallet); {
