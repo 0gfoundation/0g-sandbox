@@ -205,11 +205,15 @@ function skeletonRows(n) {
     Array.from({ length: n }, () => el('div', { class: 'sline' }, el('div', { class: 'bar' }))));
 }
 
+function connectButton(look) {
+  return el('button', { class: look, type: 'button', text: S.connecting ? 'Confirm in your wallet…' : 'Connect wallet', disabled: !!S.connecting });
+}
+
 function walletArea() {
   WALLET_AREA.replaceChildren();
   const btn = S.address
     ? el('button', { class: 'btn small', type: 'button', 'aria-haspopup': 'menu' }, el('span', { class: 'mono', text: shortAddr(S.address) }))
-    : el('button', { class: 'btn primary', type: 'button', text: 'Connect wallet' });
+    : connectButton('btn primary');
   btn.addEventListener('click', () => chooseWallet(btn));
   WALLET_AREA.append(btn);
 }
@@ -265,11 +269,11 @@ function chooseWallet(anchor) {
 async function connectWallet(provider) {
   S.wallet = provider;
   watchWallet(provider);
-  const ask = S.connectBtn;
-  S.connectBtn = null;
-  if (ask) { ask.disabled = true; ask.textContent = 'Confirm in your wallet…'; }
+  if (S.connecting) return;
+  S.connecting = true;
+  render();
   try {
-    const accounts = await provider.provider.request({ method: 'eth_requestAccounts' });
+    const accounts = await provider.provider.request({ method: 'eth_requestAccounts' }).finally(() => { S.connecting = false; });
     S.address = String(accounts[0] ?? '').toLowerCase();
     rememberWallet(provider);
     resetUserData();
@@ -390,11 +394,10 @@ function viewGate(view, note) {
     parts.push(el('div', { class: 'msg' },
       el('span', {}, el('bdi', { text: 'Connect a wallet whose address is a key of your 0G Account. Each action asks your wallet for a signature. A signature costs nothing and moves no money.' })),
       (() => {
-        const gateBtn = el('button', { class: 'btn primary', type: 'button', text: 'Connect wallet' });
+        const gateBtn = connectButton('btn primary');
         gateBtn.addEventListener('click', async () => {
           S.current = view;
-          S.connectBtn = gateBtn;
-          S.afterConnect = async () => { S.connectBtn = null; await loadData(view); };
+          S.afterConnect = () => loadData(view);
           await chooseWallet(gateBtn);
         });
         return gateBtn;
@@ -1271,7 +1274,7 @@ async function openCreateDialog(offer) {
         id: randNonce(),
         name: D.name || 'New sandbox',
         size: sizeLine(cheapestFits() ?? {}),
-        price: `${money(check.priceMicros)} per hour`,
+        price: money(check.priceMicros),
         error: null,
       };
       const dropEntry = () => { S.acct.creating = (S.acct.creating ?? []).filter((e) => e !== entry); };
@@ -1400,6 +1403,11 @@ function focusFootprint(el) {
 
 function nameOf(n) { return n.getAttribute('aria-label') || n.textContent.trim(); }
 
+// A button is disabled while its action runs, and a disabled button gives the focus away. This is where it was.
+let lastFocus = null;
+document.addEventListener('focusin', (event) => { lastFocus = focusFootprint(event.target); });
+document.addEventListener('pointerdown', (event) => { if (!event.target.closest('button, input, select, textarea, a')) lastFocus = null; });
+
 function restoreFocus(f) {
   if (!f) return;
   const row = f.rowKey ? VIEW_ID.querySelector(`[data-row-key="${CSS.escape(f.rowKey)}"]`) : null;
@@ -1407,13 +1415,13 @@ function restoreFocus(f) {
     const list = [...row.querySelectorAll('button, input, select, textarea')];
     const same = list.find((n) => n.tagName === f.tag && nameOf(n) === f.name && !n.disabled)
       ?? (f.idx >= 0 && list[f.idx] && list[f.idx].tagName === f.tag && !list[f.idx].disabled ? list[f.idx] : null);
-    if (same) { same.focus(); return; }
+    if (same) { same.focus({ preventScroll: true }); return; }
     row.setAttribute('tabindex', '-1');
-    row.focus();
+    row.focus({ preventScroll: true });
     return;
   }
   const loose = [...VIEW_ID.querySelectorAll('button, input, select, textarea')].find((n) => n.tagName === f.tag && nameOf(n) === f.name && !n.disabled);
-  if (loose) loose.focus();
+  if (loose) loose.focus({ preventScroll: true });
 }
 
 function render() {
@@ -1426,7 +1434,8 @@ function render() {
       else link.removeAttribute('aria-current');
     }
   }
-  const footprint = focusFootprint(document.activeElement);
+  const active = document.activeElement;
+  const footprint = focusFootprint(active) ?? (!active || active === document.body ? lastFocus : null);
   walletArea();
   VIEW_ID.replaceChildren();
   VIEW_ID.append(VIEWS[name]());
@@ -1449,11 +1458,11 @@ async function init() {
   setTimeout(() => { S.providersHadAnnounced = true; walletArea(); render(); }, 120);
   await ensureInfo().catch(() => {});
   render();
-  const stored = storedWallet();
+  const stored = S.address ? null : storedWallet();
   if (stored) {
     try {
       const accounts = await stored.provider.request({ method: 'eth_accounts' });
-      if (accounts && accounts[0]) {
+      if (!S.address && accounts && accounts[0]) {
         S.wallet = stored;
         watchWallet(stored);
         S.address = String(accounts[0]).toLowerCase();
