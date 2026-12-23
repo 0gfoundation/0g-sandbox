@@ -157,7 +157,7 @@ export function standin() {
   function create(w, scene, body) {
     if (scene === 'broke') return [403, { error: 'insufficient_balance', needed_micros: 13810, left_micros: 4200 }];
     if (scene === 'unanswered') return [504, { error: 'create_unanswered', provider_app_id: w.listings[0].app_id }];
-    if (scene === 'refused') return [409, { error: 'no_provider', excluded: { price: 2, sealed_only: 1 } }];
+    if (scene === 'refused') return [409, { error: 'no_provider', excluded: { max_hourly: 2, sealed: 1 } }];
     const offers = w.listings.filter((l) => l.state === 'listed' && (!body.provider_app_id || l.app_id === body.provider_app_id) && (body.sealed || !l.sealed_only))
       .flatMap((l) => l.snapshots.filter((s) => s.name === body.snapshot).map((s) => ({ l, s })))
       .filter(({ s }) => body.max_hourly_micros === undefined || micros(s) <= body.max_hourly_micros).sort((a, b) => micros(a.s) - micros(b.s));
