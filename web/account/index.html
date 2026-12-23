@@ -6,7 +6,20 @@
 <title>0G Sandboxes</title>
 <link rel="icon" href="/static/logo.svg">
 <link rel="stylesheet" href="/static/account.css">
-<script type="module" src="/static/account.js"></script>
 </head>
-<body><main></main></body>
+<body>
+<header class="topbar">
+  <a class="brand" href="#offers"><img class="brand-logo" src="/static/logo.svg" alt="">0G Sandboxes</a>
+  <nav class="nav" aria-label="Views">
+    <a class="nav-link" href="#offers" id="nav-offers">Offers</a>
+    <a class="nav-link" href="#sandboxes" id="nav-sandboxes">My sandboxes</a>
+    <a class="nav-link" href="#admin" id="nav-admin">Admin</a>
+  </nav>
+  <div class="topbar-right" id="wallet-area"></div>
+</header>
+<main id="view" class="view"></main>
+<div class="layer" id="layer" hidden></div>
+<div id="live" class="visually-hidden" role="status" aria-live="polite"></div>
+<script type="module" src="/static/account.js"></script>
+</body>
 </html>
