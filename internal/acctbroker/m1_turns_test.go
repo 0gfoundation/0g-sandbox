@@ -183,6 +183,9 @@ func m1RunWith(t *testing.T, minutes, atOnce, itemsPerCall int, accounts []*m1Ac
 	synctest.Test(t, func(t *testing.T) {
 		_, store := k1OpenStore(t)
 		defer store.Close()
+		if _, err := store.db.Exec(`PRAGMA synchronous=OFF; PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=MEMORY`); err != nil {
+			t.Fatal(err)
+		}
 		svc = m1NewService(accounts...)
 		start := svc.start
 		br := &Broker{Store: store, AppID: "broker-1", Accounts: svc, MaxItemAge: 3600, ReportItemsPerCall: itemsPerCall, ReportCallsAtOnce: atOnce,
@@ -357,6 +360,7 @@ func TestM1AnAccountThatAnswersLosesNothing(t *testing.T) {
 	} {
 		for _, atOnce := range c.atOnce {
 			t.Run(fmt.Sprintf("%s/%d at once", c.name, atOnce), func(t *testing.T) {
+				t.Parallel()
 				accounts := c.accounts()
 				svc := m1Run(t, c.minutes, atOnce, accounts)
 				for _, a := range accounts {
@@ -637,7 +641,7 @@ func TestM9WhoseTurnItIs(t *testing.T) {
 
 // Everybody has fifty minutes to catch up on and the service needs a third of its time for what comes in. Whoever is found to
 // answer first must not send all of its fifty minutes while those of the others run out.
-func TestM10AfterAnOutageTheOldestChargesOfAllGoFirst(t *testing.T) {
+func TestM10AfterAnOutageEveryAccountIsFoundAgain(t *testing.T) {
 	accounts := []*m1Account{}
 	for i := 0; i < 20; i++ {
 		accounts = append(accounts, &m1Account{id: fmt.Sprintf("acc-%02d", i), sandboxes: 4, call: func(minute, items int) (time.Duration, m1End) {
@@ -655,21 +659,23 @@ func TestM10AfterAnOutageTheOldestChargesOfAllGoFirst(t *testing.T) {
 	}
 }
 
-// The others need twice of what the service can take in its time, and two calls of one account fail.
+// The others need twice of what the service can take in its time, and two calls in a row of one account fail.
 func TestM11AnAccountThatFailedIsTriedAgainInAnOverload(t *testing.T) {
 	accounts := m1Many(6, "busy", m1Always(14*time.Second))
 	for _, a := range accounts {
 		a.sandboxes = 20
 	}
+	failures := 0
 	accounts = append(accounts, &m1Account{id: "fails-twice", sandboxes: 1, call: func(minute, _ int) (time.Duration, m1End) {
-		if minute == 12 || (minute >= 150 && minute < 152) {
+		if minute >= 150 && failures < 2 {
+			failures++
 			return 300 * time.Millisecond, m1Fails
 		}
 		return 300 * time.Millisecond, m1Answers
 	}})
 	svc := m1RunWith(t, 220, 0, 15, accounts)
-	if svc.lost["busy-000"] == 0 {
-		t.Fatal("the service had time for everything: no overload")
+	if svc.lost["busy-000"] == 0 || failures < 2 {
+		t.Fatalf("no overload, or no failure in it: %d items lost, %d calls failed", svc.lost["busy-000"], failures)
 	}
 	// All minutes wait nearly an hour then, so each pass without an answer costs one.
 	if got := svc.lost["fails-twice"]; got > 6 {
