@@ -18,17 +18,97 @@ const listMaxConcurrency = 8
 var listCallLimit = 10 * time.Second
 
 func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
-	uc, _, ok := b.authenticate(w, r, userBodyLimit)
+	uc, _, ok := b.authenticateUserRoute(w, r, userBodyLimit, "list")
 	if !ok {
 		return
 	}
-	out, err := b.accountSandboxList(r.Context(), uc.key, nil)
+	var out []map[string]any
+	var err error
+	if uc.forKey != "" {
+		out, err = b.granteeSandboxList(r.Context(), uc.orderer, uc.forKey)
+	} else {
+		out, err = b.accountSandboxList(r.Context(), uc.key, nil)
+	}
 	if err != nil {
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(writeJSON(http.StatusOK, out))
+}
+
+func orderGroup(o Order) string {
+	return o.ProviderAppID + "/" + o.AccountID + "/" + o.PrincipalID + "/" + o.KeyID
+}
+
+func (b *Broker) granteeSandboxList(ctx context.Context, caller, forKey string) ([]map[string]any, error) {
+	orders, err := b.Store.ListOrdersByOrderer(ctx, caller, forKey, OrderOpen)
+	if err != nil {
+		return nil, err
+	}
+	listings, err := b.Store.ListBriefListings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byApp := make(map[string]*Listing, len(listings))
+	for i := range listings {
+		byApp[listings[i].AppID] = &listings[i]
+	}
+	groupOrders := map[string][]Order{}
+	for _, o := range orders {
+		groupOrders[orderGroup(o)] = append(groupOrders[orderGroup(o)], o)
+	}
+	seen := map[string]map[string]map[string]any{}
+	gctx, cancel := context.WithTimeout(ctx, listCallLimit)
+	defer cancel()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, listMaxConcurrency)
+	for group, gorders := range groupOrders {
+		o := gorders[0]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-gctx.Done():
+				return
+			}
+			listing, ok := byApp[o.ProviderAppID]
+			if !ok {
+				zap.L().Warn("a provider of an open order has no listing", zap.String("app", o.ProviderAppID))
+				return
+			}
+			payload, _ := json.Marshal(map[string]any{
+				"account_id": o.AccountID, "principal_id": o.PrincipalID, "key_id": o.KeyID,
+			})
+			found, err := b.sandboxesAt(gctx, listing, payload)
+			if err != nil {
+				zap.L().Warn("a provider did not list an account's sandboxes", zap.String("app", o.ProviderAppID), zap.Error(err))
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			seen[group] = found
+		}()
+	}
+	wg.Wait()
+	out := make([]map[string]any, 0, len(orders))
+	for _, o := range orders {
+		sb := seen[orderGroup(o)][o.SandboxID]
+		if sb == nil {
+			sb = map[string]any{"state": "unknown"}
+		}
+		sb["id"], sb["provider_app_id"] = o.SandboxID, o.ProviderAppID
+		sb["cpu"], sb["memory"], sb["disk"] = o.CPU, o.MemGB, o.DiskGB
+		sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
+		if o.OrderedByApp != "" {
+			sb["ordered_by"] = o.OrderedByApp
+		}
+		out = append(out, sb)
+	}
+	return out, nil
 }
 
 // accountSandboxList builds what both GET /api/sandbox and GET /v1/account

@@ -2,10 +2,13 @@ package acctbroker
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 func g3GrantSetup(t *testing.T, f *userFixture, appAddr string, actions ...string) {
@@ -72,5 +75,162 @@ func TestG3GranteeListWithoutAGrantIsNotUnknownKey(t *testing.T) {
 	json.Unmarshal(body, &got)
 	if len(got) != 0 {
 		t.Fatalf("a grantee with no orders lists %s", body)
+	}
+}
+
+func g3GranteeFixture(t *testing.T, actions ...string) (*userFixture, *ecdsa.PrivateKey, string) {
+	f, appKey, appAddr := g2GranteeFixture(t)
+	g3GrantSetup(t, f, appAddr, actions...)
+	return f, appKey, appAddr
+}
+
+func g3GranteeCreate(t *testing.T, f *userFixture, appKey *ecdsa.PrivateKey, body []byte) (int, []byte, string) {
+	t.Helper()
+	path := "/api/sandbox?on_behalf_of=" + f.addr
+	if body == nil {
+		body = createBody(f, nil)
+	}
+	hdr := g2Sign(t, f, http.MethodPost, path, body, appKey, "", nil)
+	code, resp := g2Call(t, f, http.MethodPost, path, body, hdr)
+	return code, resp, path
+}
+
+func TestG3GranteeCreateOrdersForThePayingKey(t *testing.T) {
+	f, appKey, appAddr := g3GranteeFixture(t, "create", "start")
+	creates0 := f.prov1.creates.Load()
+	code, resp, _ := g3GranteeCreate(t, f, appKey, nil)
+	if code != http.StatusOK {
+		t.Fatalf("grantee create: %d %s", code, resp)
+	}
+	if f.prov1.creates.Load() != creates0+1 {
+		t.Fatalf("no create reached a provider")
+	}
+	orders, err := f.store.ListOrdersByAccount(context.Background(), "acc-1")
+	if err != nil || len(orders) == 0 {
+		t.Fatalf("orders: %v %v", orders, err)
+	}
+	o := orders[len(orders)-1]
+	if o.KeyID != f.addr || o.AccountID != "acc-1" || o.PrincipalID != "pr-1" {
+		t.Fatalf("the order pays with %+v", o)
+	}
+	if o.OrderedBy != appAddr || o.OrderedByApp != "attestor" || o.ForKey != f.addr {
+		t.Fatalf("the order's orderer = %+v", o)
+	}
+	path := "/api/sandbox?on_behalf_of=" + f.addr
+	hdrList := g2Sign(t, f, http.MethodGet, path, nil, appKey, "", nil)
+	code2, resp2 := g2Call(t, f, http.MethodGet, path, nil, hdrList)
+	if code2 != http.StatusOK {
+		t.Fatalf("grantee list: %d %s", code2, resp2)
+	}
+	var got []map[string]any
+	json.Unmarshal(resp2, &got)
+	if len(got) != 1 || got[0]["id"] != o.SandboxID || got[0]["ordered_by"] != "attestor" {
+		t.Fatalf("the grantee's list = %s", resp2)
+	}
+	hdrAccount := g2Sign(t, f, http.MethodGet, "/v1/account?on_behalf_of="+f.addr, nil, appKey, "", nil)
+	code3, resp3 := g2Call(t, f, http.MethodGet, "/v1/account?on_behalf_of="+f.addr, nil, hdrAccount)
+	if code3 != http.StatusOK {
+		t.Fatalf("grantee account view: %d %s", code3, resp3)
+	}
+	var view map[string]any
+	json.Unmarshal(resp3, &view)
+	if view["serve"] != true || view["left_micros"] == nil {
+		t.Fatalf("account view = %s", resp3)
+	}
+	for _, banned := range []string{"account_id", "principal_id", "key_id", "spent", "sandboxes", "open_orders"} {
+		if _, has := view[banned]; has {
+			t.Fatalf("the grantee's account view names %s: %s", banned, resp3)
+		}
+	}
+}
+
+func TestG3GranteeCreateRefusedWithoutTheRightGrant(t *testing.T) {
+	f, appKey, _ := g3GranteeFixture(t, "stop", "delete")
+	wantNoGrant := func(code int, body []byte, action string) {
+		t.Helper()
+		if code != http.StatusForbidden || !strings.Contains(string(body), "no_grant") || !strings.Contains(string(body), action) {
+			t.Fatalf("code %d body %s", code, body)
+		}
+	}
+	code, resp, _ := g3GranteeCreate(t, f, appKey, nil)
+	wantNoGrant(code, resp, "create")
+	g3GrantSetup(t, f, strings.ToLower(crypto.PubkeyToAddress(appKey.PublicKey).Hex()), "create")
+	g, _ := f.store.GetGrant(context.Background(), f.addr, strings.ToLower(crypto.PubkeyToAddress(appKey.PublicKey).Hex()))
+	g.ValidUntil = 1799999999
+	f.store.PutGrant(context.Background(), *g)
+	code2, resp2, _ := g3GranteeCreate(t, f, appKey, nil)
+	wantNoGrant(code2, resp2, "create")
+	f.store.DeleteGrant(context.Background(), f.addr, strings.ToLower(crypto.PubkeyToAddress(appKey.PublicKey).Hex()))
+	code3, resp3, _ := g3GranteeCreate(t, f, appKey, nil)
+	wantNoGrant(code3, resp3, "create")
+}
+
+func TestG3GranteeCreateRefusedWhenThePayingKeyFails(t *testing.T) {
+	f, appKey, _ := g3GranteeFixture(t, "create")
+	f.accounts.lookupHook = func(string) (Key, error) { return Key{}, ErrKeyUnknown }
+	code, resp, _ := g3GranteeCreate(t, f, appKey, nil)
+	if code != http.StatusForbidden || !strings.Contains(string(resp), "unknown_key") {
+		t.Fatalf("unknown paying key: %d %s", code, resp)
+	}
+	f.accounts.lookupHook = func(string) (Key, error) {
+		return Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: f.addr, Products: []string{"other"}}, nil
+	}
+	code2, resp2, _ := g3GranteeCreate(t, f, appKey, nil)
+	if code2 != http.StatusForbidden || !strings.Contains(string(resp2), "key_not_usable") {
+		t.Fatalf("unusable paying key: %d %s", code2, resp2)
+	}
+	f.accounts.lookupHook = nil
+	f.accounts.failFor.Store(1)
+	code3, resp3, _ := g3GranteeCreate(t, f, appKey, nil)
+	if code3 != http.StatusServiceUnavailable || !strings.Contains(string(resp3), "account_unavailable") {
+		t.Fatalf("account service down: %d %s", code3, resp3)
+	}
+	if f.prov1.creates.Load() != 0 {
+		t.Fatal("a refused create reached a provider")
+	}
+}
+
+func TestG3AppTakenOffTheListCreatesNothingButListsAndStops(t *testing.T) {
+	f, appKey, _ := g3GranteeFixture(t, "create")
+	f.br.SetGranteeApps(nil)
+	code, resp, _ := g3GranteeCreate(t, f, appKey, nil)
+	if code != http.StatusForbidden || !strings.Contains(string(resp), "no_grant") {
+		t.Fatalf("an app off the list must not create: %d %s", code, resp)
+	}
+	path := "/api/sandbox?on_behalf_of=" + f.addr
+	hdrList := g2Sign(t, f, http.MethodGet, path, nil, appKey, "", nil)
+	code2, resp2 := g2Call(t, f, http.MethodGet, path, nil, hdrList)
+	if code2 != http.StatusOK || strings.Contains(string(resp2), "error") {
+		t.Fatalf("an app off the list must still list: %d %s", code2, resp2)
+	}
+}
+
+func TestG3GranteeListGroupsByProviderAndAccountOfTheOrders(t *testing.T) {
+	f, appKey, _ := g3GranteeFixture(t, "create")
+	code, _, _ := g3GranteeCreate(t, f, appKey, nil)
+	if code != http.StatusOK {
+		t.Fatalf("grantee create: %d", code)
+	}
+	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
+	o := orders[len(orders)-1]
+	f.accounts.keys[f.addr] = Key{AccountID: "acc-2", PrincipalID: "pr-2", KeyID: f.addr, Products: []string{"sandbox"}}
+	var payloads []string
+	f.br.ProviderGateway = forwardFunc(func(ctx context.Context, l *Listing, method, p string, _, payload []byte) (int, []byte, error) {
+		payloads = append(payloads, string(payload))
+		return http.StatusOK, []byte(`[{"id":"` + o.SandboxID + `","state":"stopped"}]`), nil
+	})
+	path := "/api/sandbox?on_behalf_of=" + f.addr
+	hdrList := g2Sign(t, f, http.MethodGet, path, nil, appKey, "", nil)
+	code2, resp2 := g2Call(t, f, http.MethodGet, path, nil, hdrList)
+	if code2 != http.StatusOK {
+		t.Fatalf("grantee list after the key moved: %d %s", code2, resp2)
+	}
+	if len(payloads) != 1 || !strings.Contains(payloads[0], `"account_id":"acc-1"`) || !strings.Contains(payloads[0], `"key_id":"`+f.addr) {
+		t.Fatalf("the provider was asked about the key's new account: %s", payloads)
+	}
+	var got []map[string]any
+	json.Unmarshal(resp2, &got)
+	if len(got) != 1 || got[0]["state"] != "stopped" {
+		t.Fatalf("the grantee's list after the key moved = %s", resp2)
 	}
 }

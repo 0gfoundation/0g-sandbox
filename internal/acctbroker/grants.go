@@ -312,3 +312,158 @@ func (b *Broker) grantAllows(ctx context.Context, owner, grantee, action string,
 	}
 	return false
 }
+
+func onBehalfOfQuery(r *http.Request) (string, bool) {
+	values := r.URL.Query()["on_behalf_of"]
+	if len(values) == 0 {
+		return "", true
+	}
+	return values[0], false
+}
+
+
+type actingRefusal struct {
+	status int
+	body   []byte
+}
+
+func refusal(status int, code string, extra map[string]any) actingRefusal {
+	return actingRefusal{status: status, body: userErrorBody(status, code, extra)}
+}
+
+func writeRefusal(w http.ResponseWriter, ref actingRefusal) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(ref.status)
+	w.Write(ref.body)
+}
+
+type actingContext struct {
+	uc       *userContext
+	onBehalf string
+}
+
+var actingGrantAction = map[string]string{"create": "create", "start": "start", "account": ""}
+
+func (b *Broker) actingFor(ctx context.Context, caller, onBehalf string, wants string) (actingContext, actingRefusal, bool) {
+	onBehalf = strings.ToLower(onBehalf)
+	caller = strings.ToLower(caller)
+	uc := &userContext{address: onBehalf, orderer: caller}
+	if wants == "list" {
+		uc.granteeApp = b.appOfOrderer(ctx, caller)
+		return actingContext{uc: uc, onBehalf: onBehalf}, actingRefusal{}, true
+	}
+	appID := ""
+	if wants == "create" || wants == "start" {
+		resolved, ok, status := b.granteeAppID(ctx, caller)
+		if !ok {
+			if status == http.StatusServiceUnavailable {
+				return actingContext{}, refusal(http.StatusServiceUnavailable, "registry_unavailable", nil), false
+			}
+			return actingContext{}, refusal(http.StatusForbidden, "no_grant", map[string]any{"action": wants}), false
+		}
+		appID = resolved
+	}
+	if !b.grantAllows(ctx, onBehalf, caller, actingGrantAction[wants], b.Now().Unix()) {
+		return actingContext{}, refusal(http.StatusForbidden, "no_grant", map[string]any{"action": wants}), false
+	}
+	key, err := b.readKeyUsability(ctx, onBehalf)
+	if err != nil {
+		if errors.Is(err, errKeyMarkUnwritten) {
+			return actingContext{}, refusal(http.StatusInternalServerError, "internal_error", nil), false
+		}
+		if errors.Is(err, ErrKeyUnknown) {
+			return actingContext{}, refusal(http.StatusForbidden, "unknown_key", nil), false
+		}
+		return actingContext{}, refusal(http.StatusServiceUnavailable, "account_unavailable", nil), false
+	}
+	if !keyUsableNow(key, b.Now().Unix()) {
+		return actingContext{}, refusal(http.StatusForbidden, "key_not_usable", nil), false
+	}
+	uc.key = key
+	uc.granteeApp = appID
+	return actingContext{uc: uc, onBehalf: onBehalf}, actingRefusal{}, true
+}
+
+func (b *Broker) appOfOrderer(ctx context.Context, caller string) string {
+	orders, err := b.Store.ListOrdersByOrderer(ctx, caller, "")
+	if err != nil || len(orders) == 0 {
+		return ""
+	}
+	return orders[0].OrderedByApp
+}
+
+func onBehalfParam(r *http.Request) (string, bool, bool) {
+	values := r.URL.Query()["on_behalf_of"]
+	if len(values) == 0 {
+		return "", false, false
+	}
+	if len(values) > 1 {
+		return "", true, true
+	}
+	return values[0], true, false
+}
+
+func refusedOnBehalf(w http.ResponseWriter) {
+	refusedField(w, "on_behalf_of")
+}
+
+func refusedField(w http.ResponseWriter, field string) {
+	writeUserError(w, http.StatusBadRequest, "bad_request", map[string]any{"field": field})
+}
+
+func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, bodyLimit int64, wants string) (*userContext, []byte, bool) {
+	addr, m, err := b.verifyWallet(r)
+	if err != nil {
+		if errors.Is(err, appauth.ErrMixedAuth) {
+			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+			return nil, nil, false
+		}
+		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+		return nil, nil, false
+	}
+	caller := strings.ToLower(addr.Hex())
+	onBehalf, wantsOther, malformed := onBehalfParam(r)
+	if malformed || (wantsOther && (onBehalf == "" || strings.EqualFold(onBehalf, caller) || !common.IsHexAddress(onBehalf))) {
+		refusedOnBehalf(w)
+		return nil, nil, false
+	}
+	if !wantsOther && len(r.URL.Query()["on_behalf_of"]) > 0 {
+		refusedOnBehalf(w)
+		return nil, nil, false
+	}
+	var uc *userContext
+	if !wantsOther {
+		key, kerr := b.readKeyUsability(r.Context(), caller)
+		if kerr != nil {
+			if errors.Is(kerr, errKeyMarkUnwritten) {
+				writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+				return nil, nil, false
+			}
+			if errors.Is(kerr, ErrKeyUnknown) {
+				writeUserError(w, http.StatusForbidden, "unknown_key", nil)
+				return nil, nil, false
+			}
+			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
+			return nil, nil, false
+		}
+		if !keyUsableNow(key, b.Now().Unix()) {
+			writeUserError(w, http.StatusForbidden, "key_not_usable", nil)
+			return nil, nil, false
+		}
+		uc = &userContext{address: caller, key: key}
+	} else {
+		act, ref, ok := b.actingFor(r.Context(), caller, onBehalf, wants)
+		if !ok {
+			writeRefusal(w, ref)
+			return nil, nil, false
+		}
+		uc = act.uc
+		uc.forKey = strings.ToLower(onBehalf)
+	}
+	body, ok := b.holdUserBody(w, r, &m, bodyLimit)
+	if !ok {
+		return nil, nil, false
+	}
+	return uc, body, true
+}
+

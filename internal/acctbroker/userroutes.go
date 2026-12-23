@@ -74,9 +74,12 @@ func (b *Broker) serveListingList(w http.ResponseWriter, r *http.Request) {
 }
 
 type userContext struct {
-	address string
-	key     Key
-	verdict Verdict
+	address    string
+	key        Key
+	verdict    Verdict
+	orderer    string
+	granteeApp string
+	forKey     string
 }
 
 func userErrorBody(status int, code string, extra map[string]any) []byte {
@@ -141,20 +144,8 @@ func (b *Broker) holdUserBody(w http.ResponseWriter, r *http.Request, m *walletM
 	return body, true
 }
 
-func (b *Broker) authenticate(w http.ResponseWriter, r *http.Request, bodyLimit int64) (*userContext, []byte, bool) {
-	uc, m, ok := b.authenticateMessage(w, r)
-	if !ok {
-		return nil, nil, false
-	}
-	body, ok := b.holdUserBody(w, r, m, bodyLimit)
-	if !ok {
-		return nil, nil, false
-	}
-	return uc, body, true
-}
-
 func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
-	uc, body, ok := b.authenticate(w, r, createBodyLimit)
+	uc, body, ok := b.authenticateUserRoute(w, r, createBodyLimit, "create")
 	if !ok {
 		return
 	}
@@ -345,6 +336,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			CPU: cand.CPU, MemGB: cand.MemGB, DiskGB: cand.DiskGB,
 			Rate: cand.Rate, State: OrderPlacing,
 			CreatedAt: now, UpdatedAt: now,
+			OrderedBy: uc.orderer, OrderedByApp: uc.granteeApp, ForKey: uc.forKey,
 		}
 		sentAt := b.Now().Unix()
 		forwardBody := split.forwardFor(cand.SnapshotName)
@@ -364,6 +356,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			}
 			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload)
 		}()
+		if err == nil && uc.granteeApp != "" {
+			zap.L().Info("a grantee placed an order for a key",
+				zap.String("app", uc.granteeApp), zap.String("action", "create"),
+				zap.String("order", orderID), zap.String("key", uc.address))
+		}
 		if err != nil {
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
@@ -703,7 +700,7 @@ func startRefused(status int, err error) bool {
 }
 
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
-	uc, body, ok := b.authenticate(w, r, userBodyLimit)
+	uc, body, ok := b.authenticateUserRoute(w, r, userBodyLimit, "")
 	if !ok {
 		return
 	}
