@@ -96,7 +96,7 @@ func TestAUserWhoHangsUpDoesNotMoveAProviderToTheEnd(t *testing.T) {
 
 func TestARouteThatIsNotOfferedSaysSo(t *testing.T) {
 	f := newUserFixture(t)
-	for _, path := range []string{"/api/toolbox/sbx-1/toolbox/process/execute", "/api/sandbox/sbx-1/sessions"} {
+	for _, path := range []string{"/api/toolbox", "/api/sandbox/sbx-1/labels"} {
 		if code, body := f.call(t, http.MethodPost, path, []byte(`{}`), nil); code != http.StatusForbidden || !strings.Contains(string(body), `"not_offered"`) {
 			t.Errorf("%s = %d %q, want 403 not_offered", path, code, body)
 		}

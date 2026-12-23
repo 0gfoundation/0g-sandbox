@@ -104,6 +104,7 @@ func TestEnterTheBodyIsHeldOnlyAfterSignatureKeyAndOrder(t *testing.T) {
 	unknown, _ := crypto.GenerateKey()
 	for _, route := range []struct{ method, path string }{
 		{http.MethodPost, "/api/sandbox/" + sbx + "/ssh-access"},
+		{http.MethodPost, "/api/toolbox/" + sbx + "/x"},
 	} {
 		t.Run("wrong signature "+route.path, func(t *testing.T) {
 			hdr := f.signUserReq(t, route.method, route.path, big, f.key)

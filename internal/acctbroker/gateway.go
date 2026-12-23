@@ -109,54 +109,80 @@ func (g *GatewayClient) pinnedClient(appID string, pins []string) (*http.Client,
 	return c, nil
 }
 
-func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte) (int, []byte, error) {
+func (g *GatewayClient) prepare(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte) (*http.Client, map[string]string, error) {
 	client := g.client
 	if g.pinned {
 		if err := validateProviderURL(listing.URL); err != nil {
-			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
+			return nil, nil, err
 		}
 		if g.pinSource == nil {
-			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, errNoTLSPins)
+			return nil, nil, errNoTLSPins
 		}
 		pins, err := g.pinSource(ctx, listing.AppID)
 		if err != nil {
-			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
+			return nil, nil, err
 		}
 		if len(pins) == 0 {
-			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, errNoTLSPins)
+			return nil, nil, errNoTLSPins
 		}
 		pinned, err := g.pinnedClient(listing.AppID, pins)
 		if err != nil {
-			return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
+			return nil, nil, err
 		}
 		client = pinned
 	}
 	headers, err := appauth.Sign(g.key, g.appID, listing.AppID, method, pathAndQuery, body, payload, time.Now())
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
+		return nil, nil, err
 	}
+	return client, headers, nil
+}
+
+func (g *GatewayClient) newCall(ctx context.Context, client *http.Client, headers map[string]string, method, listingURL, pathAndQuery string, body []byte, span time.Duration) (*http.Response, func(), error) {
 	var wrote atomic.Bool
 	trace := httptrace.ClientTrace{WroteHeaders: func() { wrote.Store(true) }}
-	callCtx, cancel := context.WithTimeout(httptrace.WithClientTrace(ctx, &trace), callLimitFor(method, pathAndQuery))
-	defer cancel()
-	req, err := http.NewRequestWithContext(callCtx, method, listing.URL+pathAndQuery, bytes.NewReader(body))
+	callCtx, cancel := context.WithTimeout(httptrace.WithClientTrace(ctx, &trace), span)
+	req, err := http.NewRequestWithContext(callCtx, method, listingURL+pathAndQuery, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
+		cancel()
+		return nil, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		cancel()
 		if !wrote.Load() {
-			return 0, nil, fmt.Errorf("%w: %v", ErrRequestUnsent, err)
+			return nil, nil, fmt.Errorf("%w: %v", ErrRequestUnsent, err)
 		}
-		return 0, nil, fmt.Errorf("%w: %v", ErrRequestUnanswered, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrRequestUnanswered, err)
 	}
+	return resp, cancel, nil
+}
+
+func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte) (int, []byte, error) {
+	client, headers, err := g.prepare(ctx, listing, method, pathAndQuery, body, payload)
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
+	}
+	resp, cancel, err := g.newCall(ctx, client, headers, method, listing.URL, pathAndQuery, body, callLimitFor(method, pathAndQuery))
+	if err != nil {
+		return 0, nil, err
+	}
+	defer cancel()
 	defer resp.Body.Close()
 	respBody, err := readLimitedBody(resp.Body, providerAnswerLimit)
 	if err != nil {
 		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, respBody, nil
+}
+
+func (g *GatewayClient) Stream(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte, span time.Duration) (*http.Response, func(), error) {
+	client, headers, err := g.prepare(ctx, listing, method, pathAndQuery, body, payload)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
+	}
+	return g.newCall(ctx, client, headers, method, listing.URL, pathAndQuery, body, span)
 }

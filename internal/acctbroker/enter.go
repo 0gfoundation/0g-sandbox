@@ -1,8 +1,10 @@
 package acctbroker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -288,4 +290,158 @@ func (b *Broker) serveSSHAccess(w http.ResponseWriter, r *http.Request) {
 		"expiresAt":  answer.ExpiresAt,
 		"sshCommand": parts.command(),
 	}))
+}
+
+type providerStream interface {
+	Stream(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte, span time.Duration) (*http.Response, func(), error)
+}
+
+var toolboxPassedHeaders = []string{"Content-Type", "Content-Length", "Content-Disposition", "Cache-Control"}
+
+func segmentIsDot(s string) bool {
+	once, err := url.PathUnescape(s)
+	if err != nil {
+		return true
+	}
+	if once == "." || once == ".." {
+		return true
+	}
+	twice, err := url.PathUnescape(once)
+	if err != nil {
+		return true
+	}
+	return twice == "." || twice == ".."
+}
+
+func toolboxForwardPath(escapedPath, id string) (string, bool) {
+	trimmed := strings.TrimPrefix(escapedPath, "/api/toolbox/")
+	cut := strings.IndexByte(trimmed, '/')
+	if cut < 0 {
+		return "", false
+	}
+	seg, rest := trimmed[:cut], trimmed[cut+1:]
+	decoded, err := url.PathUnescape(seg)
+	if err != nil || decoded != id || rest == "" {
+		return "", false
+	}
+	for _, part := range strings.Split(escapedPath, "/") {
+		if part != "" && segmentIsDot(part) {
+			return "", false
+		}
+	}
+	return "/api/toolbox/" + seg + "/" + rest, true
+}
+
+func writeStreamed(w http.ResponseWriter, src io.Reader, limit int64) (int64, bool) {
+	buf := make([]byte, 32<<10)
+	total := int64(0)
+	for total < limit {
+		n, err := src.Read(buf)
+		if n > 0 {
+			wrote, werr := w.Write(buf[:n])
+			total += int64(wrote)
+			if werr != nil {
+				return total, false
+			}
+		}
+		if err == io.EOF {
+			return total, false
+		}
+		if err != nil {
+			return total, true
+		}
+	}
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			return total, true
+		}
+		if err != nil {
+			if err == io.EOF {
+				return total, false
+			}
+			return total, true
+		}
+	}
+}
+
+func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
+	streamer, ok := b.ProviderGateway.(providerStream)
+	if !ok {
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
+		return
+	}
+	uc, msg, ok := b.authenticateMessage(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeUserError(w, http.StatusNotFound, "not_found", nil)
+			return
+		}
+		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		return
+	}
+	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)
+	if err != nil {
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
+		return
+	}
+	forward, ok := toolboxForwardPath(r.URL.EscapedPath(), id)
+	if !ok {
+		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+		return
+	}
+	if r.Header.Get("Upgrade") != "" {
+		writeUserError(w, http.StatusForbidden, "not_offered", nil)
+		return
+	}
+	if !b.takePlace(uc.key.AccountID) {
+		b.writeBusy(w)
+		return
+	}
+	defer b.releasePlace(uc.key.AccountID)
+	body, ok := b.holdUserBody(w, r, msg, toolboxBodyLimit)
+	if !ok {
+		return
+	}
+	if body == nil {
+		body = []byte{}
+	}
+	if r.URL.RawQuery != "" {
+		forward += "?" + r.URL.RawQuery
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"account_id":   uc.key.AccountID,
+		"principal_id": uc.key.PrincipalID,
+		"key_id":       uc.key.KeyID,
+	})
+	started := time.Now()
+	resp, cancel, err := streamer.Stream(r.Context(), listing, r.Method, forward, body, payload, enterStreamSpan)
+	if err != nil {
+		enterLog(order.ID, order.ProviderAppID, "toolbox", 0, 0, time.Since(started))
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
+		return
+	}
+	defer cancel()
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		enterLog(order.ID, order.ProviderAppID, "toolbox", resp.StatusCode, 0, time.Since(started))
+		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
+		return
+	}
+	for _, name := range toolboxPassedHeaders {
+		if v := resp.Header.Get(name); v != "" {
+			w.Header().Set(name, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	n, cut := writeStreamed(w, resp.Body, enterAnswerLimit)
+	enterLog(order.ID, order.ProviderAppID, "toolbox", resp.StatusCode, n, time.Since(started))
+	if cut {
+		panic(http.ErrAbortHandler)
+	}
 }
