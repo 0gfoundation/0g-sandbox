@@ -49,9 +49,9 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 	case "not_found":
 		return "this account has no such sandbox", answer.Error, true
 	case "not_offered":
-		return "this route is not offered here: a websocket or another way in is refused", answer.Error, true
+		return "the broker does not offer this route: into a sandbox it takes ssh-access, exec and toolbox requests, no websocket", answer.Error, true
 	case "busy":
-		return "this account already runs eight transfers into its sandboxes: try again in a second", answer.Error, true
+		return "too many transfers into sandboxes at the moment, eight for one account: try again in a second", answer.Error, true
 	case "provider_answer_invalid":
 		return "the provider's ssh answer was not understood", answer.Error, true
 	case "create_failed":

@@ -197,9 +197,9 @@ func TestCLIToolboxAgainstTheBroker(t *testing.T) {
 
 func TestCLIExplainsTheNewErrors(t *testing.T) {
 	for _, tc := range []struct{ code, body, says string }{
-		{"busy", `{"error":"busy"}`, "this account already runs eight transfers into its sandboxes: try again in a second"},
+		{"busy", `{"error":"busy"}`, "too many transfers into sandboxes at the moment, eight for one account: try again in a second"},
 		{"provider_answer_invalid", `{"error":"provider_answer_invalid"}`, "the provider's ssh answer was not understood"},
-		{"not_offered", `{"error":"not_offered"}`, "this route is not offered here"},
+		{"not_offered", `{"error":"not_offered"}`, "the broker does not offer this route"},
 	} {
 		sentence, code, ok := userErrorSentence([]byte(tc.body))
 		if !ok || code != tc.code {

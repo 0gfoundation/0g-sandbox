@@ -16,7 +16,7 @@ func TestUserErrorsAboutMoneyAndWhatIsNotOffered(t *testing.T) {
 		{"key_unusable", `{"error":"key_unusable"}`, "this key is expired, suspended, or not allowed to use sandboxes"},
 		{"bad_request", `{"error":"bad_request","field":"autoStopInterval"}`, "the server does not accept autoStopInterval"},
 		{"not_found", `{"error":"not_found"}`, "this account has no such sandbox"},
-		{"not_offered", `{"error":"not_offered"}`, "this route is not offered here"},
+		{"not_offered", `{"error":"not_offered"}`, "the broker does not offer this route"},
 		{"create_failed", `{"error":"create_failed","tried":[{"provider_app_id":"prov-1","status":503,"error":"no runner"},{"provider_app_id":"prov-2","status":0,"error":""}]}`,
 			"no provider could create it: prov-1 answered 503 (no runner), prov-2 could not be reached"},
 		{"create_failed", `{"error":"create_failed"}`, "no provider could create it"},
