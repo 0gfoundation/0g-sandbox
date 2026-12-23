@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -250,5 +251,51 @@ func TestTheGrantQueriesReadNoWholeTable(t *testing.T) {
 			}
 		}
 		rows.Close()
+	}
+}
+
+func TestOnlyANamedAppCanBeAllowed(t *testing.T) {
+	f, _, _ := g2GranteeFixture(t)
+	stranger := "0x" + strings.Repeat("11", 20)
+	body := g2GrantBody([]string{"create"}, g2Future())
+	code, resp := g2Call(t, f, http.MethodPost, "/api/grants", body, g2Sign(t, f, http.MethodPost, "/api/grants", body, f.key, stranger, json.RawMessage(body)))
+	if code != http.StatusForbidden || g2ErrorText(resp) != "grantee_not_allowed" {
+		t.Fatalf("%d %s", code, resp)
+	}
+	if g, err := f.store.GetGrant(context.Background(), f.addr, stranger); err != nil || g != nil {
+		t.Fatalf("a refused grant was kept: %+v %v", g, err)
+	}
+}
+
+func TestAGrantIsShownToItsTwoSidesOnly(t *testing.T) {
+	f, appKey, appAddr := g2GranteeFixture(t)
+	g3GrantSetup(t, f, appAddr, "create")
+	stranger, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/grants/" + f.addr + "/" + appAddr
+	for _, ask := range []struct {
+		who  string
+		key  *ecdsa.PrivateKey
+		want int
+	}{{"the key that allowed", f.key, http.StatusOK}, {"the app", appKey, http.StatusOK}, {"a stranger", stranger, http.StatusNotFound}} {
+		code, resp := g2Call(t, f, http.MethodGet, path, nil, g2Sign(t, f, http.MethodGet, path, nil, ask.key, "", nil))
+		if code != ask.want || (ask.want == http.StatusNotFound && g2ErrorText(resp) != "no grant") {
+			t.Errorf("%s: %d %s", ask.who, code, resp)
+		}
+	}
+}
+
+func TestARevocationNamesTheAppInItsMessage(t *testing.T) {
+	f, _, appAddr := g2GranteeFixture(t)
+	g3GrantSetup(t, f, appAddr, "create")
+	path := "/api/grants/" + appAddr
+	code, resp := g2Call(t, f, http.MethodDelete, path, nil, g2Sign(t, f, http.MethodDelete, path, nil, f.key, "0x"+strings.Repeat("11", 20), nil))
+	if code != http.StatusUnauthorized {
+		t.Fatalf("%d %s", code, resp)
+	}
+	if g, err := f.store.GetGrant(context.Background(), f.addr, appAddr); err != nil || g == nil {
+		t.Fatalf("the grant is gone: %v", err)
 	}
 }
