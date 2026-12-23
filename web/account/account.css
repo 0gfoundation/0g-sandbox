@@ -62,7 +62,9 @@ input[type="text"],input[type="search"],select,textarea{
 input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--pd);outline-offset:1px}
 select{min-width:140px;width:auto}
 input[type="checkbox"]{width:18px;height:18px;accent-color:var(--pd)}
-.check{display:flex;align-items:center;gap:8px;min-height:38px;white-space:nowrap;color:var(--text2)}
+.check{display:flex;align-items:flex-start;gap:8px;min-height:38px;color:var(--text2)}
+.check .hint{flex:1 1 auto;min-width:0;white-space:normal;padding-top:2px}
+.check input[type="checkbox"]{margin-top:3px;flex:none}
 
 .btn{font:inherit;font-size:14px;color:var(--text);background:var(--surf);border:1px solid var(--border);
   border-radius:var(--r-sm);padding:7px 14px;min-height:38px;cursor:pointer;transition:background var(--t-fast) var(--ease-out),border-color var(--t-fast) var(--ease-out)}
@@ -174,6 +176,7 @@ details.panel[open] summary::before{content:"▾ "}
 .card .foot{display:flex;gap:8px;margin-top:16px}
 
 .section-title{font-size:16px;font-weight:700;margin:28px 0 12px}
+.card h2{font-size:16px}
 
 @media (max-width:720px){
   .topbar{gap:8px;padding-top:8px;padding-bottom:8px}

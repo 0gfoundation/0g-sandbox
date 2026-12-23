@@ -317,6 +317,9 @@ function viewGate(view, note) {
     return parts;
   }
   if (!S.address) {
+    if (st.phase === 'declined') {
+      parts.push(el('div', { class: 'msg' }, el('span', { text: 'Not signed. Nothing was changed.' })));
+    }
     parts.push(el('div', { class: 'msg' },
       el('span', {}, el('bdi', { text: 'Connect a wallet whose address is a key of your 0G Account. Each action asks your wallet for a signature. A signature costs nothing and moves no money.' })),
       loadBtn('Connect wallet', async (btn) => {
@@ -382,7 +385,8 @@ async function loadOffers() {
 
 function tableHead(cells) {
   return el('div', { class: 'tbl-head', role: 'row' },
-    ...cells.map((c) => el('span', { class: `cell${c.right ? ' num' : ''}`, role: 'columnheader', text: c.text ?? '' })));
+    ...cells.map((c) => el('span', { class: `cell${c.right ? ' num' : ''}`, role: 'columnheader' },
+      c.srOnly ? el('span', { class: 'visually-hidden', text: c.text }) : document.createTextNode(c.text ?? ''))));
 }
 
 function offersView() {
@@ -412,7 +416,7 @@ function offersView() {
       return;
     }
     const tbl = el('div', { class: 'tbl', role: 'table' },
-      tableHead([{ text: 'Image' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: '' }]));
+      tableHead([{ text: 'Image' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: 'Actions', srOnly: true }]));
     for (const r of rows.slice(0, S.offers.shown)) tbl.append(...offerRow(r));
     body.append(tbl);
     if (rows.length > S.offers.shown) {
@@ -536,7 +540,7 @@ function sandboxesView() {
     return wrap;
   }
   const tbl = el('div', { class: 'tbl', role: 'table' },
-    tableHead([{ text: 'Name' }, { text: 'State' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: '' }]));
+    tableHead([{ text: 'Name' }, { text: 'State' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: 'Actions', srOnly: true }]));
   if (st.creating) tbl.append(creatingRow(st.creating));
   const providerRegion = {};
   for (const r of S.offers.rows) providerRegion[r.appId] = r.region;
@@ -770,7 +774,7 @@ function adminView() {
     const tbl = el('div', { class: 'tbl', role: 'table' },
       tableHead([
         { text: 'Provider' }, { text: 'State' }, { text: 'Code' },
-        { text: 'Sandboxes', right: true }, { text: 'Checked in' }, { text: 'Reported' }, { text: '' },
+        { text: 'Sandboxes', right: true }, { text: 'Checked in' }, { text: 'Reported' }, { text: 'Actions', srOnly: true },
       ]));
     for (const p of tableProviders) tbl.append(...providerRow(p, now, data.releases ?? []));
     wrap.append(tbl);
@@ -789,7 +793,7 @@ function pendingCard(p, now, releases) {
   const firstSeen = agoWords(p.first_seen_at, now);
   const apps = p.other_apps ?? [];
   return el('div', { class: 'card' },
-    el('h3', {}, el('bdi', { text: p.app_id }), firstSeen.text ? el('span', { class: 'sub' }, ` first seen ${firstSeen.text}`) : null),
+    el('h2', {}, el('bdi', { text: p.app_id }), firstSeen.text ? el('span', { class: 'sub' }, ` first seen ${firstSeen.text}`) : null),
     el('p', { class: 'sub' }, linkOrText(p.url), el('span', {}, p.region ? el('span', { class: 'sub' }, ` · ${p.region} (as they say)`) : null)),
     el('dl', {},
       el('dt', { text: 'Code' }), el('dd', { text: approved ? `${code}, approved` : code || 'not approved' }),
@@ -1026,7 +1030,7 @@ async function openCreateDialog(offer) {
   const defaultPrice = () => {
     const p = D.mode === 'this' && chosenOffer() ? chosenOffer().hourly : cheapest()?.hourly;
     if (p === undefined || p === null) return '';
-    return (p / 1e6).toFixed(p < 1e6 ? 4 : 2);
+    return String(p / 1e6);
   };
   const syncProvider = () => {
     const thisOne = chosenOffer();
@@ -1251,7 +1255,19 @@ async function init() {
   if (info.json && info.json.signer) S.signer = String(info.json.signer);
   render();
   const storedId = localStorage.getItem('walletId');
-  if (storedId && S.providers.has(storedId)) { S.wallet = S.providers.get(storedId); startPoll(); }
+  if (storedId && S.providers.has(storedId)) {
+    const provider = S.providers.get(storedId);
+    try {
+      const accounts = await provider.provider.request({ method: 'eth_accounts' });
+      if (accounts && accounts[0]) {
+        S.wallet = provider;
+        S.address = String(accounts[0]).toLowerCase();
+        resetUserData();
+        render();
+        startPoll();
+      }
+    } catch {}
+  }
   await loadOffers();
 }
 
