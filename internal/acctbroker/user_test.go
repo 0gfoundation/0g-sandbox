@@ -237,7 +237,10 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 				buf[i] = 'b'
 			}
 			w.WriteHeader(218)
-			limit := enterAnswerLimit
+			limit := enterAnswerLimit + int64(len(buf))
+			if mode == "exact" {
+				limit = enterAnswerLimit
+			}
 			if mode == "exact" {
 				limit -= limit % int64(len(buf))
 			}
@@ -265,10 +268,10 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 		}
 		w.WriteHeader(218)
 		json.NewEncoder(w).Encode(map[string]any{
-			"method":  r.Method,
-			"path":    r.URL.EscapedPath(),
-			"query":   r.URL.RawQuery,
-			"body":    string(body),
+			"method":    r.Method,
+			"path":      r.URL.EscapedPath(),
+			"query":     r.URL.RawQuery,
+			"body":      string(body),
 			"seenAppID": r.Header.Get(appauth.AppIDHeader) != "",
 		})
 		return

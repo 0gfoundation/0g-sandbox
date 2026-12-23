@@ -39,6 +39,7 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sandbox/{id}/stop", b.serveSandboxAction)
 	mux.HandleFunc("POST /api/sandbox/{id}/archive", b.serveSandboxAction)
 	mux.HandleFunc("POST /api/sandbox/{id}/ssh-access", b.serveSSHAccess)
+	mux.HandleFunc("/api/toolbox/{id}/{rest...}", b.serveToolbox)
 	mux.HandleFunc("DELETE /api/sandbox/{id}", b.serveSandboxAction)
 	servePage(mux)
 	return withForbiddenDefault(mux)
