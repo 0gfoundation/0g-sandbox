@@ -65,8 +65,9 @@ const walletScript = (who) => `(() => {
     },
   };
   window.ethereum = provider;
+  const uuid = crypto.randomUUID();
   const announce = () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({
-    info: { uuid: '6c1f2f0e-0000-4000-8000-000000000001', name: 'Stand-in Wallet', icon: 'data:,', rdns: 'example.standin' }, provider }) }));
+    info: { uuid, name: 'Stand-in Wallet', icon: 'data:,', rdns: 'example.standin' }, provider }) }));
   window.addEventListener('eip6963:requestProvider', announce);
   announce();
 })();`;
