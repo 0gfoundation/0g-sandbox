@@ -317,3 +317,33 @@ func TestWalletEnter_ParityToolbox(t *testing.T) {
 		t.Errorf("wallet file read lost the runtime's header: %q", got)
 	}
 }
+
+func TestAccountEnter_AHangingToolboxTransferStarvesNobody(t *testing.T) {
+	f := newEnterFixture(t, func(string) []daytona.Sandbox {
+		return []daytona.Sandbox{accountEnterSandbox("sb-a"), accountEnterSandbox("sb-b")}
+	})
+	blocked := make(chan struct{})
+	f.rt.toolboxFn = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sb-a/x") {
+			<-blocked
+			return
+		}
+		w.Header().Set("X-Toolbox-Marker", "marker-9")
+		w.WriteHeader(218)
+		w.Write([]byte("hello toolbox answer")) //nolint:errcheck
+	}
+	go func() {
+		f.appDoP(t, http.MethodPost, "/api/toolbox/sb-a/x", "/api/toolbox/sb-a/x", nil, basePayload()) //nolint:errcheck
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w := f.appDoP(t, http.MethodPost, "/api/toolbox/sb-b/x", "/api/toolbox/sb-b/x", nil, basePayload())
+		if w.Code == 218 && w.Body.String() == "hello toolbox answer" && w.Header().Get("X-Toolbox-Marker") == "marker-9" {
+			close(blocked)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	close(blocked)
+	t.Fatal("a hanging sandbox transfer starved another request")
+}
