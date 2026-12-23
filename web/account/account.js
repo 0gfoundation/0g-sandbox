@@ -919,11 +919,12 @@ function providerRow(p, now, releases) {
   const code = String(p.code || '');
   const checkin = agoWords(p.last_checkin_at, now);
   const reported = agoWords(p.last_report_at, now);
-  const action = p.state === 'listed'
+  const admission = String(p.admission?.state ?? '');
+  const action = admission === 'admitted'
     ? el('button', { class: 'btn small', type: 'button', text: 'Stop', onclick: () => reasonDialog('stop', p) })
-    : p.state === 'suspended'
-      ? el('button', { class: 'btn small', type: 'button', text: 'Refuse', onclick: () => reasonDialog('stop', p) })
-      : el('button', { class: 'btn small', type: 'button', text: 'Let in again', onclick: () => admitDialog(p) });
+    : admission === 'pending'
+      ? el('button', { class: 'btn small', type: 'button', text: 'Refuse', onclick: () => reasonDialog('refuse', p) })
+      : el('button', { class: 'btn small', type: 'button', text: 'Let in again', onclick: () => admitDialog(p, true) });
   const main = el('div', { class: 'row', role: 'row' },
     el('span', { class: 'cell image-cell', role: 'cell' },
       el('button', {
@@ -997,16 +998,17 @@ const shortDate = (at) => {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
 };
 
-function admitDialog(p) {
+function admitDialog(p, again = false) {
+  const label = again ? 'Let in again' : 'Let in';
   const errLine = el('div', { class: 'err', role: 'alert' });
-  const close = openDialog(`Let ${p.app_id} in`,
+  const close = openDialog(`Let ${p.app_id} in${again ? ' again' : ''}`,
     el('div', { class: 'fields' },
-      el('p', {}, el('bdi', { text: `Let ${p.app_id} in? It gets orders from now on, as long as its code is approved. If its owner changes, it waits for you again.` })),
+      el('p', {}, el('bdi', { text: `Let ${p.app_id} in${again ? ' again' : ''}? It gets orders from now on, as long as its code is approved. If its owner changes, it waits for you again.` })),
       errLine),
     [
       el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => close() }),
       (() => {
-        const btn = el('button', { class: 'btn primary', type: 'button', text: 'Let in' });
+        const btn = el('button', { class: 'btn primary', type: 'button', text: label });
         btn.addEventListener('click', async () => {
           btn.disabled = true;
           btn.textContent = 'Confirm in your wallet…';
@@ -1022,9 +1024,9 @@ function admitDialog(p) {
               takeProviderAnswer(answer, p);
               return;
             }
-            dialogErr(btn, errLine, 'Let in', answer.json ? errorSentence({ status: answer.status, json: answer.json, address: S.address }) : 'The broker cannot be reached. Check your connection and try again.');
+            dialogErr(btn, errLine, label, answer.json ? errorSentence({ status: answer.status, json: answer.json, address: S.address }) : 'The broker cannot be reached. Check your connection and try again.');
           } catch (err) {
-            dialogErr(btn, errLine, 'Let in', isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.');
+            dialogErr(btn, errLine, label, isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.');
           }
         });
         return btn;
