@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -276,9 +275,4 @@ func TestGMatrixTheGranteeMessagesAreBoundToTheirRequests(t *testing.T) {
 	if code4 != http.StatusUnauthorized {
 		t.Fatalf("a repeated nonce was accepted: %d", code4)
 	}
-}
-
-func TestGMatrixNothingSecretReachesALog(t *testing.T) {
-	_ = errors.New
-	_ = json.Marshal
 }
