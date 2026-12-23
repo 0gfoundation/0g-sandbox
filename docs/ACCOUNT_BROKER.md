@@ -21,7 +21,7 @@ Everything the program reads.
 | `BACKEND_TAPP_SOCKET` | the tapp daemon's socket, `/run/tapp/tapp.sock`: the signing key, the TLS certificate and other apps' identities come from it | — | required |
 | `CHAIN_ID` | chain of the registry | `16602` | `16661` is mainnet |
 | `RPC_URL` | chain RPC, only read: who owns a provider's app (`TappRegistry.getAppInfo`) | — | required |
-| `TAPP_REGISTRY` | TappRegistry contract; a listing must name the same one | — | required |
+| `TAPP_REGISTRY` | TappRegistry contract, where the owner of a provider's app stands | — | required |
 | `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below) | — | required while there is no account service; refused on mainnet, so this version does not run there |
 | `DB_PATH` | the SQLite file | `./acctbroker.db`; `/data/acctbroker.db` in the image | on a volume |
 | `PORT` | the port the program listens on | `8080` | serves TLS |
@@ -86,7 +86,7 @@ A usage item that names a sandbox of an order the broker abandoned, placed at th
 
    With `MOCK_TEE=true` no chain RPC is required and the code check is off (the provider's code reads `unchecked` and counts as approved); without `MOCK_TEE` a real `RPC_URL`/`TAPP_REGISTRY` pair is required, because a provider's owner is read from TappRegistry.
 
-3. A provider joins with `POST /v1/checkin`, app-signed per §1, body `{"url":"https://…"}`: it is sent when the provider starts, then every minute until the first 200, then every 10 minutes. The answer is `{"app_id","state","note","code"}`. With `MOCK_TEE=true` the url may be plain http; otherwise it must be `https://` with a public host. A new provider waits in `pending` until an admin admits it (or `AUTO_ADMIT=true` admits it at the end of a good check): send `POST /v1/admin/providers/<app id>/admit` with body `{"owner":"0x…"}` and the wallet headers of §6, signed by the owner of `BROKER_APP_ID` or a wallet in `ADMIN_ADDRESSES`.
+3. A provider joins with `POST /v1/checkin`, app-signed per §1, body `{"url":"https://…"}`: it is sent when the provider starts, then every 10 minutes, and every minute after one that failed. The answer is `{"app_id","state","note","code"}`. With `MOCK_TEE=true` the url may be plain http; otherwise it must be `https://` with a public host, port 443 or 1024 to 65535. A new provider waits in `pending` until an admin admits it (or `AUTO_ADMIT=true` admits it at the end of a good check): send `POST /v1/admin/providers/<app id>/admit` with body `{"owner":"0x…"}` and the wallet headers of §6, signed by the owner of `BROKER_APP_ID` or a wallet in `ADMIN_ADDRESSES`.
 
 4. A user creates a sandbox with `POST /api/sandbox` and the wallet headers of §6 (`X-Wallet-Address`, `X-Signed-Message`, `X-Wallet-Signature`), the same as on a provider's wallet route; the signed message must carry `body_sha256` (with or without `0x`) and `provider` = the broker's address from `GET /api/info`. `cmd/user` signs like this: `USER_KEY=<the account's key> go run ./cmd/user create --api http://localhost:8080 --snapshot <name>`; `list`, `start`, `stop` and `delete` work the same way.
 
@@ -162,7 +162,7 @@ The outbox goes to the account service once a minute, in a pass of at most 50 s.
 
 A call that failed is tried again with half its items: at once when an error came back (after a second error in a row the other accounts go first), in the next pass when no answer came in time. The calls grow again with the answers, by a single minute at a time once they take more than three quarters of their time limit. An item without an answer keeps only its own minute waiting. Minutes older than `MaxItemAge` (an hour) are refused by the account service, so they are sent when nothing else waits. When charges wait for more than half of that time one alert an hour, `account_charges_waiting`, says how many minutes of how many accounts.
 
-A usage report that is refused is logged at most once a minute per listed provider. In the third minute in a row without an accepted report one alert `provider_reports_refused` names the app id and the error. A listing that is suspended raises one alert `listing_suspended` with the reason.
+A provider that has checked in may always send an empty report; one with usage counts only while the provider is `listed` or has an open order. A refused report is logged at most once a minute per provider. In the third minute in a row without an accepted report one alert `provider_reports_refused` names the app id and the error. A listing that is suspended raises one alert `listing_suspended` with the reason.
 
 A provider's answer for a sandbox is passed on field by field: `id`, `name`, `state`, `snapshot`, `cpu`, `memory`, `disk`, `labels`, `preview_urls`, `createdAt`, `updatedAt`, each only when it has the type Daytona gives it, plus — on the create answer of a sealed create only — the `env` variable `SANDBOX_SEAL_ATTESTATION` above. Once a provider has answered a create with an id and the order's size, the user's answer is 200.
 
@@ -186,11 +186,14 @@ services:
       RPC_URL: <chain RPC>
       TAPP_REGISTRY: <TappRegistry address>
       ACCOUNT_FAKE_FILE: /etc/account/fake.json
+      APPROVED_CODE_FILE: /etc/broker/approved-code.json
+      ADMIN_ADDRESSES: <wallets beside the app's owner, or empty>
       ALERT_WEBHOOK_URL: <webhook, or empty>
       PORT: "8443"
     volumes:
       - /run/tapp/tapp.sock:/run/tapp/tapp.sock
       - ./account:/etc/account:ro
+      - ./approved-code.json:/etc/broker/approved-code.json:ro
       - broker_data:/data
 
 volumes:
@@ -206,13 +209,13 @@ volumes:
 
 1. Start it with `tapp-cli start-app --register-onchain`. That measures the files, registers the app in TappRegistry and then starts it. Registration comes first: the key and the certificate are handed out only to a registered app, and without them the program does not start.
 2. Wait until scan shows the app as verified. `GET /api/info` answers with the app id and the signer, which must be the app signer that scan shows.
-3. Point each provider at it with the provider's own settings (`docs/ACCOUNT_ROUTE.md`): `BROKER_APP_ID` = this broker's app id, `ACCOUNT_BROKER_URL` = `https://<host>:<public port>`, and its three prices `PRICE_USD_*`. Until the next step is done this broker refuses its reports, and the provider's log repeats `report cycle failed`, after ten minutes with an alert.
-4. Each provider's operator points it at the broker and starts it: the provider checks in on its own, the broker checks its code and its owner, and the provider waits in `pending` until an admin admits it (`POST /v1/admin/providers/<app id>/admit`, body `{"owner":"0x…"}` with the owner the admin saw). Admitting needs the provider's code approved and its owner unchanged; a stopped provider is admitted again the same way, and `POST /v1/admin/providers/<app id>/stop` with `{"reason":"…"}` ends its new orders at once.
+3. Each provider's operator points the provider at it (`docs/ACCOUNT_ROUTE.md`): `BROKER_APP_ID` = this broker's app id, `ACCOUNT_BROKER_URL` = `https://<host>:<public port>`, `ACCOUNT_PUBLIC_URL` = the provider's own address, the three prices `PRICE_USD_*` and `PROVIDER_KEY_SOURCE=kms`. The provider's release has to be in `approved-code.json` before it starts.
+4. The provider checks in by itself, the broker checks its code and its owner, and it waits in `pending` until an admin admits it: `POST /v1/admin/providers/<app id>/admit`, body `{"owner":"0x…"}` with the owner the admin saw. That needs approved code and the same owner. `POST /v1/admin/providers/<app id>/stop` with `{"reason":"…"}` ends its new orders at once; a stopped provider is admitted again the same way.
+
+To bring out a new version of the provider, put its release into `approved-code.json`, restart the broker, and only then deploy the provider; the version before it stays in the list as `retired`. The other way round the provider is suspended until the broker knows the release.
 
 ### The states and the alerts
 
-The first row that applies is the state: `stopped` (an admin stopped it; no new orders, its reason is the note), `suspended` (the last check failed for good, or three times for a passing reason; a start on it is refused with 403 `provider_code_not_approved` when its code is not approved), `pending` (not admitted yet), `listed` (admitted, last check good; the only state that gets new orders). Stop, delete and the usage of open orders go on whatever the state is.
+The first row that applies is the state: `stopped` (an admin stopped it; no new orders, its reason is the note), `suspended` (the last check failed for good, or three times for a passing reason), `pending` (not admitted yet), `listed` (admitted, last check good; the only state that gets new orders). Stop, delete and the usage of open orders go on whatever the state is. No sandbox starts on a provider whose code was read and is not approved, 403 `provider_code_not_approved`, whatever the state is.
 
 A check runs at every check-in, 10 minutes after the last one, every minute while failing, and once for every provider at the broker's start, before the port opens: identity, code, owner, `/api/info`, `/api/snapshots`, in this order. The approved releases stand in `APPROVED_CODE_FILE`; what the list does not approve is suspended at once. Alerts: `listing_suspended` when a provider is suspended, `provider_waits` when a provider begins to wait for the admin (it says whether that is because the app has another owner now), `provider_other_app` when a machine of a provider started another app that was not there at the last reading, `provider_reports_refused` in the third minute of refused usage reports.
-
-
