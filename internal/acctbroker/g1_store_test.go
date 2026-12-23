@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -135,33 +136,43 @@ func TestG1OrdererIndexOnOrderedByAndSandbox(t *testing.T) {
 	}
 }
 
-func g1InsertOrders(t *testing.T, s *SQLiteStore, n int, orderer, sandbox string) {
+func g1InsertOrders(t *testing.T, s *SQLiteStore, n int, orderer string) {
 	t.Helper()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := tx.Prepare(`INSERT INTO orders (id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,ordered_by,ordered_by_app,for_key)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < n; i++ {
-		id := "ord-" + sandbox + "-" + string(rune('a'+i%26)) + "-" + time.Now().Format("150405.000000000")
-		if _, err := s.db.Exec(`INSERT INTO orders (id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,ordered_by,ordered_by_app,for_key)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, "prov-1", sandbox+"-filler", "acc-1", "pr-1", "key-1", 1, 1, 1, 1, 1, 1, "open", 1, 1, orderer, "app-1", "key-1"); err != nil {
+		if _, err := stmt.Exec(fmt.Sprintf("ord-f-%06d", i), "prov-1", fmt.Sprintf("sbx-f-%06d", i),
+			"acc-1", "pr-1", "key-1", 1, 1, 1, 1, 1, 1, "open", 1, 1, orderer, "app-1", "key-1"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestG1FindOrderByOrdererFastOnTwentyThousandOpenOrders(t *testing.T) {
 	s := openTestStore(t)
-	g1InsertOrders(t, s, 20000, "app-signer-1", "fill")
+	g1InsertOrders(t, s, 20000, "app-signer-1")
 	if _, err := s.db.Exec(`INSERT INTO orders (id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,ordered_by,ordered_by_app,for_key)
 		VALUES ('ord-hit','prov-1','sbx-hit','acc-1','pr-1','key-1',1,1,1,1,1,1,'open',1,1,'app-signer-1','app-1','key-1')`); err != nil {
 		t.Fatal(err)
 	}
 	var plan string
-	if err := s.db.QueryRow(`EXPLAIN QUERY PLAN SELECT id FROM orders WHERE ordered_by=? AND sandbox_id=? AND state='open'`, "app-signer-1", "sbx-hit").Scan(new(any), new(any), &plan); err != nil {
+	if err := s.db.QueryRow(`EXPLAIN QUERY PLAN SELECT id FROM orders INDEXED BY orders_by_orderer WHERE ordered_by != '' AND ordered_by=? AND sandbox_id=? AND state='open'`, "app-signer-1", "sbx-hit").Scan(new(any), new(any), new(any), &plan); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(plan, "orders_by_orderer") {
 		t.Fatalf("the lookup does not use the orderer index: %s", plan)
 	}
-	rows, err := s.db.Query(`SELECT id FROM orders WHERE ordered_by=? AND sandbox_id=? AND state='open'`, "app-signer-1", "sbx-hit")
+	rows, err := s.db.Query(`SELECT id FROM orders INDEXED BY orders_by_orderer WHERE ordered_by != '' AND ordered_by=? AND sandbox_id=? AND state='open'`, "app-signer-1", "sbx-hit")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +188,17 @@ func TestG1FindOrderByOrdererFastOnTwentyThousandOpenOrders(t *testing.T) {
 	}
 	if found != "ord-hit" {
 		t.Fatalf("order found = %q", found)
+	}
+	start := time.Now()
+	o, err := s.FindOrderByOrderer(context.Background(), "app-signer-1", "sbx-hit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ID != "ord-hit" {
+		t.Fatalf("FindOrderByOrderer returned %q", o.ID)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Millisecond {
+		t.Fatalf("finding one order among 20000 took %s", elapsed)
 	}
 }
 

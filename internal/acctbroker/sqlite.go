@@ -113,6 +113,15 @@ func (s *SQLiteStore) CleanOldRows(ctx context.Context, usageKeepDays int, now i
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM account_spend WHERE day < ?`, spendCutoff); err != nil {
 		return total, err
 	}
+	grantCutoff := now - 30*86400
+	s.queries.Add(1)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM grants WHERE valid_until > 0 AND valid_until < ?`, grantCutoff)
+	if err != nil {
+		return total, err
+	}
+	if n, nerr := res.RowsAffected(); nerr == nil {
+		total += n
+	}
 	return total, nil
 }
 
@@ -365,6 +374,11 @@ func (s *SQLiteStore) query(ctx context.Context, query string, args ...any) (*sq
 	return s.db.QueryContext(ctx, query, args...)
 }
 
+func (s *SQLiteStore) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
+	s.queries.Add(1)
+	return s.db.QueryRowContext(ctx, query, args...)
+}
+
 var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS listings (
 		app_id TEXT PRIMARY KEY,
@@ -535,6 +549,19 @@ var migrations = []string{
 		owner TEXT NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS provider_decisions_app ON provider_decisions(app_id, id)`,
+	`CREATE TABLE IF NOT EXISTS grants (
+		owner TEXT NOT NULL,
+		grantee TEXT NOT NULL,
+		app_id TEXT NOT NULL DEFAULT '',
+		actions TEXT NOT NULL DEFAULT '',
+		valid_until INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (owner, grantee)
+	) WITHOUT ROWID`,
+	`ALTER TABLE orders ADD COLUMN ordered_by TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE orders ADD COLUMN ordered_by_app TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE orders ADD COLUMN for_key TEXT NOT NULL DEFAULT ''`,
+	`CREATE INDEX IF NOT EXISTS orders_by_orderer ON orders(ordered_by, sandbox_id) WHERE ordered_by != ''`,
 }
 
 var entryListingColumns = []string{
@@ -1234,14 +1261,15 @@ func (s *SQLiteStore) eachListing(ctx context.Context, cols string, visit func(L
 	return rows.Err()
 }
 
-const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at`
+const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at,ordered_by,ordered_by_app,for_key`
 
 func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 	o := &Order{}
 	err := row.Scan(&o.ID, &o.ProviderAppID, &o.SandboxID, &o.AccountID, &o.PrincipalID, &o.KeyID,
 		&o.CPU, &o.MemGB, &o.DiskGB,
 		&o.Rate.CPUKSecMicros, &o.Rate.MemGBKSecMicros, &o.Rate.DiskGBKMinMicros,
-		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount, &o.StartedAt)
+		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount, &o.StartedAt,
+		&o.OrderedBy, &o.OrderedByApp, &o.ForKey)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -1295,11 +1323,11 @@ func (s *SQLiteStore) CreateOrder(ctx context.Context, o *Order) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
-		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,ordered_by,ordered_by_app,for_key)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, o.ProviderAppID, o.SandboxID, o.AccountID, o.PrincipalID, o.KeyID, o.CPU, o.MemGB, o.DiskGB,
 		o.Rate.CPUKSecMicros, o.Rate.MemGBKSecMicros, o.Rate.DiskGBKMinMicros,
-		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt); err != nil {
+		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt, o.OrderedBy, o.OrderedByApp, o.ForKey); err != nil {
 		return wrapUnique(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1315,11 +1343,11 @@ func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now i
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
-		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,ordered_by,ordered_by_app,for_key)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, o.ProviderAppID, o.SandboxID, o.AccountID, o.PrincipalID, o.KeyID, o.CPU, o.MemGB, o.DiskGB,
 		o.Rate.CPUKSecMicros, o.Rate.MemGBKSecMicros, o.Rate.DiskGBKMinMicros,
-		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt); err != nil {
+		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt, o.OrderedBy, o.OrderedByApp, o.ForKey); err != nil {
 		return wrapUnique(err)
 	}
 	s.queries.Add(1)
@@ -1511,6 +1539,129 @@ func (s *SQLiteStore) ListOrdersByAccount(ctx context.Context, accountID string,
 		out = append(out, *o)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PutGrant(ctx context.Context, g Grant) error {
+	actions, err := json.Marshal(g.Actions)
+	if err != nil {
+		return err
+	}
+	s.queries.Add(1)
+	_, err = s.exec(ctx, `INSERT INTO grants (owner,grantee,app_id,actions,valid_until,created_at) VALUES (?,?,?,?,?,?)
+		ON CONFLICT(owner,grantee) DO UPDATE SET app_id=excluded.app_id,actions=excluded.actions,
+		valid_until=excluded.valid_until,created_at=excluded.created_at`,
+		strings.ToLower(g.Owner), strings.ToLower(g.Grantee), g.AppID, actions, g.ValidUntil, g.CreatedAt)
+	return err
+}
+
+func (s *SQLiteStore) GetGrant(ctx context.Context, owner, grantee string) (*Grant, error) {
+	var g Grant
+	var actions []byte
+	s.queries.Add(1)
+	err := s.queryRow(ctx, `SELECT owner,grantee,app_id,actions,valid_until,created_at FROM grants WHERE owner=? AND grantee=?`,
+		strings.ToLower(owner), strings.ToLower(grantee)).Scan(&g.Owner, &g.Grantee, &g.AppID, &actions, &g.ValidUntil, &g.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(actions, &g.Actions); err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+func (s *SQLiteStore) DeleteGrant(ctx context.Context, owner, grantee string) (bool, error) {
+	s.queries.Add(1)
+	res, err := s.exec(ctx, `DELETE FROM grants WHERE owner=? AND grantee=?`, strings.ToLower(owner), strings.ToLower(grantee))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *SQLiteStore) GrantsOfOwner(ctx context.Context, owner string) ([]Grant, error) {
+	rows, err := s.query(ctx, `SELECT owner,grantee,app_id,actions,valid_until,created_at FROM grants WHERE owner=? ORDER BY created_at`,
+		strings.ToLower(owner))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Grant
+	for rows.Next() {
+		var g Grant
+		var actions []byte
+		if err := rows.Scan(&g.Owner, &g.Grantee, &g.AppID, &actions, &g.ValidUntil, &g.CreatedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(actions, &g.Actions); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) GranteeKnown(ctx context.Context, grantee string) (bool, error) {
+	var known bool
+	s.queries.Add(1)
+	err := s.queryRow(ctx, `SELECT EXISTS(SELECT 1 FROM grants WHERE grantee=?) OR EXISTS(SELECT 1 FROM orders WHERE ordered_by=?)`,
+		strings.ToLower(grantee), strings.ToLower(grantee)).Scan(&known)
+	return known, err
+}
+
+func (s *SQLiteStore) FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders INDEXED BY orders_by_orderer
+		WHERE ordered_by != '' AND ordered_by=? AND sandbox_id=? AND state=?`,
+		strings.ToLower(orderer), sandboxID, string(OrderOpen))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, ErrNotFound
+	}
+	return scanOrder(rows)
+}
+
+func (s *SQLiteStore) ListOrdersByOrderer(ctx context.Context, orderer, forKey string, states ...OrderState) ([]Order, error) {
+	where, args := `ordered_by=?`, []any{strings.ToLower(orderer)}
+	if forKey != "" {
+		where += ` AND for_key=?`
+		args = append(args, strings.ToLower(forKey))
+	}
+	if len(states) > 0 {
+		where += ` AND state IN (?` + strings.Repeat(`,?`, len(states)-1) + `)`
+		for _, st := range states {
+			args = append(args, string(st))
+		}
+	}
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE `+where+` ORDER BY created_at`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Order
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *o)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PendingDeleteOfOrderer(ctx context.Context, orderer, sandboxID string) (bool, error) {
+	var pending bool
+	s.queries.Add(1)
+	err := s.queryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM orders o JOIN provider_deletes d ON d.order_id=o.id
+		WHERE o.ordered_by=? AND o.sandbox_id=? AND d.done=0)`,
+		strings.ToLower(orderer), sandboxID).Scan(&pending)
+	return pending, err
 }
 
 func (s *SQLiteStore) InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error {
