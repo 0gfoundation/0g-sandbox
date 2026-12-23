@@ -735,9 +735,245 @@ function deleteDialog(sb) {
 }
 
 function adminView() {
-  const parts = el('div', {});
-  parts.append(...viewGate('admin', adminNoteView()));
-  return parts;
+  const st = S.admin;
+  const gate = viewGate('admin', adminNoteView());
+  const wrap = el('div', {}, el('div', { class: 'view-head' }, el('h1', { class: 'view-title', text: 'Admin' })));
+  if (!st.data) {
+    wrap.append(...gate);
+    return wrap;
+  }
+  const data = st.data;
+  const head = el('div', { class: 'view-head' },
+    el('div', { class: 'headline' },
+      el('h1', { class: 'view-title', text: 'Admin' }),
+      S.brokerAt ? el('span', { class: 'asof', title: fullLocal(S.brokerAt) }, `as of ${clockTime(S.brokerAt)}`) : null,
+      el('button', {
+        class: 'btn small', type: 'button', text: st.refreshing ? 'Refreshing…' : 'Refresh', disabled: st.refreshing,
+        onclick: () => loadData('admin'),
+      })));
+  wrap.replaceChildren(head);
+  if (st.phase === 'failed' && st.data) {
+    wrap.append(el('div', { class: 'msg bad' }, el('span', {}, el('bdi', { text: st.message }))));
+  }
+  if (data.auto_admit) {
+    wrap.append(el('p', { class: 'view-note', text: 'New providers with approved code are let in automatically.' }));
+  }
+  const now = S.brokerNow;
+  const pending = (data.providers ?? []).filter((p) => p.state === 'pending');
+  if (pending.length) {
+    wrap.append(el('p', { class: 'view-note', text: pending.length === 1 ? '1 provider waits for you' : `${pending.length} providers wait for you` }));
+    for (const p of pending) wrap.append(pendingCard(p, now, data.releases ?? []));
+  }
+  const tableProviders = (data.providers ?? []).filter((p) => p.state !== 'pending');
+  if (tableProviders.length) {
+    wrap.append(el('h2', { class: 'section-title', text: 'All providers' }));
+    const tbl = el('div', { class: 'tbl', role: 'table' },
+      tableHead([
+        { text: 'Provider' }, { text: 'State' }, { text: 'Code' },
+        { text: 'Sandboxes', right: true }, { text: 'Checked in' }, { text: 'Reported' }, { text: '' },
+      ]));
+    for (const p of tableProviders) tbl.append(...providerRow(p, now, data.releases ?? []));
+    wrap.append(tbl);
+  }
+  return wrap;
+}
+
+const agoWords = (at, now) => {
+  const s = Math.max(0, now - Number(at || 0));
+  return { text: timeWords(s), title: at ? fullLocal(new Date(Number(at) * 1000)) : '' };
+};
+
+function pendingCard(p, now, releases) {
+  const code = String(p.code || '');
+  const approved = releases.some((r) => r.name === code && !r.retired);
+  const firstSeen = agoWords(p.first_seen_at, now);
+  const apps = p.other_apps ?? [];
+  return el('div', { class: 'card' },
+    el('h3', {}, el('bdi', { text: p.app_id }), firstSeen.text ? el('span', { class: 'sub' }, ` first seen ${firstSeen.text}`) : null),
+    el('p', { class: 'sub' }, linkOrText(p.url), el('span', {}, p.region ? el('span', { class: 'sub' }, ` · ${p.region} (as they say)`) : null)),
+    el('dl', {},
+      el('dt', { text: 'Code' }), el('dd', { text: approved ? `${code}, approved` : code || 'not approved' }),
+      el('dt', { text: 'Owner' }), el('dd', {}, copyLine(p.owner)),
+      el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
+      el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => s.name).join(' · ') || 'none' })),
+      el('dt', { text: 'Machines' }), el('dd', { text: apps.length ? `The machine has also started: ${apps.join(', ')}. They can reach into this provider's containers.` : 'The machine has started nothing else since it booted.' })),
+    el('div', { class: 'foot' },
+      el('button', { class: 'btn primary', type: 'button', text: 'Let in', onclick: () => admitDialog(p) }),
+      el('button', { class: 'btn', type: 'button', text: 'Refuse', onclick: () => reasonDialog('refuse', p) })));
+}
+
+function providerRow(p, now, releases) {
+  const state = providerState(p);
+  const isOpen = S.admin.expanded?.has(p.app_id);
+  const code = String(p.code || '');
+  const checkin = agoWords(p.last_checkin_at, now);
+  const reported = agoWords(p.last_report_at, now);
+  const action = p.state === 'listed'
+    ? el('button', { class: 'btn small', type: 'button', text: 'Stop', onclick: () => reasonDialog('stop', p) })
+    : p.state === 'suspended'
+      ? el('button', { class: 'btn small', type: 'button', text: 'Refuse', onclick: () => reasonDialog('stop', p) })
+      : el('button', { class: 'btn small', type: 'button', text: 'Let in again', onclick: () => admitDialog(p) });
+  const main = el('div', { class: 'row', role: 'row' },
+    el('span', { class: 'cell image-cell', role: 'cell' },
+      el('button', {
+        class: 'expand', type: 'button', 'aria-expanded': isOpen ? 'true' : 'false',
+        'aria-label': isOpen ? `Close ${p.app_id}` : `Open ${p.app_id}`,
+        onclick: () => {
+          S.admin.expanded = S.admin.expanded || new Set();
+          if (isOpen) S.admin.expanded.delete(p.app_id); else S.admin.expanded.add(p.app_id);
+          render();
+        },
+      }, isOpen ? '▾' : '▸'),
+      el('bdi', { text: p.app_id })),
+    el('span', { class: 'cell', role: 'cell' },
+      el('span', { class: `state ${state.tone}` }, el('span', { class: 'dot' }), el('bdi', { text: state.word }))),
+    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: code || 'not approved' })),
+    el('span', { class: 'cell num', role: 'cell', text: String(p.open_orders ?? 0) }),
+    el('span', { class: 'cell', role: 'cell', title: checkin.title }, el('bdi', { text: checkin.text })),
+    el('span', { class: 'cell', role: 'cell', title: reported.title }, el('bdi', { text: reported.text })),
+    el('span', { class: 'actions', role: 'cell' }, action));
+  if (!isOpen) return [main];
+  return [main, providerDetail(p, now, releases)];
+}
+
+function providerDetail(p, now, releases) {
+  const machines = p.running_code ?? [];
+  const machineBlock = (m) => {
+    const hashList = el('dl', {},
+      ...Object.entries(m.images ?? {}).flatMap(([k, v]) => [el('dt', { text: k }), el('dd', {}, copyLine(v))]),
+      ...Object.entries(m.files ?? {}).flatMap(([k, v]) => [el('dt', { text: `file ${k}` }), el('dd', {}, copyLine(v))]));
+    return el('div', { class: 'fields' },
+      el('div', {}, copyLine(m.node)),
+      el('div', { class: 'hint' }, `${agoWords(m.at, now).text} · ${m.release || 'not on the list'}${m.result && m.result !== 'success' ? ` · ${m.result}` : ''}`),
+      el('div', {}, copyLine(m.compose_hash)),
+      el('details', { class: 'panel' },
+        el('summary', { text: 'Images and files' }),
+        hashList,
+        el('button', { class: 'btn small', type: 'button', text: 'Copy as JSON', onclick: () => copyText(JSON.stringify(m)) })));
+  };
+  const onList = (releases ?? []).filter((r) => !r.retired).map((r) => r.name).join(', ');
+  const dl = el('dl', {},
+    el('dt', { text: 'Url' }), el('dd', {}, linkOrText(p.url)),
+    el('dt', { text: 'Owner' }), el('dd', {}, copyLine(p.owner)),
+    el('dt', { text: 'Paid to' }), el('dd', {}, el('bdi', { text: p.payout ? p.payout : 'the owner' })),
+    el('dt', { text: 'Region' }), el('dd', {}, el('bdi', { text: p.region || 'none' })),
+    el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
+    el('dt', { text: 'Sealed only' }), el('dd', { text: p.sealed_only ? 'This provider takes only sealed sandboxes.' : 'It takes sandboxes that are not sealed too.' }),
+    el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => `${s.name} · ${sizeLine(s)} · ${money(s.hourly_micros)} per hour`).join(' · ') || 'none' })),
+    el('dt', { text: 'First seen' }), el('dd', { text: agoWords(p.first_seen_at, now).text, title: agoWords(p.first_seen_at, now).title }),
+    el('dt', { text: 'Decisions' }),
+    el('dd', {}, (p.decisions ?? []).length
+      ? (p.decisions ?? []).map((d) =>
+        el('div', {}, el('bdi', { text: `${shortDate(d.at)} · ${shortAddr(d.by)}: ${decisionWord(d.action)}${d.reason ? ` — ${d.reason}` : ''}` })))
+      : el('span', { text: 'none' })),
+    el('dt', { text: 'Machines started' }),
+    el('dd', {}, (p.other_apps ?? []).length
+      ? el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `The machine has also started: ${(p.other_apps ?? []).join(', ')}. They can reach into this provider's containers.` })))
+      : el('div', { class: 'hint', text: 'The machine has started nothing else since it booted.' }),
+      ...machines.map(machineBlock)),
+  );
+  if (!p.code) {
+    dl.append(
+      el('dt', { text: 'Code note' }), el('dd', {}, el('bdi', { text: p.code_note || '' })),
+      el('dt', { text: 'Releases on the list' }), el('dd', { text: onList }));
+  }
+  return el('div', { class: 'detail', role: 'row' }, dl);
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const shortDate = (at) => {
+  const d = new Date(Number(at) * 1000);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+};
+
+function admitDialog(p) {
+  const close = openDialog(`Let ${p.app_id} in`,
+    el('div', { class: 'fields' },
+      el('p', {}, el('bdi', { text: `Let ${p.app_id} in? It gets orders from now on, as long as its code is approved. If its owner changes, it waits for you again.` })),
+    ),
+    [
+      el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => close() }),
+      (() => {
+        const btn = el('button', { class: 'btn primary', type: 'button', text: 'Let in' });
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          btn.textContent = 'Confirm in your wallet…';
+          try {
+            const answer = await signedFetch({
+              method: 'POST', target: `/v1/admin/providers/${encodeURIComponent(p.app_id)}/admit`,
+              body: { owner: p.owner }, onSigned: () => { btn.textContent = 'Letting in…' },
+            });
+            close();
+            takeProviderAnswer(answer, p);
+          } catch (err) {
+            close();
+            if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
+            render();
+          }
+        });
+        return btn;
+      })(),
+    ]);
+}
+
+function reasonDialog(kind, p) {
+  const label = kind === 'stop' ? 'Stop' : 'Refuse';
+  const input = el('textarea', { id: 'reason', rows: '2', maxlength: '200' });
+  const errLine = el('div', { class: 'err' });
+  const count = (p.open_orders ?? 0);
+  const sentence = kind === 'stop'
+    ? `Stop ${p.app_id}? It gets no new orders from now on.${count ? ` The ${count} sandbox${count === 1 ? '' : 'es'} there go${count === 1 ? 'es' : ''} on and ${count === 1 ? 'is' : 'are'} billed. ` : ' '}The provider sees your reason.`
+    : `Refuse ${p.app_id}? It gets no orders from now on. The provider sees your reason.`;
+  const close = openDialog(`${label} ${p.app_id}`,
+    el('div', { class: 'fields' },
+      el('p', {}, el('bdi', { text: sentence })),
+      fieldBlock('Reason', input, errLine, '1 to 200 characters, needed'),
+    ),
+    [
+      el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => close() }),
+      (() => {
+        const btn = el('button', { class: `btn${kind === 'stop' ? ' danger solid' : ''}`, type: 'button', text: label });
+        btn.addEventListener('click', async () => {
+          errLine.textContent = '';
+          const reason = input.value.trim();
+          if (reason.length < 1 || reason.length > 200) {
+            errLine.textContent = 'The reason is needed, 1 to 200 characters.';
+            return;
+          }
+          btn.disabled = true;
+          btn.textContent = 'Confirm in your wallet…';
+          try {
+            const answer = await signedFetch({
+              method: 'POST', target: `/v1/admin/providers/${encodeURIComponent(p.app_id)}/stop`,
+              body: { reason }, onSigned: () => { btn.textContent = label === 'Stop' ? 'Stopping…' : 'Refusing…'; },
+            });
+            close();
+            takeProviderAnswer(answer, p);
+          } catch (err) {
+            close();
+            if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
+            render();
+          }
+        });
+        return btn;
+      })(),
+    ]);
+  return close;
+}
+
+function takeProviderAnswer(answer, p) {
+  if (answer.json && !answer.json.error) {
+    const list = S.admin.data?.providers ?? [];
+    const i = list.findIndex((x) => x.app_id === p.app_id);
+    if (i >= 0) list.splice(i, 1, answer.json);
+    else list.unshift(answer.json);
+    S.admin.data.providers = list;
+    announceLive(`${answer.json.app_id}: ${providerState(answer.json).word}`);
+  } else {
+    const sentence = errorSentence({ status: answer.status, json: answer.json, address: S.address });
+    announceLive(sentence);
+  }
+  render();
 }
 
 async function openCreateDialog(offer) {
