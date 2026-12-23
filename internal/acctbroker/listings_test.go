@@ -25,6 +25,7 @@ import (
 
 type fakeResolver struct {
 	signers map[string]common.Address
+	errs    map[string]error
 	calls   atomic.Int64
 	fail    bool
 	lease   time.Duration
@@ -34,6 +35,9 @@ func (f *fakeResolver) Resolve(ctx context.Context, appID string) (common.Addres
 	f.calls.Add(1)
 	if f.fail {
 		return common.Address{}, nil, time.Time{}, errors.New("resolve failed")
+	}
+	if err, ok := f.errs[appID]; ok {
+		return common.Address{}, nil, time.Time{}, err
 	}
 	addr, ok := f.signers[appID]
 	if !ok {
