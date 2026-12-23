@@ -197,8 +197,12 @@ func TestStrangersThatHangHoldUpNobodyElse(t *testing.T) {
 
 func TestAProviderNobodyLetInRaisesNoAlarmAndIsNotShown(t *testing.T) {
 	w := newCheckWorld(t)
+	w.stranger(t, "stranger", w.now.Load())
 	w.code.running = e3WrongRunning()
-	w.provider(t, "stranger", AdmissionPending)
+	w.br.checkNow(context.Background(), "stranger", "")
+	if l := w.row(t, "stranger"); !l.Suspended {
+		t.Fatalf("the check of the wrong code left %+v", l)
+	}
 	if n := w.alerts.count(alert.KindListingSuspended); n != 0 {
 		t.Fatalf("%d alerts about a provider nobody ever let in", n)
 	}
