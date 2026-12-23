@@ -178,9 +178,12 @@ export function cheapestOf(offers, image) {
 }
 
 const NO_PROVIDER_PARTS = {
-  price: (n) => `${n} cost more than you want to pay`,
-  sealed_only: (n) => `${n} takes only sealed sandboxes`,
+  max_hourly: (n) => `${n} cost more than you want to pay`,
+  sealed: (n) => `${n} takes only sealed sandboxes`,
   snapshot: (n) => `${n} do not have this image`,
+  not_listed: (n) => `${n} takes no orders now`,
+  sealed_only: (n) => `${n} also take sandboxes that are not sealed`,
+  regions: (n) => `${n} are in another region`,
 };
 
 export function errorSentence({ status, json, address } = {}) {
@@ -194,6 +197,7 @@ export function errorSentence({ status, json, address } = {}) {
       case 'no_provider': {
         const parts = [];
         for (const [name, n] of Object.entries(json.excluded || {})) {
+          if (name === 'providers') continue;
           parts.push(NO_PROVIDER_PARTS[name] ? NO_PROVIDER_PARTS[name](n) : `${name}: ${n}`);
         }
         return parts.length ? `No provider fits. ${parts.join(', ')}` : 'No provider fits.';
