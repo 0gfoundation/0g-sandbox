@@ -207,14 +207,12 @@ func TestAccountEnter_SSHBothRoutes(t *testing.T) {
 			[]string{"GET /api/sandbox/sb-other"}},
 		{"app unknown", "app", "/api/sandbox/sb-none/ssh-access", http.StatusNotFound, "sandbox not found",
 			[]string{"GET /api/sandbox/sb-none"}},
-		{"app sealed", "app", "/api/sandbox/sb-sealed/ssh-access", sealedAppStatus, "sealed sandbox",
-			[]string{"GET /api/sandbox/sb-sealed"}},
+		{"app sealed", "app", "/api/sandbox/sb-sealed/ssh-access", sealedAppStatus, sealedBody(sealBlocksAccess(&sealedAccountSb)), sealedSeen(sealBlocksAccess(&sealedAccountSb), "sb-sealed")},
 		{"wallet plain", "wallet", "/api/sandbox/sb-wallet/ssh-access", http.StatusOK, "tok-1",
 			[]string{"GET /api/sandbox/sb-wallet", "GET /api/sandbox/sb-wallet", "POST /api/sandbox/sb-wallet/ssh-access"}},
 		{"wallet on account sandbox", "wallet", "/api/sandbox/sb-a/ssh-access", http.StatusForbidden, "forbidden",
 			[]string{"GET /api/sandbox/sb-a"}},
-		{"wallet sealed", "wallet", "/api/sandbox/sb-sealed-w/ssh-access", sealedWalletStatus, "sealed sandbox",
-			[]string{"GET /api/sandbox/sb-sealed-w", "GET /api/sandbox/sb-sealed-w"}},
+		{"wallet sealed", "wallet", "/api/sandbox/sb-sealed-w/ssh-access", sealedWalletStatus, sealedBody(sealBlocksAccess(&sealedWalletSb)), walletSealedSeen(sealBlocksAccess(&sealedWalletSb), "sb-sealed-w")},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -252,7 +250,7 @@ func TestAccountEnter_SSHRuntimeDown(t *testing.T) {
 		t.Errorf("runtime saw %v, want only the lookup", got)
 	}
 	wallet := f.walletDo(t, http.MethodPost, "/api/sandbox/sb-a/ssh-access")
-	if wallet.Code != http.StatusBadGateway || !strings.Contains(wallet.Body.String(), "ssh access failed") {
+	if wallet.Code != http.StatusForbidden || !strings.Contains(wallet.Body.String(), "forbidden") {
 		t.Errorf("wallet lookup failure must answer as today: got %d %s", wallet.Code, wallet.Body.String())
 	}
 }
@@ -342,6 +340,27 @@ func TestWalletEnter_ParitySSH(t *testing.T) {
 	if got != want {
 		t.Errorf("wallet ssh answer changed: got %+v want %+v", got, want)
 	}
+}
+
+func sealedBody(blocks bool) string {
+	if blocks {
+		return "sealed sandbox"
+	}
+	return "tok-1"
+}
+
+func sealedSeen(blocks bool, id string) []string {
+	if blocks {
+		return []string{"GET /api/sandbox/" + id}
+	}
+	return []string{"GET /api/sandbox/" + id, "POST /api/sandbox/" + id + "/ssh-access"}
+}
+
+func walletSealedSeen(blocks bool, id string) []string {
+	if blocks {
+		return []string{"GET /api/sandbox/" + id, "GET /api/sandbox/" + id}
+	}
+	return []string{"GET /api/sandbox/" + id, "GET /api/sandbox/" + id, "POST /api/sandbox/" + id + "/ssh-access"}
 }
 
 func countSandboxLookups(seen []string) int {

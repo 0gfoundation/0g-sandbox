@@ -423,7 +423,6 @@ func TestAccountRoute_EverythingElseForbidden(t *testing.T) {
 		path   string
 	}{
 		{http.MethodPut, "/api/sandbox/sb-a/labels"},
-		{http.MethodPost, "/api/sandbox/sb-a/ssh-access"},
 		{http.MethodGet, "/api/sandbox/sb-a/usage"},
 		{http.MethodGet, "/api/sandbox/sb-a/ports/8080/preview-url"},
 		{http.MethodGet, "/api/toolbox/sb-a/x"},
@@ -619,7 +618,7 @@ func TestAllThreeCallerKindsOnEveryIdRoute(t *testing.T) {
 		{"stop", http.MethodPost, "/api/sandbox/sb-r/stop", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusOK},
 		{"archive", http.MethodPost, "/api/sandbox/sb-r/archive", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusOK},
 		{"ensure-billing", http.MethodPost, "/api/sandbox/sb-r/ensure-billing", basePayload(), http.StatusForbidden, http.StatusOK, http.StatusForbidden},
-		{"ssh-access", http.MethodPost, "/api/sandbox/sb-r/ssh-access", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
+		{"ssh-access", http.MethodPost, "/api/sandbox/sb-r/ssh-access", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusOK},
 		{"labels", http.MethodPut, "/api/sandbox/sb-r/labels", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
 		{"usage", http.MethodGet, "/api/sandbox/sb-r/usage", basePayload(), http.StatusForbidden, http.StatusServiceUnavailable, http.StatusForbidden},
 		{"ports", http.MethodGet, "/api/sandbox/sb-r/ports/8080/preview-url", basePayload(), http.StatusForbidden, http.StatusForbidden, http.StatusForbidden},
@@ -670,7 +669,6 @@ func TestAppRequestOutsideAccountRoutesForbiddenEarly(t *testing.T) {
 		{http.MethodGet, "/api/toolbox/sb-r/x"},
 		{http.MethodPost, "/api/sandbox/sb-r/labels"},
 		{http.MethodPost, "/api/sandbox/sb-r/force-stop"},
-		{http.MethodPost, "/api/sandbox/sb-r/ssh-access"},
 		{http.MethodGet, "/api/sandbox/paginated"},
 	}
 	for _, rt := range routes {

@@ -998,6 +998,10 @@ func (h *Handler) handleSSHAccess(c *gin.Context) {
 		return
 	}
 
+	h.grantSSHAccess(c, id)
+}
+
+func (h *Handler) grantSSHAccess(c *gin.Context, id string) {
 	access, err := h.dtona.CreateSSHAccess(c.Request.Context(), id)
 	if err != nil {
 		h.log.Warn("ssh-access failed", zap.String("id", id), zap.Error(err))
@@ -1594,10 +1598,14 @@ func AppRouteGate() gin.HandlerFunc {
 			allowed = c.Request.Method == http.MethodPost
 			if allowed {
 				switch c.Param("action") {
-				case "/start", "/stop", "/archive":
+				case "/start", "/stop", "/archive", "/ssh-access":
 				default:
 					allowed = false
 				}
+			}
+			if !allowed && c.Param("action") == "/ssh-access" {
+				c.AbortWithStatusJSON(http.StatusMethodNotAllowed, gin.H{"error": "ssh-access requires POST"})
+				return
 			}
 		}
 		if !allowed {
