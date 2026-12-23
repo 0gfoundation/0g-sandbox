@@ -445,7 +445,11 @@ func TestAnAdmissionAfterAFailedCheckWaitsForAGoodOne(t *testing.T) {
 	if code != http.StatusOK || body["state"] != "suspended" || body["note"] != noteUnreachable {
 		t.Fatalf("%d %v", code, body)
 	}
+	f.br.checkNow(context.Background(), "prov-1", "")
 	l, _ := f.store.GetListing(context.Background(), "prov-1")
+	if l.State != ListingSuspended {
+		t.Fatalf("after another failed check: %s", l.State)
+	}
 	f.br.InfoClient.(*e3Info).infos[l.URL] = goodInfo()
 	if err := f.br.RefreshFailingListings(context.Background()); err != nil {
 		t.Fatal(err)
