@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,9 +24,12 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/0gfoundation/0g-sandbox/internal/acctusage"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/auth"
 	"github.com/0gfoundation/0g-sandbox/internal/billing"
+	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/config"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
@@ -456,6 +460,9 @@ func main() {
 			"signer":                signer,
 			"settler":               settler,
 		}
+		if acctInfo := accountInfoObject(cfg.Account); acctInfo != nil {
+			info["account"] = acctInfo
+		}
 		if onchain.KmsProvider() {
 			// The node's endorsement for addOrUpdateKmsService, and whether
 			// tapp-server lists the provider key in this node's evidence
@@ -555,38 +562,42 @@ func main() {
 
 	// Public sandbox list — no signing required, filters by ?wallet= query param.
 	// Sandbox ownership is public (on-chain labels), so this exposes no sensitive data.
-	r.GET("/api/sandbox_list", func(c *gin.Context) {
-		wallet := c.Query("wallet")
-		if wallet == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "wallet required"})
-			return
-		}
-		sandboxes, err := dtona.ListSandboxes(c.Request.Context())
-		if err != nil {
-			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
-			return
-		}
-		var filtered []daytona.Sandbox
-		for _, s := range sandboxes {
-			if strings.EqualFold(s.Labels["daytona-owner"], wallet) {
-				filtered = append(filtered, s)
-			}
-		}
-		if filtered == nil {
-			filtered = []daytona.Sandbox{}
-		}
-		c.JSON(http.StatusOK, filtered)
-	})
+	r.GET("/api/sandbox_list", handleSandboxList(dtona))
 
 	// Public read-only API surface — no wallet signature required.
 	// Anything mounted here should be derivable from public chain RPC.
 	apiPublic := r.Group("/api")
-	api := r.Group("/api", auth.MiddlewareWithOptions(rdb, auth.Options{
+	var brokerAuth appauth.Resolver
+	if cfg.Account.BrokerAppID != "" {
+		if static, err := appauth.AppSignersFromEnv(os.Getenv("APP_SIGNERS"), os.Getenv("MOCK_TEE")); err != nil {
+			log.Fatal("bad APP_SIGNERS", zap.Error(err))
+		} else if static != nil {
+			brokerAuth = static
+		} else {
+			brokerIdentity := newAppIdentity("broker", uint64(cfg.Chain.ChainID), cfg.Chain.TappRegistry,
+				cfg.Account.BrokerAppID, cfg.Account.BrokerInstance, rdb, onchain, tee.ResolveAppIdentity)
+			if err := brokerIdentity.storeAuthorized(ctx); err != nil {
+				log.Fatal("failed to store BROKER_INSTANCE", zap.Error(err))
+			}
+			brokerAuth = newAppAuthResolver(brokerIdentity)
+		}
+	}
+	brokerAppID := cfg.Account.BrokerAppID
+	brokerTrust := func(appID string) bool { return brokerAppID != "" && appID == brokerAppID }
+	walletAuth := auth.MiddlewareWithOptions(rdb, auth.Options{
 		ProviderAddress:       providerHex,
 		Strict:                cfg.Server.AuthStrict,
 		RequireRequestBinding: cfg.Server.AuthRequireRequestBinding,
-	}))
+	})
+	api := r.Group("/api", auth.AppOrWalletMiddleware(walletAuth, rdb, backendAppName, brokerAuth, brokerTrust, time.Now))
 	proxyHandler := proxy.NewHandler(dtona, billingHandler, onchain, onchain, onchain, createFee, pricePerCPUPerSec, pricePerMemGBPerSec, computePricePerSec, providerHex, cfg.Chain.AdminList(), cfg.Server.SSHGatewayHost, rdb, log, cfg.Server.BrokerURL, onchain.ProviderKey(), onchain.ProviderKey(), cfg.Billing.VoucherIntervalSec)
+	if cfg.Account.BrokerAppID != "" {
+		proxyHandler.Account = &proxy.AccountRoute{
+			Ledger:       acctusage.NewLedger(rdb),
+			Rate:         proxy.AccountRate{CPUKSecMicros: cfg.Account.PriceCPUKSecMicros, MemGBKSecMicros: cfg.Account.PriceMemGBKSecMicros, DiskGBKMinMicros: cfg.Account.PriceDiskGBKMinMicros},
+			MaxStaleSecs: cfg.Account.MaxStaleSecs,
+		}
+	}
 	proxyHandler.Grants = &grants.Store{RDB: rdb}
 	proxyHandler.SealIssuer = func(ctx context.Context) (proxy.SealIssuer, error) {
 		epoch, err := onchain.GetSealedAppInstance(ctx, backendAppName)
@@ -602,7 +613,7 @@ func main() {
 	}
 	// A sandbox past its disk size is only stopped: archiving would copy its
 	// filesystem into the registry and MinIO, which share the runner's volume.
-	hooks := stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}}
+	hooks := productionStopHooks(cfg.Account.BrokerAppID != "")
 	if cfg.Usage.RunnerAPIURL != "" {
 		runnerClient := usage.NewRunnerClient(cfg.Usage.RunnerAPIURL, cfg.Usage.RunnerAPIKey)
 		usageMonitor := usage.NewMonitor(usage.Config{
@@ -648,6 +659,39 @@ func main() {
 	api.DELETE("/maintenance", notice.HandleClearMaintenance(rdb, proxyHandler.IsAdmin))
 	go runStopHandler(ctx, stopCh, dtona, rdb, alerter, log, proxyHandler.BrokerDeregister, hooks)
 	go billing.RunGenerator(ctx, rdb, billingHandler, daytonaBillable{dtona}, proxyHandler.BrokerDeregister, log)
+	if cfg.Account.BrokerAppID != "" {
+		acctLedger := acctusage.NewLedger(rdb)
+		sampler := acctusage.NewSampler(acctLedger, dtona, wallClock{}, log.Named("acctusage"), alerter)
+		proxyHandler.Account.Retire = sampler.RetireOrder
+		proxyHandler.Account.Orders = sampler.Orders
+		sampler.Lookup = dtona
+		sampler.QueueStop = func(stopCtx context.Context, sandboxID, reason string) error {
+			return settler.QueueAccountStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+		}
+		go sampler.Run(ctx)
+		go acctusage.NewReporter(acctusage.ReporterDeps{
+			Ledger: acctLedger, Lister: dtona, SignKey: onchain.ProviderKey(),
+			OwnAppID: backendAppName, BrokerAppID: cfg.Account.BrokerAppID, BrokerURL: cfg.Account.BrokerURL,
+			MaxStaleSecs: cfg.Account.MaxStaleSecs,
+			Mock:         os.Getenv("MOCK_TEE") == "true",
+			Alerter:      alerter,
+			QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
+				return settler.QueueAccountStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+			},
+			TLSPins: func(pinCtx context.Context) ([]string, error) {
+				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
+				if err != nil {
+					return nil, err
+				}
+				if signer == (common.Address{}) {
+					return nil, errors.New("the broker's app id has no app signer")
+				}
+				return pins, nil
+			},
+			Now: time.Now, Log: log.Named("acctusage"),
+		}).Run(ctx)
+		log.Info("account usage sampler on", zap.String("broker_app_id", cfg.Account.BrokerAppID), zap.String("broker_url", cfg.Account.BrokerURL))
+	}
 
 	// Admin-only: pull an image from an external registry into the internal registry.
 	// The import runs synchronously (crane.Copy) — may take minutes for large images.
@@ -1028,9 +1072,9 @@ func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh chan<
 }
 
 // recoverPendingStops scans stop:sandbox:* and re-queues any sandboxes that
-// were scheduled for stop but not yet processed. Re-queueing an already-handled
-// sandbox is harmless: the stop handler's step 0 recognises a terminal sandbox
-// and cleans up the marker and session instead of repeating the stop.
+// were scheduled for stop but not yet processed. An order that still waits in
+// stopCh is queued a second time here. That is harmless: the stop handler drops
+// a signal whose marker is gone, and its step 0 recognises a terminal sandbox.
 func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, log *zap.Logger) {
 	var cursor uint64
 	for {
@@ -1040,10 +1084,17 @@ func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- s
 			return
 		}
 		for _, key := range keys {
-			reason, _ := rdb.Get(ctx, key).Result()
 			sandboxID := key[len("stop:sandbox:"):]
+			value, err := rdb.Get(ctx, key).Result()
+			if err != nil {
+				if !errors.Is(err, redis.Nil) {
+					log.Error("recoverPendingStops: read marker; the next pass tries again", zap.String("sandbox", sandboxID), zap.Error(err))
+				}
+				continue
+			}
+			reason, token := settler.ParseStopMarkerValue(value)
 			select {
-			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason}:
+			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token, StopOnly: settler.MarkerStopOnly(value)}:
 				log.Info("recovered pending stop", zap.String("sandbox", sandboxID), zap.String("reason", reason))
 			case <-ctx.Done():
 				return
@@ -1065,7 +1116,13 @@ type stopHooks struct {
 	// filesystem stays in place, without an archive.
 	keep map[string]bool
 	// onStopped run after every completed stop, whatever its reason.
-	onStopped []func(ctx context.Context, sandboxID string)
+	onStopped       []func(ctx context.Context, sandboxID string)
+	accountRoute    bool
+	labelRetryDelay time.Duration
+}
+
+func productionStopHooks(accountRouteOn bool) stopHooks {
+	return stopHooks{keep: map[string]bool{usage.ReasonDiskOverSize: true}, accountRoute: accountRouteOn, labelRetryDelay: 30 * time.Second}
 }
 
 func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
@@ -1074,10 +1131,83 @@ func (h stopHooks) stopped(ctx context.Context, sandboxID string) {
 	}
 }
 
-func runStopHandler(ctx context.Context, stopCh <-chan settler.StopSignal, dtona *daytona.Client, rdb *redis.Client, alerter alert.Alerter, log *zap.Logger, deregisterBroker func(context.Context, string), hooks stopHooks) {
+const labelDecisionMaxTries = 10
+
+var stopMarkerDelIfOwned = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+for _, w in ipairs(ARGV) do
+	if v == w then
+		return redis.call('DEL', KEYS[1])
+	end
+end
+return 0`)
+
+func ownedMarkerValues(sig settler.StopSignal) []interface{} {
+	if sig.Token == "" {
+		if sig.StopOnly {
+			return []interface{}{sig.Reason, sig.Reason + "|account"}
+		}
+		return []interface{}{sig.Reason}
+	}
+	if sig.StopOnly {
+		return []interface{}{sig.Reason + "|" + sig.Token + "|account", sig.Reason + "|" + sig.Token}
+	}
+	return []interface{}{sig.Reason + "|" + sig.Token}
+}
+
+func stopSuperseded(ctx context.Context, rdb *redis.Client, sig settler.StopSignal) bool {
+	if sig.Token == "" {
+		return false
+	}
+	value, err := rdb.Get(ctx, "stop:sandbox:"+sig.SandboxID).Result()
+	if errors.Is(err, redis.Nil) {
+		return true
+	}
+	return err == nil && !slices.Contains(ownedMarkerValues(sig), any(value))
+}
+
+type labelFailCounter struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func newLabelFailCounter() *labelFailCounter {
+	return &labelFailCounter{counts: map[string]int{}}
+}
+
+func (c *labelFailCounter) add(id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.counts[id]++
+	return c.counts[id]
+}
+
+func (c *labelFailCounter) reset(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.counts, id)
+}
+
+func (c *labelFailCounter) count(id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.counts[id]
+}
+
+var stopLabelFails = newLabelFailCounter()
+
+func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *daytona.Client, rdb *redis.Client, alerter alert.Alerter, log *zap.Logger, deregisterBroker func(context.Context, string), hooks stopHooks) {
 	for {
 		select {
 		case sig := <-stopCh:
+			if stopSuperseded(ctx, rdb, sig) {
+				log.Info("stop skipped: this stop order was already carried out or replaced by a newer one",
+					zap.String("sandbox", sig.SandboxID),
+					zap.String("reason", sig.Reason),
+				)
+				stopLabelFails.reset(sig.SandboxID)
+				continue
+			}
 			// Step 0: skip stale/duplicate kill orders. A backlog of
 			// INSUFFICIENT_BALANCE rejections for the same sandbox (or a marker
 			// recovered on restart after the sandbox was already archived) would
@@ -1092,6 +1222,7 @@ func runStopHandler(ctx context.Context, stopCh <-chan settler.StopSignal, dtona
 				)
 				rdb.Del(ctx, "billing:compute:"+sig.SandboxID) //nolint:errcheck
 				rdb.Del(ctx, "stop:sandbox:"+sig.SandboxID)    //nolint:errcheck
+				stopLabelFails.reset(sig.SandboxID)
 				if deregisterBroker != nil {
 					deregisterBroker(ctx, sig.SandboxID)
 				}
@@ -1117,6 +1248,55 @@ func runStopHandler(ctx context.Context, stopCh <-chan settler.StopSignal, dtona
 			}
 			cancel()
 			if hooks.keep[sig.Reason] {
+				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
+				continue
+			}
+			if sig.StopOnly {
+				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
+				continue
+			}
+			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, rdb, sig.SandboxID)
+			if acctErr != nil {
+				if stopLabelFails.add(sig.SandboxID) >= labelDecisionMaxTries {
+					log.Error("stop handler: could not decide account vs chain after every try; giving up and removing the stop marker",
+						zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
+					markerOutcome := "the stop marker store errored; the marker state is unknown"
+					if n, err := stopMarkerDelIfOwned.Run(ctx, rdb,
+						[]string{"stop:sandbox:" + sig.SandboxID},
+						ownedMarkerValues(sig)...).Int(); err != nil {
+						log.Error("stop handler: the stop marker store errored on the give-up delete",
+							zap.String("sandbox", sig.SandboxID), zap.Error(err))
+					} else if n == 1 {
+						markerOutcome = "the stop marker was removed so the next stop signal starts afresh"
+						log.Info("stop handler: the stop marker was removed on give-up",
+							zap.String("sandbox", sig.SandboxID))
+					} else {
+						markerOutcome = "the stop marker was left in place because it belongs to a newer signal"
+						log.Error("stop handler: the stop marker belongs to a newer signal; leaving it in place",
+							zap.String("sandbox", sig.SandboxID), zap.Int64("removed", int64(n)))
+					}
+					alerter.Notify(ctx, alert.Kind("stop_label_decision_gave_up"), alert.SeverityCritical,
+						"Stop handler: the account decision failed ten times in a row; "+markerOutcome,
+						map[string]any{"sandbox": sig.SandboxID, "reason": sig.Reason})
+					stopLabelFails.reset(sig.SandboxID)
+					continue
+				}
+				log.Error("stop handler: could not decide account vs chain; re-queued after a delay",
+					zap.String("sandbox", sig.SandboxID), zap.Error(acctErr))
+				go func(sig settler.StopSignal) {
+					select {
+					case <-ctx.Done():
+					case <-time.After(hooks.labelRetryDelay):
+						select {
+						case stopCh <- sig:
+						case <-ctx.Done():
+						}
+					}
+				}(sig)
+				continue
+			}
+			stopLabelFails.reset(sig.SandboxID)
+			if acct {
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue
 			}
@@ -1209,6 +1389,74 @@ const (
 // Transient lookup errors classify as active so the preserve-on-failure path
 // keeps the retry state. State comparison is case-insensitive to match the
 // shutdown path and proxy.
+func decideAccount(ctx context.Context, accountRoute bool, dtona *daytona.Client, rdb *redis.Client, id string) (bool, error) {
+	if !accountRoute {
+		return false, nil
+	}
+	var acct bool
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-time.After(50 * time.Millisecond):
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		acct, err = isAccountRouteSandbox(ctx, dtona, rdb, id)
+		if err == nil {
+			return acct, nil
+		}
+	}
+	return false, err
+}
+
+func isAccountRouteSandbox(ctx context.Context, dtona *daytona.Client, rdb *redis.Client, id string) (bool, error) {
+	sb, err := dtona.GetSandbox(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	recorded, err := acctusage.NewLedger(rdb).HasRecord(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return billingmode.IsAccountSandbox(sb.Labels, recorded), nil
+}
+
+func handleSandboxList(dtona *daytona.Client) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		wallet := c.Query("wallet")
+		if wallet == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "wallet required"})
+			return
+		}
+		sandboxes, err := dtona.ListSandboxes(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
+			return
+		}
+		var filtered []daytona.Sandbox
+		for _, s := range sandboxes {
+			if !strings.EqualFold(s.Labels["daytona-owner"], wallet) {
+				continue
+			}
+			trimmed := s
+			trimmed.Labels = map[string]string{}
+			for k, v := range s.Labels {
+				trimmed.Labels[k] = v
+			}
+			delete(trimmed.Labels, "0g-principal")
+			delete(trimmed.Labels, "0g-key")
+			delete(trimmed.Labels, "0g-order")
+			filtered = append(filtered, trimmed)
+		}
+		if filtered == nil {
+			filtered = []daytona.Sandbox{}
+		}
+		c.JSON(http.StatusOK, filtered)
+	}
+}
+
 func classifySandbox(ctx context.Context, dtona *daytona.Client, id string) sandboxDisposition {
 	s, err := dtona.GetSandbox(ctx, id)
 	if err != nil {
@@ -1240,6 +1488,9 @@ func (d daytonaBillable) BillableSandboxIDs(ctx context.Context) (map[string]boo
 		if strings.EqualFold(s.State, "archived") {
 			continue
 		}
+		if billingmode.IsAccount(s.Labels) {
+			continue
+		}
 		out[s.ID] = true
 	}
 	return out, nil
@@ -1251,6 +1502,24 @@ func (d daytonaBillable) BillableSandboxIDs(ctx context.Context) (map[string]boo
 // and an unreachable Daytona can never authorise it.
 func (d daytonaBillable) ConfirmGone(ctx context.Context, sandboxID string) bool {
 	return classifySandbox(ctx, d.c, sandboxID) == dispositionGone
+}
+
+type wallClock struct{}
+
+func (wallClock) Now() time.Time { return time.Now() }
+
+func accountInfoObject(a config.AccountConfig) gin.H {
+	if a.BrokerAppID == "" {
+		return nil
+	}
+	return gin.H{
+		"broker_app_id": a.BrokerAppID,
+		"rate": map[string]int64{
+			"cpu_ksec_micros":     a.PriceCPUKSecMicros,
+			"mem_gb_ksec_micros":  a.PriceMemGBKSecMicros,
+			"disk_gb_kmin_micros": a.PriceDiskGBKMinMicros,
+		},
+	}
 }
 
 // appOwnerReader is the slice of the chain client the owner resolver needs.

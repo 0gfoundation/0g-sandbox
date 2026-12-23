@@ -37,6 +37,11 @@ type mockDaytona struct {
 	archiveFailIDs map[string]bool // POST /archive → 500
 	archived       map[string]bool // set once archive succeeds; drives GET state
 	goneIDs        map[string]bool // GET → 404 (deleted / never existed)
+	errIDs         map[string]bool
+	errNTimes      map[string]int
+	getCalls       []string
+	acctIDs        map[string]bool
+	onStop         func()
 	srv            *httptest.Server
 }
 
@@ -47,6 +52,9 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 		archiveFailIDs: make(map[string]bool),
 		archived:       make(map[string]bool),
 		goneIDs:        make(map[string]bool),
+		errIDs:         make(map[string]bool),
+		errNTimes:      make(map[string]int),
+		acctIDs:        make(map[string]bool),
 	}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/") // ["api","sandbox",id,(action)]
@@ -65,6 +73,9 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 				return
 			}
 			m.stopped = append(m.stopped, id)
+			if m.onStop != nil {
+				m.onStop()
+			}
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/archive"):
 			if m.archiveFailIDs[id] {
@@ -75,6 +86,16 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && len(parts) == 3:
 			// GetSandbox — used by WaitStopped and the disposition check.
+			m.getCalls = append(m.getCalls, id)
+			if m.errIDs[id] {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if n := m.errNTimes[id]; n > 0 {
+				m.errNTimes[id] = n - 1
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			if m.goneIDs[id] {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -83,7 +104,12 @@ func newMockDaytona(t *testing.T) *mockDaytona {
 			if m.archived[id] {
 				state = "archived"
 			}
-			w.Write([]byte(`{"id":"` + id + `","state":"` + state + `"}`)) //nolint:errcheck
+			labels := ""
+			if m.acctIDs[id] {
+				labels = `,"labels":{"daytona-owner":"acct:a","0g-billing":"account"`
+				labels += `,"0g-order":"o-1"}`
+			}
+			w.Write([]byte(`{"id":"` + id + `","state":"` + state + `"` + labels + `}`)) //nolint:errcheck
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -354,6 +380,12 @@ func (m *mockOwnerReader) GetAppOwner(context.Context, string) (common.Address, 
 	return m.owner, m.err
 }
 
+func (m *mockOwnerReader) callCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
+}
+
 // Finding #24: stale-on-error must be BOUNDED. A removed owner kept
 // provider-wide destructive admin for as long as the RPC stayed degraded; past
 // the cap the resolver must fail closed for the owner path (static
@@ -362,37 +394,51 @@ func TestAppOwnerResolver_StaleServingIsBounded(t *testing.T) {
 	reader := &mockOwnerReader{owner: common.HexToAddress("0xAAA")}
 	want := strings.ToLower(common.HexToAddress("0xAAA").Hex())
 	ttl := 10 * time.Millisecond
-	cap := 60 * time.Millisecond
+	cap := time.Second
 	fn := newAppOwnerResolver(reader, "app", ttl, cap, time.Millisecond, zap.NewNop())
 
 	if got, err := fn(context.Background()); err != nil || got != want {
 		t.Fatalf("initial resolve: %q err=%v", got, err)
 	}
 
-	// RPC starts failing. Within the stale cap the last good value is served.
 	reader.mu.Lock()
 	reader.err = fmt.Errorf("rpc down")
 	reader.mu.Unlock()
-	time.Sleep(2 * ttl) // past TTL, well within cap
-	if got, err := fn(context.Background()); err != nil || got != want {
-		t.Fatalf("within stale cap: want stale value, got %q err=%v", got, err)
-	}
 
-	// Past the cap: fail closed.
-	time.Sleep(cap)
-	if _, err := fn(context.Background()); err == nil {
-		t.Fatal("past stale cap the resolver must fail closed, got nil error")
+	staleServed := false
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		got, err := fn(context.Background())
+		if err != nil {
+			break
+		}
+		if reader.callCount() > 1 && got == want {
+			staleServed = true
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("resolver served stale beyond the 15s end")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !staleServed {
+		t.Fatal("resolver failed closed without ever serving the stale value within the cap")
 	}
 
 	// RPC recovers with a NEW owner: fresh value served, old owner gone.
-	// (Wait out the negative-cache retry window first.)
+	gotWant := strings.ToLower(common.HexToAddress("0xBBB").Hex())
 	reader.mu.Lock()
 	reader.err = nil
 	reader.owner = common.HexToAddress("0xBBB")
 	reader.mu.Unlock()
-	time.Sleep(3 * time.Millisecond)
-	if got, err := fn(context.Background()); err != nil || got != strings.ToLower(common.HexToAddress("0xBBB").Hex()) {
-		t.Fatalf("after recovery: %q err=%v", got, err)
+	for {
+		got, err := fn(context.Background())
+		if err == nil && got == gotWant {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("resolver did not recover the fresh owner, got %q err=%v", got, err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

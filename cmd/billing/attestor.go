@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/redis/go-redis/v9"
@@ -51,10 +52,30 @@ type attestorIdentity struct {
 // empty to keep the stored instance.
 func newAttestorIdentity(chainID uint64, registry, appID, authorized string, rdb *redis.Client, chain appInstanceReader,
 	resolve func(context.Context, uint64, string, string) (*tee.AppIdentity, error)) *attestorIdentity {
+	return newAppIdentity("attestor", chainID, registry, appID, authorized, rdb, chain, resolve)
+}
+
+func newAppIdentity(role string, chainID uint64, registry, appID, authorized string, rdb *redis.Client, chain appInstanceReader,
+	resolve func(context.Context, uint64, string, string) (*tee.AppIdentity, error)) *attestorIdentity {
 	return &attestorIdentity{
 		chainID: chainID, registry: registry, appID: appID, authorized: authorized, rdb: rdb, chain: chain, resolve: resolve,
-		key: fmt.Sprintf("identity:attestor:%d:%s:%s:instance", chainID, strings.ToLower(registry), appID),
+		key: fmt.Sprintf("identity:%s:%d:%s:%s:instance", role, chainID, strings.ToLower(registry), appID),
 	}
+}
+
+type appAuthResolver struct{ a *attestorIdentity }
+
+func newAppAuthResolver(a *attestorIdentity) appauth.Resolver { return appAuthResolver{a} }
+
+func (r appAuthResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
+	if appID != r.a.appID {
+		return common.Address{}, nil, time.Time{}, fmt.Errorf("appauth: resolver is scoped to %q", r.a.appID)
+	}
+	identity, err := r.a.Current(ctx, 0)
+	if err != nil {
+		return common.Address{}, nil, time.Time{}, err
+	}
+	return identity.Signer, append([]string(nil), identity.TLSPins...), identity.ExpiresAt, nil
 }
 
 // storeAuthorized replaces the stored instance with ATTESTOR_INSTANCE, so the

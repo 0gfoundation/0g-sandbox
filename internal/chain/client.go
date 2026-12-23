@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/0gfoundation/0g-sandbox/internal/config"
 	"github.com/0gfoundation/0g-sandbox/internal/voucher"
@@ -70,8 +72,28 @@ type Client struct {
 	blockTimeAt  time.Time // when the cache was populated
 }
 
+var (
+	rpcSilence   = 15 * time.Second
+	rpcCallLimit = 2 * time.Minute
+)
+
+// dialRPC connects like ethclient.Dial, and notices a connection that died
+// without a word (a NAT or load balancer restarts): HTTP/2 pings close it, and
+// no call waits longer than rpcCallLimit. Without them the kernel gives up after
+// about 15 minutes, and most calls here have no deadline of their own.
+func dialRPC(url string, base *http.Transport) (*ethclient.Client, error) {
+	transport := base.Clone()
+	transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: rpcSilence, PingTimeout: rpcSilence}
+	c, err := rpc.DialOptions(context.Background(), url,
+		rpc.WithHTTPClient(&http.Client{Transport: transport, Timeout: rpcCallLimit}))
+	if err != nil {
+		return nil, err
+	}
+	return ethclient.NewClient(c), nil
+}
+
 func NewClient(cfg *config.Config) (*Client, error) {
-	eth, err := ethclient.Dial(cfg.Chain.RPCURL)
+	eth, err := dialRPC(cfg.Chain.RPCURL, http.DefaultTransport.(*http.Transport))
 	if err != nil {
 		return nil, fmt.Errorf("dial rpc: %w", err)
 	}

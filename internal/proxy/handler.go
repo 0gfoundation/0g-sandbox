@@ -24,7 +24,9 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/billing"
+	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/events"
@@ -139,6 +141,8 @@ type Handler struct {
 	// SealIssuer authenticates this provider's current app instance on each
 	// sealed create. No issuer scope is accepted from the create request.
 	SealIssuer func(ctx context.Context) (SealIssuer, error)
+
+	Account *AccountRoute
 	// Usage serves GET /api/sandbox/:id/usage and hears of owner starts. nil
 	// (RUNNER_API_URL unset, tests) = the route answers 503.
 	Usage UsageTracker
@@ -281,9 +285,26 @@ func (h *Handler) BrokerDeregister(ctx context.Context, sandboxID string) {
 	if h.broker == nil {
 		return
 	}
+	if h.isAccountSandbox(ctx, sandboxID) {
+		return
+	}
 	if err := h.broker.deregisterSession(ctx, sandboxID); err != nil {
 		h.log.Warn("broker deregister (archive)", zap.String("id", sandboxID), zap.Error(err))
 	}
+}
+
+func (h *Handler) isAccountSandbox(ctx context.Context, sandboxID string) bool {
+	sb, err := h.dtona.GetSandbox(ctx, sandboxID)
+	if err != nil {
+		return false
+	}
+	recorded := false
+	if h.Account != nil {
+		if recorded, err = h.Account.Ledger.HasRecord(ctx, sandboxID); err != nil {
+			h.log.Warn("account ledger unreadable; the labels decide", zap.String("id", sandboxID), zap.Error(err))
+		}
+	}
+	return billingmode.IsAccountSandbox(sb.Labels, recorded)
 }
 
 // Register mounts all routes. authMiddleware should already be applied to the group.
@@ -298,6 +319,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	// mount (authorization binds to :id while the raw path is forwarded as
 	// admin — see PathTraversalGuard).
 	rg.Use(PathTraversalGuard())
+	rg.Use(AppRouteGate())
 	rg.POST("/grants", h.handleGrantCreate)
 	rg.GET("/grants", h.handleGrantList)
 	rg.DELETE("/grants/:grantee", h.handleGrantRevoke)
@@ -316,7 +338,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	rg.DELETE("/snapshots/:id", h.handleSnapshotDelete)
 
 	// ── DELETE /sandbox/:id (no action suffix, safe to register separately) ─
-	rg.DELETE("/sandbox/:id", h.withOwnerOrAdmin(h.handleDelete))
+	rg.DELETE("/sandbox/:id", h.withAppFallback(h.withOwnerOrAdmin(h.handleDelete), h.accountDelete))
 
 	// ── Catch-all for /sandbox/:id/<action> ────────────────────────────────
 	// Blocked (autostop/autoarchive), lifecycle hooks, label protection, and
@@ -324,7 +346,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	rg.Any("/sandbox/:id/*action", h.handleCatchAll)
 
 	// ── GET /sandbox/:id (no wildcard suffix) ─────────────────────────────
-	rg.GET("/sandbox/:id", h.withOwnerOrAdmin(h.forward))
+	rg.GET("/sandbox/:id", h.withAppFallback(h.withOwnerOrAdmin(h.forward), h.accountGet))
 
 	// ── Toolbox API (/api/toolbox/:id/*) — owner check + sealed check + transparent forward
 	rg.Any("/toolbox/:id/*action", h.withOwnerNotSealed(h.forward))
@@ -340,6 +362,9 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 
 	// ── Admin-only: local Redis billing audit log (created/stopped/auto_stopped/settled) ──
 	rg.GET("/audit-log", h.handleAuditLog)
+
+	rg.GET("/account/orders", h.accountOrdersList)
+	rg.POST("/account/orders/:order_id/retire", h.accountOrderRetire)
 }
 
 // RegisterPublic mounts endpoints that don't need wallet auth — typically
@@ -357,6 +382,14 @@ func (h *Handler) RegisterPublic(rg *gin.RouterGroup) {
 // ── Create ─────────────────────────────────────────────────────────────────
 
 func (h *Handler) handleCreate(c *gin.Context) {
+	if isAppRequest(c) {
+		if h.Account == nil {
+			c.JSON(http.StatusForbidden, gin.H{"error": "account route not configured"})
+			return
+		}
+		h.accountCreate(c)
+		return
+	}
 	wallet := c.GetString("wallet_address")
 
 	// Read body early so we can extract cpu/mem for the broker top-up call
@@ -689,8 +722,8 @@ func (h *Handler) handleCreate(c *gin.Context) {
 		if derr == nil && !supported {
 			id := extractID(respBytes)
 			if id != "" {
+				ctx := context.WithoutCancel(c.Request.Context())
 				go func() {
-					ctx := context.WithoutCancel(c.Request.Context())
 					if serr := h.dtona.StopSandbox(ctx, id); serr != nil {
 						h.log.Error("stop sandbox after unsupported publicPorts", zap.String("id", id), zap.Error(serr))
 					}
@@ -732,8 +765,8 @@ func (h *Handler) handleCreate(c *gin.Context) {
 			if rc, rm := extractResources(upstream.Body.Bytes()); rc != 0 || rm != 0 {
 				cpu, memGB = rc, rm
 			}
+			ctx := context.WithoutCancel(c.Request.Context())
 			go func() {
-				ctx := context.WithoutCancel(c.Request.Context())
 				// Register the real sandbox ID with the broker for ongoing
 				// balance monitoring.
 				if h.broker != nil {
@@ -779,6 +812,10 @@ func (h *Handler) handleStart(c *gin.Context) {
 	// Fetch sandbox spec once; used for both broker registration and balance check.
 	cpu, memGB := 0, 0
 	if sb, err := h.dtona.GetSandbox(c.Request.Context(), id); err == nil {
+		if billingmode.IsAccount(sb.Labels) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
 		cpu, memGB = sb.CPU, sb.Memory
 	}
 
@@ -862,8 +899,8 @@ func (h *Handler) handleStart(c *gin.Context) {
 
 	h.rp.ServeHTTP(safeWriter{c.Writer}, c.Request)
 	if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
+		ctx := context.WithoutCancel(c.Request.Context())
 		go func() {
-			ctx := context.WithoutCancel(c.Request.Context())
 			cpu, memGB, sandboxID := 0, 0, id
 			if sb, err := h.dtona.GetSandbox(ctx, id); err == nil {
 				cpu, memGB = sb.CPU, sb.Memory
@@ -890,6 +927,9 @@ func (h *Handler) handleStop(c *gin.Context) {
 		go h.billing.OnStop(ctx, id)
 		if h.broker != nil {
 			go func() {
+				if h.isAccountSandbox(ctx, id) {
+					return
+				}
 				if berr := h.broker.deregisterSession(ctx, id); berr != nil {
 					h.log.Warn("broker deregister (stop)", zap.String("id", id), zap.Error(berr))
 				}
@@ -906,6 +946,9 @@ func (h *Handler) handleDelete(c *gin.Context) {
 		go h.billing.OnDelete(ctx, id)
 		if h.broker != nil {
 			go func() {
+				if h.isAccountSandbox(ctx, id) {
+					return
+				}
 				if berr := h.broker.deregisterSession(ctx, id); berr != nil {
 					h.log.Warn("broker deregister (delete)", zap.String("id", id), zap.Error(berr))
 				}
@@ -929,6 +972,10 @@ func (h *Handler) handleArchive(c *gin.Context) {
 func (h *Handler) handleEnsureBilling(c *gin.Context) {
 	id := c.Param("id")
 	wallet := c.GetString("wallet_address")
+	if sb, err := h.dtona.GetSandbox(c.Request.Context(), id); err == nil && billingmode.IsAccount(sb.Labels) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+		return
+	}
 	go h.billing.EnsureSession(context.WithoutCancel(c.Request.Context()), id, wallet)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
@@ -1067,7 +1114,7 @@ func (h *Handler) handleForceStop(c *gin.Context) {
 
 	ctx := context.WithoutCancel(c.Request.Context())
 	h.billing.OnStop(ctx, id)
-	if h.broker != nil {
+	if h.broker != nil && !h.isAccountSandbox(ctx, id) {
 		if berr := h.broker.deregisterSession(ctx, id); berr != nil {
 			h.log.Warn("broker deregister (force-stop)", zap.String("id", id), zap.Error(berr))
 		}
@@ -1282,6 +1329,14 @@ func (h *Handler) handleLabels(c *gin.Context) {
 // ── List ────────────────────────────────────────────────────────────────────
 
 func (h *Handler) handleList(c *gin.Context) {
+	if isAppRequest(c) {
+		if h.Account == nil {
+			c.JSON(http.StatusForbidden, gin.H{"error": "account route not configured"})
+			return
+		}
+		h.accountList(c)
+		return
+	}
 	wallet := c.GetString("wallet_address")
 	sandboxes, err := h.dtona.ListSandboxes(c.Request.Context())
 	if err != nil {
@@ -1290,6 +1345,9 @@ func (h *Handler) handleList(c *gin.Context) {
 	}
 	var filtered []daytona.Sandbox
 	for _, s := range sandboxes {
+		if billingmode.IsAccount(s.Labels) {
+			continue
+		}
 		if strings.EqualFold(s.Labels[ownerLabel], wallet) {
 			filtered = append(filtered, s)
 		}
@@ -1516,6 +1574,40 @@ var sandboxActions = map[string]sandboxAction{
 // segment of the action.
 var blockedActions = map[string]bool{"/autostop": true, "/autoarchive": true}
 
+func AppRouteGate() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.GetHeader(appauth.AppIDHeader) == "" {
+			c.Next()
+			return
+		}
+		pattern := c.FullPath()
+		if i := strings.Index(pattern, "/sandbox"); i > 0 {
+			pattern = pattern[i:]
+		}
+		allowed := false
+		switch pattern {
+		case "/sandbox":
+			allowed = c.Request.Method == http.MethodPost || c.Request.Method == http.MethodGet
+		case "/sandbox/:id":
+			allowed = c.Request.Method == http.MethodGet || c.Request.Method == http.MethodDelete
+		case "/sandbox/:id/*action":
+			allowed = c.Request.Method == http.MethodPost
+			if allowed {
+				switch c.Param("action") {
+				case "/start", "/stop", "/archive":
+				default:
+					allowed = false
+				}
+			}
+		}
+		if !allowed {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "the account route does not serve this path"})
+			return
+		}
+		c.Next()
+	}
+}
+
 // isManagedAlias reports whether action is a non-canonical spelling of the
 // sandbox itself or of an action the proxy handles or blocks by name.
 //
@@ -1593,6 +1685,9 @@ func firstSegment(p string) string {
 // Gin requires a single catch-all to avoid routing-tree conflicts between
 // static sub-paths and wildcard segments.
 func (h *Handler) handleCatchAll(c *gin.Context) {
+	if h.dispatchAccountAction(c) {
+		return
+	}
 	action := c.Param("action") // e.g. "/start", "/stop", "/autostop/30", "/labels"
 
 	// Only the canonical spelling of a managed action is accepted. Other paths
@@ -1665,6 +1760,20 @@ func (h *Handler) stripVolumesThenForward(c *gin.Context) {
 }
 
 // withOwner wraps a handler with an ownership check.
+func (h *Handler) withAppFallback(wallet gin.HandlerFunc, account gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isAppRequest(c) {
+			if h.Account == nil {
+				c.JSON(http.StatusForbidden, gin.H{"error": "account route not configured"})
+				return
+			}
+			account(c)
+			return
+		}
+		wallet(c)
+	}
+}
+
 func (h *Handler) withOwner(next gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
@@ -1712,7 +1821,7 @@ func (h *Handler) withOwnerNotSealed(next gin.HandlerFunc) gin.HandlerFunc {
 			return
 		}
 		owner := sb.Labels[ownerLabel]
-		if !strings.EqualFold(owner, wallet) {
+		if billingmode.IsAccount(sb.Labels) || !strings.EqualFold(owner, wallet) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 			return
 		}

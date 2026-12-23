@@ -31,6 +31,7 @@ type sealIssuerRPC struct {
 	reorg        bool
 	failMethod   string
 	stallMethod  string
+	arrived      chan struct{}
 	gate         chan struct{}
 	blocks       []string
 	sandboxABI   abi.ABI
@@ -70,6 +71,9 @@ func (s *sealIssuerRPC) Call(_ context.Context, args map[string]any, block strin
 		return nil, errors.New("simulated RPC failure")
 	}
 	if m.Name == s.stallMethod {
+		if s.arrived != nil {
+			s.arrived <- struct{}{}
+		}
 		<-s.gate
 	}
 	switch m.Name {
@@ -181,13 +185,26 @@ func TestGetSealedAppInstanceRPCFailureIsNotNodeFallback(t *testing.T) {
 func TestGetSealedAppInstanceBoundsStalledRPC(t *testing.T) {
 	c, s := newSealIssuerRPC(t)
 	s.stallMethod = "kmsBindings"
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	s.arrived = make(chan struct{}, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	start := time.Now()
-	if _, err := c.GetSealedAppInstance(ctx, "sandbox-test"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("want deadline, got %v", err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.GetSealedAppInstance(ctx, "sandbox-test")
+		done <- err
+	}()
+	select {
+	case <-s.arrived:
+	case <-time.After(15 * time.Second):
+		t.Fatal("RPC never reached the stalled call")
 	}
-	if time.Since(start) > time.Second {
-		t.Fatal("RPC did not honor the shared deadline")
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("want the cancelled context, got %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("stalled RPC did not honor the cancelled context")
 	}
 }

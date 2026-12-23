@@ -2,12 +2,23 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/spf13/viper"
 )
+
+type AccountConfig struct {
+	BrokerAppID           string `mapstructure:"broker_app_id"`
+	BrokerURL             string `mapstructure:"broker_url"`
+	BrokerInstance        string `mapstructure:"broker_instance"`
+	MaxStaleSecs          int64  `mapstructure:"max_stale_secs"`
+	PriceCPUKSecMicros    int64  `mapstructure:"price_usd_cpu_ksec_micros"`
+	PriceMemGBKSecMicros  int64  `mapstructure:"price_usd_mem_gb_ksec_micros"`
+	PriceDiskGBKMinMicros int64  `mapstructure:"price_usd_disk_gb_kmin_micros"`
+}
 
 type Config struct {
 	Daytona DaytonaConfig
@@ -18,6 +29,7 @@ type Config struct {
 	Broker  BrokerConfig
 	Alert   AlertConfig
 	Usage   UsageConfig
+	Account AccountConfig
 }
 
 type BrokerConfig struct {
@@ -193,6 +205,7 @@ func Load() (*Config, error) {
 	v.SetDefault("usage.cpu_pinned_hours", 6)
 	v.SetDefault("usage.notices", true)
 	v.SetDefault("usage.balance_notice_min", 60)
+	v.SetDefault("account.max_stale_secs", 600)
 
 	// Config file (optional)
 	v.SetConfigName("config")
@@ -249,6 +262,10 @@ func Load() (*Config, error) {
 		"usage.cpu_pinned_hours":           "CPU_PINNED_ALERT_HOURS",
 		"usage.notices":                    "SANDBOX_NOTICES",
 		"usage.balance_notice_min":         "BALANCE_NOTICE_MIN",
+		"account.broker_app_id":            "BROKER_APP_ID",
+		"account.broker_url":               "ACCOUNT_BROKER_URL",
+		"account.broker_instance":          "BROKER_INSTANCE",
+		"account.max_stale_secs":           "ACCOUNT_MAX_STALE_SECS",
 	}
 	for key, env := range bindings {
 		if err := v.BindEnv(key, env); err != nil {
@@ -259,6 +276,36 @@ func Load() (*Config, error) {
 	cfg := &Config{}
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
+	}
+
+	ints := map[string]*int64{
+		"PRICE_USD_CPU_KSEC_MICROS":     &cfg.Account.PriceCPUKSecMicros,
+		"PRICE_USD_MEM_GB_KSEC_MICROS":  &cfg.Account.PriceMemGBKSecMicros,
+		"PRICE_USD_DISK_GB_KMIN_MICROS": &cfg.Account.PriceDiskGBKMinMicros,
+	}
+	for env, dst := range ints {
+		raw := strings.TrimSpace(os.Getenv(env))
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s must be an integer, got %q", env, raw)
+		}
+		if n < 0 {
+			return nil, fmt.Errorf("%s must not be negative, got %d", env, n)
+		}
+		*dst = n
+	}
+	if raw := strings.TrimSpace(os.Getenv("ACCOUNT_MAX_STALE_SECS")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("ACCOUNT_MAX_STALE_SECS must be an integer, got %q", raw)
+		}
+		if n < 0 {
+			return nil, fmt.Errorf("ACCOUNT_MAX_STALE_SECS must not be negative, got %d", n)
+		}
+		cfg.Account.MaxStaleSecs = n
 	}
 
 	return cfg, cfg.validate()
@@ -367,6 +414,24 @@ func (c *Config) validate() error {
 	}
 	if c.Usage.BalanceNoticeMin < 0 {
 		return fmt.Errorf("BALANCE_NOTICE_MIN must not be negative, got %d", c.Usage.BalanceNoticeMin)
+	}
+	if c.Account.BrokerAppID != "" && c.Account.BrokerURL == "" {
+		return fmt.Errorf("ACCOUNT_BROKER_URL is required when BROKER_APP_ID is set")
+	}
+	if c.Account.BrokerAppID != "" && os.Getenv("MOCK_TEE") != "true" {
+		if c.Chain.ProviderKeySource != "kms" {
+			return fmt.Errorf("PROVIDER_KEY_SOURCE must be \"kms\" when BROKER_APP_ID is set, got %q", c.Chain.ProviderKeySource)
+		}
+		if !c.Server.TLSEnabled {
+			return fmt.Errorf("TLS_ENABLED=true is required when BROKER_APP_ID is set")
+		}
+		if os.Getenv("BACKEND_TAPP_SOCKET") == "" {
+			return fmt.Errorf("BACKEND_TAPP_SOCKET is required when BROKER_APP_ID is set")
+		}
+	}
+	if c.Account.BrokerURL != "" && os.Getenv("MOCK_TEE") != "true" &&
+		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.Account.BrokerURL)), "https://") {
+		return fmt.Errorf("ACCOUNT_BROKER_URL must be https outside mock mode, got %q", c.Account.BrokerURL)
 	}
 	if c.Chain.ProviderKeySource != "local" && c.Chain.ProviderKeySource != "kms" {
 		return fmt.Errorf("PROVIDER_KEY_SOURCE must be \"local\" or \"kms\", got %q", c.Chain.ProviderKeySource)

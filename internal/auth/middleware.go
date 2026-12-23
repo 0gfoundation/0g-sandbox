@@ -41,6 +41,13 @@ type SignedRequest struct {
 	Payload    json.RawMessage `json:"payload"`
 	Provider   string          `json:"provider,omitempty"`
 	ResourceID string          `json:"resource_id"`
+	// Type is set only by messages made for something other than a request
+	// (the listing a provider's owner signs for the broker). The middleware
+	// reads no client's type — a top-level type present in the signed bytes
+	// means the message was minted for another purpose, and whoever holds it
+	// must not spend it as a request of its signer. json.RawMessage so a
+	// "type" key with any value (even null), in any letter case, is caught.
+	Type json.RawMessage `json:"type,omitempty"`
 }
 
 const maxFutureWindow = 5 * time.Minute
@@ -99,6 +106,14 @@ func MiddlewareWithOptions(rdb *redis.Client, opts Options) gin.HandlerFunc {
 		var req SignedRequest
 		if err := json.Unmarshal(msgBytes, &req); err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid signed message JSON"})
+			return
+		}
+
+		// A message minted for something else (the broker listing) is not a
+		// request, however many request fields it also carries: refuse before
+		// the nonce is spent, like every other binding check below.
+		if req.Type != nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "signed message is not a request"})
 			return
 		}
 

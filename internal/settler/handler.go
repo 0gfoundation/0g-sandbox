@@ -2,6 +2,8 @@ package settler
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -115,7 +117,7 @@ func HandleStatuses(
 						"amount":   v.TotalFee.String(),
 					},
 				)
-			} else if err := persistStop(ctx, rdb, stopCh, sandboxID, "insufficient_balance", log); err != nil {
+			} else if err := persistStop(ctx, rdb, stopCh, sandboxID, "insufficient_balance", false, log); err != nil {
 				log.Error("failed to persist stop marker; sandbox not queued for stop",
 					zap.String("sandbox", sandboxID), zap.Error(err))
 				alerter.Notify(ctx, alert.KindStopPersistFailure, alert.SeverityCritical,
@@ -138,7 +140,7 @@ func HandleStatuses(
 					zap.String("user", v.User.Hex()),
 					zap.String("provider", v.Provider.Hex()),
 				)
-			} else if err := persistStop(ctx, rdb, stopCh, sandboxID, "not_acknowledged", log); err != nil {
+			} else if err := persistStop(ctx, rdb, stopCh, sandboxID, "not_acknowledged", false, log); err != nil {
 				log.Error("failed to persist stop marker; sandbox not queued for stop",
 					zap.String("sandbox", sandboxID), zap.Error(err))
 				alerter.Notify(ctx, alert.KindStopPersistFailure, alert.SeverityCritical,
@@ -206,10 +208,14 @@ func HandleStatuses(
 // uses for insufficient balance: a persisted marker, then a signal to the stop
 // handler. Other components that stop sandboxes (the usage monitor) use it.
 func QueueStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSignal, sandboxID, reason string, log *zap.Logger) error {
-	return persistStop(ctx, rdb, stopCh, sandboxID, reason, log)
+	return persistStop(ctx, rdb, stopCh, sandboxID, reason, false, log)
 }
 
-func persistStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSignal, sandboxID, reason string, log *zap.Logger) error {
+func QueueAccountStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSignal, sandboxID, reason string, log *zap.Logger) error {
+	return persistStop(ctx, rdb, stopCh, sandboxID, reason, true, log)
+}
+
+func persistStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSignal, sandboxID, reason string, stopOnly bool, log *zap.Logger) error {
 	// 1. Persist first (crash-safe), deduped with SetNX. A settler outage can
 	//    back up thousands of vouchers for one sandbox; when they batch-settle and
 	//    the balance runs out, every rejection lands here. SetNX collapses that
@@ -220,7 +226,8 @@ func persistStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSigna
 	//    If SetNX fails there is no recovery marker, so we must NOT pretend the
 	//    stop is queued — return the error and let the caller alert.
 	stopKey := "stop:sandbox:" + sandboxID
-	created, err := rdb.SetNX(ctx, stopKey, reason, 0).Result()
+	token := newStopToken()
+	created, err := rdb.SetNX(ctx, stopKey, stopMarkerValue(reason, token, stopOnly), 0).Result()
 	if err != nil {
 		return fmt.Errorf("persist stop marker %s: %w", stopKey, err)
 	}
@@ -231,13 +238,38 @@ func persistStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSigna
 	// 2. Notify stop handler via channel. Safe to drop here: the marker is
 	//    persisted, so recoverPendingStops re-queues it on restart.
 	select {
-	case stopCh <- StopSignal{SandboxID: sandboxID, Reason: reason}:
+	case stopCh <- StopSignal{SandboxID: sandboxID, Reason: reason, Token: token, StopOnly: stopOnly}:
 	default:
 		log.Warn("stopCh full, signal dropped — will recover from Redis on restart",
 			zap.String("sandbox", sandboxID),
 		)
 	}
 	return nil
+}
+
+func newStopToken() string {
+	b := make([]byte, 8)
+	rand.Read(b) //nolint:errcheck
+	return hex.EncodeToString(b)
+}
+
+func stopMarkerValue(reason, token string, stopOnly bool) string {
+	v := reason + "|" + token
+	if stopOnly {
+		v += stopOnlyMark
+	}
+	return v
+}
+
+const stopOnlyMark = "|account"
+
+func MarkerStopOnly(value string) bool {
+	return strings.HasSuffix(value, stopOnlyMark)
+}
+
+func ParseStopMarkerValue(value string) (reason, token string) {
+	reason, token, _ = strings.Cut(strings.TrimSuffix(value, stopOnlyMark), "|")
+	return reason, token
 }
 
 func extractSandboxID(v voucher.SandboxVoucher) string {
@@ -266,7 +298,7 @@ func stopAllSandboxesOf(ctx context.Context, rdb *redis.Client, stopCh chan<- St
 		if !strings.EqualFold(s.Owner, user.Hex()) || !strings.EqualFold(s.Provider, provider.Hex()) {
 			continue
 		}
-		if err := persistStop(ctx, rdb, stopCh, s.SandboxID, "insufficient_balance", log); err != nil {
+		if err := persistStop(ctx, rdb, stopCh, s.SandboxID, "insufficient_balance", false, log); err != nil {
 			log.Error("aggregated-insufficient: persist stop failed",
 				zap.String("sandbox", s.SandboxID), zap.Error(err))
 			continue

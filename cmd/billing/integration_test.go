@@ -317,7 +317,9 @@ func e2eLoadArtifact(t *testing.T, relPath, abiStr string) ([]byte, abi.ABI) {
 		t.Skipf("artifact not found (run `make build-contracts`): %v", err)
 	}
 	var artifact struct {
-		Bytecode struct{ Object string `json:"object"` } `json:"bytecode"`
+		Bytecode struct {
+			Object string `json:"object"`
+		} `json:"bytecode"`
 	}
 	if err := json.Unmarshal(raw, &artifact); err != nil {
 		t.Fatalf("parse artifact %s: %v", relPath, err)
@@ -600,10 +602,10 @@ type noopBillingHooks struct{}
 
 func (n *noopBillingHooks) OnCreate(_ context.Context, _, _ string, _, _ int) {}
 func (n *noopBillingHooks) OnStart(_ context.Context, _, _ string, _, _ int)  {}
-func (n *noopBillingHooks) OnStop(_ context.Context, _ string)            {}
-func (n *noopBillingHooks) OnDelete(_ context.Context, _ string)          {}
-func (n *noopBillingHooks) OnArchive(_ context.Context, _ string)         {}
-func (n *noopBillingHooks) EnsureSession(_ context.Context, _, _ string)  {}
+func (n *noopBillingHooks) OnStop(_ context.Context, _ string)                {}
+func (n *noopBillingHooks) OnDelete(_ context.Context, _ string)              {}
+func (n *noopBillingHooks) OnArchive(_ context.Context, _ string)             {}
+func (n *noopBillingHooks) EnsureSession(_ context.Context, _, _ string)      {}
 
 // ── ownerMockDaytona ─────────────────────────────────────────────────────────
 
