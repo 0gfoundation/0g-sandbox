@@ -7,7 +7,7 @@ import {
   requestMessage, money, sumMoney, rateLine, rateMicros, stoppedDiskMonthMicros,
   timeWords, clockTime, fullLocal, shortAddr, sandboxState, sandboxSealed, providerState, decisionWord,
   offersOf, sortOffers, filterOffers, regionsOf, pausedListings, sizeLine, imagesOf, cheapestOf,
-  errorSentence, parsePorts, parseEnv, dialogCheck, dialogBody,
+  errorSentence, notServed, parsePorts, parseEnv, dialogCheck, dialogBody,
 } from './lib.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -196,6 +196,22 @@ test('error sentences: keys and account', () => {
     '0xb502…60d6 is not an admin of this broker.');
 });
 
+test('error sentences: the account says no', () => {
+  const says = {
+    no_funds: 'there is no money left on it', closed: 'it is closed', account_budget: 'its budget is used up',
+    principal_budget: 'your budget in it is used up', key_budget: 'the budget of this key is used up',
+    sponsor_cap: 'the limit its sponsor set is reached', sponsor_ending: 'its sponsor has ended the sponsorship',
+    pay_conflict: 'its payment has to be sorted out in your 0G Account', under_review: 'under_review',
+  };
+  for (const [reason, why] of Object.entries(says)) {
+    assert.equal(errorSentence({ status: 403, json: { error: 'verdict', reason } }), `Your account cannot start sandboxes now: ${why}.`);
+  }
+  assert.equal(notServed(''), 'Your account cannot start sandboxes now: no reason given.');
+  assert.equal(errorSentence({ json: { error: 'key_unusable' } }), errorSentence({ json: { error: 'key_not_usable' } }));
+  assert.equal(errorSentence({ json: { error: 'code_not_approved', note: 'code unreadable' } }),
+    'Nobody can say now which code it runs, so it cannot be let in. Try again in a few minutes.');
+});
+
 test('error sentences: no provider', () => {
   assert.equal(errorSentence({ json: { error: 'no_provider', excluded: { max_hourly: 2, sealed: 1 } } }),
     'No provider fits. 2 cost more than you want to pay, 1 takes only sealed sandboxes');
@@ -206,6 +222,10 @@ test('error sentences: no provider', () => {
   assert.equal(errorSentence({ json: { error: 'no_provider', excluded: { providers: 5, odd_name: 1 } } }),
     'No provider fits. odd_name: 1');
   assert.equal(errorSentence({ json: { error: 'no_provider' } }), 'No provider fits.');
+  const all = { not_listed: 1, sealed: 2, sealed_only: 1, regions: 1, providers: 3, max_rate: 0, snapshot: 1, max_hourly: 1 };
+  assert.equal(errorSentence({ json: { error: 'no_provider', excluded: all } }),
+    'No provider fits. 1 takes no orders now, 2 take only sealed sandboxes, 1 also takes sandboxes that are not sealed, '
+    + '1 is in another region, 1 does not have this image, 1 costs more than you want to pay');
 });
 
 test('error sentences: create, provider, admin', () => {

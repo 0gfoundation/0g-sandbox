@@ -1,7 +1,7 @@
 import {
   requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, timeWords, clockTime, fullLocal, shortAddr,
   sandboxState, sandboxSealed, providerState, decisionWord, offersOf, filterOffers, regionsOf, pausedListings, sizeLine,
-  imagesOf, cheapestOf, errorSentence, dialogCheck, dialogBody, clockSkew, brokerNow,
+  imagesOf, cheapestOf, errorSentence, notServed, dialogCheck, dialogBody, clockSkew, brokerNow,
 } from './lib.js';
 
 const encoder = new TextEncoder();
@@ -611,7 +611,7 @@ function sandboxesView() {
     wrap.append(el('div', { class: 'msg bad' }, el('span', {}, el('bdi', { text: st.message }))));
   }
   if (account.serve === false) {
-    wrap.append(el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `Your account cannot start sandboxes now: ${account.reason || 'no reason given'}` }))));
+    wrap.append(el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: notServed(account.reason) }))));
   }
   wrap.append(stats);
   if (!sandboxes.length && !(st.creating ?? []).length) {

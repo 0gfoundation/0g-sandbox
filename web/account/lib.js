@@ -178,13 +178,29 @@ export function cheapestOf(offers, image) {
 }
 
 const NO_PROVIDER_PARTS = {
-  max_hourly: (n) => `${n} cost more than you want to pay`,
-  sealed: (n) => `${n} takes only sealed sandboxes`,
-  snapshot: (n) => `${n} do not have this image`,
-  not_listed: (n) => `${n} takes no orders now`,
-  sealed_only: (n) => `${n} also take sandboxes that are not sealed`,
-  regions: (n) => `${n} are in another region`,
+  max_hourly: ['costs more than you want to pay', 'cost more than you want to pay'],
+  sealed: ['takes only sealed sandboxes', 'take only sealed sandboxes'],
+  snapshot: ['does not have this image', 'do not have this image'],
+  not_listed: ['takes no orders now', 'take no orders now'],
+  sealed_only: ['also takes sandboxes that are not sealed', 'also take sandboxes that are not sealed'],
+  regions: ['is in another region', 'are in another region'],
 };
+
+const NOT_SERVED = {
+  no_funds: 'there is no money left on it',
+  closed: 'it is closed',
+  account_budget: 'its budget is used up',
+  principal_budget: 'your budget in it is used up',
+  key_budget: 'the budget of this key is used up',
+  sponsor_cap: 'the limit its sponsor set is reached',
+  sponsor_ending: 'its sponsor has ended the sponsorship',
+  pay_conflict: 'its payment has to be sorted out in your 0G Account',
+};
+
+export function notServed(reason) {
+  const why = NOT_SERVED[reason] ?? (reason ? String(reason) : 'no reason given');
+  return `Your account cannot start sandboxes now: ${why}.`;
+}
 
 export function errorSentence({ status, json, address } = {}) {
   if (json && typeof json === 'object' && json.error !== undefined) {
@@ -192,13 +208,16 @@ export function errorSentence({ status, json, address } = {}) {
     const short = shortAddr(address);
     switch (code) {
       case 'unknown_key': return `${short} is not a key of any 0G Account. Add this address as a key in your 0G Account, then try again.`;
+      case 'verdict': return notServed(json.reason);
+      case 'key_unusable':
       case 'key_not_usable': return 'This key cannot be used for sandboxes. It has expired, was revoked, or lacks the permission; look at it in your 0G Account.';
       case 'insufficient_balance': return `Not enough money left: the first ten minutes need ${money(json.needed_micros)} and ${money(json.left_micros)} is left.`;
       case 'no_provider': {
         const parts = [];
         for (const [name, n] of Object.entries(json.excluded || {})) {
-          if (name === 'providers') continue;
-          parts.push(NO_PROVIDER_PARTS[name] ? NO_PROVIDER_PARTS[name](n) : `${name}: ${n}`);
+          if (!n || name === 'providers') continue;
+          const words = NO_PROVIDER_PARTS[name];
+          parts.push(words ? `${n} ${n === 1 ? words[0] : words[1]}` : `${name}: ${n}`);
         }
         return parts.length ? `No provider fits. ${parts.join(', ')}` : 'No provider fits.';
       }
@@ -212,7 +231,9 @@ export function errorSentence({ status, json, address } = {}) {
       case 'provider_code_not_approved': return 'This provider runs code that the broker has not approved. Nothing can be started there now.';
       case 'account_unavailable': return 'Your account could not be reached. Nothing was changed. Try again in a moment.';
       case 'registry_unavailable': return 'The chain does not answer, so the broker cannot tell who its admins are. Try again in a moment.';
-      case 'code_not_approved': return 'Its code is not approved, so it cannot be let in.';
+      case 'code_not_approved': return json.note === 'code unreadable'
+        ? 'Nobody can say now which code it runs, so it cannot be let in. Try again in a few minutes.'
+        : 'Its code is not approved, so it cannot be let in.';
       case 'unauthorized': return 'The signature was not accepted. Try again; if it stays, check the clock of this computer.';
       case 'busy': return 'Too much at once. Try again in a few seconds.';
       case 'not_admin': return `${short} is not an admin of this broker.`;

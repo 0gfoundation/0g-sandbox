@@ -15,6 +15,9 @@ function fixtures() {
   const late = Math.floor(Date.now() / 1000) - JSON.parse(raw).now;
   return JSON.parse(raw, (key, value) => (/(^|_)at$/.test(key) && value > 0 ? value + late : value));
 }
+// The broker names every rule, also those that left nobody out.
+const leftOut = (n) => ({ not_listed: 0, sealed: 0, sealed_only: 0, regions: 0, providers: 0, max_rate: 0, snapshot: 0, max_hourly: 0, ...n });
+
 export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'closed', 'refused', 'unanswered', 'hostile'];
 export const WALLETS = ['user', 'admin', 'none', 'refuses', 'locked'];
 const keyOf = (who) => ethers.id(`stand-in ${who}`);
@@ -166,12 +169,12 @@ export function standin() {
     if (scene === 'closed') return [403, { error: 'verdict', reason: 'closed' }];
     if (scene === 'broke') return [403, { error: 'insufficient_balance', needed_micros: 13810, left_micros: 4200 }];
     if (scene === 'unanswered') return [504, { error: 'create_unanswered', provider_app_id: w.listings[0].app_id }];
-    if (scene === 'refused') return [409, { error: 'no_provider', excluded: { max_hourly: 2, sealed: 1 } }];
+    if (scene === 'refused') return [409, { error: 'no_provider', excluded: leftOut({ max_hourly: 2, sealed: 1 }) }];
     const offers = w.listings.filter((l) => l.state === 'listed' && (!body.provider_app_id || l.app_id === body.provider_app_id) && (body.sealed || !l.sealed_only))
       .flatMap((l) => l.snapshots.filter((s) => s.name === body.snapshot).map((s) => ({ l, s })))
       .filter(({ s }) => body.max_hourly_micros === undefined || micros(s) <= body.max_hourly_micros).sort((a, b) => micros(a.s) - micros(b.s));
     if (!body.snapshot) return [400, { error: 'the create must name a snapshot' }];
-    if (!offers.length) return [409, { error: 'no_provider', excluded: { snapshot: w.listings.length } }];
+    if (!offers.length) return [409, { error: 'no_provider', excluded: leftOut({ snapshot: w.listings.length }) }];
     const { l, s } = offers[0];
     const id = crypto.randomUUID();
     const sandbox = { id, name: body.name || id, state: 'started', snapshot: s.name, cpu: s.cpu, memory: s.mem_gb, disk: s.disk_gb, labels: body.sealed ? { '0g-sealed': 'true' } : {},
