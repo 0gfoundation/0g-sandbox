@@ -96,6 +96,9 @@ type fakeProviderServer struct {
 	sshAnswers     atomic.Value
 	enterGate      atomic.Value
 	toolboxSeen    atomic.Value
+	toolboxMode    atomic.Value
+	toolboxHeaders atomic.Value
+	enterSeen      atomic.Int64
 }
 
 const defaultProviderSnapshots = `[{"name":"agentdna-base","state":"active","cpu":2,"mem":4,"disk":10}]`
@@ -214,8 +217,65 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/api/toolbox/") {
+		p.enterSeen.Add(1)
+		if gate, ok := p.enterGate.Load().(chan struct{}); ok {
+			<-gate
+		}
+		mode, _ := p.toolboxMode.Load().(string)
+		if mode == "401" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if mode == "garbage" {
+			w.Write([]byte("not-json"))
+			return
+		}
+		if mode == "big" || mode == "exact" {
+			buf := make([]byte, 64<<10)
+			for i := range buf {
+				buf[i] = 'b'
+			}
+			w.WriteHeader(218)
+			limit := enterAnswerLimit
+			if mode == "exact" {
+				limit -= limit % int64(len(buf))
+			}
+			written := int64(0)
+			for written < limit {
+				n := int64(len(buf))
+				if written+n > limit {
+					n = limit - written
+				}
+				if _, err := w.Write(buf[:n]); err != nil {
+					return
+				}
+				written += n
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if headers, ok := p.toolboxHeaders.Load().(map[string]string); ok {
+			for k, v := range headers {
+				w.Header().Set(k, v)
+			}
+		}
+		w.WriteHeader(218)
+		json.NewEncoder(w).Encode(map[string]any{
+			"method":  r.Method,
+			"path":    r.URL.EscapedPath(),
+			"query":   r.URL.RawQuery,
+			"body":    string(body),
+			"seenAppID": r.Header.Get(appauth.AppIDHeader) != "",
+		})
+		return
+	}
 	if strings.HasSuffix(r.URL.Path, "/ssh-access") && r.Method == http.MethodPost {
 		if gate, ok := p.enterGate.Load().(chan struct{}); ok {
+			p.enterSeen.Add(1)
 			<-gate
 		}
 		if raw, ok := p.sshAnswers.Load().([]byte); ok {
