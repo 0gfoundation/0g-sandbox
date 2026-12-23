@@ -144,7 +144,8 @@ func TestG4GranteeStartAndStopPayloadNameTheOrdersOwnTriple(t *testing.T) {
 	if code2 != http.StatusOK {
 		t.Fatalf("grantee delete: %d %s", code2, body2)
 	}
-	if len(payloads) != 2 || !strings.Contains(payloads[1], "DELETE /api/sandbox/"+sbx) || !strings.Contains(payloads[1], `"key_id":"`+f.addr+`"`) {
+	if len(payloads) != 2 || !strings.Contains(payloads[1], "DELETE /api/sandbox/"+sbx) ||
+		!strings.Contains(payloads[1], `"account_id":"acc-1"`) || !strings.Contains(payloads[1], `"key_id":"`+f.addr+`"`) {
 		t.Fatalf("the delete payload = %s", payloads)
 	}
 }
