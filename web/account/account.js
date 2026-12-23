@@ -352,8 +352,10 @@ async function loadData(view, waitBtn) {
     else answer = await signedFetch({ method: 'GET', target: '/v1/admin/providers' });
   } catch (err) {
     st.refreshing = false;
-    st.notice = isDeclined(err) ? 'Not signed. Nothing was changed.' : errorSentence({ status: 0, json: null, address: S.address });
-    announceLive(st.notice);
+    const sentence = isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.';
+    if (!st.data) { st.phase = 'declined'; st.message = sentence; }
+    else st.notice = sentence;
+    announceLive(sentence);
     render();
     return;
   }
