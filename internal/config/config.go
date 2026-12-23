@@ -2,11 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
-
-	"net/url"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
@@ -445,10 +444,11 @@ func (c *Config) validate() error {
 		return fmt.Errorf("ACCOUNT_REGION must be one of %s, got %q", strings.Join(appauth.Regions, ", "), c.Account.Region)
 	}
 	if c.Account.Payout != "" {
-		if !common.IsHexAddress(c.Account.Payout) {
-			return fmt.Errorf("ACCOUNT_PAYOUT must be an address, got %q", c.Account.Payout)
+		payout := strings.ToLower(strings.TrimSpace(c.Account.Payout))
+		if !strings.HasPrefix(payout, "0x") || !common.IsHexAddress(payout) || common.HexToAddress(payout) == (common.Address{}) {
+			return fmt.Errorf("ACCOUNT_PAYOUT must be an address that starts with 0x, got %q", c.Account.Payout)
 		}
-		c.Account.Payout = strings.ToLower(c.Account.Payout)
+		c.Account.Payout = payout
 	}
 	if c.Account.BrokerAppID != "" && os.Getenv("MOCK_TEE") != "true" {
 		if c.Chain.ProviderKeySource != "kms" {

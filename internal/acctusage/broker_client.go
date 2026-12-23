@@ -27,12 +27,12 @@ type clientCache struct {
 	mockClient *http.Client
 }
 
-func pinnedClient(ctx context.Context, mock bool, pins func(context.Context) ([]string, error), cache *clientCache) (*http.Client, error) {
+func pinnedClient(ctx context.Context, limit time.Duration, mock bool, pins func(context.Context) ([]string, error), cache *clientCache) (*http.Client, error) {
 	if mock {
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 		if cache.mockClient == nil {
-			cache.mockClient = &http.Client{Timeout: 2 * time.Minute}
+			cache.mockClient = &http.Client{Timeout: limit}
 		}
 		return cache.mockClient, nil
 	}
@@ -65,7 +65,7 @@ func pinnedClient(ctx context.Context, mock bool, pins func(context.Context) ([]
 		ForceAttemptHTTP2: true,
 		HTTP2:             &http.HTTP2Config{SendPingTimeout: reportSilence, PingTimeout: reportSilence},
 	}
-	cache.client = &http.Client{Transport: transport}
+	cache.client = &http.Client{Transport: transport, Timeout: limit}
 	cache.clientPins = key
 	return cache.client, nil
 }

@@ -209,8 +209,8 @@ func TestCheckinStateChangesAndPauseAlerts(t *testing.T) {
 	for range 6 {
 		c.call(context.Background())
 	}
-	if alerts.count(alert.Kind("provider_paused")) != 2 {
-		t.Errorf("one pause alert per state change, got %d", alerts.count(alert.Kind("provider_paused")))
+	if alerts.count(alert.KindBrokerSuspendedUs) != 2 {
+		t.Errorf("one pause alert per state change, got %d", alerts.count(alert.KindBrokerSuspendedUs))
 	}
 	st := c.State()
 	if st.State != "suspended" || st.Note != "again" {
@@ -372,14 +372,14 @@ func TestCheckinSilenceAlert(t *testing.T) {
 	defer cancel()
 	go c.Run(ctx)
 	time.Sleep(600 * time.Millisecond)
-	if got := alerts.count(alert.Kind("provider_paused")); got != 1 {
+	if got := alerts.count(alert.KindCheckinSilent); got != 1 {
 		t.Errorf("an hour of silence must alert once, got %d", got)
 	}
 	cb.setFallback(checkinAnswer{Status: 200, Body: `{"app_id":"the-broker","state":"listed","note":"","code":""}`})
 	time.Sleep(100 * time.Millisecond)
 	cb.setFallback(checkinAnswer{Status: 503, Body: ""})
 	time.Sleep(600 * time.Millisecond)
-	if got := alerts.count(alert.Kind("provider_paused")); got != 2 {
+	if got := alerts.count(alert.KindCheckinSilent); got != 2 {
 		t.Errorf("a second silent hour after a good check-in must alert again, got %d", got)
 	}
 }

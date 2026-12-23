@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -698,7 +699,6 @@ func main() {
 				return pins, nil
 			},
 		})
-		go accountCheckin.Run(ctx)
 		log.Info("account usage sampler on", zap.String("broker_app_id", cfg.Account.BrokerAppID), zap.String("broker_url", cfg.Account.BrokerURL))
 	}
 
@@ -982,16 +982,14 @@ func main() {
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	}
 
-	go func() {
-		log.Info("HTTP server starting", zap.Int("port", cfg.Server.Port), zap.Bool("tls", cfg.Server.TLSEnabled))
-		serve := srv.ListenAndServe
-		if cfg.Server.TLSEnabled {
-			serve = func() error { return srv.ListenAndServeTLS("", "") }
-		}
-		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal("HTTP server error", zap.Error(err))
-		}
-	}()
+	log.Info("HTTP server starting", zap.Int("port", cfg.Server.Port), zap.Bool("tls", cfg.Server.TLSEnabled))
+	if err := listenThenServe(srv, cfg.Server.TLSEnabled, func(err error) { log.Fatal("HTTP server error", zap.Error(err)) }); err != nil {
+		log.Fatal("HTTP server error", zap.Error(err))
+	}
+	// The broker answers a check-in by calling this server, so it has to listen first.
+	if accountCheckin != nil {
+		go accountCheckin.Run(ctx)
+	}
 
 	// ── Graceful shutdown ─────────────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)
@@ -1013,6 +1011,25 @@ func main() {
 		log.Error("HTTP server shutdown error", zap.Error(err))
 	}
 	log.Info("shutdown complete")
+}
+
+// listenThenServe returns once the port accepts connections; failed hears of an
+// error after that.
+func listenThenServe(srv *http.Server, withTLS bool, failed func(error)) error {
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+	go func() {
+		serve := srv.Serve
+		if withTLS {
+			serve = func(l net.Listener) error { return srv.ServeTLS(l, "", "") }
+		}
+		if err := serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			failed(err)
+		}
+	}()
+	return nil
 }
 
 // archiveRunningOnShutdown archives all started/starting/stopped sandboxes so

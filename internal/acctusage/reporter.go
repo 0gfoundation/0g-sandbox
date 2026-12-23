@@ -379,6 +379,9 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	}
 	req, err := appSignedRequest(ctx, r.deps.SignKey, r.deps.OwnAppID, r.deps.BrokerAppID, r.deps.BrokerURL,
 		http.MethodPost, "/v1/usage", raw, []byte("{}"), r.deps.Now())
+	if err != nil {
+		return err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -430,8 +433,10 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
 }
 
+var reportLimit = 2 * time.Minute
+
 func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
-	return pinnedClient(ctx, r.deps.Mock, r.deps.TLSPins, &r.cache)
+	return pinnedClient(ctx, reportLimit, r.deps.Mock, r.deps.TLSPins, &r.cache)
 }
 
 func (l *Ledger) MarkReportOK(ctx context.Context, ts int64) error {

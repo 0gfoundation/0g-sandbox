@@ -18,7 +18,7 @@ provider answers every app-signed request with 401 and behaves as before.
 | `ACCOUNT_BROKER_URL` | (none) | Where usage reports and check-ins are sent (`POST <ACCOUNT_BROKER_URL>/v1/usage`, `POST <ACCOUNT_BROKER_URL>/v1/checkin`). Required with `BROKER_APP_ID`, and `https://` outside `MOCK_TEE`: the process refuses to start otherwise. |
 | `ACCOUNT_PUBLIC_URL` | (none) | The address at which users and the broker reach this provider (`https://provider.example`). Required with `BROKER_APP_ID`; must be `https://` with a host and no user, query or fragment (`http://` only under `MOCK_TEE`); a trailing `/` is dropped. It is the url the check-in carries. |
 | `ACCOUNT_REGION` | empty | One of `us-east`, `us-central`, `us-west`, `canada`, `south-america`, `eu-west`, `eu-central`, `eu-north`, `middle-east`, `africa`, `india`, `asia-east`, `asia-southeast`, `australia`. The provider's own claim; empty = not named. |
-| `ACCOUNT_PAYOUT` | empty | The address the broker pays the provider's earnings to. An address, kept in lowercase; empty = the app's owner is paid. |
+| `ACCOUNT_PAYOUT` | empty | The address the broker pays the provider's earnings to: `0x` and 40 hex digits, not the zero address; empty = the app's owner is paid. |
 | `BROKER_INSTANCE` | empty | `<registeredAt>:<owner>` of the broker app registration this provider authorizes. Empty pins the instance first seen (kept in Redis). A re-registration or ownership transfer stops app requests until it is set. |
 | `PRICE_USD_CPU_KSEC_MICROS` | 0 | Micro-USD per 1000 CPU-seconds. Integer ≥ 0. |
 | `PRICE_USD_MEM_GB_KSEC_MICROS` | 0 | Micro-USD per 1000 GB-seconds of memory. Integer ≥ 0. |
@@ -74,11 +74,12 @@ and payout. Each status and what to do:
 A check-in that fails sets an error line on the card ("the broker does not
 answer", "the broker refused it: <status>", "the broker's identity cannot be
 read" or "the answer cannot be read"); the last good answer stays with its
-time. A failed reload of `/api/info` keeps the card as it was. A pause or a
-stop raises `provider_paused` once per change, and an hour without a
-successful check-in raises it once; the broker never delays a usage report, a
-request or a shutdown by being slow — the check-in is its own loop, 45 s at
-most each, one at a time.
+time. A failed reload of `/api/info` keeps the card as it was. A pause raises
+`broker_suspended_us` and a stop `broker_stopped_us`, once per change; an hour
+without a successful check-in raises `checkin_silent` once. The check-in is its
+own loop, 45 s at most each, one at a time, and starts when the server listens,
+because the broker answers it by reading `/api/info` and `/api/snapshots`. A
+slow broker delays no usage report, no request and no shutdown.
 
 ## Restarting the provider, and switching the account route off
 
@@ -270,5 +271,6 @@ Alerts this route raises, and what each means:
 | `acctusage_provider_stale` | Usage reports have failed past `ACCOUNT_MAX_STALE_SECS`; started account sandboxes were stopped. |
 | `acctusage_provider_recovered` | The provider is reporting again after a stale episode. |
 | `acctusage_windows_dropped` | Aged windows were dropped after the aside expiry. |
-| `provider_paused` | The broker's answer moved this provider to `suspended` or `stopped` (the broker's note is in the alert, once per change), or no check-in has succeeded for an hour (once per silent episode). |
+| `broker_suspended_us`, `broker_stopped_us` | The broker's answer moved this provider to `suspended` or `stopped`: it gets no new sandboxes, those that run go on. Once per change; the broker's note is in the alert. |
+| `checkin_silent` | No check-in has succeeded for an hour, once per silent episode. The alert carries the last error. |
 | `stop_label_decision_gave_up` | The stop handler could not decide account vs chain ten times in a row; the alert says whether the marker was removed, left to a newer signal, or the store errored. |

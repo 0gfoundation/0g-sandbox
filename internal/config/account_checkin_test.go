@@ -48,6 +48,9 @@ func TestAccountCheckinSettings(t *testing.T) {
 		{"region unknown", "ACCOUNT_REGION", "mars", "ACCOUNT_REGION", ""},
 		{"payout address lowercased", "ACCOUNT_PAYOUT", "0xAbCDef0000000000000000000000000000000001", "", "0xabcdef0000000000000000000000000000000001"},
 		{"payout not an address", "ACCOUNT_PAYOUT", "not-an-address", "ACCOUNT_PAYOUT", ""},
+		{"payout without 0x", "ACCOUNT_PAYOUT", "abcdef0000000000000000000000000000000001", "ACCOUNT_PAYOUT", ""},
+		{"payout to nobody", "ACCOUNT_PAYOUT", "0x0000000000000000000000000000000000000000", "ACCOUNT_PAYOUT", ""},
+		{"payout with 0X and spaces", "ACCOUNT_PAYOUT", " 0XAbCDef0000000000000000000000000000000001 ", "", "0xabcdef0000000000000000000000000000000001"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

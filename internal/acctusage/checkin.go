@@ -42,18 +42,17 @@ type CheckinState struct {
 }
 
 type Checkin struct {
-	deps             CheckinDeps
-	cache            clientCache
-	mu               sync.Mutex
-	state            string
-	note             string
-	at               int64
-	errText          string
-	lastLogged       string
-	lastStateAlerted string
-	startedAt        int64
-	lastSuccessAt    int64
-	silenceAlerted   bool
+	deps           CheckinDeps
+	cache          clientCache
+	mu             sync.Mutex
+	state          string
+	note           string
+	at             int64
+	errText        string
+	lastLogged     string
+	started        time.Time
+	lastSuccess    time.Time
+	silenceAlerted bool
 }
 
 func NewCheckin(d CheckinDeps) *Checkin {
@@ -111,84 +110,83 @@ func validCheckinState(state string) bool {
 }
 
 func (c *Checkin) call(ctx context.Context) bool {
-	if c.deps.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.deps.Timeout)
-		defer cancel()
+	state, note, failure := c.ask(ctx)
+	if ctx.Err() != nil {
+		return false
 	}
+	if failure != "" {
+		c.recordFailure(failure)
+		return false
+	}
+	c.recordAnswer(ctx, state, note)
+	return true
+}
+
+func (c *Checkin) ask(ctx context.Context) (state, note, failure string) {
+	ctx, cancel := context.WithTimeout(ctx, c.deps.Timeout)
+	defer cancel()
 	raw, err := json.Marshal(checkinBody{URL: c.deps.PublicURL})
 	if err != nil {
-		return false
+		return "", "", "the check-in cannot be written"
 	}
-	client, err := pinnedClient(ctx, c.deps.Mock, c.deps.TLSPins, &c.cache)
+	client, err := pinnedClient(ctx, c.deps.Timeout, c.deps.Mock, c.deps.TLSPins, &c.cache)
 	if err != nil {
-		c.recordFailure(ctx, "the broker's identity cannot be read")
-		return false
+		return "", "", "the broker's identity cannot be read"
 	}
 	req, err := appSignedRequest(ctx, c.deps.SignKey, c.deps.OwnAppID, c.deps.BrokerAppID, c.deps.BrokerURL,
 		http.MethodPost, "/v1/checkin", raw, []byte("{}"), c.deps.Now())
 	if err != nil {
-		c.recordFailure(ctx, "the broker's identity cannot be read")
-		return false
+		return "", "", "the check-in cannot be written"
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		c.recordFailure(ctx, "the broker does not answer")
-		return false
+		return "", "", "the broker does not answer"
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		c.recordFailure(ctx, "the broker refused it: "+strconv.Itoa(resp.StatusCode))
-		return false
+		return "", "", "the broker refused it: " + strconv.Itoa(resp.StatusCode)
 	}
 	answerBytes, err := io.ReadAll(io.LimitReader(resp.Body, checkinAnswerLimit+1))
-	if err != nil {
-		c.recordFailure(ctx, "the answer cannot be read")
-		return false
-	}
 	var answer checkinAnswerBody
-	if json.Unmarshal(answerBytes, &answer) != nil || !validCheckinState(answer.State) {
-		c.recordFailure(ctx, "the answer cannot be read")
-		return false
+	if err != nil || len(answerBytes) > checkinAnswerLimit || json.Unmarshal(answerBytes, &answer) != nil || !validCheckinState(answer.State) {
+		return "", "", "the answer cannot be read"
 	}
-	c.recordAnswer(ctx, answer.State, sanitizeNote(answer.Note))
-	return true
+	return answer.State, sanitizeNote(answer.Note), ""
 }
 
-func (c *Checkin) recordFailure(ctx context.Context, errText string) {
-	if ctx.Err() != nil {
-		return
-	}
+func (c *Checkin) recordFailure(errText string) {
 	c.mu.Lock()
 	c.errText = errText
 	c.mu.Unlock()
-	c.noteChange(ctx)
+	c.noteChange()
+}
+
+var pauseAlerts = map[string]struct {
+	kind    alert.Kind
+	message string
+}{
+	"suspended": {alert.KindBrokerSuspendedUs, "acctusage: the broker suspended this provider, it gets no new sandboxes"},
+	"stopped":   {alert.KindBrokerStoppedUs, "acctusage: the broker's admin stopped this provider, it gets no new sandboxes"},
 }
 
 func (c *Checkin) recordAnswer(ctx context.Context, state, note string) {
 	c.mu.Lock()
+	now := c.deps.Now()
+	changed := c.state != state
 	c.errText = ""
 	c.state = state
 	c.note = note
-	c.at = c.deps.Now().Unix()
-	c.lastSuccessAt = c.at
+	c.at = now.Unix()
+	c.lastSuccess = now
 	c.silenceAlerted = false
-	needAlert := state == "suspended" || state == "stopped"
-	pendingAlert := needAlert && c.lastStateAlerted != state
-	if pendingAlert {
-		c.lastStateAlerted = state
-	} else if !needAlert {
-		c.lastStateAlerted = ""
-	}
 	c.mu.Unlock()
-	c.noteChange(ctx)
-	if pendingAlert {
-		c.deps.Alerter.Notify(ctx, alert.Kind("provider_paused"), alert.SeverityCritical,
-			"acctusage: the broker paused the provider", map[string]any{"state": state, "note": note})
+	c.noteChange()
+	if pause, ok := pauseAlerts[state]; ok && changed {
+		c.deps.Alerter.Notify(ctx, pause.kind, alert.SeverityCritical, pause.message, map[string]any{"state": state, "note": note})
 	}
 }
 
-func (c *Checkin) noteChange(ctx context.Context) {
+func (c *Checkin) noteChange() {
 	c.mu.Lock()
 	mark := ""
 	if c.errText != "" {
@@ -209,42 +207,39 @@ func (c *Checkin) noteChange(ctx context.Context) {
 
 func (c *Checkin) Run(ctx context.Context) {
 	c.mu.Lock()
-	c.startedAt = c.deps.Now().Unix()
+	c.started = c.deps.Now()
 	c.mu.Unlock()
-	c.call(ctx)
-	lastOK := true
 	for {
-		interval := c.deps.RetryInterval
-		if lastOK && c.lastSuccessAt != 0 {
-			interval = c.deps.SteadyInterval
+		wait := c.deps.SteadyInterval
+		if !c.call(ctx) {
+			c.silenceCheck(ctx)
+			wait = c.deps.RetryInterval
 		}
-		timer := time.NewTimer(interval)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
-		lastOK = c.call(ctx)
-		if !lastOK {
-			c.silenceCheck(ctx)
-		}
 	}
 }
 
 func (c *Checkin) silenceCheck(ctx context.Context) {
-	now := c.deps.Now().Unix()
 	c.mu.Lock()
-	last := c.lastSuccessAt
-	if c.startedAt > last {
-		last = c.startedAt
+	last := c.lastSuccess
+	if c.started.After(last) {
+		last = c.started
 	}
-	elapsed := now - last
-	quiet := c.silenceAlerted
-	c.silenceAlerted = true
+	silent := c.deps.Now().Sub(last)
+	due := !c.silenceAlerted && silent >= c.deps.SilenceAfter
+	if due {
+		c.silenceAlerted = true
+	}
+	failure := c.errText
 	c.mu.Unlock()
-	if !quiet && c.deps.SilenceAfter > 0 && elapsed >= int64(c.deps.SilenceAfter.Seconds()) {
-		c.deps.Alerter.Notify(ctx, alert.Kind("provider_paused"), alert.SeverityCritical,
-			"acctusage: no check-in with the broker has succeeded", map[string]any{"since": elapsed})
+	if due && ctx.Err() == nil {
+		c.deps.Alerter.Notify(ctx, alert.KindCheckinSilent, alert.SeverityCritical,
+			"acctusage: no check-in with the broker has succeeded for too long", map[string]any{"silent_secs": int64(silent.Seconds()), "error": failure})
 	}
 }
