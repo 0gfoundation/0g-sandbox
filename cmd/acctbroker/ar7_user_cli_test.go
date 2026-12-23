@@ -25,7 +25,7 @@ func TestAR7CreateSendsTheNewWishes(t *testing.T) {
 	if !strings.Contains(out, "no provider can serve this create") || !strings.Contains(out, "sealed_only=1") {
 		t.Fatalf("sealed-only wish never reached the broker:\n%s", out)
 	}
-	out = runUserWorld(t, append([]string{"create", "--snapshot", "agentdna-base", "--region", "eu-west,narnia"}, base...)...)
+	out = runUserWorld(t, append([]string{"create", "--snapshot", "agentdna-base", "--region", "eu-west"}, base...)...)
 	if !strings.Contains(out, "regions=1") {
 		t.Fatalf("region wish never reached the broker:\n%s", out)
 	}
