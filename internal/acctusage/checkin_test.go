@@ -31,6 +31,7 @@ type checkinBroker struct {
 	script     []checkinAnswer
 	fallback   checkinAnswer
 	rawCalls   []capturedReport
+	times      []time.Time
 	refused    int
 	refuseErrs []string
 	srv        *httptest.Server
@@ -70,6 +71,7 @@ func newCheckinBroker(t *testing.T, script []checkinAnswer) *checkinBroker {
 		body, _ := io.ReadAll(r.Body)
 		cb.mu.Lock()
 		cb.rawCalls = append(cb.rawCalls, capturedReport{r.Method, r.URL.Path, body, r.Header.Clone()})
+		cb.times = append(cb.times, time.Now())
 		answer := cb.fallback
 		if len(cb.script) > 0 {
 			answer = cb.script[0]
@@ -180,19 +182,27 @@ func TestCheckinRetriesUntilFirst200ThenSteady(t *testing.T) {
 		{Status: 503, Body: ""},
 	})
 	c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
+	c.deps.RetryInterval, c.deps.SteadyInterval = 40*time.Millisecond, 1500*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := time.Now()
 	go c.Run(ctx)
-	time.Sleep(200 * time.Millisecond)
-	got := len(cb.calls())
-	if got != 3 {
-		t.Errorf("three calls by 200 ms (first, a minute again, a minute again), got %d at %v", got, time.Since(start))
+	waitUntil := time.Now().Add(20 * time.Second)
+	for len(cb.calls()) < 4 && time.Now().Before(waitUntil) {
+		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(180 * time.Millisecond)
-	got = len(cb.calls())
-	if got != 4 {
-		t.Errorf("the steady interval (240 ms) must run the fourth, got %d calls at %v", got, time.Since(start))
+	cb.mu.Lock()
+	at := append([]time.Time(nil), cb.times...)
+	cb.mu.Unlock()
+	if len(at) < 4 {
+		t.Fatalf("four calls, got %d", len(at))
+	}
+	for i := 1; i < 3; i++ {
+		if gap := at[i].Sub(at[i-1]); gap < 30*time.Millisecond || gap >= 1500*time.Millisecond {
+			t.Errorf("call %d came %v after a refused one, want the retry interval of 40 ms", i+1, gap)
+		}
+	}
+	if gap := at[3].Sub(at[2]); gap < 1400*time.Millisecond {
+		t.Errorf("the call after the first 200 came after %v, want the steady interval of 1.5 s", gap)
 	}
 }
 
