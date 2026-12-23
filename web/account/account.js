@@ -760,10 +760,20 @@ async function sandboxAction(sb, method, target, body, busyText, btn) {
   }
 }
 
+const DECLINED_TEXT = 'Not signed. Nothing was changed.';
+function dialogErr(btn, errLine, label, sentence) {
+  errLine.textContent = sentence;
+  announceLive(sentence);
+  btn.disabled = false;
+  btn.textContent = label;
+}
+
 function deleteDialog(sb) {
+  const errLine = el('div', { class: 'err', role: 'alert' });
   const close = openDialog(`Delete ${sb.name || sb.id}`,
     el('div', { class: 'fields' },
-      el('p', {}, el('bdi', { text: `Delete ${sb.name || sb.id}? Its disk is deleted with it. This cannot be undone.` }))),
+      el('p', {}, el('bdi', { text: `Delete ${sb.name || sb.id}? Its disk is deleted with it. This cannot be undone.` })),
+      errLine),
     [
       el('button', { class: 'btn', type: 'button', text: 'Keep it', onclick: () => close() }),
       (() => {
@@ -771,34 +781,40 @@ function deleteDialog(sb) {
         btn.addEventListener('click', async () => {
           btn.disabled = true;
           btn.textContent = 'Confirm in your wallet…';
+          errLine.textContent = '';
           try {
             const answer = await signedFetch({ method: 'DELETE', target: `/api/sandbox/${encodeURIComponent(sb.id)}`, onSigned: () => { btn.textContent = 'Deleting…'; } });
-            close();
+            if (answer.stale) { close(); return; }
             if (answer.json && answer.json.error) {
+              const sentence = errorSentence({ status: answer.status, json: answer.json, address: S.address });
               if (answer.json.error === 'not_found') {
                 S.acct.data.sandboxes = (S.acct.data.sandboxes ?? []).filter((x) => x.id !== sb.id);
-                announceLive(errorSentence({ status: answer.status, json: answer.json, address: S.address }));
-              } else {
-                sb.__error = errorSentence({ status: answer.status, json: answer.json, address: S.address });
-                announceLive(sb.__error);
+                announceLive(sentence);
+                close();
+                render();
+                return;
               }
-              render();
+              dialogErr(btn, errLine, 'Delete', sentence);
+              return;
+            }
+            if (!answer.json) {
+              dialogErr(btn, errLine, 'Delete', errorSentence({ status: answer.status, json: null, address: S.address }));
               return;
             }
             if (answer.status === 202) {
               sb.__note = 'The provider has not confirmed it yet.';
               Object.assign(sb, answer.json);
               announceLive(`${sb.name || sb.id}: Deleting…`);
+              close();
               render();
               return;
             }
             S.acct.data.sandboxes = (S.acct.data.sandboxes ?? []).filter((x) => x.id !== sb.id);
             announceLive(`${sb.name || sb.id} is deleted.`);
+            close();
             render();
           } catch (err) {
-            close();
-            if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
-            else { sb.__error = 'The broker cannot be reached. Check your connection and try again.'; announceLive(sb.__error); render(); }
+            dialogErr(btn, errLine, 'Delete', isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.');
           }
         });
         return btn;
@@ -960,10 +976,11 @@ const shortDate = (at) => {
 };
 
 function admitDialog(p) {
+  const errLine = el('div', { class: 'err', role: 'alert' });
   const close = openDialog(`Let ${p.app_id} in`,
     el('div', { class: 'fields' },
       el('p', {}, el('bdi', { text: `Let ${p.app_id} in? It gets orders from now on, as long as its code is approved. If its owner changes, it waits for you again.` })),
-    ),
+      errLine),
     [
       el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => close() }),
       (() => {
@@ -971,17 +988,21 @@ function admitDialog(p) {
         btn.addEventListener('click', async () => {
           btn.disabled = true;
           btn.textContent = 'Confirm in your wallet…';
+          errLine.textContent = '';
           try {
             const answer = await signedFetch({
               method: 'POST', target: `/v1/admin/providers/${encodeURIComponent(p.app_id)}/admit`,
               body: { owner: p.owner }, onSigned: () => { btn.textContent = 'Letting in…' },
             });
-            close();
-            takeProviderAnswer(answer, p);
+            if (answer.stale) { close(); return; }
+            if (answer.json && !answer.json.error) {
+              close();
+              takeProviderAnswer(answer, p);
+              return;
+            }
+            dialogErr(btn, errLine, 'Let in', answer.json ? errorSentence({ status: answer.status, json: answer.json, address: S.address }) : 'The broker cannot be reached. Check your connection and try again.');
           } catch (err) {
-            close();
-            if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
-            render();
+            dialogErr(btn, errLine, 'Let in', isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.');
           }
         });
         return btn;
@@ -1020,12 +1041,15 @@ function reasonDialog(kind, p) {
               method: 'POST', target: `/v1/admin/providers/${encodeURIComponent(p.app_id)}/stop`,
               body: { reason }, onSigned: () => { btn.textContent = label === 'Stop' ? 'Stopping…' : 'Refusing…'; },
             });
-            close();
-            takeProviderAnswer(answer, p);
+            if (answer.stale) { close(); return; }
+            if (answer.json && !answer.json.error) {
+              close();
+              takeProviderAnswer(answer, p);
+              return;
+            }
+            dialogErr(btn, errLine, label, answer.json ? errorSentence({ status: answer.status, json: answer.json, address: S.address }) : 'The broker cannot be reached. Check your connection and try again.');
           } catch (err) {
-            close();
-            if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
-            render();
+            dialogErr(btn, errLine, label, isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.');
           }
         });
         return btn;
