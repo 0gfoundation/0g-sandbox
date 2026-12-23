@@ -323,7 +323,8 @@ func listingsWorld(t *testing.T) string {
 	seed := func(appID string, state acctbroker.ListingState, rate appauth.Rate, note string, sealedOnly bool) {
 		l := &acctbroker.Listing{AppID: appID, URL: "https://" + appID, Registry: "0x1234567890123456789012345678901234567890",
 			ChainID: 16602, Nonce: strings.Repeat("0", 32), ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			State: state, Rate: rate, SealedOnly: sealedOnly, RefreshNote: note,
+			State: state, Admission: acctbroker.AdmissionAdmitted, Suspended: state == acctbroker.ListingSuspended,
+			Rate: rate, SealedOnly: sealedOnly, RefreshNote: note,
 			CreatedAt: now, UpdatedAt: now}
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)

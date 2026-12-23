@@ -23,7 +23,7 @@ func TestD9bImpossibleSizesAreLeftOutOfThePublicList(t *testing.T) {
 	br := &Broker{Store: store, AppID: "broker-1", Now: func() time.Time { return time.Unix(1800000000, 0) }}
 	l := &Listing{AppID: "prov-1", URL: "https://prov-1.example", Registry: "0x1234567890123456789012345678901234567890",
 		ChainID: 16602, Owner: strings.ToLower("0x7777"), Nonce: "n", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+		State: ListingListed, Admission: AdmissionAdmitted, Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
 		BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
 	if err := store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)

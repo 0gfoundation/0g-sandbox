@@ -56,7 +56,7 @@ func e5SeedProvider(t *testing.T, f *userFixture, app, url string, state Listing
 	case ListingPending:
 		if _, err := f.store.WriteCheck(context.Background(), app, 1, CheckWrite{
 			URL: url, Owner: l.Owner, Rate: b9Rate100(), BrokerAppID: "broker-1",
-			State: ListingPending, CheckedAt: 3,
+			State: ListingPending, Admission: AdmissionPending, CheckedAt: 3,
 			Code: "provider 0.6.0", CodeApproved: true, RunningCode: e2RunningGood(), CodeReadAt: 3,
 		}); err != nil {
 			t.Fatal(err)
@@ -91,7 +91,7 @@ func e5MoveProvider(t *testing.T, f *userFixture, app string, state ListingState
 	}
 }
 
-func TestStartRefusesUnapprovedCodeOnlyWhenSuspended(t *testing.T) {
+func TestNoSandboxStartsOnCodeThatIsNotApproved(t *testing.T) {
 	cases := []struct {
 		state    ListingState
 		approved bool
@@ -99,11 +99,11 @@ func TestStartRefusesUnapprovedCodeOnlyWhenSuspended(t *testing.T) {
 	}{
 		{ListingListed, true, false},
 		{ListingPending, true, false},
-		{ListingPending, false, false},
+		{ListingPending, false, true},
 		{ListingSuspended, true, false},
 		{ListingSuspended, false, true},
 		{ListingStopped, true, false},
-		{ListingStopped, false, false},
+		{ListingStopped, false, true},
 	}
 	for _, c := range cases {
 		name := string(c.state)

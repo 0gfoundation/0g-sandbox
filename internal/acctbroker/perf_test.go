@@ -51,7 +51,7 @@ func newPerfFixture(t *testing.T, failFirst bool) (*SQLiteStore, *Broker, *stubA
 		address := common.HexToAddress(fmt.Sprintf("0x%040x", i+1)).Hex()
 		now := time.Now()
 		l := &Listing{AppID: appID, URL: "https://" + appID + ".example", Registry: "0x1234567890123456789012345678901234567890",
-			ChainID: 16602, Owner: address, Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(), State: ListingListed,
+			ChainID: 16602, Owner: address, Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(), State: ListingListed, Admission: AdmissionAdmitted, AdmissionOwner: address,
 			Rate:       appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
 			SealedOnly: false, BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
 		if err := store.UpsertListing(context.Background(), l); err != nil {

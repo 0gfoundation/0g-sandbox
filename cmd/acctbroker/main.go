@@ -329,9 +329,6 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	gateway := acctbroker.NewGateway(key, appID, !mockTee)
 	gateway.SetPinSource(broker.PinsFor)
 	broker.SetGateway(gateway)
-	if err = broker.RebuildTrust(ctx); err != nil {
-		return nil, err
-	}
 	if err = broker.RejudgeStoredCode(ctx); err != nil {
 		return nil, err
 	}
@@ -412,6 +409,7 @@ var (
 func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg *passTracker) {
 	go runListingPass(ctx, log, listingRefreshEvery, "listings", b.RefreshListings, wg, true)
 	go runListingPass(ctx, log, listingRetryEvery, "listing-retry", b.RefreshFailingListings, wg, true)
+	go runListingPass(ctx, log, listingRetryEvery, "strangers", b.RefreshStrangers, wg, true)
 }
 
 func loadApprovedCode(path string, mockTee bool) (*appcode.List, error) {

@@ -22,6 +22,7 @@ type e3Info struct {
 	snaps map[string][]SnapshotSize
 	hang  map[string]chan struct{}
 	calls map[string]*atomic.Int64
+	asked atomic.Int64
 }
 
 func newE3Info() *e3Info {
@@ -33,13 +34,14 @@ func (f *e3Info) FetchInfo(ctx context.Context, url string, pins []string) (*Pro
 	if c, ok := f.calls[url]; ok {
 		c.Add(1)
 	}
+	f.asked.Add(1)
 	if ch, ok := f.hang[url]; ok {
 		<-ch
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	info, ok := f.infos[url]
-	if !ok {
+	if !ok || info == nil {
 		return nil, fmt.Errorf("no info for %s", url)
 	}
 	return info, nil
@@ -291,8 +293,8 @@ func TestOwnerChangedForAdmittedPendingAndStopped(t *testing.T) {
 				if l.Admission != AdmissionPending || l.State != ListingPending {
 					t.Fatalf("admission %s state %s, want pending after another owner", l.Admission, l.State)
 				}
-				if l.RefreshNote != noteOwnerChanged {
-					t.Fatalf("note %q, want %q", l.RefreshNote, noteOwnerChanged)
+				if l.ShownNote() != noteOwnerChanged {
+					t.Fatalf("note %q, want %q", l.ShownNote(), noteOwnerChanged)
 				}
 			case AdmissionPending:
 				if l.State != ListingPending {
@@ -302,8 +304,8 @@ func TestOwnerChangedForAdmittedPendingAndStopped(t *testing.T) {
 				if l.State != ListingStopped || l.Admission != AdmissionStopped {
 					t.Fatalf("a stopped provider must stay stopped: %s/%s", l.State, l.Admission)
 				}
-				if l.RefreshNote != "operator asked" {
-					t.Fatalf("note %q, want the admin's reason", l.RefreshNote)
+				if l.ShownNote() != "operator asked" {
+					t.Fatalf("note %q, want the admin's reason", l.ShownNote())
 				}
 			}
 		})
@@ -388,10 +390,8 @@ func TestRefreshChecksAdmittedDespiteHangingStrangers(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the admitted provider's check waited on hanging strangers")
 	}
-	select {
-	case err := <-pass:
-		t.Fatal("the pass finished before the strangers hung", err)
-	default:
+	if err := <-pass; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -432,7 +432,7 @@ func TestRefreshDropsSilentStrangers(t *testing.T) {
 			f.openOrderOn(r.app)
 		}
 	}
-	if err := f.br.RefreshListings(ctx); err != nil {
+	if err := f.br.RefreshStrangers(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.store.GetListing(ctx, "silent"); err == nil {

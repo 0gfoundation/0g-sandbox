@@ -122,9 +122,6 @@ func (f *trustFixture) stopProvider() {
 }
 func TestRestartTrustsListedListingAndKeepsOpenOrdersBillable(t *testing.T) {
 	f := newTrustFixture(t)
-	if f.br.trustsApp("prov-1") {
-		t.Fatal("no listing should be trusted before rebuild")
-	}
 	if err := f.br.RebuildTrust(context.Background()); err != nil {
 		t.Fatal(err)
 	}

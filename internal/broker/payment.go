@@ -37,6 +37,7 @@ func IsInflightOrBackoff(ctx context.Context, rdb *redis.Client, user, provider 
 	return false
 }
 
+
 // PaymentLayer abstracts the external funding service that calls
 // contract.deposit(user, provider, amount) on behalf of the Broker.
 type PaymentLayer interface {
@@ -188,7 +189,7 @@ func (h *HTTPPaymentLayer) pollDepositStatus(requestID string, user, provider co
 	for {
 		select {
 		case <-ctx.Done():
-			h.rdb.Del(context.Background(), inflightKey(user, provider))                          //nolint:errcheck
+			h.rdb.Del(context.Background(), inflightKey(user, provider))                                              //nolint:errcheck
 			h.rdb.Set(context.Background(), backoffKey(user, provider), "1", 5*h.monitorInterval) //nolint:errcheck
 			h.log.Warn("payment layer: deposit status poll timed out, backoff applied",
 				zap.String("request_id", requestID),
@@ -219,7 +220,7 @@ func (h *HTTPPaymentLayer) pollDepositStatus(requestID string, user, provider co
 					zap.String("provider", provider.Hex()))
 				return
 			case "failed":
-				h.rdb.Del(ctx, inflightKey(user, provider))                          //nolint:errcheck
+				h.rdb.Del(ctx, inflightKey(user, provider))                                      //nolint:errcheck
 				h.rdb.Set(ctx, backoffKey(user, provider), "1", 2*h.monitorInterval) //nolint:errcheck
 				h.log.Warn("payment layer: deposit failed, backoff applied",
 					zap.String("request_id", requestID),

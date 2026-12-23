@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
-	"go.uber.org/zap"
 )
 
 func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, error) {
@@ -37,6 +35,16 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 	}
 	b.resolverMu.Unlock()
 	return b.waitResolveCall(appID, call)
+}
+
+// renewIdentity looks an app up again without waiting; until the answer is there
+// the one that still holds stays in use.
+func (b *Broker) renewIdentity(appID string) {
+	b.resolverMu.Lock()
+	defer b.resolverMu.Unlock()
+	if _, running := b.resolverCalls[appID]; !running {
+		b.startResolveLookupLocked(appID)
+	}
 }
 
 func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
@@ -101,28 +109,35 @@ func (b *Broker) PinsFor(ctx context.Context, appID string) ([]string, error) {
 	return resolved.tlsPins, nil
 }
 
-func (b *Broker) currentOwner(ctx context.Context, appID string) (common.Address, error) {
+var (
+	ownerLookupLimit = 10 * time.Second
+	errNoRegistry    = errors.New("acctbroker: RPC_URL and TAPP_REGISTRY are not set, so nobody can say who owns an app")
+)
+
+// ownerOf is who owns the app in the registry, read at most maxAge ago.
+func (b *Broker) ownerOf(ctx context.Context, appID string, maxAge time.Duration) (common.Address, error) {
 	now := b.Now()
-	ttl := 10 * time.Minute
 	b.ownerMu.Lock()
-	if b.ownerCacheTTL > 0 {
-		ttl = b.ownerCacheTTL
-	}
-	if b.ownerCache == nil {
-		b.ownerCache = map[string]ownerEntry{}
-	}
-	cached, ok := b.ownerCache[appID]
+	known, ok := b.ownerCache[appID]
 	b.ownerMu.Unlock()
-	if ok && now.Sub(cached.at) < ttl {
-		return cached.owner, nil
+	if age := now.Sub(known.at); ok && age >= 0 && age < maxAge {
+		return known.owner, nil
 	}
+	if b.OwnerReader == nil {
+		return common.Address{}, errNoRegistry
+	}
+	ctx, done := context.WithTimeout(ctx, ownerLookupLimit)
+	defer done()
 	owner, err := b.OwnerReader.AppOwner(ctx, appID)
 	if err != nil {
 		return common.Address{}, err
 	}
 	b.ownerMu.Lock()
+	defer b.ownerMu.Unlock()
+	if b.ownerCache == nil {
+		b.ownerCache = map[string]ownerEntry{}
+	}
 	b.ownerCache[appID] = ownerEntry{owner: owner, at: now}
-	b.ownerMu.Unlock()
 	return owner, nil
 }
 
@@ -132,98 +147,6 @@ func rateInRange(r *appauth.Rate) bool {
 	return r.CPUKSecMicros >= 0 && r.CPUKSecMicros <= maxRateMicros &&
 		r.MemGBKSecMicros >= 0 && r.MemGBKSecMicros <= maxRateMicros &&
 		r.DiskGBKMinMicros >= 0 && r.DiskGBKMinMicros <= maxRateMicros
-}
-
-func (b *Broker) claimCheck(appID string) bool {
-	_, loaded := b.checkInFlight.LoadOrStore(appID, struct{}{})
-	return !loaded
-}
-
-func (b *Broker) releaseCheck(appID string) {
-	b.checkInFlight.Delete(appID)
-}
-
-var strangerSilence = 7 * 24 * time.Hour
-
-func (b *Broker) refreshPass(ctx context.Context, only map[string]bool) error {
-	full := only == nil
-	if full {
-		if _, err := b.Store.DropSilentStrangers(ctx, b.Now().Add(-strangerSilence).Unix()); err != nil {
-			zap.L().Warn("could not drop silent strangers", zap.Error(err))
-		}
-	}
-	listings, err := b.Store.ListListings(ctx)
-	if err != nil {
-		return err
-	}
-	neverAdmitted, err := b.Store.NeverAdmittedAppIDs(ctx)
-	if err != nil {
-		return err
-	}
-	var wg sync.WaitGroup
-	live := make(chan struct{}, refreshMaxConcurrency)
-	strangers := make(chan struct{}, strangerLaneLimit)
-	for _, l := range listings {
-		if only != nil && !only[l.AppID] {
-			continue
-		}
-		if !b.claimCheck(l.AppID) {
-			continue
-		}
-		l := l
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer b.releaseCheck(l.AppID)
-			defer func() {
-				if r := recover(); r != nil {
-					zap.L().Error("a listing refresh worker panicked",
-						zap.String("app", l.AppID), zap.Any("panic", r))
-				}
-			}()
-			if neverAdmitted[l.AppID] {
-				strangers <- struct{}{}
-				defer func() { <-strangers }()
-			} else {
-				live <- struct{}{}
-				defer func() { <-live }()
-			}
-			b.runCheckWithRetry(ctx, l, l.URL)
-		}()
-	}
-	wg.Wait()
-	return nil
-}
-
-func (b *Broker) RefreshListings(ctx context.Context) error {
-	return b.refreshPass(ctx, nil)
-}
-
-func (b *Broker) RefreshFailingListings(ctx context.Context) error {
-	b.listingFailMu.Lock()
-	failing := make(map[string]bool, len(b.listingFails))
-	for appID := range b.listingFails {
-		failing[appID] = true
-	}
-	b.listingFailMu.Unlock()
-	listings, err := b.Store.ListListings(ctx)
-	if err != nil {
-		return err
-	}
-	for _, l := range listings {
-		if l.State == ListingSuspended || l.Suspended {
-			failing[l.AppID] = true
-		}
-	}
-	return b.refreshPass(ctx, failing)
-}
-
-func (b *Broker) refreshChangedPrice(ctx context.Context, l Listing) {
-	if !b.claimCheck(l.AppID) {
-		return
-	}
-	defer b.releaseCheck(l.AppID)
-	b.runCheckWithRetry(ctx, l, l.URL)
 }
 
 func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
@@ -257,7 +180,7 @@ func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 	}
 	out := []publicListing{}
 	for _, l := range listings {
-		if l.State != ListingListed && l.State != ListingSuspended {
+		if l.Admission != AdmissionAdmitted {
 			continue
 		}
 		entry := publicListing{AppID: l.AppID, URL: l.URL, State: string(l.State), Rate: l.Rate, SealedOnly: l.SealedOnly,

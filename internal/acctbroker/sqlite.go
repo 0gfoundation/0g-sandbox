@@ -553,24 +553,27 @@ var entryListingColumns = []string{
 	`CREATE INDEX IF NOT EXISTS listings_never_admitted ON listings(admission, last_checkin_at)`,
 }
 
+// addEntryColumns turns the listings of the version before, which their owners
+// had signed, into providers that wait for an admin. It happens once, with the
+// columns: a start that is cut off must not leave them admitted.
 func (s *SQLiteStore) addEntryColumns() error {
-	anyColumnAdded := false
-	for _, m := range entryListingColumns {
-		if _, err := s.db.Exec(m); err != nil {
-			if !strings.Contains(err.Error(), "duplicate column name") {
-				return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i, m := range entryListingColumns {
+		if _, err := tx.Exec(m); err != nil {
+			if i == 0 && strings.Contains(err.Error(), "duplicate column name") {
+				return nil
 			}
-			continue
-		}
-		if strings.Contains(m, "ADD COLUMN") {
-			anyColumnAdded = true
+			return err
 		}
 	}
-	if !anyColumnAdded {
-		return nil
+	if _, err := tx.Exec(`UPDATE listings SET state='pending'`); err != nil {
+		return err
 	}
-	_, err := s.db.Exec(`UPDATE listings SET state='pending', suspended=0`)
-	return err
+	return tx.Commit()
 }
 
 // addChargedColumn marks what a database from before the column has charged,
@@ -741,8 +744,10 @@ func (s *SQLiteStore) WriteCheck(ctx context.Context, appID string, fromVersion 
 	if affected == 0 {
 		return false, nil
 	}
-	if err := replaceSnapshotsTx(ctx, tx, appID, kept); err != nil {
-		return false, err
+	if w.SnapsRead {
+		if err := replaceSnapshotsTx(ctx, tx, appID, kept); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
@@ -798,9 +803,9 @@ func (s *SQLiteStore) StopListing(ctx context.Context, appID, by, reason string,
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE listings SET
-		admission='stopped', admission_by=?, admission_at=?, admission_reason=?, admission_owner=admission_owner,
-		state='stopped', refresh_note=?, updated_at=?, version=version+1
-		WHERE app_id=? AND admission!='stopped'`, by, at, reason, reason, at, appID)
+		admission='stopped', admission_by=?, admission_at=?, admission_reason=?,
+		state='stopped', updated_at=?, version=version+1
+		WHERE app_id=? AND admission!='stopped'`, by, at, reason, at, appID)
 	if err != nil {
 		return false, err
 	}
@@ -818,6 +823,16 @@ func (s *SQLiteStore) StopListing(ctx context.Context, appID, by, reason string,
 		return false, err
 	}
 	return true, nil
+}
+
+// AddListing stores a provider that checks in for the first time. A row that is
+// there already stays as it is.
+func (s *SQLiteStore) AddListing(ctx context.Context, l *Listing) error {
+	_, err := s.exec(ctx, `INSERT INTO listings
+		(app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,created_at,updated_at,admission)
+		VALUES (?,?,'','',0,?,'',0,?,0,0,0,0,?,?,?,?) ON CONFLICT(app_id) DO NOTHING`,
+		l.AppID, l.URL, l.Owner, string(l.State), l.BrokerAppID, l.CreatedAt, l.UpdatedAt, string(l.Admission))
+	return err
 }
 
 func (s *SQLiteStore) TouchCheckin(ctx context.Context, appID string, at int64) error {

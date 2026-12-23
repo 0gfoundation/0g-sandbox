@@ -57,17 +57,18 @@ var (
 	_            = common.HexToAddress("0x0000000000000000000000000000000000000002") // legacy signerAddr placeholder
 	testSvcInfo  = &chain.ServiceInfo{
 		URL:                 "http://provider-a.example.com:8080",
-		AppId:               "test-app",
+		AppId: "test-app",
 		PricePerCPUPerMin:   big.NewInt(1200), // → 20/sec
 		PricePerMemGBPerMin: big.NewInt(600),  // → 10/sec
 		CreateFee:           big.NewInt(5_000_000),
+		
 	}
 	testEvent = chain.ProviderEvent{
-		Provider: providerAddr,
-		URL:      testSvcInfo.URL,
-		AppId:    "test-app",
-
-		Block: 100,
+		Provider:         providerAddr,
+		URL:              testSvcInfo.URL,
+		AppId: "test-app",
+		
+		Block:            100,
 	}
 )
 
@@ -236,8 +237,8 @@ func TestSync_deduplicatesEvents(t *testing.T) {
 	mc := &mockChain{
 		// Same provider appears twice; block 30 is newer and should win.
 		events: []chain.ProviderEvent{
-			{Provider: providerAddr, URL: "http://old.example.com", AppId: "test-app", Block: 10},
-			{Provider: providerAddr, URL: "http://new.example.com", AppId: "test-app", Block: 30},
+			{Provider: providerAddr, URL: "http://old.example.com", AppId: "test-app",  Block: 10},
+			{Provider: providerAddr, URL: "http://new.example.com", AppId: "test-app",  Block: 30},
 		},
 		latestBlock: 30,
 		services:    map[string]*chain.ServiceInfo{providerAddr.Hex(): testSvcInfo},
@@ -256,15 +257,16 @@ func TestGetAll_returnsAllProviders(t *testing.T) {
 	provider2 := common.HexToAddress("0xABCDEF0000000000000000000000000000000002")
 	svc2 := &chain.ServiceInfo{
 		URL:                 "http://provider-b.example.com:8080",
-		AppId:               "test-app-2",
+		AppId: "test-app-2",
 		PricePerCPUPerMin:   big.NewInt(600),
 		PricePerMemGBPerMin: big.NewInt(300),
 		CreateFee:           big.NewInt(1_000_000),
+
 	}
 	mc := &mockChain{
 		events: []chain.ProviderEvent{
 			testEvent,
-			{Provider: provider2, URL: svc2.URL, AppId: "test-app-2", Block: 101},
+			{Provider: provider2, URL: svc2.URL, AppId: "test-app-2",  Block: 101},
 		},
 		latestBlock: 101,
 		services: map[string]*chain.ServiceInfo{

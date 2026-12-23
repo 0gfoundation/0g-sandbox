@@ -1,204 +1,159 @@
 package acctbroker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 	"github.com/ethereum/go-ethereum/common"
+	"go.uber.org/zap"
 )
 
-var adminOwnerTTL = time.Minute
+const (
+	keptDecisions  = 20
+	longestReason  = 200
+	adminBodyLimit = 4 << 10
+)
 
-type admitBody struct {
-	Owner string `json:"owner"`
-}
+var (
+	adminOwnerTTL = time.Minute
+	errNotAdmin   = errors.New("acctbroker: the wallet is not an admin")
+)
 
-type stopBody struct {
-	Reason string `json:"reason"`
-}
-
-func (b *Broker) chainOwnerNow(ctx context.Context) (common.Address, error) {
-	owner, err := b.OwnerReader.AppOwner(ctx, b.AppID)
-	if err != nil {
-		return common.Address{}, err
+func (b *Broker) checkAdmin(ctx context.Context, wallet common.Address) error {
+	if slices.Contains(b.AdminAddresses, wallet) {
+		return nil
 	}
-	b.adminMu.Lock()
-	b.adminOwner = owner
-	b.adminOwnerAt = b.Now()
-	b.adminMu.Unlock()
-	return owner, nil
-}
-
-var errNotAdmin = errors.New("acctbroker: the wallet is not an admin")
-
-func (b *Broker) checkAdmin(ctx context.Context, addr common.Address) error {
-	for _, a := range b.AdminAddresses {
-		if a == addr {
-			return nil
-		}
-	}
-	b.adminMu.Lock()
-	cached, at := b.adminOwner, b.adminOwnerAt
-	b.adminMu.Unlock()
-	now := b.Now()
-	if !at.IsZero() && now.Sub(at) >= 0 && now.Sub(at) < adminOwnerTTL {
-		if cached == addr {
-			return nil
-		}
-		return errNotAdmin
-	}
-	owner, err := b.chainOwnerNow(ctx)
+	owner, err := b.ownerOf(ctx, b.AppID, adminOwnerTTL)
 	if err != nil {
 		return err
 	}
-	if owner == addr {
-		return nil
+	if owner != wallet {
+		return errNotAdmin
 	}
-	return errNotAdmin
+	return nil
 }
 
-func (b *Broker) serveAdmin(w http.ResponseWriter, r *http.Request, handler func(w http.ResponseWriter, r *http.Request, admin string)) {
-	body, err := readAllLimit(r, userBodyLimit)
-	if err != nil {
-		if err == errBodyTooLarge {
+// adminRoute serves a request that an admin's wallet has signed. The wallet needs no account.
+func (b *Broker) adminRoute(serve func(w http.ResponseWriter, r *http.Request, admin string, body []byte)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := readAllLimit(r, adminBodyLimit)
+		if errors.Is(err, errBodyTooLarge) {
 			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
 			return
 		}
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-		return
-	}
-	addr, _, err := b.AuthenticateUser(r, body)
-	if errors.Is(err, appauth.ErrMixedAuth) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-		return
-	}
-	if err != nil {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
-		return
-	}
-	if err := b.checkAdmin(r.Context(), addr); err != nil {
-		if errors.Is(err, errNotAdmin) {
+		if err != nil {
+			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+			return
+		}
+		wallet, _, err := b.AuthenticateUser(r, body)
+		if errors.Is(err, appauth.ErrMixedAuth) {
+			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+			return
+		}
+		if err != nil {
+			writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+			return
+		}
+		switch err := b.checkAdmin(r.Context(), wallet); {
+		case errors.Is(err, errNotAdmin):
 			writeUserError(w, http.StatusForbidden, "not_admin", nil)
 			return
-		}
-		writeUserError(w, http.StatusServiceUnavailable, "registry_unavailable", nil)
-		return
-	}
-	handler(w, r, strings.ToLower(addr.Hex()))
-}
-
-func (b *Broker) serveAdminProviders(w http.ResponseWriter, r *http.Request) {
-	b.serveAdmin(w, r, func(w http.ResponseWriter, r *http.Request, admin string) {
-		b.serveAdminProvidersInner(w, r, admin)
-	})
-}
-
-func (b *Broker) serveAdminProvidersInner(w http.ResponseWriter, r *http.Request, admin string) {
-	listings, err := b.Store.ListListings(r.Context())
-	if err != nil {
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-		return
-	}
-	var snaps map[string]map[string]SnapshotSize
-	if len(listings) > 0 {
-		snaps, err = b.Store.AllProviderSnapshots(r.Context())
-		if err != nil {
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		case err != nil:
+			zap.L().Warn("could not read who owns this broker", zap.Error(err))
+			writeUserError(w, http.StatusServiceUnavailable, "registry_unavailable", nil)
 			return
 		}
+		serve(w, r, strings.ToLower(wallet.Hex()), body)
 	}
-	openCounts, err := b.Store.OpenOrderCounts(r.Context())
+}
+
+func (b *Broker) serveAdminProviders(w http.ResponseWriter, r *http.Request, _ string, _ []byte) {
+	ctx := r.Context()
+	listings, err := b.Store.ListListings(ctx)
+	if err == nil {
+		slices.SortStableFunc(listings, func(x, y Listing) int {
+			return cmp.Or(cmp.Compare(waitsLast(x), waitsLast(y)), strings.Compare(x.AppID, y.AppID))
+		})
+	}
+	var providers []map[string]any
+	if err == nil {
+		providers, err = b.adminEntries(ctx, listings)
+	}
 	if err != nil {
+		zap.L().Error("could not read the providers for an admin", zap.Error(err))
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
 	}
-	allDecisions, err := b.Store.AllProviderDecisions(r.Context(), 20)
-	if err != nil {
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-		return
+	admins := slices.Clone(b.AdminAddresses)
+	if owner, err := b.ownerOf(ctx, b.AppID, adminOwnerTTL); err == nil {
+		admins = append(admins, owner)
 	}
-	admins := []string{}
-	seen := map[string]bool{}
-	for _, a := range b.AdminAddresses {
-		low := strings.ToLower(a.Hex())
-		admins = append(admins, low)
-		seen[low] = true
+	names := []string{}
+	for _, a := range admins {
+		names = append(names, strings.ToLower(a.Hex()))
 	}
-	b.adminMu.Lock()
-	cachedOwner := b.adminOwner
-	cachedAt := b.adminOwnerAt
-	b.adminMu.Unlock()
-	now := b.Now()
-	if (!cachedAt.IsZero() && now.Sub(cachedAt) < adminOwnerTTL) || b.OwnerReader == nil {
-		low := strings.ToLower(cachedOwner.Hex())
-		if low != "" && !seen[low] {
-			admins = append(admins, low)
-		}
-	}
-	sort.Slice(admins, func(i, j int) bool { return admins[i] < admins[j] })
-	out := []map[string]any{}
-	for _, l := range listings {
-		out = append(out, b.adminEntry(r.Context(), l, snaps[l.AppID], openCounts[l.AppID], allDecisions[l.AppID]))
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		ti, tj := out[i]["state"].(string) == string(ListingPending), out[j]["state"].(string) == string(ListingPending)
-		if ti != tj {
-			return ti
-		}
-		ai, _ := out[i]["app_id"].(string)
-		aj, _ := out[j]["app_id"].(string)
-		return ai < aj
-	})
+	slices.Sort(names)
 	releases := []map[string]any{}
 	if b.Approved != nil {
-		for _, rl := range b.Approved.Releases {
-			releases = append(releases, map[string]any{"name": rl.Name, "retired": rl.Retired})
+		for _, rel := range b.Approved.Releases {
+			releases = append(releases, map[string]any{"name": rel.Name, "retired": rel.Retired})
 		}
 	}
 	w.Write(writeJSON(http.StatusOK, map[string]any{
-		"admins": admins, "auto_admit": b.AutoAdmit, "releases": releases, "providers": out,
+		"admins": slices.Compact(names), "auto_admit": b.AutoAdmit, "releases": releases, "providers": providers,
 	}))
 }
 
-func (b *Broker) adminEntry(ctx context.Context, l Listing, snaps map[string]SnapshotSize, openOrders int64, decisions []Decision) map[string]any {
-	entry := map[string]any{
-		"app_id":          l.AppID,
-		"url":             l.URL,
-		"state":           string(l.State),
-		"note":            l.RefreshNote,
-		"owner":           l.Owner,
-		"payout":          l.Payout,
-		"region":          l.Region,
-		"rate":            l.Rate,
-		"sealed_only":     l.SealedOnly,
-		"code":            l.Code,
-		"running_code":    b.runningCodeView(l),
-		"other_apps":      l.RunningCode.OtherApps(),
-		"snapshots":       adminSnapshots(l, snaps),
-		"first_seen_at":   l.CreatedAt,
-		"last_checkin_at": l.LastCheckinAt,
-		"last_report_at":  l.LastReportAt,
-		"checked_at":      l.CheckedAt,
-		"open_orders":     openOrders,
-		"admission": map[string]any{
-			"state": string(l.Admission), "by": l.AdmissionBy, "at": l.AdmissionAt,
-			"reason": l.AdmissionReason,
-		},
-		"decisions": decisionViews(decisions),
+func waitsLast(l Listing) int {
+	if l.State == ListingPending {
+		return 0
 	}
-	if !l.CodeApproved && l.Code != "" {
-		entry["code_note"] = l.CodeNote
-	} else if l.CodeNote != "" {
-		entry["code_note"] = l.CodeNote
-	}
-	return entry
+	return 1
 }
 
+// adminEntries is all the broker knows about these providers.
+func (b *Broker) adminEntries(ctx context.Context, listings []Listing) ([]map[string]any, error) {
+	snaps, err := b.Store.AllProviderSnapshots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	open, err := b.Store.OpenOrderCounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	decisions, err := b.Store.AllProviderDecisions(ctx, keptDecisions)
+	if err != nil {
+		return nil, err
+	}
+	out := []map[string]any{}
+	for _, l := range listings {
+		decided := []map[string]any{}
+		for _, d := range decisions[l.AppID] {
+			decided = append(decided, map[string]any{"at": d.At, "by": d.By, "action": d.Action, "reason": d.Reason, "owner": d.Owner})
+		}
+		out = append(out, map[string]any{
+			"app_id": l.AppID, "url": l.URL, "state": string(l.State), "note": l.ShownNote(),
+			"owner": l.Owner, "payout": l.Payout, "region": l.Region, "rate": l.Rate, "sealed_only": l.SealedOnly,
+			"code": l.Code, "code_note": l.CodeNote, "running_code": b.runningCodeView(l.RunningCode), "other_apps": l.RunningCode.OtherApps(),
+			"snapshots":     adminSnapshots(l, snaps[l.AppID]),
+			"first_seen_at": l.CreatedAt, "last_checkin_at": l.LastCheckinAt, "last_report_at": l.LastReportAt, "checked_at": l.CheckedAt,
+			"open_orders": open[l.AppID], "decisions": decided,
+			"admission": map[string]any{"state": string(l.Admission), "by": l.AdmissionBy, "at": l.AdmissionAt, "reason": l.AdmissionReason},
+		})
+	}
+	return out, nil
+}
+
+// adminSnapshots: the admin sees the prices before anybody can order at them.
 func adminSnapshots(l Listing, snaps map[string]SnapshotSize) []map[string]any {
 	out := []map[string]any{}
 	for _, sn := range snaps {
@@ -207,222 +162,129 @@ func adminSnapshots(l Listing, snaps map[string]SnapshotSize) []map[string]any {
 		}
 		out = append(out, map[string]any{
 			"name": sn.Name, "image_hash": sn.ImageHash, "cpu": sn.CPU, "mem_gb": sn.MemGB, "disk_gb": sn.DiskGB,
-			"hourly_micros": hourlyMicrosOf(sn, l),
+			"hourly_micros": appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate),
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i]["name"].(string) < out[j]["name"].(string) })
+	slices.SortFunc(out, func(x, y map[string]any) int { return strings.Compare(x["name"].(string), y["name"].(string)) })
 	return out
 }
 
-func hourlyMicrosOf(sn SnapshotSize, l Listing) any {
-	if l.State != ListingListed {
-		return 0
-	}
-	return costMicrosPerHour(sn, l)
-}
-
-func costMicrosPerHour(sn SnapshotSize, l Listing) int64 {
-	total, _ := checkedMinutesCost(sn.CPU, sn.MemGB, sn.DiskGB, 60, &l.Rate)
-	return total
-}
-
-func (b *Broker) runningCodeView(l Listing) []map[string]any {
-	releaseOf := map[string]string{}
+// runningCodeView is the newest start of each machine as the scan measured it,
+// also when it belongs to no release.
+func (b *Broker) runningCodeView(running appcode.Running) []map[string]any {
+	newest := (&appcode.List{}).Judge(running).Newest
 	if b.Approved != nil {
-		for _, seen := range b.Approved.Judge(l.RunningCode).Newest {
-			releaseOf[seen.Node] = seen.Release
-		}
-	}
-	if b.CodeUnchecked {
-		for _, n := range l.RunningCode.Nodes {
-			releaseOf[n.Signer] = codeUnchecked
-		}
+		newest = b.Approved.Judge(running).Newest
 	}
 	out := []map[string]any{}
-	for _, n := range l.RunningCode.Nodes {
-		if len(n.Starts) == 0 {
-			continue
-		}
-		newest := n.Starts[0]
-		for _, s := range n.Starts[1:] {
-			if s.At > newest.At {
-				newest = s
-			}
+	for _, s := range newest {
+		release := s.Release
+		if b.CodeUnchecked {
+			release = codeUnchecked
 		}
 		out = append(out, map[string]any{
-			"node": n.Signer, "at": newest.At, "result": newest.Result, "proven": newest.Proven,
-			"release": releaseOf[n.Signer], "compose_hash": newest.ComposeHash,
-			"images": newest.Images, "files": newest.Files,
+			"node": s.Node, "at": s.Start.At, "result": s.Start.Result, "proven": s.Start.Proven, "release": release,
+			"compose_hash": s.Start.ComposeHash, "images": s.Start.Images, "files": s.Start.Files,
 		})
 	}
 	return out
 }
 
-func decisionViews(ds []Decision) []map[string]any {
-	out := []map[string]any{}
-	for _, d := range ds {
-		out = append(out, map[string]any{
-			"at": d.At, "by": d.By, "action": d.Action, "reason": d.Reason, "owner": d.Owner,
-		})
-	}
-	return out
-}
-
-func (b *Broker) serveAdmit(w http.ResponseWriter, r *http.Request) {
-	b.serveAdmin(w, r, func(w http.ResponseWriter, r *http.Request, admin string) {
-		b.serveAdmitInner(w, r, admin)
-	})
-}
-
-func (b *Broker) serveAdmitInner(w http.ResponseWriter, r *http.Request, admin string) {
-	body, err := readAllLimit(r, userBodyLimit)
-	if err != nil {
-		if err == errBodyTooLarge {
-			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
-			return
-		}
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-		return
-	}
-	var sub admitBody
-	if strictDecode(body, &sub) != nil || sub.Owner == "" || !common.IsHexAddress(sub.Owner) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
-		return
-	}
-	appID := r.PathValue("app_id")
-	ctx := r.Context()
+// answerAdminEntry answers with the provider as it is after the decision.
+func (b *Broker) answerAdminEntry(ctx context.Context, w http.ResponseWriter, appID string) {
 	l, err := b.Store.GetListing(ctx, appID)
+	var entries []map[string]any
+	if err == nil {
+		entries, err = b.adminEntries(ctx, []Listing{*l})
+	}
 	if err != nil {
-		writeUserError(w, http.StatusNotFound, "not_found", nil)
-		return
-	}
-	if !l.CodeApproved && !b.CodeUnchecked {
-		writeUserError(w, http.StatusConflict, "code_not_approved", nil)
-		return
-	}
-	var owner common.Address
-	if b.OwnerReader != nil {
-		owner, err = b.OwnerReader.AppOwner(ctx, appID)
-		if err != nil {
-			if errors.Is(err, ErrAppNotVerified) {
-				writeUserError(w, http.StatusNotFound, "not_found", nil)
-				return
-			}
-			writeUserError(w, http.StatusServiceUnavailable, "registry_unavailable", nil)
-			return
-		}
-		if strings.ToLower(owner.Hex()) != strings.ToLower(sub.Owner) {
-			writeUserError(w, http.StatusConflict, "owner_changed", nil)
-			return
-		}
-	}
-	applied := false
-	if l.Admission != AdmissionAdmitted {
-		applied, err = b.Store.AdmitListing(ctx, appID, admin, strings.ToLower(owner.Hex()), b.Now().Unix())
-		if err != nil {
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return
-		}
-	}
-	if applied {
-		b.clearWaiting(appID)
-		fresh, err := b.Store.GetListing(ctx, appID)
-		if err == nil {
-			b.applyTrust(*fresh)
-		}
-	}
-	fresh, err := b.Store.GetListing(ctx, appID)
-	if err != nil {
+		zap.L().Error("could not read a provider for an admin", zap.String("app", appID), zap.Error(err))
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
 	}
-	b.answerAdminEntry(w, ctx, *fresh)
+	w.Write(writeJSON(http.StatusOK, entries[0]))
 }
 
-func (b *Broker) applyTrust(l Listing) {
-	if l.State == ListingListed {
-		b.SetTrustedApp(l.AppID)
-	} else {
-		b.UnsetTrustedApp(l.AppID)
+// providerOf reads the provider that an admin's request names, or answers.
+func (b *Broker) providerOf(w http.ResponseWriter, r *http.Request) *Listing {
+	l, err := b.Store.GetListing(r.Context(), r.PathValue("app_id"))
+	switch {
+	case isNotFound(err):
+		writeUserError(w, http.StatusNotFound, "not_found", nil)
+		return nil
+	case err != nil:
+		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		return nil
 	}
+	return l
 }
 
-func (b *Broker) answerAdminEntry(w http.ResponseWriter, ctx context.Context, l Listing) {
-	allSnaps, err := b.Store.AllProviderSnapshots(ctx)
-	if err != nil {
-		allSnaps = map[string]map[string]SnapshotSize{}
+// serveAdmit lets a provider in, for the owner that the admin saw: the registry
+// is asked at this moment, so nobody who took the app over since gets in.
+func (b *Broker) serveAdmit(w http.ResponseWriter, r *http.Request, admin string, body []byte) {
+	var sub struct {
+		Owner string `json:"owner"`
 	}
-	open := int64(0)
-	if counts, err := b.Store.OpenOrderCounts(ctx); err == nil {
-		open = counts[l.AppID]
-	}
-	decisions, _ := b.Store.ProviderDecisions(ctx, l.AppID, 20)
-	entry := b.adminEntry(ctx, l, allSnaps[l.AppID], open, decisions)
-	w.Write(writeJSON(http.StatusOK, entry))
-}
-
-func (b *Broker) serveStop(w http.ResponseWriter, r *http.Request) {
-	b.serveAdmin(w, r, func(w http.ResponseWriter, r *http.Request, admin string) {
-		b.serveStopInner(w, r, admin)
-	})
-}
-
-func (b *Broker) serveStopInner(w http.ResponseWriter, r *http.Request, admin string) {
-	body, err := readAllLimit(r, userBodyLimit)
-	if err != nil {
-		if err == errBodyTooLarge {
-			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
-			return
-		}
+	if strictDecode(body, &sub) != nil || !common.IsHexAddress(sub.Owner) {
 		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 		return
 	}
-	var sub stopBody
-	if strictDecode(body, &sub) != nil {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+	l := b.providerOf(w, r)
+	if l == nil {
 		return
 	}
-	if !validStopReason(sub.Reason) {
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+	if !l.CodeApproved {
+		writeUserError(w, http.StatusConflict, "code_not_approved", map[string]any{"note": l.CodeNote})
 		return
 	}
-	appID := r.PathValue("app_id")
-	ctx := r.Context()
-	if _, err := b.Store.GetListing(ctx, appID); err != nil {
+	owner, err := b.ownerOf(r.Context(), l.AppID, 0)
+	switch {
+	case errors.Is(err, ErrAppNotVerified):
 		writeUserError(w, http.StatusNotFound, "not_found", nil)
 		return
+	case err != nil:
+		zap.L().Warn("could not read a provider's owner for an admission", zap.String("app", l.AppID), zap.Error(err))
+		writeUserError(w, http.StatusServiceUnavailable, "registry_unavailable", nil)
+		return
+	case owner != common.HexToAddress(sub.Owner):
+		// The list shall name the new owner when the admin looks again.
+		go b.checkNow(context.WithoutCancel(r.Context()), l.AppID, "")
+		writeUserError(w, http.StatusConflict, "owner_changed", map[string]any{"owner": strings.ToLower(owner.Hex())})
+		return
 	}
-	applied := false
-	if l, err := b.Store.GetListing(ctx, appID); err == nil && l.Admission != AdmissionStopped {
-		applied, err = b.Store.StopListing(ctx, appID, admin, sub.Reason, b.Now().Unix())
-		if err != nil {
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return
-		}
-	}
-	if applied {
-		b.clearWaiting(appID)
-		fresh, err := b.Store.GetListing(ctx, appID)
-		if err == nil {
-			b.applyTrust(*fresh)
-		}
-	}
-	fresh, err := b.Store.GetListing(ctx, appID)
-	if err != nil {
+	ctx := context.WithoutCancel(r.Context())
+	if _, err := b.Store.AdmitListing(ctx, l.AppID, admin, strings.ToLower(owner.Hex()), b.Now().Unix()); err != nil {
+		zap.L().Error("could not store an admission", zap.String("app", l.AppID), zap.Error(err))
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
 	}
-	b.answerAdminEntry(w, ctx, *fresh)
+	b.waits(l.AppID, false)
+	b.answerAdminEntry(ctx, w, l.AppID)
+}
+
+// serveStop ends new orders at a provider. What runs there goes on.
+func (b *Broker) serveStop(w http.ResponseWriter, r *http.Request, admin string, body []byte) {
+	var sub struct {
+		Reason string `json:"reason"`
+	}
+	if strictDecode(body, &sub) != nil || !validStopReason(sub.Reason) {
+		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+		return
+	}
+	l := b.providerOf(w, r)
+	if l == nil {
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	if _, err := b.Store.StopListing(ctx, l.AppID, admin, sub.Reason, b.Now().Unix()); err != nil {
+		zap.L().Error("could not store a stop", zap.String("app", l.AppID), zap.Error(err))
+		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		return
+	}
+	b.waits(l.AppID, false)
+	b.answerAdminEntry(ctx, w, l.AppID)
 }
 
 func validStopReason(reason string) bool {
-	if len(reason) < 1 || len(reason) > 200 {
-		return false
-	}
-	for _, c := range reason {
-		if c < 0x20 || c == 0x7f {
-			return false
-		}
-	}
-	return true
+	return strings.TrimSpace(reason) != "" && utf8.RuneCountInString(reason) <= longestReason && !strings.ContainsFunc(reason, unicode.IsControl)
 }

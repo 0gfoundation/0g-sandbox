@@ -81,7 +81,7 @@ type e2eEnv struct {
 	userKeyHex      string
 	userAddr        common.Address
 	queueKey        string
-	voucherInterval time.Duration      // how often the generator fires
+	voucherInterval time.Duration     // how often the generator fires
 	cancel          context.CancelFunc // stops settler + generator
 	cfg             *config.Config
 	mainPrivKey     *ecdsa.PrivateKey // TEE/provider key; used to fund ephemeral accounts

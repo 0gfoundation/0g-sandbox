@@ -92,6 +92,18 @@ type Listing struct {
 	Version         int64
 }
 
+// ShownNote says why the state is what it is. RefreshNote alone is what the
+// last check found.
+func (l Listing) ShownNote() string {
+	switch {
+	case l.State == ListingStopped:
+		return l.AdmissionReason
+	case l.RefreshNote == "" && l.State == ListingPending && l.AdmissionOwner != "":
+		return noteOwnerChanged
+	}
+	return l.RefreshNote
+}
+
 type Decision struct {
 	ID     int64
 	AppID  string
@@ -116,6 +128,7 @@ type CheckWrite struct {
 	RunningCode  appcode.Running
 	CodeReadAt   int64
 	Snaps        []SnapshotSize
+	SnapsRead    bool // false keeps the stored ones
 	Note         string
 	State        ListingState
 	Suspended    bool
@@ -293,6 +306,7 @@ type Store interface {
 	StopListing(ctx context.Context, appID, by, reason string, at int64) (bool, error)
 	TouchCheckin(ctx context.Context, appID string, at int64) error
 	TouchReport(ctx context.Context, appID string, at int64) error
+	AddListing(ctx context.Context, l *Listing) error
 	MakeRoomForStranger(ctx context.Context, keepAppID string, max int) (string, error)
 	NeverAdmittedAppIDs(ctx context.Context) (map[string]bool, error)
 	DropSilentStrangers(ctx context.Context, silentBefore int64) (int64, error)

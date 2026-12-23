@@ -3,15 +3,15 @@
 //
 // Usage examples:
 //
-//	# SandboxServing impl (no constructor args)
-//	go run ./cmd/verify/ --contract 0x... --source contracts/src/SandboxServing.sol \
-//	  --source-key src/SandboxServing.sol --contract-name src/SandboxServing.sol:SandboxServing
+//   # SandboxServing impl (no constructor args)
+//   go run ./cmd/verify/ --contract 0x... --source contracts/src/SandboxServing.sol \
+//     --source-key src/SandboxServing.sol --contract-name src/SandboxServing.sol:SandboxServing
 //
-//	# UpgradeableBeacon (two address constructor args)
-//	go run ./cmd/verify/ --contract 0x... --source contracts/src/proxy/UpgradeableBeacon.sol \
-//	  --source-key src/proxy/UpgradeableBeacon.sol \
-//	  --contract-name src/proxy/UpgradeableBeacon.sol:UpgradeableBeacon \
-//	  --constructor-args <abi-encoded-hex>
+//   # UpgradeableBeacon (two address constructor args)
+//   go run ./cmd/verify/ --contract 0x... --source contracts/src/proxy/UpgradeableBeacon.sol \
+//     --source-key src/proxy/UpgradeableBeacon.sol \
+//     --contract-name src/proxy/UpgradeableBeacon.sol:UpgradeableBeacon \
+//     --constructor-args <abi-encoded-hex>
 package main
 
 import (
@@ -57,14 +57,14 @@ func standardJSONInput(sourceKey, sourceCode string) (string, error) {
 }
 
 func main() {
-	contractAddr := flag.String("contract", "", "deployed contract address (required)")
-	apiURL := flag.String("api", "https://chainscan-galileo.0g.ai/open/api", "Etherscan-compatible API URL")
-	sourcePath := flag.String("source", "contracts/src/SandboxServing.sol", "Solidity source file path on disk")
-	sourceKey := flag.String("source-key", "src/SandboxServing.sol", "source key in standard-JSON (compiler path)")
+	contractAddr := flag.String("contract",      "", "deployed contract address (required)")
+	apiURL       := flag.String("api",           "https://chainscan-galileo.0g.ai/open/api", "Etherscan-compatible API URL")
+	sourcePath   := flag.String("source",        "contracts/src/SandboxServing.sol", "Solidity source file path on disk")
+	sourceKey    := flag.String("source-key",    "src/SandboxServing.sol", "source key in standard-JSON (compiler path)")
 	contractName := flag.String("contract-name", "src/SandboxServing.sol:SandboxServing", "fully-qualified contract name")
-	compilerVer := flag.String("compiler", "v0.8.24+commit.e11b9ed9", "solc compiler version")
-	chainID := flag.String("chain-id", "16602", "chain ID")
-	apiKey := flag.String("apikey", "00", "API key (dummy value)")
+	compilerVer  := flag.String("compiler",      "v0.8.24+commit.e11b9ed9", "solc compiler version")
+	chainID      := flag.String("chain-id",      "16602", "chain ID")
+	apiKey       := flag.String("apikey",        "00", "API key (dummy value)")
 	constructorArgs := flag.String("constructor-args", "", "ABI-encoded constructor args (hex, no 0x); empty for no args")
 	flag.Parse()
 
@@ -99,17 +99,17 @@ func main() {
 	fmt.Printf("Submitting verification request...\n\n")
 
 	form := url.Values{}
-	form.Set("module", "contract")
-	form.Set("action", "verifysourcecode")
-	form.Set("apikey", *apiKey)
-	form.Set("chainid", *chainID)
+	form.Set("module",          "contract")
+	form.Set("action",          "verifysourcecode")
+	form.Set("apikey",          *apiKey)
+	form.Set("chainid",         *chainID)
 	form.Set("contractaddress", addr)
-	form.Set("codeformat", "solidity-standard-json-input")
-	form.Set("sourceCode", stdJSON)
-	form.Set("contractname", *contractName)
+	form.Set("codeformat",      "solidity-standard-json-input")
+	form.Set("sourceCode",      stdJSON)
+	form.Set("contractname",    *contractName)
 	form.Set("compilerversion", *compilerVer)
 	form.Set("optimizationUsed", "1")
-	form.Set("runs", "200")
+	form.Set("runs",            "200")
 	// Etherscan API uses a typo ("Arguements") — intentional
 	form.Set("constructorArguements", *constructorArgs)
 
@@ -119,7 +119,7 @@ func main() {
 		os.Exit(1)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept",       "application/json")
 
 	httpClient := &http.Client{Timeout: 60 * time.Second}
 	resp, err := httpClient.Do(req)

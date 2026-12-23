@@ -241,8 +241,8 @@ func TestAdminStopReasonRules(t *testing.T) {
 		t.Fatalf("good reason: %d %s", rec.Code, rec.Body.String())
 	}
 	l, _ := f.store.GetListing(context.Background(), "prov-p")
-	if l.State != ListingStopped || l.Admission != AdmissionStopped || l.RefreshNote != "enough" {
-		t.Fatalf("after stop: %s/%s note %q", l.State, l.Admission, l.RefreshNote)
+	if l.State != ListingStopped || l.Admission != AdmissionStopped || l.ShownNote() != "enough" {
+		t.Fatalf("after stop: %s/%s note %q", l.State, l.Admission, l.ShownNote())
 	}
 	if f.br.trustsApp("prov-p") {
 		t.Fatal("a stopped provider is still trusted")

@@ -20,9 +20,9 @@ func (b *Broker) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/listings", b.serveListingList)
 	mux.HandleFunc("POST /v1/checkin", b.serveCheckin)
-	mux.HandleFunc("GET /v1/admin/providers", b.serveAdminProviders)
-	mux.HandleFunc("POST /v1/admin/providers/{app_id}/admit", b.serveAdmit)
-	mux.HandleFunc("POST /v1/admin/providers/{app_id}/stop", b.serveStop)
+	mux.HandleFunc("GET /v1/admin/providers", b.adminRoute(b.serveAdminProviders))
+	mux.HandleFunc("POST /v1/admin/providers/{app_id}/admit", b.adminRoute(b.serveAdmit))
+	mux.HandleFunc("POST /v1/admin/providers/{app_id}/stop", b.adminRoute(b.serveStop))
 	mux.HandleFunc("POST /v1/usage", b.serveUsageReport)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`ok`))
@@ -360,8 +360,8 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 						zap.String("order", orderID), zap.Error(cerr))
 				}
 				b.Store.ReleaseOrderWork(context.WithoutCancel(ctx), orderID)
-				b.alertWarn(alert.KindStoppedMidCreate, "a provider was stopped while it answered a create",
-					map[string]any{"order": orderID, "provider": cand.AppID})
+				zap.L().Info("a provider was stopped or paused while it answered a create; its sandbox is deleted",
+					zap.String("order", orderID), zap.String("provider", cand.AppID))
 				tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: status, Error: "provider_stopped"})
 				continue
 			}
@@ -401,7 +401,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		newPrice := status == http.StatusConflict && isRateMismatch(respBody)
 		if newPrice {
 			priceChanged = true
-			b.refreshChangedPrice(ctx, cand.Listing)
+			b.refreshPrice(ctx, cand.AppID)
 		}
 		tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: status, Error: providerErrorField(respBody)})
 		if err := b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now); err != nil {
@@ -632,7 +632,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"key_id":       uc.key.KeyID,
 	}
 	start := strings.HasSuffix(forwardPath, "/start")
-	if start && listing.State == ListingSuspended && listing.CodeReadAt > 0 && !listing.CodeApproved {
+	if start && listing.CodeReadAt > 0 && !listing.CodeApproved {
 		writeUserError(w, http.StatusForbidden, "provider_code_not_approved", nil)
 		return
 	}

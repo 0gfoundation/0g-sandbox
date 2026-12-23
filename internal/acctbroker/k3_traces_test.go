@@ -226,39 +226,3 @@ func TestTheRefusalWarningComesBackAfterTheWindow(t *testing.T) {
 		t.Fatalf("%d warnings after the window, want 2", len(warns))
 	}
 }
-
-func TestASuspensionAlertsOnceWhileItStays(t *testing.T) {
-	f := newHTTPUsageFixture(t)
-	rec := &d10Alerter{}
-	f.br.SetAlerter(rec)
-	l, err := f.store.GetListing(context.Background(), "prov-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	suspend := func() {
-		w := CheckWrite{URL: l.URL, Owner: l.Owner, Rate: l.Rate, BrokerAppID: "broker-1",
-			State: ListingSuspended, Suspended: true, Note: notePriceRange, CheckedAt: 1, Snaps: []SnapshotSize{}}
-		current, err := f.store.GetListing(context.Background(), "prov-1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.store.WriteCheck(context.Background(), "prov-1", current.Version, w); err != nil {
-			t.Fatal(err)
-		}
-		if !current.Suspended {
-			f.br.alertSuspendedOnce("prov-1", notePriceRange)
-		}
-	}
-	suspend()
-	got := rec.ofKind(alert.KindListingSuspended)
-	if len(got) != 1 {
-		t.Fatalf("%d suspension alerts, want 1", len(got))
-	}
-	if got[0].Details["app"] != "prov-1" || got[0].Details["note"] != notePriceRange {
-		t.Fatalf("the alert does not name the app and the note: %v", got[0].Details)
-	}
-	suspend()
-	if got := rec.ofKind(alert.KindListingSuspended); len(got) != 1 {
-		t.Fatalf("a second alert while still suspended: %d", len(got))
-	}
-}

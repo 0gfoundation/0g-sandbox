@@ -131,7 +131,8 @@ func newListingFixture(t *testing.T, opts ...func(*Broker)) *listingFixture {
 				Rate:        appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 200, DiskGBKMinMicros: 300},
 				SealedOnly:  false,
 			}}},
-		Now: func() time.Time { return time.Unix(1800000000, 0) },
+		Now:           func() time.Time { return time.Unix(1800000000, 0) },
+		ownerCacheTTL: 10 * time.Minute,
 	}
 	br.Approved = e2ApprovedList(t)
 	br.CodeReader = &e2Code{running: e2RunningGood()}
@@ -257,8 +258,8 @@ func TestRefreshSuspendsOnOwnerChange(t *testing.T) {
 	if l.State != ListingPending || l.Admission != AdmissionPending {
 		t.Fatalf("state after owner change = %s/%s, want pending", l.State, l.Admission)
 	}
-	if l.RefreshNote != noteOwnerChanged {
-		t.Fatalf("note after owner change = %q", l.RefreshNote)
+	if l.ShownNote() != noteOwnerChanged {
+		t.Fatalf("note after owner change = %q", l.ShownNote())
 	}
 }
 

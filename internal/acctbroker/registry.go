@@ -47,12 +47,16 @@ func (c *ChainOwnerReader) AppOwner(ctx context.Context, appID string) (common.A
 		}
 		return common.Address{}, fmt.Errorf("tapp.GetAppInfo: %w", err)
 	}
+	if info.Owner == (common.Address{}) {
+		return common.Address{}, fmt.Errorf("%w: the registry names no owner", ErrAppNotVerified)
+	}
 	return info.Owner, nil
 }
 
+// isChainNotFound: the registry reverts for an app it does not know. "not found"
+// is what a node says that lags behind ("header not found"), so it is no answer.
 func isChainNotFound(err error) bool {
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") || strings.Contains(msg, "execution reverted") || strings.Contains(msg, "revert")
+	return strings.Contains(strings.ToLower(err.Error()), "revert")
 }
 
 func (c *ChainOwnerReader) Close() error {
@@ -123,7 +127,10 @@ type providerInfoBody struct {
 	} `json:"account"`
 }
 
-var providerImageHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var (
+	providerImageHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	providerPayout    = regexp.MustCompile(`^0x[0-9a-f]{40}$`)
+)
 
 func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error) {
 	var client *http.Client
@@ -169,11 +176,15 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 	if !appauth.KnownRegion(region) {
 		region = ""
 	}
+	payout := strings.ToLower(body.Account.Payout)
+	if !providerPayout.MatchString(payout) || common.HexToAddress(payout) == (common.Address{}) {
+		payout = ""
+	}
 	return &ProviderInfo{
 		BrokerAppID: body.Account.BrokerAppID,
 		Rate:        body.Account.Rate,
 		SealedOnly:  body.SealedOnly,
-		Payout:      body.Account.Payout,
+		Payout:      payout,
 		Region:      region,
 	}, nil
 }

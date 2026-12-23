@@ -3,7 +3,10 @@ package acctbroker
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
@@ -12,324 +15,417 @@ import (
 )
 
 var (
+	checkTotalLimit   = 30 * time.Second
+	checkSaveLimit    = 5 * time.Second
+	checkEvery        = 10 * time.Minute
 	codeGrace         = 10 * time.Minute
 	suspendAfterFails = 3
+
+	strangerSilence = 7 * 24 * time.Hour
+	strangerAlive   = 25 * time.Minute
 )
 
-type checkResult struct {
-	note       string
-	definite   bool
-	passing    bool
-	pendingNow bool
-	good       bool
-	info       *ProviderInfo
-	snaps      []SnapshotSize
-	code       string
-	codeNote   string
-	approved   bool
-	running    appcode.Running
-	readCode   bool
-	owner      string
-	urlTaken   bool
+// finding is what one check has read about a provider. What is nil or empty was
+// not read, and what is stored about it stays.
+type finding struct {
+	note     string // empty when all of it was read and is in order
+	definite bool   // the note is a fact about the provider, not a lookup that failed
+	owner    string
+	code     *codeReading
+	info     *ProviderInfo
+	snaps    []SnapshotSize
 }
 
-func (b *Broker) judgeCode(ctx context.Context, l Listing) (running appcode.Running, name string, why string, approved bool, readable bool) {
+func (f finding) good() bool    { return f.note == "" }
+func (f finding) passing() bool { return f.note != "" && !f.definite }
+
+type codeReading struct {
+	running  appcode.Running
+	at       int64
+	name     string
+	why      string
+	approved bool
+}
+
+func (b *Broker) judgeCode(running appcode.Running, at int64) *codeReading {
+	v := b.Approved.Judge(running)
+	return &codeReading{running: running, at: at, name: v.Name, why: v.Why, approved: v.Approved}
+}
+
+// readCode falls back on the last reading while that is younger than codeGrace.
+// Its age stays what it was, so the grace ends.
+func (b *Broker) readCode(ctx context.Context, l Listing) (*codeReading, error) {
+	now := b.Now().Unix()
 	if b.CodeUnchecked {
-		stored := l.RunningCode
-		return stored, codeUnchecked, "", true, true
+		return &codeReading{running: l.RunningCode, at: now, name: codeUnchecked, approved: true}, nil
 	}
-	read, err := b.CodeReader.RunningCode(ctx, l.AppID)
-	if err != nil {
-		if l.CodeReadAt > 0 && b.Now().Unix()-l.CodeReadAt < int64(codeGrace/time.Second) && len(l.RunningCode.Nodes) > 0 {
-			read = l.RunningCode
-		} else {
-			return appcode.Running{}, "", "", false, false
-		}
+	running, err := b.CodeReader.RunningCode(ctx, l.AppID)
+	if err == nil {
+		return b.judgeCode(running, now), nil
 	}
-	if len(read.Nodes) == 0 {
-		return read, "", "no machine", false, true
+	if errors.Is(err, ErrAppNotVerified) || len(l.RunningCode.Nodes) == 0 || now-l.CodeReadAt >= int64(codeGrace/time.Second) {
+		return nil, err
 	}
-	verdict := b.Approved.Judge(read)
-	if !verdict.Approved {
-		return read, "", verdict.Why, false, true
-	}
-	return read, verdict.Name, "", true, true
+	return b.judgeCode(l.RunningCode, l.CodeReadAt), nil
 }
 
-func (b *Broker) checkProvider(ctx context.Context, l Listing, url string) checkResult {
-	res := checkResult{}
-	resolved, err := b.resolveApp(ctx, l.AppID)
-	if errors.Is(err, ErrAppNotVerified) {
-		res.note, res.definite = noteUnverified, true
-		return res
+// inspect asks the scan, the registry and the provider, in this order, and stops
+// at the first thing that is wrong.
+func (b *Broker) inspect(ctx context.Context, l Listing, url string) finding {
+	var f finding
+	stop := func(note string, definite bool) finding {
+		f.note, f.definite = note, definite
+		return f
 	}
-	if err != nil {
-		res.note, res.passing = noteIdentityFailed, true
-		return res
+	id, err := b.resolveApp(ctx, l.AppID)
+	switch {
+	case errors.Is(err, ErrAppNotVerified):
+		return stop(noteUnverified, true)
+	case err != nil:
+		return stop(noteIdentityFailed, false)
 	}
-	running, code, codeNote, approved, readable := b.judgeCode(ctx, l)
-	res.running, res.code, res.codeNote, res.approved, res.readCode = running, code, codeNote, approved, readable
-	if !readable {
-		res.note, res.passing = noteCodeUnreadable, true
-		return res
+	f.code, err = b.readCode(ctx, l)
+	switch {
+	case errors.Is(err, ErrAppNotVerified):
+		return stop(noteUnverified, true)
+	case err != nil:
+		return stop(noteCodeUnreadable, false)
+	case !f.code.approved:
+		return stop(noteCodeNotApproved, true)
 	}
-	if !approved {
-		res.note, res.definite = noteCodeNotApproved, true
-		return res
+	owner, err := b.ownerOf(ctx, l.AppID, b.ownerCacheTTL)
+	switch {
+	case errors.Is(err, ErrAppNotVerified):
+		return stop(noteUnverified, true)
+	case err != nil:
+		return stop(noteOwnerUnreadable, false)
 	}
-	owner, err := b.currentOwner(ctx, l.AppID)
-	if err != nil {
-		if errors.Is(err, ErrAppNotVerified) {
-			res.note, res.definite = noteUnverified, true
-			return res
-		}
-		res.note, res.passing = noteOwnerUnreadable, true
-		return res
+	f.owner = strings.ToLower(owner.Hex())
+	f.info, err = b.InfoClient.FetchInfo(ctx, url, id.tlsPins)
+	switch {
+	case err != nil:
+		// It may have another TLS key now than the one that was looked up.
+		b.renewIdentity(l.AppID)
+		f.info = nil
+		return stop(noteUnreachable, false)
+	case f.info.BrokerAppID != b.AppID:
+		return stop(noteOtherBroker, true)
+	case !rateInRange(&f.info.Rate):
+		return stop(notePriceRange, true)
 	}
-	res.owner = strings.ToLower(owner.Hex())
-	if l.Admission == AdmissionAdmitted && l.AdmissionOwner != res.owner {
-		res.note, res.pendingNow = noteOwnerChanged, true
-		return res
+	if f.snaps, err = b.InfoClient.FetchSnapshots(ctx, url, id.tlsPins); err != nil {
+		return stop(noteUnreachable, false)
 	}
-	info, err := b.InfoClient.FetchInfo(ctx, url, resolved.tlsPins)
-	if err != nil {
-		res.note, res.passing = noteUnreachable, true
-		return res
-	}
-	res.info, res.urlTaken = info, true
-	if info.BrokerAppID != b.AppID {
-		res.note, res.definite = noteOtherBroker, true
-		return res
-	}
-	if !rateInRange(&info.Rate) {
-		res.note, res.definite = notePriceRange, true
-		return res
-	}
-	snaps, err := b.InfoClient.FetchSnapshots(ctx, url, resolved.tlsPins)
-	if err != nil {
-		res.note, res.passing = noteUnreachable, true
-		return res
-	}
-	res.snaps = snaps
-	res.good = true
-	return res
+	return f
 }
 
-func (b *Broker) checkWrite(l Listing, url string, res checkResult) CheckWrite {
-	w := CheckWrite{
+// storedAs is the row as it stands, for a write that changes a part of it.
+func storedAs(l Listing) CheckWrite {
+	return CheckWrite{
 		URL: l.URL, Owner: l.Owner, Payout: l.Payout, Region: l.Region,
 		Rate: l.Rate, SealedOnly: l.SealedOnly, BrokerAppID: l.BrokerAppID,
 		Code: l.Code, CodeNote: l.CodeNote, CodeApproved: l.CodeApproved,
 		RunningCode: l.RunningCode, CodeReadAt: l.CodeReadAt,
-		Note: l.RefreshNote, CheckedAt: b.Now().Unix(),
+		Note: l.RefreshNote, CheckedAt: l.CheckedAt,
+		State: l.State, Suspended: l.Suspended, Admission: l.Admission,
 	}
-	if res.good && res.info != nil {
-		w.Rate = res.info.Rate
-		w.SealedOnly = res.info.SealedOnly
-		w.BrokerAppID = res.info.BrokerAppID
-		w.Payout = res.info.Payout
-		w.Region = res.info.Region
+}
+
+func (w *CheckWrite) takeCode(c *codeReading) {
+	w.Code, w.CodeNote, w.CodeApproved = c.name, c.why, c.approved
+	w.RunningCode, w.CodeReadAt = c.running, c.at
+}
+
+// afterCheck is the row as a check leaves it. A url is what the provider says
+// it has moved to. fails counts the checks in a row that could not look, this
+// one included.
+func (b *Broker) afterCheck(l Listing, url string, f finding, fails int) CheckWrite {
+	w := storedAs(l)
+	w.Note, w.CheckedAt = f.note, b.Now().Unix()
+	if f.code != nil {
+		w.takeCode(f.code)
 	}
-	if res.urlTaken {
+	if f.owner != "" {
+		w.Owner = f.owner
+		if l.Admission == AdmissionAdmitted && !strings.EqualFold(l.AdmissionOwner, f.owner) {
+			w.Admission = AdmissionPending
+		}
+	}
+	if f.info != nil && url != "" {
 		w.URL = url
 	}
-	_ = url
-	if res.owner != "" {
-		w.Owner = res.owner
+	switch {
+	case f.good():
+		w.Rate, w.SealedOnly, w.BrokerAppID = f.info.Rate, f.info.SealedOnly, f.info.BrokerAppID
+		w.Payout, w.Region = f.info.Payout, f.info.Region
+		w.Snaps, w.SnapsRead = f.snaps, true
+		w.Suspended = false
+	case f.definite || fails >= suspendAfterFails:
+		w.Suspended = true
 	}
-	if res.readCode {
-		if res.running.Nodes != nil {
-			w.RunningCode = res.running
-			w.CodeReadAt = b.Now().Unix()
-		}
-		switch {
-		case res.approved:
-			w.Code, w.CodeNote, w.CodeApproved = res.code, "", true
-		default:
-			w.Code, w.CodeNote, w.CodeApproved = res.code, res.codeNote, false
-		}
-	}
-	admission := l.Admission
-	if admission == "" {
-		admission = AdmissionPending
-	}
-	suspended := l.Suspended
-	if res.pendingNow {
-		admission = AdmissionPending
-		suspended = false
-		w.Note = res.note
-	}
-	if res.definite {
-		suspended = true
-	} else if res.good {
-		suspended = false
-	} else if res.passing {
-		suspended = l.Suspended
-	}
-	w.Suspended = suspended
-	w.State = StateOf(admission, suspended)
-	if admission == AdmissionStopped {
-		w.Note = l.RefreshNote
-	} else if !res.pendingNow {
-		w.Note = res.note
-	}
-	w.Snaps = res.snaps
-	if res.pendingNow {
-		w.Admission = admission
-	}
+	w.State = StateOf(w.Admission, w.Suspended)
 	return w
 }
 
-var checkSaveLimit = 5 * time.Second
+// checkNow checks one provider, unless a check of it is under way. With a url
+// the provider is asked there, and the url is kept when it answered.
+func (b *Broker) checkNow(ctx context.Context, appID, url string) {
+	b.check(ctx, appID, url, true)
+}
 
-func (b *Broker) runCheckWithRetry(parent context.Context, l Listing, url string) {
-	ctx, cancel := context.WithTimeout(parent, checkTotalLimit)
-	defer cancel()
-	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(parent), checkSaveLimit)
-	defer saveCancel()
-	override := url != l.URL
-	for attempt := 0; attempt < 3; attempt++ {
-		res := b.checkProvider(ctx, l, url)
-		if res.passing && parent.Err() != nil {
-			return
-		}
-		applied, err := b.Store.WriteCheck(saveCtx, l.AppID, l.Version, b.checkWrite(l, url, res))
+// refreshPrice looks at a provider that has just refused a create at the stored
+// price. When it cannot look, that does not count: a few creates in one minute
+// would take the provider off the market.
+func (b *Broker) refreshPrice(ctx context.Context, appID string) {
+	b.check(ctx, appID, "", false)
+}
+
+func (b *Broker) check(ctx context.Context, appID, url string, failureCounts bool) {
+	if !b.claimCheck(appID, url) {
+		return
+	}
+	defer b.releaseCheck(appID)
+	for {
+		l, err := b.Store.GetListing(ctx, appID)
 		if err != nil {
-			zap.L().Warn("could not store a check outcome", zap.String("app", l.AppID), zap.Error(err))
+			zap.L().Warn("could not read a provider that was to be checked", zap.String("app", appID), zap.Error(err))
 			return
 		}
-		if !applied {
-			fresh, err := b.Store.GetListing(saveCtx, l.AppID)
-			if err != nil {
-				return
-			}
-			l = *fresh
-			if !override {
-				url = fresh.URL
-			}
-			continue
-		}
-		b.afterCheck(saveCtx, l, res)
-		fresh, err := b.Store.GetListing(saveCtx, l.AppID)
-		if err == nil && fresh.State == ListingListed {
-			b.SetTrustedApp(l.AppID)
-		} else if err == nil {
-			b.UnsetTrustedApp(l.AppID)
-		}
-		return
-	}
-	zap.L().Warn("a check could not store its outcome; the row kept changing", zap.String("app", l.AppID))
-}
-
-func (b *Broker) afterCheck(ctx context.Context, l Listing, res checkResult) {
-	if b.passingStreak(l.AppID, res.passing) >= suspendAfterFails && !l.Suspended && l.Admission != AdmissionStopped {
-		suspend := l
-		if fresh, err := b.Store.GetListing(ctx, l.AppID); err == nil {
-			suspend = *fresh
-		}
-		w := b.checkWrite(suspend, suspend.URL, checkResult{note: res.note, passing: true, definite: true,
-			running: res.running, readCode: true, approved: res.approved, code: res.code, codeNote: res.codeNote})
-		if applied, err := b.Store.WriteCheck(ctx, l.AppID, suspend.Version, w); applied {
-			b.alertSuspendedOnce(l.AppID, res.note)
-		} else if err != nil {
-			zap.L().Warn("could not store the third failure", zap.String("app", l.AppID), zap.Error(err))
-		}
-		return
-	}
-	if res.passing {
-		return
-	}
-	b.forgetListingFailures(l.AppID)
-	switch {
-	case res.pendingNow:
-		b.alertWaitsOnce(l.AppID, l.Owner, res.code, true)
-	case res.definite:
-		if l.Suspended {
+		b.checkRow(ctx, *l, url, failureCounts)
+		if url = b.urlLeftMeanwhile(appID); url == "" || url == l.URL {
 			return
 		}
-		b.alertSuspendedOnce(l.AppID, res.note)
 	}
-	if res.good && l.Admission == AdmissionPending && l.Admission != AdmissionStopped {
-		if b.AutoAdmit && res.approved {
-			owner := res.owner
-			if owner == "" {
-				owner = l.Owner
-			}
-			if applied, err := b.Store.AdmitListing(ctx, l.AppID, "auto", owner, b.Now().Unix()); err != nil {
-				zap.L().Warn("auto admit failed", zap.String("app", l.AppID), zap.Error(err))
-			} else if applied {
-				b.clearWaiting(l.AppID)
-			}
-		} else {
-			b.alertWaitsOnce(l.AppID, l.Owner, res.code, false)
-		}
-	}
-	b.noteNewOtherApps(l, res.running)
 }
 
-func (b *Broker) forgetListingFailures(appID string) {
+func (b *Broker) checkRow(ctx context.Context, l Listing, url string, failureCounts bool) {
+	where := l.URL
+	if url != "" {
+		where = url
+	}
+	limited, done := context.WithTimeout(ctx, checkTotalLimit)
+	f := b.inspect(limited, l, where)
+	done()
+	if f.passing() && (!failureCounts || ctx.Err() != nil) {
+		return
+	}
+	b.storeFinding(context.WithoutCancel(ctx), l, url, f)
+}
+
+// claimCheck is false while a check of the provider is under way. A url given
+// then is left for that check: a provider that has just moved must not wait for
+// its next check-in because the check of its old address still hangs.
+func (b *Broker) claimCheck(appID, url string) bool {
+	b.checksMu.Lock()
+	defer b.checksMu.Unlock()
+	if _, running := b.checks[appID]; running {
+		if url != "" {
+			b.checks[appID] = url
+		}
+		return false
+	}
+	if b.checks == nil {
+		b.checks = map[string]string{}
+	}
+	b.checks[appID] = ""
+	return true
+}
+
+func (b *Broker) urlLeftMeanwhile(appID string) string {
+	b.checksMu.Lock()
+	defer b.checksMu.Unlock()
+	url := b.checks[appID]
+	b.checks[appID] = ""
+	return url
+}
+
+func (b *Broker) releaseCheck(appID string) {
+	b.checksMu.Lock()
+	defer b.checksMu.Unlock()
+	delete(b.checks, appID)
+}
+
+func (b *Broker) storeFinding(ctx context.Context, l Listing, url string, f finding) {
+	ctx, done := context.WithTimeout(ctx, checkSaveLimit)
+	defer done()
+	fails := 0
+	if f.passing() {
+		fails = b.lookupFailures(l.AppID) + 1
+	}
+	for {
+		w := b.afterCheck(l, url, f, fails)
+		stored, err := b.Store.WriteCheck(ctx, l.AppID, l.Version, w)
+		if err != nil {
+			zap.L().Warn("could not store a check", zap.String("app", l.AppID), zap.Error(err))
+			return
+		}
+		if stored {
+			b.setLookupFailures(l.AppID, fails)
+			b.tellAdmin(ctx, l, w, f)
+			return
+		}
+		// An admin has decided in the meantime. What was read holds for the new row too.
+		fresh, err := b.Store.GetListing(ctx, l.AppID)
+		if err != nil {
+			zap.L().Warn("a provider went away during its check", zap.String("app", l.AppID), zap.Error(err))
+			return
+		}
+		l = *fresh
+	}
+}
+
+func (b *Broker) lookupFailures(appID string) int {
 	b.listingFailMu.Lock()
 	defer b.listingFailMu.Unlock()
-	delete(b.listingFails, appID)
+	return b.listingFails[appID]
 }
 
-func (b *Broker) passingStreak(appID string, passing bool) int {
+func (b *Broker) setLookupFailures(appID string, fails int) {
 	b.listingFailMu.Lock()
 	defer b.listingFailMu.Unlock()
-	if passing {
-		if b.listingFails == nil {
-			b.listingFails = map[string]int{}
-		}
-		b.listingFails[appID]++
-		return b.listingFails[appID]
+	if fails == 0 {
+		delete(b.listingFails, appID)
+		return
 	}
-	delete(b.listingFails, appID)
-	return 0
+	if b.listingFails == nil {
+		b.listingFails = map[string]int{}
+	}
+	b.listingFails[appID] = fails
 }
 
-func (b *Broker) alertSuspendedOnce(appID, note string) {
-	b.alertNow(alert.KindListingSuspended, "a provider was suspended", map[string]any{"app": appID, "note": note})
+// tellAdmin raises the alerts of one check. A provider that nobody has let in
+// can only say that it waits.
+func (b *Broker) tellAdmin(ctx context.Context, before Listing, after CheckWrite, f finding) {
+	appID, wasIn := before.AppID, before.Admission == AdmissionAdmitted
+	if wasIn && after.Suspended && !before.Suspended {
+		b.alertNow(alert.KindListingSuspended, "a provider was suspended",
+			map[string]any{"app": appID, "note": after.Note, "code_note": after.CodeNote})
+	}
+	if wasIn && f.code != nil && before.CodeReadAt > 0 {
+		if others := newOtherApps(before.RunningCode, f.code.running); len(others) > 0 {
+			b.alertNow(alert.KindProviderOtherApp, "a machine of a provider started another app",
+				map[string]any{"app": appID, "other": strings.Join(others, ", ")})
+		}
+	}
+	if after.Admission != AdmissionPending {
+		b.waits(appID, false)
+		return
+	}
+	if b.AutoAdmit && f.good() {
+		if _, err := b.Store.AdmitListing(ctx, appID, "auto", after.Owner, b.Now().Unix()); err != nil {
+			zap.L().Warn("could not admit a provider by itself", zap.String("app", appID), zap.Error(err))
+		}
+		return
+	}
+	if (wasIn || f.good()) && b.waits(appID, true) {
+		details := map[string]any{"app": appID, "owner": after.Owner, "code": after.Code}
+		if wasIn || before.AdmissionOwner != "" {
+			details["note"] = noteOwnerChanged
+		}
+		b.alertNow(alert.KindProviderWaits, "a provider is waiting for the admin to admit it", details)
+	}
 }
 
-func (b *Broker) alertWaitsOnce(appID, owner, code string, anotherOwner bool) {
+// waits notes whether a provider waits for the admin and tells whether that is new.
+func (b *Broker) waits(appID string, waiting bool) bool {
 	b.waitsMu.Lock()
+	defer b.waitsMu.Unlock()
+	if !waiting {
+		delete(b.waitsAlerted, appID)
+		return false
+	}
+	if b.waitsAlerted[appID] {
+		return false
+	}
 	if b.waitsAlerted == nil {
 		b.waitsAlerted = map[string]bool{}
 	}
-	if b.waitsAlerted[appID] {
-		b.waitsMu.Unlock()
-		return
-	}
 	b.waitsAlerted[appID] = true
-	b.waitsMu.Unlock()
-	details := map[string]any{"app": appID, "owner": owner, "code": code}
-	if anotherOwner {
-		details["note"] = noteOwnerChanged
-	}
-	b.alertNow(alert.KindProviderWaits, "a provider is waiting for the admin to admit it", details)
+	return true
 }
 
-func (b *Broker) clearWaiting(appID string) {
-	b.waitsMu.Lock()
-	delete(b.waitsAlerted, appID)
-	b.waitsMu.Unlock()
+func newOtherApps(before, now appcode.Running) []string {
+	known := before.OtherApps()
+	return slices.DeleteFunc(now.OtherApps(), func(app string) bool { return slices.Contains(known, app) })
 }
 
-func (b *Broker) noteNewOtherApps(l Listing, running appcode.Running) {
-	if running.Nodes == nil || l.CodeReadAt == 0 {
-		return
+// neverAdmitted: no admin has decided anything about this provider yet.
+func (l Listing) neverAdmitted() bool {
+	return l.Admission == AdmissionPending && l.AdmissionOwner == ""
+}
+
+func (l Listing) failing() bool {
+	return l.Suspended || l.RefreshNote != ""
+}
+
+// RefreshListings checks every provider that an admin has decided about.
+func (b *Broker) RefreshListings(ctx context.Context) error {
+	return b.checkAll(ctx, refreshMaxConcurrency, func(l Listing) bool { return !l.neverAdmitted() })
+}
+
+// RefreshFailingListings checks those of them again whose last check failed.
+func (b *Broker) RefreshFailingListings(ctx context.Context) error {
+	return b.checkAll(ctx, refreshMaxConcurrency, func(l Listing) bool {
+		return !l.neverAdmitted() && l.Admission != AdmissionStopped && l.failing()
+	})
+}
+
+// RefreshStrangers checks the providers that wait for their first admission, a
+// few at a time, so that one that hangs holds up nobody else. It leaves alone
+// those that no longer check in, and drops them after a week.
+func (b *Broker) RefreshStrangers(ctx context.Context) error {
+	now := b.Now()
+	if _, err := b.Store.DropSilentStrangers(ctx, now.Add(-strangerSilence).Unix()); err != nil {
+		zap.L().Warn("could not drop silent strangers", zap.Error(err))
 	}
-	known := map[string]bool{}
-	for _, n := range l.RunningCode.Nodes {
-		for _, o := range n.Others {
-			known[o] = true
-		}
+	return b.checkAll(ctx, strangerLaneLimit, func(l Listing) bool {
+		alive := l.LastCheckinAt > now.Add(-strangerAlive).Unix()
+		return l.neverAdmitted() && alive && (l.failing() || l.CheckedAt <= now.Add(-checkEvery).Unix())
+	})
+}
+
+func (b *Broker) checkAll(ctx context.Context, atOnce int, due func(Listing) bool) error {
+	listings, err := b.Store.ListListings(ctx)
+	if err != nil {
+		return err
 	}
-	for _, other := range running.OtherApps() {
-		if known[other] {
+	b.forgetDropped(listings)
+	slices.SortStableFunc(listings, func(x, y Listing) int { return int(x.CheckedAt - y.CheckedAt) })
+	places := make(chan struct{}, atOnce)
+	var wg sync.WaitGroup
+	for _, l := range listings {
+		if !due(l) {
 			continue
 		}
-		b.alertNow(alert.KindProviderOtherApp, "a machine of a provider started another app",
-			map[string]any{"app": l.AppID, "other": other})
+		places <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-places }()
+			defer func() {
+				if r := recover(); r != nil {
+					zap.L().Error("a check of a provider panicked", zap.String("app", l.AppID), zap.Any("panic", r))
+				}
+			}()
+			b.checkNow(ctx, l.AppID, "")
+		}()
 	}
+	wg.Wait()
+	return nil
+}
+
+// forgetDropped clears what is remembered about providers without a row.
+func (b *Broker) forgetDropped(listings []Listing) {
+	dropped := func(appID string) bool {
+		return !slices.ContainsFunc(listings, func(l Listing) bool { return l.AppID == appID })
+	}
+	b.listingFailMu.Lock()
+	maps.DeleteFunc(b.listingFails, func(appID string, _ int) bool { return dropped(appID) })
+	b.listingFailMu.Unlock()
+	b.waitsMu.Lock()
+	maps.DeleteFunc(b.waitsAlerted, func(appID string, _ bool) bool { return dropped(appID) })
+	b.waitsMu.Unlock()
 }
