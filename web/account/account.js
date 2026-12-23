@@ -1137,8 +1137,6 @@ async function openCreateDialog(offer) {
     env: '',
   };
   const chosenOffer = () => (offer && D.image === offer.snapshot ? offer : null);
-  const cheapest = () => cheapestOf(rows, D.image);
-  const currentProvider = () => chosenOffer() ?? cheapest();
 
   let close = null;
   let dialogClosed = false;
@@ -1159,8 +1157,14 @@ async function openCreateDialog(offer) {
   const envErr = el('div', { class: 'err' });
   const footArea = el('div', {});
 
+  const fitsSeal = (r) => D.sealed || !r.sealedOnly;
+  const cheapestFits = () => {
+    let best = null;
+    for (const r of rows) if (r.snapshot === D.image && fitsSeal(r) && (best === null || r.hourly < best.hourly)) best = r;
+    return best;
+  };
   const defaultPrice = () => {
-    const p = D.mode === 'this' && chosenOffer() ? chosenOffer().hourly : cheapest()?.hourly;
+    const p = D.mode === 'this' && chosenOffer() ? chosenOffer().hourly : cheapestFits()?.hourly;
     if (p === undefined || p === null) return '';
     return String(p / 1e6);
   };
@@ -1182,14 +1186,15 @@ async function openCreateDialog(offer) {
     if (thisOne) {
       providerChoices.append(make('this', `${thisOne.appId}${thisOne.region ? ` · ${thisOne.region}` : ''} · ${money(thisOne.hourly)} per hour`));
     }
-    providerChoices.append(make('cheapest', D.image ? `the cheapest that has this image (${money(cheapest().hourly)} per hour)` : 'the cheapest that has this image'));
-    const p = currentProvider();
-    const locked = p ? p.sealedOnly : false;
+    providerChoices.append(make('cheapest', D.image ? `the cheapest that has this image (${money(cheapestFits()?.hourly ?? 0)} per hour)` : 'the cheapest that has this image'));
+    const named = D.mode === 'this' ? thisOne : null;
+    const withImage = rows.filter((r) => r.snapshot === D.image);
+    const locked = named ? named.sealedOnly : withImage.length > 0 && withImage.every((r) => r.sealedOnly);
     sealedCheck.disabled = locked;
     sealedCheck.checked = locked || D.sealed;
     if (locked) { D.sealed = true; }
     sealedHint.textContent = locked
-      ? 'This provider takes only sealed sandboxes.'
+      ? (named ? 'This provider takes only sealed sandboxes.' : 'Everybody who has this image takes only sealed sandboxes.')
       : 'Nobody can open a shell in a sealed sandbox, neither you nor the provider.';
   };
   imageSel.append(el('option', { value: '', text: 'Choose an image', disabled: true }));
@@ -1197,17 +1202,21 @@ async function openCreateDialog(offer) {
   imageSel.value = D.image;
   imageSel.addEventListener('change', () => {
     D.image = imageSel.value;
-    const c = cheapest();
+    const c = cheapestFits();
     sizeLineEl.textContent = c ? sizeLine(c) : 'no provider has this image';
     syncProvider();
     if (!D.priceDirty) { D.price = defaultPrice(); priceInput.value = D.price; }
   });
   if (D.image) {
-    const c = cheapest();
+    const c = cheapestFits();
     sizeLineEl.textContent = c ? sizeLine(c) : '';
   }
   nameInput.addEventListener('input', () => { D.name = nameInput.value; });
-  sealedCheck.addEventListener('change', () => { D.sealed = sealedCheck.checked; });
+  sealedCheck.addEventListener('change', () => {
+    D.sealed = sealedCheck.checked;
+    syncProvider();
+    if (!D.priceDirty) { D.price = defaultPrice(); priceInput.value = D.price; }
+  });
   priceInput.addEventListener('input', () => { D.price = priceInput.value; D.priceDirty = true; });
   portsInput.addEventListener('input', () => { D.ports = portsInput.value; });
   envInput.addEventListener('input', () => { D.env = envInput.value; });
@@ -1266,7 +1275,7 @@ async function openCreateDialog(offer) {
       const entry = {
         id: randNonce(),
         name: D.name || 'New sandbox',
-        size: sizeLine(cheapest()),
+        size: sizeLine(cheapestFits() ?? {}),
         price: `${money(check.priceMicros)} per hour`,
         error: null,
       };
