@@ -22,6 +22,9 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/listings/{app_id}", b.serveDelisting)
 	mux.HandleFunc("GET /v1/listings", b.serveListingList)
 	mux.HandleFunc("POST /v1/checkin", b.serveCheckin)
+	mux.HandleFunc("GET /v1/admin/providers", b.serveAdminProviders)
+	mux.HandleFunc("POST /v1/admin/providers/{app_id}/admit", b.serveAdmit)
+	mux.HandleFunc("POST /v1/admin/providers/{app_id}/stop", b.serveStop)
 	mux.HandleFunc("POST /v1/usage", b.serveUsageReport)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`ok`))
@@ -314,6 +317,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	var tried []createTry
 	priceChanged := false
 	for _, cand := range cands {
+		if fresh, err := b.Store.GetListing(ctx, cand.AppID); err != nil || fresh.State != ListingListed {
+			tried = append(tried, createTry{ProviderAppID: cand.AppID, Error: "provider_not_listed"})
+			continue
+		}
 		cost, costOK := checkedPrecheckCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
 		orderID := b.orderIDs()
 		order := &Order{
@@ -387,6 +394,17 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 					"sandbox": map[string]any{"cpu": pr.CPU, "mem_gb": pr.Memory, "disk_gb": pr.Disk},
 					"order":   map[string]any{"cpu": cand.CPU, "mem_gb": cand.MemGB, "disk_gb": cand.DiskGB},
 				}), http.StatusConflict
+			}
+			if fresh, ferr := b.Store.GetListing(ctx, cand.AppID); ferr != nil || fresh.State != ListingListed {
+				if cerr := b.Store.AbandonPlacingWithDelete(context.WithoutCancel(ctx), orderID, now, cand.AppID, pr.ID, payload); cerr != nil {
+					zap.L().Warn("could not abandon the order of a provider stopped mid-create; the reaper settles it",
+						zap.String("order", orderID), zap.Error(cerr))
+				}
+				b.Store.ReleaseOrderWork(context.WithoutCancel(ctx), orderID)
+				b.alertWarn(alert.KindStoppedMidCreate, "a provider was stopped while it answered a create",
+					map[string]any{"order": orderID, "provider": cand.AppID})
+				tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: status, Error: "provider_stopped"})
+				continue
 			}
 			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, cand.CPU, cand.MemGB, cand.DiskGB, cand.Rate); err != nil {
 				var taken SandboxTakenError

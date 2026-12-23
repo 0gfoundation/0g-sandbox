@@ -55,11 +55,6 @@ func newE4Fixture(t *testing.T) *e4Fixture {
 func (f *e4Fixture) e4wired(t *testing.T, appID string, admit bool, mut ...func(*Listing)) {
 	t.Helper()
 	f.wired(t, appID, false)
-	l, err := f.store.GetListing(context.Background(), appID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = l
 	e3Insert(t, &f.e2Fixture, appID, mut...)
 	if admit {
 		owner := strings.ToLower(f.owners.owners[appID].Hex())
@@ -143,7 +138,9 @@ func TestAdminWhoAsksForWhat(t *testing.T) {
 	}
 
 	f := newE4Fixture(t)
-	rec := f.adminReq(t, nil, http.MethodGet, "/v1/admin/providers", nil)
+	req, _ := http.NewRequest(http.MethodGet, "/v1/admin/providers", nil)
+	rec := httptest.NewRecorder()
+	f.br.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no signature: %d", rec.Code)
 	}

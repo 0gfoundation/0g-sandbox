@@ -299,6 +299,8 @@ type Store interface {
 	DropSilentStrangers(ctx context.Context, silentBefore int64) (int64, error)
 	InsertProviderDecision(ctx context.Context, d Decision) error
 	ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error)
+	AllProviderDecisions(ctx context.Context, limit int) (map[string][]Decision, error)
+	OpenOrderCounts(ctx context.Context) (map[string]int64, error)
 	SetListingState(ctx context.Context, appID string, state ListingState) error
 	SetListingRefreshNote(ctx context.Context, appID string, note string) error
 	UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error)

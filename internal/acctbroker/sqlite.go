@@ -999,6 +999,44 @@ func (s *SQLiteStore) DropSilentStrangers(ctx context.Context, silentBefore int6
 	return int64(len(victims)), nil
 }
 
+func (s *SQLiteStore) AllProviderDecisions(ctx context.Context, limit int) (map[string][]Decision, error) {
+	rows, err := s.query(ctx, `SELECT id,app_id,at,by,action,reason,owner FROM provider_decisions
+		WHERE id IN (SELECT id FROM (SELECT id, app_id, ROW_NUMBER() OVER (PARTITION BY app_id ORDER BY id DESC) rn
+			FROM provider_decisions) WHERE rn <= ?) ORDER BY app_id, id DESC`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]Decision{}
+	for rows.Next() {
+		var d Decision
+		if err := rows.Scan(&d.ID, &d.AppID, &d.At, &d.By, &d.Action, &d.Reason, &d.Owner); err != nil {
+			return nil, err
+		}
+		out[d.AppID] = append(out[d.AppID], d)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) OpenOrderCounts(ctx context.Context) (map[string]int64, error) {
+	rows, err := s.query(ctx, `SELECT provider_app_id, COUNT(*) FROM orders
+		WHERE state IN ('placing','open') GROUP BY provider_app_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var appID string
+		var n int64
+		if err := rows.Scan(&appID, &n); err != nil {
+			return nil, err
+		}
+		out[appID] = n
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error) {
 	rows, err := s.query(ctx, `SELECT id,app_id,at,by,action,reason,owner FROM provider_decisions WHERE app_id=? ORDER BY id DESC LIMIT ?`, appID, limit)
 	if err != nil {

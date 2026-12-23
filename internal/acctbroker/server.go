@@ -298,6 +298,9 @@ type Broker struct {
 	checkInFlight       sync.Map
 	waitsMu             sync.Mutex
 	waitsAlerted        map[string]bool
+	adminMu             sync.Mutex
+	adminOwner          common.Address
+	adminOwnerAt        time.Time
 
 	reportTurnsMu         sync.Mutex
 	reportTurns           map[string]reportTurn
