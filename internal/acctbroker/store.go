@@ -3,17 +3,19 @@ package acctbroker
 import (
 	"context"
 
-	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 )
 
 type ListingState string
 
 type SnapshotSize struct {
-	Name   string `json:"name"`
-	State  string `json:"state"`
-	CPU    int64  `json:"cpu"`
-	MemGB  int64  `json:"mem"`
-	DiskGB int64  `json:"disk"`
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	CPU       int64  `json:"cpu"`
+	MemGB     int64  `json:"mem"`
+	DiskGB    int64  `json:"disk"`
+	ImageHash string `json:"image_hash"`
 }
 
 const (
@@ -21,7 +23,30 @@ const (
 	ListingListed    ListingState = "listed"
 	ListingSuspended ListingState = "suspended"
 	ListingRemoved   ListingState = "removed"
+	ListingStopped   ListingState = "stopped"
 )
+
+type ListingAdmission string
+
+const (
+	AdmissionPending  ListingAdmission = "pending"
+	AdmissionAdmitted ListingAdmission = "admitted"
+	AdmissionStopped  ListingAdmission = "stopped"
+)
+
+func StateOf(admission ListingAdmission, suspended bool) ListingState {
+	switch admission {
+	case AdmissionStopped:
+		return ListingStopped
+	}
+	if suspended {
+		return ListingSuspended
+	}
+	if admission == AdmissionPending {
+		return ListingPending
+	}
+	return ListingListed
+}
 
 type OrderState string
 
@@ -49,6 +74,53 @@ type Listing struct {
 	CreatedAt     int64
 	UpdatedAt     int64
 	RefreshNote   string
+
+	Admission       ListingAdmission
+	AdmissionBy     string
+	AdmissionAt     int64
+	AdmissionReason string
+	AdmissionOwner  string
+	Suspended       bool
+	Code            string
+	CodeNote        string
+	CodeApproved    bool
+	RunningCode     appcode.Running
+	CodeReadAt      int64
+	Region          string
+	LastCheckinAt   int64
+	LastReportAt    int64
+	CheckedAt       int64
+	Version         int64
+}
+
+type Decision struct {
+	ID     int64
+	AppID  string
+	At     int64
+	By     string
+	Action string
+	Reason string
+	Owner  string
+}
+
+type CheckWrite struct {
+	URL         string
+	Owner       string
+	Payout      string
+	Region      string
+	Rate        appauth.Rate
+	SealedOnly  bool
+	BrokerAppID string
+	Code        string
+	CodeNote    string
+	CodeApproved bool
+	RunningCode appcode.Running
+	CodeReadAt  int64
+	Snaps       []SnapshotSize
+	Note        string
+	State       ListingState
+	Suspended   bool
+	CheckedAt   int64
 }
 
 type Order struct {
@@ -216,6 +288,13 @@ func StateMovesForward(from, to OrderState) bool {
 type Store interface {
 	Migrate() error
 	UpsertListing(ctx context.Context, l *Listing) error
+	WriteCheck(ctx context.Context, appID string, fromVersion int64, w CheckWrite) (bool, error)
+	AdmitListing(ctx context.Context, appID, by, owner string, at int64) (bool, error)
+	StopListing(ctx context.Context, appID, by, reason string, at int64) (bool, error)
+	TouchCheckin(ctx context.Context, appID string, at int64) error
+	TouchReport(ctx context.Context, appID string, at int64) error
+	InsertProviderDecision(ctx context.Context, d Decision) error
+	ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error)
 	SetListingState(ctx context.Context, appID string, state ListingState) error
 	SetListingRefreshNote(ctx context.Context, appID string, note string) error
 	UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error)

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 )
 
@@ -118,7 +117,7 @@ func TestOldDatabaseBecomesPendingOnce(t *testing.T) {
 			t.Fatalf("pass %d: %d rows, want 3 (the removed one stays)", pass, i)
 		}
 		wantApps := [3]string{"old-listed", "old-removed", "old-suspended"}
-		wantStates := [3]string{ListingPending, ListingPending, ListingPending}
+		wantStates := [3]string{string(ListingPending), string(ListingPending), string(ListingPending)}
 		for j := range wantApps {
 			if suspended[j] != wantApps[j] || states[j] != wantStates[j] {
 				t.Fatalf("pass %d row %d = (%s,%s), want (%s,%s)",

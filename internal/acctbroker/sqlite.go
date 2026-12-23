@@ -520,6 +520,57 @@ var migrations = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_sent_age ON account_outbox(sent_at) WHERE sent_at>0`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_refused_age ON account_outbox(created_at) WHERE never_resend=1`,
+	`CREATE TABLE IF NOT EXISTS provider_decisions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		app_id TEXT NOT NULL,
+		at INTEGER NOT NULL,
+		by TEXT NOT NULL,
+		action TEXT NOT NULL,
+		reason TEXT NOT NULL,
+		owner TEXT NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS provider_decisions_app ON provider_decisions(app_id, id)`,
+}
+
+var entryListingColumns = []string{
+	`ALTER TABLE listings ADD COLUMN admission TEXT NOT NULL DEFAULT 'pending'`,
+	`ALTER TABLE listings ADD COLUMN admission_by TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE listings ADD COLUMN admission_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN admission_reason TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE listings ADD COLUMN admission_owner TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE listings ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN code TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE listings ADD COLUMN code_note TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE listings ADD COLUMN code_approved INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN running_code TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE listings ADD COLUMN code_read_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN region TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE listings ADD COLUMN last_checkin_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN last_report_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE listings ADD COLUMN version INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE provider_snapshots ADD COLUMN image_hash TEXT NOT NULL DEFAULT ''`,
+	`CREATE INDEX IF NOT EXISTS listings_never_admitted ON listings(admission, last_checkin_at)`,
+}
+
+func (s *SQLiteStore) addEntryColumns() error {
+	anyColumnAdded := false
+	for _, m := range entryListingColumns {
+		if _, err := s.db.Exec(m); err != nil {
+			if !strings.Contains(err.Error(), "duplicate column name") {
+				return err
+			}
+			continue
+		}
+		if strings.Contains(m, "ADD COLUMN") {
+			anyColumnAdded = true
+		}
+	}
+	if !anyColumnAdded {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE listings SET state='pending', suspended=0`)
+	return err
 }
 
 // addChargedColumn marks what a database from before the column has charged,
@@ -569,14 +620,25 @@ func (s *SQLiteStore) Migrate() error {
 	if err := s.addRefusedItemsColumn(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	if err := s.addEntryColumns(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
 	s.QueryCountReset()
 	return nil
 }
 
 func (s *SQLiteStore) UpsertListing(ctx context.Context, l *Listing) error {
-	_, err := s.exec(ctx, `INSERT INTO listings
-		(app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	if l.Admission == "" {
+		l.Admission = AdmissionPending
+	}
+	running, err := json.Marshal(l.RunningCode)
+	if err != nil {
+		return err
+	}
+	_, err = s.exec(ctx, `INSERT INTO listings
+		(app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,
+		admission,admission_by,admission_at,admission_reason,admission_owner,suspended,code,code_note,code_approved,running_code,code_read_at,region,last_checkin_at,last_report_at,checked_at,version)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(app_id) DO UPDATE SET
 		url=excluded.url, registry=excluded.registry, payout=excluded.payout,
 		chain_id=excluded.chain_id, owner=excluded.owner, nonce=excluded.nonce,
@@ -586,10 +648,13 @@ func (s *SQLiteStore) UpsertListing(ctx context.Context, l *Listing) error {
 		disk_gb_kmin_micros=excluded.disk_gb_kmin_micros,
 		sealed_only=excluded.sealed_only, broker_app_id=excluded.broker_app_id,
 		first_listed_at=excluded.first_listed_at,
-		updated_at=excluded.updated_at`,
+		updated_at=excluded.updated_at, version=version+1`,
 		l.AppID, l.URL, l.Registry, l.Payout, l.ChainID, l.Owner, l.Nonce, l.ExpiresAt, string(l.State),
 		l.Rate.CPUKSecMicros, l.Rate.MemGBKSecMicros, l.Rate.DiskGBKMinMicros,
-		boolInt(l.SealedOnly), l.BrokerAppID, l.FirstListedAt, l.CreatedAt, l.UpdatedAt)
+		boolInt(l.SealedOnly), l.BrokerAppID, l.FirstListedAt, l.CreatedAt, l.UpdatedAt,
+		string(l.Admission), l.AdmissionBy, l.AdmissionAt, l.AdmissionReason, l.AdmissionOwner,
+		boolInt(l.Suspended), l.Code, l.CodeNote, boolInt(l.CodeApproved), string(running),
+		l.CodeReadAt, l.Region, l.LastCheckinAt, l.LastReportAt, l.CheckedAt, l.Version)
 	return err
 }
 
@@ -689,12 +754,162 @@ func replaceSnapshotsTx(ctx context.Context, tx *sql.Tx, appID string, snaps []S
 		return err
 	}
 	for _, sn := range snaps {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb) VALUES (?,?,?,?,?)`,
-			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO provider_snapshots (provider_app_id,name,cpu,mem_gb,disk_gb,image_hash) VALUES (?,?,?,?,?,?)`,
+			appID, sn.Name, sn.CPU, sn.MemGB, sn.DiskGB, sn.ImageHash); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *SQLiteStore) WriteCheck(ctx context.Context, appID string, fromVersion int64, w CheckWrite) (bool, error) {
+	kept, _, _ := prepareSnapshots(w.Snaps)
+	running, err := json.Marshal(w.RunningCode)
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE listings SET
+		url=?, owner=?, payout=?, region=?, cpu_ksec_micros=?, mem_gb_ksec_micros=?, disk_gb_kmin_micros=?,
+		sealed_only=?, broker_app_id=?, code=?, code_note=?, code_approved=?, running_code=?, code_read_at=?,
+		refresh_note=?, state=?, suspended=?, checked_at=?, updated_at=?,
+		first_listed_at=CASE WHEN ?='listed' AND first_listed_at=0 THEN ? ELSE first_listed_at END,
+		version=version+1
+		WHERE app_id=? AND version=?`,
+		w.URL, w.Owner, w.Payout, w.Region, w.Rate.CPUKSecMicros, w.Rate.MemGBKSecMicros, w.Rate.DiskGBKMinMicros,
+		boolInt(w.SealedOnly), w.BrokerAppID, w.Code, w.CodeNote, boolInt(w.CodeApproved), string(running), w.CodeReadAt,
+		w.Note, string(w.State), boolInt(w.Suspended), w.CheckedAt, w.CheckedAt,
+		string(w.State), w.CheckedAt, appID, fromVersion)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if err := replaceSnapshotsTx(ctx, tx, appID, kept); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *SQLiteStore) insertDecisionTx(ctx context.Context, tx *sql.Tx, d Decision, keep int) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO provider_decisions (app_id,at,by,action,reason,owner) VALUES (?,?,?,?,?,?)`,
+		d.AppID, d.At, d.By, d.Action, d.Reason, d.Owner); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM provider_decisions WHERE app_id=? AND id NOT IN
+		(SELECT id FROM provider_decisions WHERE app_id=? ORDER BY id DESC LIMIT ?)`, d.AppID, d.AppID, keep)
+	return err
+}
+
+func (s *SQLiteStore) AdmitListing(ctx context.Context, appID, by, owner string, at int64) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE listings SET
+		admission='admitted', admission_by=?, admission_at=?, admission_reason='', admission_owner=?,
+		state=CASE WHEN suspended THEN 'suspended' ELSE 'listed' END,
+		first_listed_at=CASE WHEN suspended THEN first_listed_at WHEN first_listed_at=0 THEN ? ELSE first_listed_at END,
+		updated_at=?, version=version+1
+		WHERE app_id=? AND admission!='admitted'`, by, at, owner, at, at, appID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if err := s.insertDecisionTx(ctx, tx, Decision{AppID: appID, At: at, By: by, Action: "admit", Owner: owner}, 20); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *SQLiteStore) StopListing(ctx context.Context, appID, by, reason string, at int64) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE listings SET
+		admission='stopped', admission_by=?, admission_at=?, admission_reason=?, admission_owner=admission_owner,
+		state='stopped', refresh_note=?, updated_at=?, version=version+1
+		WHERE app_id=? AND admission!='stopped'`, by, at, reason, reason, at, appID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	if err := s.insertDecisionTx(ctx, tx, Decision{AppID: appID, At: at, By: by, Action: "stop", Reason: reason}, 20); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *SQLiteStore) TouchCheckin(ctx context.Context, appID string, at int64) error {
+	_, err := s.exec(ctx, `UPDATE listings SET last_checkin_at=? WHERE app_id=?`, at, appID)
+	return err
+}
+
+func (s *SQLiteStore) TouchReport(ctx context.Context, appID string, at int64) error {
+	_, err := s.exec(ctx, `UPDATE listings SET last_report_at=? WHERE app_id=?`, at, appID)
+	return err
+}
+
+func (s *SQLiteStore) InsertProviderDecision(ctx context.Context, d Decision) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.insertDecisionTx(ctx, tx, d, 20); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error) {
+	rows, err := s.query(ctx, `SELECT id,app_id,at,by,action,reason,owner FROM provider_decisions WHERE app_id=? ORDER BY id DESC LIMIT ?`, appID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Decision
+	for rows.Next() {
+		var d Decision
+		if err := rows.Scan(&d.ID, &d.AppID, &d.At, &d.By, &d.Action, &d.Reason, &d.Owner); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 func boolInt(b bool) int64 {
@@ -706,10 +921,15 @@ func boolInt(b bool) int64 {
 
 func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing, error) {
 	l := &Listing{}
-	var sealed int64
+	var sealed, suspended, codeApproved int64
+	var running string
+	var admission string
 	err := row.Scan(&l.AppID, &l.URL, &l.Registry, &l.Payout, &l.ChainID, &l.Owner, &l.Nonce, &l.ExpiresAt, &l.State,
 		&l.Rate.CPUKSecMicros, &l.Rate.MemGBKSecMicros, &l.Rate.DiskGBKMinMicros,
-		&sealed, &l.BrokerAppID, &l.FirstListedAt, &l.CreatedAt, &l.UpdatedAt, &l.RefreshNote)
+		&sealed, &l.BrokerAppID, &l.FirstListedAt, &l.CreatedAt, &l.UpdatedAt, &l.RefreshNote,
+		&admission, &l.AdmissionBy, &l.AdmissionAt, &l.AdmissionReason, &l.AdmissionOwner,
+		&suspended, &l.Code, &l.CodeNote, &codeApproved, &running, &l.CodeReadAt, &l.Region,
+		&l.LastCheckinAt, &l.LastReportAt, &l.CheckedAt, &l.Version)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -717,10 +937,21 @@ func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing
 		return nil, err
 	}
 	l.SealedOnly = sealed != 0
+	l.Suspended = suspended != 0
+	l.CodeApproved = codeApproved != 0
+	if admission == "" {
+		admission = string(AdmissionPending)
+	}
+	l.Admission = ListingAdmission(admission)
+	if running != "" {
+		if err := json.Unmarshal([]byte(running), &l.RunningCode); err != nil {
+			return nil, err
+		}
+	}
 	return l, nil
 }
 
-const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,refresh_note`
+const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,refresh_note,admission,admission_by,admission_at,admission_reason,admission_owner,suspended,code,code_note,code_approved,running_code,code_read_at,region,last_checkin_at,last_report_at,checked_at,version`
 
 func (s *SQLiteStore) GetListing(ctx context.Context, appID string) (*Listing, error) {
 	rows, err := s.query(ctx, `SELECT `+listingCols+` FROM listings WHERE app_id=?`, appID)
@@ -796,7 +1027,7 @@ func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string
 }
 
 func (s *SQLiteStore) AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT provider_app_id,name,cpu,mem_gb,disk_gb FROM provider_snapshots`)
+	rows, err := s.db.QueryContext(ctx, `SELECT provider_app_id,name,cpu,mem_gb,disk_gb,image_hash FROM provider_snapshots`)
 	if err != nil {
 		return nil, err
 	}
@@ -805,7 +1036,7 @@ func (s *SQLiteStore) AllProviderSnapshots(ctx context.Context) (map[string]map[
 	for rows.Next() {
 		var appID string
 		var sn SnapshotSize
-		if err := rows.Scan(&appID, &sn.Name, &sn.CPU, &sn.MemGB, &sn.DiskGB); err != nil {
+		if err := rows.Scan(&appID, &sn.Name, &sn.CPU, &sn.MemGB, &sn.DiskGB, &sn.ImageHash); err != nil {
 			return nil, err
 		}
 		if out[appID] == nil {
