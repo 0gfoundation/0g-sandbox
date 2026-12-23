@@ -179,6 +179,13 @@ func m1Run(t *testing.T, minutes, atOnce int, accounts []*m1Account) *m1Service 
 
 func m1RunWith(t *testing.T, minutes, atOnce, itemsPerCall int, accounts []*m1Account) *m1Service {
 	t.Helper()
+	charges := 0
+	for _, a := range accounts {
+		charges += a.sandboxes * max(minutes-a.from, 0)
+	}
+	if raceDetector && charges > 2500 {
+		t.Skipf("%d charges take minutes with the race detector; the smaller runs and the other tests of the outbox go through the same code", charges)
+	}
 	var svc *m1Service
 	synctest.Test(t, func(t *testing.T) {
 		_, store := k1OpenStore(t)
