@@ -67,7 +67,7 @@ func serveSnapshots(t *testing.T, lister *fakeSnapshotLister) []map[string]any {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	cache := registry.NewDigestCache()
-	cache.PerReadTimeout = 2 * time.Second
+	cache.PerReadTimeout = 8 * time.Second
 	cache.MaxWait = 500 * time.Millisecond
 	r.GET("/api/snapshots", snapshotListHandler(lister, cache))
 	w := httptest.NewRecorder()

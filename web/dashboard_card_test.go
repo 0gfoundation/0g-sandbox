@@ -208,7 +208,7 @@ func TestDashboardAccountCardDefaultsAndRefresh(t *testing.T) {
 	if after == nil {
 		t.Fatal("the failed refresh case is missing")
 	}
-	if after.Note != base.Note || after.Badge != base.Badge {
+	if after.Note != base.Note || after.Badge != base.Badge || after.Display != base.Display {
 		t.Errorf("a failed reload must keep the card: %+v then %+v", base, after)
 	}
 }
