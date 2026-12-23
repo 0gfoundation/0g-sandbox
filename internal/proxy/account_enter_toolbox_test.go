@@ -2,10 +2,13 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -346,4 +349,70 @@ func TestAccountEnter_AHangingToolboxTransferStarvesNobody(t *testing.T) {
 	}
 	close(blocked)
 	t.Fatal("a hanging sandbox transfer starved another request")
+}
+
+func TestAccountEnter_TwentyLargeTransfersHoldNoMemory(t *testing.T) {
+	f := newEnterFixture(t, func(string) []daytona.Sandbox { return []daytona.Sandbox{accountEnterSandbox("sb-a")} })
+	const transfers = 20
+	const size = 100 << 20
+	chunk := make([]byte, 64<<10)
+	f.rt.toolboxFn = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(200)
+		written := 0
+		for written < size {
+			n := size - written
+			if n > len(chunk) {
+				n = len(chunk)
+			}
+			w.Write(chunk[:n]) //nolint:errcheck
+			written += n
+		}
+	}
+	proxySrv := httptest.NewServer(f.r)
+	defer proxySrv.Close()
+	client := &http.Client{Timeout: 120 * time.Second}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	var wg sync.WaitGroup
+	errs := make(chan error, transfers)
+	for i := 0; i < transfers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			payloadJSON, _ := json.Marshal(basePayload())
+			hdr, err := appauth.Sign(f.appKey, "broker", "provider-app", http.MethodGet, "/api/toolbox/sb-a/download", nil, payloadJSON, time.Now())
+			if err != nil {
+				errs <- err
+				return
+			}
+			req, _ := http.NewRequest(http.MethodGet, proxySrv.URL+"/api/toolbox/sb-a/download", nil)
+			for k, v := range hdr {
+				req.Header.Set(k, v)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			n, err := io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if err == nil && n != size {
+				errs <- fmt.Errorf("transfer carried %d bytes, want %d", n, size)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if grew := after.HeapInuse - before.HeapInuse; grew > 100<<20 {
+		t.Fatalf("%d transfers of %d bytes left %.1f MiB more heap in use", transfers, size, float64(grew)/(1<<20))
+	}
 }
