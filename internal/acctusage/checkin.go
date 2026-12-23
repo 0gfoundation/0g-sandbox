@@ -147,7 +147,7 @@ func (c *Checkin) call(ctx context.Context) bool {
 		return false
 	}
 	var answer checkinAnswerBody
-	if len(answerBytes) > checkinAnswerLimit || json.Unmarshal(answerBytes, &answer) != nil || !validCheckinState(answer.State) {
+	if json.Unmarshal(answerBytes, &answer) != nil || !validCheckinState(answer.State) {
 		c.recordFailure(ctx, "the answer cannot be read")
 		return false
 	}
