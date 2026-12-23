@@ -349,7 +349,11 @@ func TestAReadingHasALimit(t *testing.T) {
 	if _, err := st.running(); !errors.Is(err, ErrTooMuch) {
 		t.Fatalf("one more than the limit: %v", err)
 	}
-	if r.size() < 60 {
-		t.Fatalf("the size of a real reading is %d", r.size())
+	named := len(r.OtherApps()) + len(r.Nodes[0].Starts)
+	for _, s := range r.Nodes[0].Starts {
+		named += len(s.Images) + len(s.Files)
+	}
+	if r.size() != named || named < 60 {
+		t.Fatalf("a real reading counts as %d, it names %d", r.size(), named)
 	}
 }
