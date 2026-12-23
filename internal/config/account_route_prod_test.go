@@ -10,6 +10,7 @@ func prodAccountEnv(t *testing.T) {
 	setRequiredEnv(t)
 	t.Setenv("BROKER_APP_ID", "the-broker")
 	t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
+	t.Setenv("ACCOUNT_PUBLIC_URL", "https://provider.example")
 	t.Setenv("PROVIDER_KEY_SOURCE", "kms")
 	t.Setenv("TLS_ENABLED", "true")
 	t.Setenv("BACKEND_TAPP_SOCKET", "/run/tapp/tapp.sock")

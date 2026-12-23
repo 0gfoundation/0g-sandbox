@@ -142,6 +142,7 @@ func TestAccountBrokerURLScheme(t *testing.T) {
 		t.Setenv("MOCK_TEE", "true")
 		t.Setenv("BROKER_APP_ID", "the-broker")
 		t.Setenv("ACCOUNT_BROKER_URL", "http://broker.example")
+		t.Setenv("ACCOUNT_PUBLIC_URL", "https://provider.example")
 		if _, err := Load(); err != nil {
 			t.Fatalf("mock mode must allow an http broker URL, got %v", err)
 		}

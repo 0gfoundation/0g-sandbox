@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"strings"
 
+	"net/url"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/spf13/viper"
 )
@@ -18,6 +21,9 @@ type AccountConfig struct {
 	PriceCPUKSecMicros    int64  `mapstructure:"price_usd_cpu_ksec_micros"`
 	PriceMemGBKSecMicros  int64  `mapstructure:"price_usd_mem_gb_ksec_micros"`
 	PriceDiskGBKMinMicros int64  `mapstructure:"price_usd_disk_gb_kmin_micros"`
+	PublicURL             string `mapstructure:"public_url"`
+	Region                string `mapstructure:"region"`
+	Payout                string `mapstructure:"payout"`
 }
 
 type Config struct {
@@ -266,6 +272,9 @@ func Load() (*Config, error) {
 		"account.broker_url":               "ACCOUNT_BROKER_URL",
 		"account.broker_instance":          "BROKER_INSTANCE",
 		"account.max_stale_secs":           "ACCOUNT_MAX_STALE_SECS",
+		"account.public_url":               "ACCOUNT_PUBLIC_URL",
+		"account.region":                   "ACCOUNT_REGION",
+		"account.payout":                   "ACCOUNT_PAYOUT",
 	}
 	for key, env := range bindings {
 		if err := v.BindEnv(key, env); err != nil {
@@ -417,6 +426,29 @@ func (c *Config) validate() error {
 	}
 	if c.Account.BrokerAppID != "" && c.Account.BrokerURL == "" {
 		return fmt.Errorf("ACCOUNT_BROKER_URL is required when BROKER_APP_ID is set")
+	}
+	publicURL := strings.TrimRight(strings.TrimSpace(c.Account.PublicURL), "/")
+	if publicURL != "" {
+		u, err := url.Parse(publicURL)
+		if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("ACCOUNT_PUBLIC_URL must be a url with a scheme and a host and no user, query or fragment, got %q", c.Account.PublicURL)
+		}
+		if u.Scheme != "https" && (u.Scheme != "http" || os.Getenv("MOCK_TEE") != "true") {
+			return fmt.Errorf("ACCOUNT_PUBLIC_URL must be %s outside mock mode, got %q", "https://", c.Account.PublicURL)
+		}
+		c.Account.PublicURL = publicURL
+	}
+	if c.Account.BrokerAppID != "" && publicURL == "" {
+		return fmt.Errorf("ACCOUNT_PUBLIC_URL is required when BROKER_APP_ID is set")
+	}
+	if c.Account.Region != "" && !appauth.KnownRegion(c.Account.Region) {
+		return fmt.Errorf("ACCOUNT_REGION must be one of %s, got %q", strings.Join(appauth.Regions, ", "), c.Account.Region)
+	}
+	if c.Account.Payout != "" {
+		if !common.IsHexAddress(c.Account.Payout) {
+			return fmt.Errorf("ACCOUNT_PAYOUT must be an address, got %q", c.Account.Payout)
+		}
+		c.Account.Payout = strings.ToLower(c.Account.Payout)
 	}
 	if c.Account.BrokerAppID != "" && os.Getenv("MOCK_TEE") != "true" {
 		if c.Chain.ProviderKeySource != "kms" {
