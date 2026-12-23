@@ -26,6 +26,7 @@ import (
 type rawProvider struct {
 	ln    net.Listener
 	asked atomic.Int64
+	open  atomic.Int64
 	mu    sync.Mutex
 	conns []net.Conn
 }
@@ -47,7 +48,7 @@ func newRawProvider(t *testing.T, answer func(net.Conn, *http.Request)) *rawProv
 			p.conns = append(p.conns, c)
 			p.mu.Unlock()
 			go func() {
-				in := bufio.NewReader(c)
+				in, called := bufio.NewReader(c), false
 				for {
 					r, err := http.ReadRequest(in)
 					if err != nil {
@@ -59,6 +60,11 @@ func newRawProvider(t *testing.T, answer func(net.Conn, *http.Request)) *rawProv
 						continue
 					}
 					p.asked.Add(1)
+					if !called {
+						called = true
+						p.open.Add(1)
+						defer p.open.Add(-1)
+					}
 					answer(c, r)
 				}
 			}()
@@ -163,6 +169,11 @@ func TestAProviderThatSwitchesProtocolsHoldsNothing(t *testing.T) {
 		}
 	}
 	f.placesAreFreeWithin(t, time.Second)
+	for end := time.Now().Add(2 * time.Second); p.open.Load() != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d connections to the provider are still open", p.open.Load())
+		}
+	}
 }
 
 // endless answers a toolbox call with bytes until nobody takes them.
