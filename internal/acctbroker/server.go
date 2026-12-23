@@ -47,7 +47,7 @@ type OwnerReader interface {
 // against its order. A report without items only says that the provider is alive,
 // so every provider that has checked in may send it.
 func (b *Broker) takesReportsFrom(ctx context.Context, appID string, empty bool) bool {
-	l, err := b.Store.GetListing(ctx, appID)
+	l, err := b.Store.GetBriefListing(ctx, appID)
 	if err == nil && (empty || !l.neverAdmitted()) {
 		return true
 	}
@@ -123,7 +123,7 @@ func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int
 	}
 	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalLookupLimit)
 	defer cancel()
-	listing, err := b.Store.GetListing(lookup, appID)
+	listing, err := b.Store.GetBriefListing(lookup, appID)
 	if err != nil {
 		return
 	}

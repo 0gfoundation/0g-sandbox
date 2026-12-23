@@ -52,7 +52,6 @@ func newUsageFixture(t *testing.T) *usageFixture {
 	if err := store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
-	br.SetTrustedApp("prov-1")
 	if err := store.CreateOrder(context.Background(), openOrder("ord-1", "prov-1", "sbx-1", "acc-1", "pr-1", "key-1")); err != nil {
 		t.Fatal(err)
 	}

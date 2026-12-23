@@ -201,7 +201,7 @@ type exclusionCounts struct {
 }
 
 func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[string]map[string]SnapshotSize) ([]candidate, exclusionCounts) {
-	listings, err := b.Store.ListListings(ctx)
+	listings, err := b.Store.ListBriefListings(ctx)
 	counts := exclusionCounts{}
 	if err != nil {
 		return nil, counts

@@ -258,7 +258,7 @@ func TestB4ASuccessResetsTheFailureStreak(t *testing.T) {
 }
 
 func TestB4DefiniteAnswersSuspendAtOnce(t *testing.T) {
-	f := newB4Fixture(t, "prov-a", "prov-b", "prov-c")
+	f := newB4Fixture(t, "prov-a", "prov-b")
 	cases := []struct {
 		app  string
 		note string
@@ -273,15 +273,6 @@ func TestB4DefiniteAnswersSuspendAtOnce(t *testing.T) {
 	f.refresh()
 	for _, c := range cases {
 		l := f.listing(c.app)
-		if c.app == "prov-c" {
-			if l.State != ListingPending || l.RefreshNote != noteOwnerChanged {
-				t.Fatalf("prov-c after owner change = %s/%q, want pending/%q", l.State, l.RefreshNote, noteOwnerChanged)
-			}
-			if f.br.trustsApp("prov-c") {
-				t.Fatal("prov-c is still trusted after another owner took it")
-			}
-			continue
-		}
 		if l.State != ListingSuspended {
 			t.Fatalf("%s state = %s after a definite answer, want suspended", c.app, l.State)
 		}

@@ -103,7 +103,7 @@ func (b *Broker) checkedJustNow(l *Listing, url string) bool {
 func (b *Broker) acceptCheckin(r *http.Request, appID string, body []byte) (string, int) {
 	ctx := r.Context()
 	newOwner := ""
-	if _, err := b.Store.GetListing(ctx, appID); isNotFound(err) {
+	if _, err := b.Store.GetBriefListing(ctx, appID); isNotFound(err) {
 		if b.refusedLately(appID) {
 			return "", http.StatusUnauthorized
 		}

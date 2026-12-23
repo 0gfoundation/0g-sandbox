@@ -416,3 +416,103 @@ func TestAProviderThatHasMovedIsFoundWhateverElseIsWrong(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAdmissionForTheOwnerOfTodayIsStored(t *testing.T) {
+	f := newAdminWorld(t)
+	f.e4wired(t, "prov-1", true)
+	l, _ := f.store.GetListing(context.Background(), "prov-1")
+	f.br.InfoClient.(*e3Info).infos[l.URL] = goodInfo()
+	next := common.HexToAddress("0x" + strings.Repeat("99", 20))
+	f.owners.owners["prov-1"] = next
+	if code, body := f.admit(t, "prov-1", next); code != http.StatusOK || body["owner"] != strings.ToLower(next.Hex()) {
+		t.Fatalf("%d %v", code, body)
+	}
+	f.br.checkNow(context.Background(), "prov-1", "")
+	if l, _ = f.store.GetListing(context.Background(), "prov-1"); l.State != ListingListed || l.AdmissionOwner != strings.ToLower(next.Hex()) {
+		t.Fatalf("%s, admitted for %s", l.State, l.AdmissionOwner)
+	}
+	decisions, err := f.store.ProviderDecisions(context.Background(), "prov-1", 5)
+	if err != nil || len(decisions) != 2 {
+		t.Fatalf("%d decisions, %v", len(decisions), err)
+	}
+}
+
+func TestAnAdmissionAfterAFailedCheckWaitsForAGoodOne(t *testing.T) {
+	f := newAdminWorld(t)
+	f.e4wired(t, "prov-1", false)
+	f.br.checkNow(context.Background(), "prov-1", "")
+	code, body := f.admit(t, "prov-1", f.owners.owners["prov-1"])
+	if code != http.StatusOK || body["state"] != "suspended" || body["note"] != noteUnreachable {
+		t.Fatalf("%d %v", code, body)
+	}
+	l, _ := f.store.GetListing(context.Background(), "prov-1")
+	f.br.InfoClient.(*e3Info).infos[l.URL] = goodInfo()
+	if err := f.br.RefreshFailingListings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ = f.store.GetListing(context.Background(), "prov-1"); l.State != ListingListed || l.FirstListedAt == 0 {
+		t.Fatalf("after a good check: %s, first listed at %d", l.State, l.FirstListedAt)
+	}
+}
+
+type stopAfterCheck struct {
+	Store
+	stop func()
+}
+
+func (s *stopAfterCheck) WriteCheck(ctx context.Context, app string, version int64, w CheckWrite) (bool, error) {
+	ok, err := s.Store.WriteCheck(ctx, app, version, w)
+	s.stop()
+	return ok, err
+}
+
+func TestAutoAdmissionDoesNotOverruleAStopOfTheSameMoment(t *testing.T) {
+	f := newAdminWorld(t)
+	f.br.AutoAdmit = true
+	f.e4wired(t, "prov-1", false)
+	l, _ := f.store.GetListing(context.Background(), "prov-1")
+	f.br.InfoClient.(*e3Info).infos[l.URL] = goodInfo()
+	f.br.Store = &stopAfterCheck{Store: f.store, stop: func() {
+		if ok, err := f.store.StopListing(context.Background(), "prov-1", "0xadmin", "no", 5); err != nil || !ok {
+			t.Error(ok, err)
+		}
+	}}
+	f.br.checkNow(context.Background(), "prov-1", "")
+	if l, _ = f.store.GetListing(context.Background(), "prov-1"); l.State != ListingStopped {
+		t.Fatalf("it is %s by %s", l.State, l.AdmissionBy)
+	}
+}
+
+func TestALongReadingIsNotReadBeforeASignature(t *testing.T) {
+	w := newCheckWorld(t)
+	w.provider(t, "prov-1", AdmissionAdmitted)
+	if _, err := w.store.exec(context.Background(), `UPDATE listings SET running_code='not json'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.store.GetListing(context.Background(), "prov-1"); err == nil {
+		t.Fatal("the reading is not read at all")
+	}
+	window := w.now.Load()/60*60 - 120
+	if status, body := w.report(t, "prov-1", fmt.Sprintf(`{"window_start":%d,"window_end":%d,"items":[]}`, window, window+60)); status != http.StatusOK {
+		t.Errorf("a usage report: %d %s", status, body)
+	}
+	for _, path := range []string{"/v1/checkin", "/v1/usage"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"url":"https://prov-1.example"}`))
+		req.Header.Set("X-App-Id", "prov-1")
+		rec := httptest.NewRecorder()
+		w.br.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s without a signature: %d", path, rec.Code)
+		}
+	}
+	if _, err := w.br.ListPublicListings(context.Background()); err != nil {
+		t.Errorf("the price list: %v", err)
+	}
+	snaps, err := w.store.AllProviderSnapshots(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := w.br.candidates(context.Background(), createRequest{Snapshot: "node-24"}, snaps); len(all) != 1 {
+		t.Errorf("%d providers for a create", len(all))
+	}
+}

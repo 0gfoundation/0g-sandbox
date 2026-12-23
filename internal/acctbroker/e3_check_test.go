@@ -327,9 +327,6 @@ func TestStartupRejudgeAndCreateFindsNoProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := f.br.RebuildTrust(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if err := f.br.RejudgeStoredCode(ctx); err != nil {
 		t.Fatal(err)
 	}

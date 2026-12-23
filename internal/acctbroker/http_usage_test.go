@@ -67,7 +67,6 @@ func newHTTPUsageFixture(t *testing.T) *httpUsageFixture {
 		Resolver: resolver, MaxItemAge: 3600, Accounts: &httpStubAccount{},
 		Now: time.Now,
 	}
-	br.SetTrustedApp("prov-1")
 	br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	now := time.Now().Unix() / 60 * 60
 	at := now - 7200

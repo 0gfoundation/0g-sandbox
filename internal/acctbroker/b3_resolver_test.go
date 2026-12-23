@@ -162,7 +162,6 @@ func TestB3HangingLookupAnswers503AndLeavesOtherProvidersAlone(t *testing.T) {
 		Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}); err != nil {
 		t.Fatal(err)
 	}
-	f.br.SetTrustedApp("prov-2")
 
 	window := alignedNow() - 60
 	hung := b3Raw(f, map[string]any{"window_start": window, "window_end": window + 60, "items": []map[string]any{}})

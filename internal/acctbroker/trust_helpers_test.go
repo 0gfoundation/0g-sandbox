@@ -10,8 +10,4 @@ func (b *Broker) trustsApp(appID string) bool {
 	return err == nil && l.State == ListingListed
 }
 
-func (b *Broker) SetTrustedApp(string) {}
-
-func (b *Broker) RebuildTrust(context.Context) error { return nil }
-
 func isRefusal(err error) bool { return errors.Is(err, ErrAppNotVerified) }

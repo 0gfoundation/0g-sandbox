@@ -303,6 +303,7 @@ type Store interface {
 	UpsertListing(ctx context.Context, l *Listing) error
 	WriteCheck(ctx context.Context, appID string, fromVersion int64, w CheckWrite) (bool, error)
 	AdmitListing(ctx context.Context, appID, by, owner string, at int64) (bool, error)
+	AdmitWaiting(ctx context.Context, appID, owner string, at int64) (bool, error)
 	StopListing(ctx context.Context, appID, by, reason string, at int64) (bool, error)
 	TouchCheckin(ctx context.Context, appID string, at int64) error
 	TouchReport(ctx context.Context, appID string, at int64) error
@@ -317,6 +318,8 @@ type Store interface {
 	SetListingRefreshNote(ctx context.Context, appID string, note string) error
 	GetListing(ctx context.Context, appID string) (*Listing, error)
 	ListListings(ctx context.Context) ([]Listing, error)
+	GetBriefListing(ctx context.Context, appID string) (*Listing, error)
+	ListBriefListings(ctx context.Context) ([]Listing, error)
 	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error)
 	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error

@@ -33,7 +33,7 @@ Everything the program reads.
 | `APP_SIGNERS` | with `MOCK_TEE`: `<app id>=<address>,…` | — | never |
 | `APPROVED_CODE_FILE` | the JSON list of approved releases (`docs/APPROVED_CODE.md`); part of the deployment, so its hash is measured too | — | required |
 | `ADMIN_ADDRESSES` | comma list of wallets that may administer providers, beside the owner of `BROKER_APP_ID` | empty | optional |
-| `AUTO_ADMIT` | admit a pending provider by itself at the end of a good check, recorded as `auto` | `false` | optional |
+| `AUTO_ADMIT` | admit a pending provider by itself at the end of a good check, recorded as `auto`; it never ends a stop | `false` | optional |
 
 A required setting that is missing stops the start with a message that names it. In production the signing key is the app's key from the KMS, not the node's, and the TLS certificate is the app's attested one: both stay the same after a restart and on another machine.
 

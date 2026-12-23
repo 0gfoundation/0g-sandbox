@@ -765,18 +765,32 @@ func (s *SQLiteStore) insertDecisionTx(ctx context.Context, tx *sql.Tx, d Decisi
 	return err
 }
 
+// AdmitListing lets a provider in for this owner. False when that is so already.
 func (s *SQLiteStore) AdmitListing(ctx context.Context, appID, by, owner string, at int64) (bool, error) {
+	return s.admit(ctx, appID, by, owner, at, `(admission!='admitted' OR admission_owner!=?)`, owner)
+}
+
+// AdmitWaiting is an admission that nobody has decided, so it does not overrule
+// an admin who has stopped the provider in the meantime.
+func (s *SQLiteStore) AdmitWaiting(ctx context.Context, appID, owner string, at int64) (bool, error) {
+	return s.admit(ctx, appID, "auto", owner, at, `admission='pending'`)
+}
+
+// admit leaves a provider whose last check failed suspended until a good one:
+// it may never have said what it charges.
+func (s *SQLiteStore) admit(ctx context.Context, appID, by, owner string, at int64, when string, whenArgs ...any) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE listings SET
-		admission='admitted', admission_by=?, admission_at=?, admission_reason='', admission_owner=?,
-		state=CASE WHEN suspended THEN 'suspended' ELSE 'listed' END,
-		first_listed_at=CASE WHEN suspended THEN first_listed_at WHEN first_listed_at=0 THEN ? ELSE first_listed_at END,
+		admission='admitted', admission_by=?, admission_at=?, admission_reason='', admission_owner=?, owner=?,
+		suspended=suspended OR refresh_note!='',
+		state=CASE WHEN suspended OR refresh_note!='' THEN 'suspended' ELSE 'listed' END,
+		first_listed_at=CASE WHEN suspended OR refresh_note!='' OR first_listed_at>0 THEN first_listed_at ELSE ? END,
 		updated_at=?, version=version+1
-		WHERE app_id=? AND admission!='admitted'`, by, at, owner, at, at, appID)
+		WHERE app_id=? AND `+when, append([]any{by, at, owner, owner, at, at, appID}, whenArgs...)...)
 	if err != nil {
 		return false, err
 	}
@@ -1056,8 +1070,21 @@ func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing
 
 const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,refresh_note,admission,admission_by,admission_at,admission_reason,admission_owner,suspended,code,code_note,code_approved,running_code,code_read_at,region,last_checkin_at,last_report_at,checked_at,version`
 
+// How long a reading of the code is depends on the provider, who may be a
+// stranger. The brief reads leave RunningCode out: they serve what is asked
+// before a signature is verified, and what looks at every provider for one request.
+var briefCols = strings.Replace(listingCols, "running_code", "''", 1)
+
 func (s *SQLiteStore) GetListing(ctx context.Context, appID string) (*Listing, error) {
-	rows, err := s.query(ctx, `SELECT `+listingCols+` FROM listings WHERE app_id=?`, appID)
+	return s.getListing(ctx, listingCols, appID)
+}
+
+func (s *SQLiteStore) GetBriefListing(ctx context.Context, appID string) (*Listing, error) {
+	return s.getListing(ctx, briefCols, appID)
+}
+
+func (s *SQLiteStore) getListing(ctx context.Context, cols, appID string) (*Listing, error) {
+	rows, err := s.query(ctx, `SELECT `+cols+` FROM listings WHERE app_id=?`, appID)
 	if err != nil {
 		return nil, err
 	}
@@ -1069,7 +1096,15 @@ func (s *SQLiteStore) GetListing(ctx context.Context, appID string) (*Listing, e
 }
 
 func (s *SQLiteStore) ListListings(ctx context.Context) ([]Listing, error) {
-	rows, err := s.query(ctx, `SELECT `+listingCols+` FROM listings ORDER BY app_id`)
+	return s.listListings(ctx, listingCols)
+}
+
+func (s *SQLiteStore) ListBriefListings(ctx context.Context) ([]Listing, error) {
+	return s.listListings(ctx, briefCols)
+}
+
+func (s *SQLiteStore) listListings(ctx context.Context, cols string) ([]Listing, error) {
+	rows, err := s.query(ctx, `SELECT `+cols+` FROM listings ORDER BY app_id`)
 	if err != nil {
 		return nil, err
 	}

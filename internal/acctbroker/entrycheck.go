@@ -338,7 +338,7 @@ func (b *Broker) tellAdmin(ctx context.Context, before Listing, after CheckWrite
 		return
 	}
 	if b.AutoAdmit && f.good() {
-		if _, err := b.Store.AdmitListing(ctx, appID, "auto", after.Owner, b.Now().Unix()); err != nil {
+		if _, err := b.Store.AdmitWaiting(ctx, appID, after.Owner, b.Now().Unix()); err != nil {
 			zap.L().Warn("could not admit a provider by itself", zap.String("app", appID), zap.Error(err))
 		}
 		return
@@ -411,7 +411,7 @@ func (b *Broker) RefreshStrangers(ctx context.Context) error {
 }
 
 func (b *Broker) checkAll(ctx context.Context, atOnce int, due func(Listing) bool) error {
-	listings, err := b.Store.ListListings(ctx)
+	listings, err := b.Store.ListBriefListings(ctx)
 	if err != nil {
 		return err
 	}

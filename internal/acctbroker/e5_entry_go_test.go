@@ -25,94 +25,73 @@ func (f *userFixture) createSandboxAt(t *testing.T, provider string) (int, []byt
 
 func e5SeedProvider(t *testing.T, f *userFixture, app, url string, state ListingState) {
 	t.Helper()
-	l := &Listing{AppID: app, URL: url, Owner: strings.ToLower(f.ownerAddr.Hex()),
+	owner := strings.ToLower(f.ownerAddr.Hex())
+	l := &Listing{AppID: app, URL: url, Owner: owner, State: ListingListed,
 		BrokerAppID: "broker-1", Rate: b9Rate100(), FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1, Region: "eu-west",
 		RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1}
-	l.State = state
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
-	if state == ListingListed {
-		if _, err := f.store.AdmitListing(context.Background(), app, "0xadmin", strings.ToLower(f.ownerAddr.Hex()), 1); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := f.store.AdmitListing(context.Background(), app, "0xadmin", strings.ToLower(f.ownerAddr.Hex()), 1); err != nil {
+	if _, err := f.store.AdmitListing(context.Background(), app, "0xadmin", owner, 1); err != nil {
 		t.Fatal(err)
 	}
 	switch state {
 	case ListingStopped:
-		if _, err := f.store.StopListing(context.Background(), app, "0xadmin", "operator asked", 2); err != nil {
-			t.Fatal(err)
-		}
+		e5MoveProvider(t, f, app, AdmissionStopped, false, true)
 	case ListingSuspended:
-		if _, err := f.store.WriteCheck(context.Background(), app, 1, CheckWrite{
-			URL: url, Owner: l.Owner, Rate: b9Rate100(), BrokerAppID: "broker-1",
-			State: ListingSuspended, Suspended: true, Note: noteUnreachable, CheckedAt: 3,
-			Code: "provider 0.6.0", CodeApproved: true, RunningCode: e2RunningGood(), CodeReadAt: 3,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		e5MoveProvider(t, f, app, AdmissionAdmitted, true, true)
 	case ListingPending:
-		if _, err := f.store.WriteCheck(context.Background(), app, 1, CheckWrite{
-			URL: url, Owner: l.Owner, Rate: b9Rate100(), BrokerAppID: "broker-1",
-			State: ListingPending, Admission: AdmissionPending, CheckedAt: 3,
-			Code: "provider 0.6.0", CodeApproved: true, RunningCode: e2RunningGood(), CodeReadAt: 3,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		e5MoveProvider(t, f, app, AdmissionPending, false, true)
+	}
+	if got, err := f.store.GetListing(context.Background(), app); err != nil || got.State != state {
+		t.Fatalf("it is %+v, %v", got, err)
 	}
 }
 
-func e5MoveProvider(t *testing.T, f *userFixture, app string, state ListingState, approved bool) {
+// e5MoveProvider brings a provider into a state the way the broker does it.
+func e5MoveProvider(t *testing.T, f *userFixture, app string, admission ListingAdmission, suspended, approved bool) {
 	t.Helper()
-	if approved {
-		if state == ListingListed {
-			return
+	ctx := context.Background()
+	if admission == AdmissionStopped {
+		if ok, err := f.store.StopListing(ctx, app, "0xadmin", "operator asked", 2); err != nil || !ok {
+			t.Fatal(ok, err)
 		}
-		e5SeedProvider(t, f, app, f.srv1.URL, state)
-		return
 	}
-	note := noteCodeNotApproved
-	if state != ListingSuspended {
-		note = ""
-	}
-	current, err := f.store.GetListing(context.Background(), app)
+	l, err := f.store.GetListing(ctx, app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.WriteCheck(context.Background(), app, current.Version, CheckWrite{
-		URL: f.srv1.URL, Owner: strings.ToLower(f.ownerAddr.Hex()), Rate: b9Rate100(),
-		BrokerAppID: "broker-1", State: state, Suspended: state == ListingSuspended,
-		Note: note, CheckedAt: 4, Code: "", CodeNote: "a start of code that is not approved",
-		CodeApproved: false, RunningCode: e3WrongRunning(), CodeReadAt: 4,
-	}); err != nil {
-		t.Fatal(err)
+	w := storedAs(*l)
+	w.Admission, w.Suspended, w.CheckedAt = admission, suspended, 3
+	if suspended {
+		w.Note = noteUnreachable
+	}
+	w.takeCode(&codeReading{running: e2RunningGood(), at: 3, name: "provider 0.6.0", approved: true})
+	if !approved {
+		w.Note = noteCodeNotApproved
+		w.takeCode(&codeReading{running: e3WrongRunning(), at: 3, why: "a start of code that is not approved"})
+	}
+	w.State = StateOf(w.Admission, w.Suspended)
+	if ok, err := f.store.WriteCheck(ctx, app, l.Version, w); err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 }
 
 func TestNoSandboxStartsOnCodeThatIsNotApproved(t *testing.T) {
 	cases := []struct {
-		state    ListingState
-		approved bool
-		refused  bool
+		admission           ListingAdmission
+		suspended, approved bool
 	}{
-		{ListingListed, true, false},
-		{ListingPending, true, false},
-		{ListingPending, false, true},
-		{ListingSuspended, true, false},
-		{ListingSuspended, false, true},
-		{ListingStopped, true, false},
-		{ListingStopped, false, true},
+		{AdmissionAdmitted, false, true},
+		{AdmissionAdmitted, true, true},
+		{AdmissionAdmitted, true, false},
+		{AdmissionPending, false, true},
+		{AdmissionPending, true, false},
+		{AdmissionStopped, false, true},
+		{AdmissionStopped, true, false},
 	}
 	for _, c := range cases {
-		name := string(c.state)
-		if c.approved {
-			name += "-approved"
-		} else {
-			name += "-unapproved"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s, suspended %v, approved %v", c.admission, c.suspended, c.approved), func(t *testing.T) {
 			f := newUserFixture(t)
 			f.addListings()
 			gw := &b9Gateway{}
@@ -127,10 +106,10 @@ func TestNoSandboxStartsOnCodeThatIsNotApproved(t *testing.T) {
 				t.Fatalf("%d open orders", len(orders))
 			}
 			sbx := orders[0].SandboxID
-			e5MoveProvider(t, f, "prov-1", c.state, c.approved)
+			e5MoveProvider(t, f, "prov-1", c.admission, c.suspended, c.approved)
 			before := gw.callCount()
 			startCode, startBody := f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, nil)
-			if c.refused {
+			if !c.approved {
 				if startCode != http.StatusForbidden {
 					t.Fatalf("start: %d %s, want 403", startCode, startBody)
 				}
@@ -145,7 +124,7 @@ func TestNoSandboxStartsOnCodeThatIsNotApproved(t *testing.T) {
 				return
 			}
 			if startCode != http.StatusOK {
-				t.Fatalf("start in %s approved=%v: %d %s", c.state, c.approved, startCode, startBody)
+				t.Fatalf("start: %d %s", startCode, startBody)
 			}
 		})
 	}

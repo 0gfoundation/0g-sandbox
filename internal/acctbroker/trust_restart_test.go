@@ -39,23 +39,18 @@ func TestTeeResolverExpiryIsIdentityExpiry(t *testing.T) {
 
 type trustFixture struct {
 	t        *testing.T
+	path     string
 	store    *SQLiteStore
 	br       *Broker
 	provKey  *ecdsa.PrivateKey
 	ownerKey *ecdsa.PrivateKey
+	resolver appauth.Resolver
 	nonceSeq int
 }
 
 func newTrustFixture(t *testing.T) *trustFixture {
-	dir := t.TempDir()
-	store, err := OpenSQLite(filepath.Join(dir, "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
+	f2 := &trustFixture{t: t, path: filepath.Join(t.TempDir(), "test.db")}
+	t.Cleanup(func() { f2.store.Close() })
 	provKey, _ := crypto.GenerateKey()
 	provSigner := crypto.PubkeyToAddress(provKey.PublicKey)
 	resolver, err := appauth.NewStaticResolver("prov-1=" + provSigner.Hex())
@@ -63,19 +58,10 @@ func newTrustFixture(t *testing.T) *trustFixture {
 		t.Fatal(err)
 	}
 	ownerKey, _ := crypto.GenerateKey()
-	dummyKey, _ := crypto.GenerateKey()
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:    "0x1234567890123456789012345678901234567890",
-		Resolver:    resolver,
-		Key:         dummyKey,
-		OwnerReader: &fakeRegistry{owners: map[string]common.Address{}},
-		Now:         time.Now,
-	}
-	br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
+	f2.provKey, f2.ownerKey, f2.resolver = provKey, ownerKey, resolver
+	f2.start()
+	store, br := f2.store, f2.br
 	now := br.Now().Unix()
-	f2 := &trustFixture{t: t, store: store, br: br, provKey: provKey, ownerKey: ownerKey}
-	br.OwnerReader.(*fakeRegistry).owners["prov-1"] = crypto.PubkeyToAddress(ownerKey.PublicKey)
 	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "https://prov-1.example",
 		Registry: br.Registry, ChainID: br.ChainID, Owner: strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()),
 		Nonce: "n", ExpiresAt: now + 3600, State: ListingListed, BrokerAppID: "broker-1", FirstListedAt: now - 3600,
@@ -90,6 +76,37 @@ func newTrustFixture(t *testing.T) *trustFixture {
 		t.Fatal(err)
 	}
 	return f2
+}
+
+// start opens the file and builds a broker on it, restart does so again after closing it.
+func (f *trustFixture) start() {
+	f.t.Helper()
+	store, err := OpenSQLite(f.path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := store.Migrate(); err != nil {
+		f.t.Fatal(err)
+	}
+	key, _ := crypto.GenerateKey()
+	f.store = store
+	f.br = &Broker{
+		Store: store, AppID: "broker-1", ChainID: 16602,
+		Registry:    "0x1234567890123456789012345678901234567890",
+		Resolver:    f.resolver,
+		Key:         key,
+		OwnerReader: &fakeRegistry{owners: map[string]common.Address{"prov-1": crypto.PubkeyToAddress(f.ownerKey.PublicKey)}},
+		Now:         time.Now,
+	}
+	f.br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
+}
+
+func (f *trustFixture) restart() {
+	f.t.Helper()
+	if err := f.store.Close(); err != nil {
+		f.t.Fatal(err)
+	}
+	f.start()
 }
 
 func (f *trustFixture) postReport(windowStart int64, closed bool) int {
@@ -122,9 +139,7 @@ func (f *trustFixture) stopProvider() {
 }
 func TestRestartTrustsListedListingAndKeepsOpenOrdersBillable(t *testing.T) {
 	f := newTrustFixture(t)
-	if err := f.br.RebuildTrust(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	f.restart()
 	if !f.br.trustsApp("prov-1") {
 		t.Fatal("listed listing not trusted after rebuild")
 	}
@@ -149,9 +164,7 @@ func TestSuspendedListingNotTrustedAfterRestart(t *testing.T) {
 	}); err != nil || !applied {
 		t.Fatal(applied, err)
 	}
-	if err := f.br.RebuildTrust(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	f.restart()
 	if f.br.trustsApp("prov-1") {
 		t.Fatal("suspended listing trusted after rebuild")
 	}
@@ -159,9 +172,7 @@ func TestSuspendedListingNotTrustedAfterRestart(t *testing.T) {
 
 func TestStoppedProviderGetsNoNewOrder(t *testing.T) {
 	f := newTrustFixture(t)
-	if err := f.br.RebuildTrust(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	f.restart()
 	f.stopProvider()
 	cands, counts := f.br.candidates(context.Background(), createRequest{Snapshot: "agentdna-base"}, nil)
 	if len(cands) != 0 {
@@ -174,17 +185,13 @@ func TestStoppedProviderGetsNoNewOrder(t *testing.T) {
 
 func TestAStoppedProviderStillReportsAMinuteBeforeTheClose(t *testing.T) {
 	f := newTrustFixture(t)
-	if err := f.br.RebuildTrust(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	f.restart()
 	wsBase := time.Now().Unix()/60*60 - 60
 	if code := f.postReport(wsBase, false); code != http.StatusOK {
 		t.Fatalf("open-order report before delist: code %d", code)
 	}
 	f.stopProvider()
-	if err := f.br.RebuildTrust(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	f.restart()
 	if f.br.trustsApp("prov-1") {
 		t.Fatal("stopped provider still in the trust set")
 	}

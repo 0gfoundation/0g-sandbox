@@ -153,7 +153,7 @@ func rateInRange(r *appauth.Rate) bool {
 }
 
 func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
-	listings, err := b.Store.ListListings(ctx)
+	listings, err := b.Store.ListBriefListings(ctx)
 	if err != nil {
 		return nil, err
 	}
