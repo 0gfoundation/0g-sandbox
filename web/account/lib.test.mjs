@@ -8,7 +8,7 @@ import {
   timeWords, clockTime, fullLocal, shortAddr, sandboxState, sandboxSealed, providerState, decisionWord,
   offersOf, sortOffers, filterOffers, regionsOf, pausedListings, sizeLine, imagesOf, cheapestOf,
   errorSentence, notServed, parsePorts, parseEnv, dialogCheck, dialogBody,
-  clockSkew, brokerNow, walletByRdns, agoWords, adminAction, codeLine, stoppedLine, safeUrl,
+  clockSkew, brokerNow, walletByRdns, agoWords, adminAction, codeLine, otherAppsWords, stoppedLine, safeUrl,
   cheapestThatTakes, sealedIsLocked,
 } from './lib.js';
 
@@ -366,7 +366,16 @@ test('P3.4 the admin button follows admission.state', () => {
 test('P3.5 code not empty reads approved', () => {
   assert.equal(codeLine('provider 0.5.4, provider 0.6.0'), 'provider 0.5.4, provider 0.6.0, approved');
   assert.equal(codeLine('provider 0.6.0'), 'provider 0.6.0, approved');
-  assert.equal(codeLine(''), 'not approved');
+  assert.equal(codeLine('', 1740000000), 'not approved');
+});
+
+test('P3.5a a provider nobody has looked at yet is not called unapproved', () => {
+  assert.equal(codeLine('', 0), 'not checked yet');
+  assert.equal(codeLine('provider 0.6.0', 0), 'provider 0.6.0, approved');
+  assert.equal(otherAppsWords([], 0), 'Nobody has looked at its machine yet.');
+  assert.equal(otherAppsWords([], 1740000000), 'The machine has started nothing else since it booted.');
+  assert.equal(otherAppsWords(['miner', 'x'], 1740000000),
+    "The machine has also started: miner, x. They can reach into this provider's containers.");
 });
 
 test('P3.6 a time of 0 is never', () => {

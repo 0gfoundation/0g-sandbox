@@ -2,7 +2,7 @@ import {
   requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, clockTime, fullLocal, shortAddr,
   sandboxState, sandboxSealed, providerState, decisionWord, offersOf, filterOffers, regionsOf, pausedListings, sizeLine,
   imagesOf, errorSentence, notServed, dialogCheck, dialogBody, clockSkew, brokerNow,
-  walletByRdns, agoWords as wordsAgo, adminAction, codeLine, stoppedLine,
+  walletByRdns, agoWords as wordsAgo, adminAction, codeLine, otherAppsWords, stoppedLine,
   safeUrl as safeHref, cheapestThatTakes, sealedIsLocked,
 } from './lib.js';
 
@@ -888,10 +888,12 @@ function adminView() {
   return wrap;
 }
 
-function otherAppsLine(apps) {
+function otherAppsLine(p) {
+  const apps = p.other_apps ?? [];
+  const words = otherAppsWords(apps, p.checked_at);
   return apps.length
-    ? el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `The machine has also started: ${apps.join(', ')}. They can reach into this provider's containers.` })))
-    : el('div', { class: 'hint', text: 'The machine has started nothing else since it booted.' });
+    ? el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: words })))
+    : el('div', { class: 'hint', text: words });
 }
 
 function pendingCard(p, now, releases) {
@@ -901,11 +903,11 @@ function pendingCard(p, now, releases) {
     el('h2', {}, el('bdi', { text: p.app_id }), firstSeen.text ? el('span', { class: 'sub' }, ` first seen ${firstSeen.text}`) : null),
     el('p', { class: 'sub' }, linkOrText(p.url), el('span', {}, p.region ? el('span', { class: 'sub' }, ` · ${p.region} (as they say)`) : null)),
     el('dl', {},
-      el('dt', { text: 'Code' }), el('dd', { text: codeLine(code) }),
+      el('dt', { text: 'Code' }), el('dd', { text: codeLine(code, p.checked_at) }),
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(p.owner)),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
       el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => s.name).join(' · ') || 'none' })),
-      el('dt', { text: 'Machines' }), el('dd', {}, otherAppsLine(p.other_apps ?? []))),
+      el('dt', { text: 'Machines' }), el('dd', {}, otherAppsLine(p))),
     el('div', { class: 'foot' },
       el('button', { class: 'btn primary', type: 'button', text: 'Let in', onclick: () => admitDialog(p) }),
       el('button', { class: 'btn', type: 'button', text: 'Refuse', onclick: () => reasonDialog('refuse', p) })));
@@ -938,7 +940,7 @@ function providerRow(p, now, releases) {
       el('bdi', { text: p.app_id })),
     el('span', { class: 'cell', role: 'cell' },
       el('span', { class: `state ${state.tone}` }, el('span', { class: 'dot' }), el('bdi', { text: state.word }))),
-    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: codeLine(code) })),
+    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: codeLine(code, p.checked_at) })),
     el('span', { class: 'cell num', role: 'cell', text: String(p.open_orders ?? 0) }),
     el('span', { class: 'cell', role: 'cell', title: checkin.title }, el('bdi', { text: checkin.text })),
     el('span', { class: 'cell', role: 'cell', title: reported.title }, el('bdi', { text: reported.text })),
@@ -978,7 +980,7 @@ function providerDetail(p, now, releases) {
         el('div', {}, el('bdi', { text: `${shortDate(d.at)} · ${shortAddr(d.by)}: ${decisionWord(d.action)}${d.reason ? ` — ${d.reason}` : ''}` })))
       : el('span', { text: 'none' })),
     el('dt', { text: 'Machines started' }),
-    el('dd', {}, otherAppsLine(p.other_apps ?? []), ...machines.map(machineBlock)),
+    el('dd', {}, otherAppsLine(p), ...machines.map(machineBlock)),
   );
   if (!p.code) {
     dl.append(

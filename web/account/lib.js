@@ -63,9 +63,15 @@ export function adminAction(admissionState) {
   return 'Let in again';
 }
 
-export function codeLine(code) {
+export function codeLine(code, checkedAt) {
   const c = String(code || '');
-  return c ? `${c}, approved` : 'not approved';
+  if (c) return `${c}, approved`;
+  return Number(checkedAt || 0) ? 'not approved' : 'not checked yet';
+}
+
+export function otherAppsWords(apps, checkedAt) {
+  if (apps.length) return `The machine has also started: ${apps.join(', ')}. They can reach into this provider's containers.`;
+  return Number(checkedAt || 0) ? 'The machine has started nothing else since it booted.' : 'Nobody has looked at its machine yet.';
 }
 
 export function stoppedLine(diskMicros) {
