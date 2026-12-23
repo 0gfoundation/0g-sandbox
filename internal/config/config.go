@@ -465,6 +465,9 @@ func (c *Config) validate() error {
 		if os.Getenv("BACKEND_TAPP_SOCKET") == "" {
 			return fmt.Errorf("BACKEND_TAPP_SOCKET is required when BROKER_APP_ID is set")
 		}
+		if strings.TrimSpace(c.Chain.ScanPublicKey) == "" {
+			return fmt.Errorf("SCAN_PUBLIC_KEY is required when BROKER_APP_ID is set: it names the scan that may say who the broker is")
+		}
 	}
 	if c.Account.BrokerURL != "" && os.Getenv("MOCK_TEE") != "true" &&
 		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.Account.BrokerURL)), "https://") {

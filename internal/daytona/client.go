@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -103,8 +105,18 @@ func (c *Client) GetSandbox(ctx context.Context, id string) (*Sandbox, error) {
 		return nil, fmt.Errorf("daytona GetSandbox %s: status %d", id, resp.StatusCode)
 	}
 	var s Sandbox
-	return &s, json.NewDecoder(resp.Body).Decode(&s)
+	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+		return &s, err
+	}
+	// The runtime looks for a name when no sandbox has the id. Whoever names his
+	// sandbox like one that is gone must not be taken for it.
+	if s.ID != "" && !strings.EqualFold(s.ID, id) && uuidShaped.MatchString(id) {
+		return nil, fmt.Errorf("daytona GetSandbox %s: only a name: %w", id, ErrNotFound)
+	}
+	return &s, nil
 }
+
+var uuidShaped = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // ListSandboxes returns every sandbox visible to the admin key. v0.189+
 // paginates the response as {items, nextCursor}; older versions returned a

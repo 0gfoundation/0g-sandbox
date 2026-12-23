@@ -293,7 +293,7 @@ func main() {
 
 	// ── HTTP server ───────────────────────────────────────────────────────────
 	if cfg.Chain.ScanPublicKey == "" {
-		log.Info("SCAN_PUBLIC_KEY is not set: the provider takes the broker's identity from whichever scan its node's tapp names")
+		log.Info("SCAN_PUBLIC_KEY is not set: the attestor's identity is taken from whichever scan this node's tapp names")
 	}
 
 	gin.SetMode(gin.ReleaseMode)
@@ -304,7 +304,8 @@ func main() {
 	// execute a traversal against a different sandbox than the one authorized.
 	r.Use(proxy.PathTraversalGuard())
 	r.RedirectTrailingSlash = false // prevent 307 redirect on CORS preflight for /sandbox/:id
-	r.Use(gin.Recovery())
+	r.Use(recoverPanics(log))
+	r.Use(boundBodies())
 	r.Use(func(c *gin.Context) {
 		c.Header("Access-Control-Allow-Origin", "*")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
@@ -977,10 +978,7 @@ func main() {
 		})
 	})
 
-	srv := &http.Server{
-		Addr:    fmt.Sprintf(":%d", cfg.Server.Port),
-		Handler: r,
-	}
+	srv := limitedServer(fmt.Sprintf(":%d", cfg.Server.Port), r)
 	if cfg.Server.TLSEnabled {
 		cert, err := tee.AppTLSCertificate(ctx, backendAppName)
 		if err != nil {

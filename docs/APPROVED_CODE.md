@@ -23,7 +23,9 @@ like every other mounted file, and anybody can see which list a broker uses.
 - `compose_hash`, `images` and `files` have to be equal to what was measured,
   with no service and no file more or less.
 - `free_files` are files of which each operator has its own. Nothing in them may
-  weaken the isolation of a sandbox: such settings belong into the compose file.
+  weaken the isolation of a sandbox, or decide whose requests the provider takes:
+  such settings (`BROKER_APP_ID` and `SCAN_PUBLIC_KEY` among them) belong into the
+  compose file or into a file that is listed under `files`.
 - `retired: true` keeps an old release as history. A machine may have started it
   before; it may not run it now.
 

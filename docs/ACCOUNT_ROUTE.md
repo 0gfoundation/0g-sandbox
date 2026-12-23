@@ -24,7 +24,7 @@ provider answers every app-signed request with 401 and behaves as before.
 | `PRICE_USD_MEM_GB_KSEC_MICROS` | (none) | Micro-USD per 1000 GB-seconds of memory. Integer ≥ 0, required likewise. |
 | `PRICE_USD_DISK_GB_KMIN_MICROS` | (none) | Micro-USD per 1000 GB-minutes of disk. Integer ≥ 0, required likewise. |
 | `ACCOUNT_MAX_STALE_SECS` | 600 | Seconds without a successful usage report after which every started account sandbox is stopped (reason `broker_unreachable`) and account-route create and start answer 503, until a report succeeds. Integer ≥ 0. |
-| `SCAN_PUBLIC_KEY` | empty | The sha256 of the TLS key of the tapp scan that may name the broker's identity: 64 hex characters, with or without `0x`. Any other value refuses to start the process. |
+| `SCAN_PUBLIC_KEY` | (none) | The sha256 of the TLS key of the tapp scan that may name the broker's identity: 64 hex characters, with or without `0x`. Required with `BROKER_APP_ID` outside `MOCK_TEE`. Any other value refuses to start the process. |
 | `APP_SIGNERS` | empty | Dev/test only (`MOCK_TEE=true`): `<app id>=<address>,…` used as the app-signer resolver instead of the tapp app-identity discovery. |
 
 Non-integer or negative price values, and a negative `ACCOUNT_MAX_STALE_SECS`,
@@ -36,7 +36,8 @@ naming the setting: `PROVIDER_KEY_SOURCE` must be `kms` (the broker cannot
 verify a local key's signature), `TLS_ENABLED` must be true (the broker cannot
 pin this provider's TLS key), `BACKEND_TAPP_SOCKET` must be set (app
 identity discovery and the app TLS certificate both need the tapp daemon),
-and `ACCOUNT_PUBLIC_URL` must be the provider's public address (the check-in
+`SCAN_PUBLIC_KEY` must be set (it names the scan that may say who the broker
+is), and `ACCOUNT_PUBLIC_URL` must be the provider's public address (the check-in
 carries it and the broker reads everything else from it). In `MOCK_TEE=true`
 all combinations load, except a missing or malformed `ACCOUNT_PUBLIC_URL`, a
 missing price, an `ACCOUNT_REGION` outside the names above and an
@@ -45,16 +46,18 @@ missing price, an `ACCOUNT_REGION` outside the names above and an
 The three prices also appear in `GET /api/info` as
 `account.rate` (with `account.broker_app_id`) when `BROKER_APP_ID` is set.
 
-With `SCAN_PUBLIC_KEY` set, the provider takes the broker's identity and the
-attestor's identity only from that scan. An identity read through another
+The provider takes the broker's identity and the attestor's identity only from
+the scan that `SCAN_PUBLIC_KEY` names. An identity read through another
 scan is a failed lookup: nothing is cached, the stored registration instance
 in Redis is not touched, requests get what a failed lookup gives today (503
 `{"error":"identity lookup failed"}`), the error is logged once a minute and
 the `broker_scan` alert goes out once. A cached right identity keeps serving
 until its lease ends, so a scan that changes under a running provider counts
-only after that. With the setting unset the provider behaves as today and
-writes one line at startup saying so. An operator chooses his node's scan
-himself, and his own scan could call anybody the broker.
+only after that. An operator chooses his node's scan himself, and his own scan
+could call anybody the broker: that is why a provider with a broker has to name
+the scan. Without a broker the setting may stay empty; the attestor's identity
+then comes from whichever scan the node's tapp names, and one line at startup
+says so.
 
 ## Joining the broker
 
@@ -169,7 +172,11 @@ The broker's signature binds the method, the path and the query, and its
 `X-App-Id`, `X-App-Signed-Message` and `X-App-Signature` headers are consumed
 by the provider and never forwarded into the runtime. The body of an
 app-signed request is at most 8 MiB on a toolbox path and 1 MiB on every
-other app route; a bigger body is refused before the signature is checked.
+other app route; it is read only when the signature is right.
+
+Whoever signs, a request is given 10 seconds for its header and 60 seconds for
+its body, which is at most 1 MiB. A toolbox path takes 32 MiB in 10 minutes.
+The answer may take any time.
 
 An app-signed request whose identity lookup fails answers 503
 `{"error":"identity lookup failed"}` (a failed nonce store 503

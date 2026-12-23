@@ -544,6 +544,11 @@ func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, 
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
 		return p, nil, false
 	}
+	// Found by its name: another sandbox than the one the caller has in mind.
+	if sb.ID != id {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox not found"})
+		return p, nil, false
+	}
 	recordOwns := false
 	rec, rerr := h.Account.Ledger.Get(c.Request.Context(), id)
 	if rerr == nil {
