@@ -73,9 +73,9 @@ func enterLog(orderID, providerAppID, route string, status int, nbytes int64, to
 }
 
 type sshAccessAnswer struct {
-	Token      string          `json:"token"`
-	ExpiresAt  json.RawMessage `json:"expiresAt"`
-	SSHCommand string          `json:"sshCommand"`
+	Token      string    `json:"token"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	SSHCommand string    `json:"sshCommand"`
 }
 
 func sshPartChars(s string, maxLen int) bool {
@@ -273,15 +273,15 @@ func (b *Broker) serveSSHAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var answer sshAccessAnswer
-	if err := json.Unmarshal(respBody, &answer); err != nil || answer.Token == "" ||
-		len(answer.ExpiresAt) == 0 || string(answer.ExpiresAt) == "null" {
+	err = json.Unmarshal(respBody, &answer)
+	parts, ok := splitSSHCommand(answer.SSHCommand)
+	if err != nil || !ok || answer.Token != parts.token || answer.ExpiresAt.IsZero() {
 		writeUserError(w, http.StatusBadGateway, "provider_answer_invalid", nil)
 		return
 	}
-	parts, ok := splitSSHCommand(answer.SSHCommand)
-	if !ok {
-		writeUserError(w, http.StatusBadGateway, "provider_answer_invalid", nil)
-		return
+	// A provider that does not know its own address writes localhost.
+	if at, err := url.Parse(listing.URL); err == nil && parts.host == "localhost" && hostChars(at.Hostname()) {
+		parts.host = at.Hostname()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -293,7 +293,7 @@ func (b *Broker) serveSSHAccess(w http.ResponseWriter, r *http.Request) {
 }
 
 type providerStream interface {
-	Stream(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte, span time.Duration) (*http.Response, func(), error)
+	Stream(ctx context.Context, listing *Listing, method, pathAndQuery, contentType string, body, payload []byte, span time.Duration) (*http.Response, func(), error)
 }
 
 var toolboxPassedHeaders = []string{"Content-Type", "Content-Length", "Content-Disposition", "Cache-Control"}
@@ -332,8 +332,10 @@ func toolboxForwardPath(escapedPath, id string) (string, bool) {
 	return "/api/toolbox/" + seg + "/" + rest, true
 }
 
+// writeStreamed hands on each piece as it comes: somebody follows a log.
 func writeStreamed(w http.ResponseWriter, src io.Reader, limit int64) (int64, bool) {
 	buf := make([]byte, 32<<10)
+	out := http.NewResponseController(w)
 	total := int64(0)
 	for total < limit {
 		n, err := src.Read(buf)
@@ -343,6 +345,7 @@ func writeStreamed(w http.ResponseWriter, src io.Reader, limit int64) (int64, bo
 			if werr != nil {
 				return total, false
 			}
+			_ = out.Flush()
 		}
 		if err == io.EOF {
 			return total, false
@@ -420,7 +423,7 @@ func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
 		"key_id":       uc.key.KeyID,
 	})
 	started := time.Now()
-	resp, cancel, err := streamer.Stream(r.Context(), listing, r.Method, forward, body, payload, enterStreamSpan)
+	resp, cancel, err := streamer.Stream(r.Context(), listing, r.Method, forward, r.Header.Get("Content-Type"), body, payload, enterStreamSpan)
 	if err != nil {
 		enterLog(order.ID, order.ProviderAppID, "toolbox", 0, 0, time.Since(started))
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)

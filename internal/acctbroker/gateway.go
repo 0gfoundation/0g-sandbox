@@ -179,10 +179,13 @@ func (g *GatewayClient) Forward(ctx context.Context, listing *Listing, method, p
 	return resp.StatusCode, respBody, nil
 }
 
-func (g *GatewayClient) Stream(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte, span time.Duration) (*http.Response, func(), error) {
+func (g *GatewayClient) Stream(ctx context.Context, listing *Listing, method, pathAndQuery, contentType string, body, payload []byte, span time.Duration) (*http.Response, func(), error) {
 	client, headers, err := g.prepare(ctx, listing, method, pathAndQuery, body, payload)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrRequestUnsent, err)
+	}
+	if contentType != "" {
+		headers["Content-Type"] = contentType
 	}
 	return g.newCall(ctx, client, headers, method, listing.URL, pathAndQuery, body, span)
 }

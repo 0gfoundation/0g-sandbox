@@ -296,7 +296,8 @@ func TestEnterTheAnswerIsBuiltAnewFromParts(t *testing.T) {
 		{"ssh tok@host.example.com", "ssh tok@host.example.com"},
 		{"ssh -p 2222 tok@host.example.com", "ssh -p 2222 tok@host.example.com"},
 		{"ssh tok@host.example.com -p 2222", "ssh -p 2222 tok@host.example.com"},
-		{"ssh ssh@host", "ssh ssh@host"},
+		{"ssh tok@host", "ssh tok@host"},
+		{"ssh -p 2222 tok@localhost", "ssh -p 2222 tok@127.0.0.1"},
 	}
 	for _, row := range rows {
 		t.Run(row.command, func(t *testing.T) {

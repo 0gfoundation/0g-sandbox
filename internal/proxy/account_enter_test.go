@@ -395,20 +395,21 @@ func equalStrings(a, b []string) bool {
 }
 
 func TestAccountRequestsNeverReachASandboxByItsName(t *testing.T) {
-	const gone = "0b0c6d2e-6c8f-4f0a-9d53-0a2f1c1f7a11"
-	f := newEnterFixture(t, func(string) []daytona.Sandbox {
-		return []daytona.Sandbox{{ID: gone, State: "started", Labels: map[string]string{
-			ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-1"}}}
-	})
-	f.rt.answerAs = "7e6f5d4c-1111-4222-8333-444455556666"
-	for _, c := range [][2]string{
-		{http.MethodPost, "/api/sandbox/" + gone + "/ssh-access"},
-		{http.MethodPost, "/api/toolbox/" + gone + "/toolbox/process/execute"},
-		{http.MethodPost, "/api/sandbox/" + gone + "/stop"},
-		{http.MethodDelete, "/api/sandbox/" + gone},
-	} {
-		if w := f.appDo(t, c[0], c[1], c[1], nil); w.Code != http.StatusNotFound {
-			t.Errorf("%s %s reached another sandbox that has the id as its name: %d %s", c[0], c[1], w.Code, w.Body)
+	for _, name := range []string{"0b0c6d2e-6c8f-4f0a-9d53-0a2f1c1f7a11", "my-box"} {
+		f := newEnterFixture(t, func(string) []daytona.Sandbox {
+			return []daytona.Sandbox{{ID: name, State: "started", Labels: map[string]string{
+				ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-1"}}}
+		})
+		f.rt.answerAs = "7e6f5d4c-1111-4222-8333-444455556666"
+		for _, c := range [][2]string{
+			{http.MethodPost, "/api/sandbox/" + name + "/ssh-access"},
+			{http.MethodPost, "/api/toolbox/" + name + "/toolbox/process/execute"},
+			{http.MethodPost, "/api/sandbox/" + name + "/stop"},
+			{http.MethodDelete, "/api/sandbox/" + name},
+		} {
+			if w := f.appDo(t, c[0], c[1], c[1], nil); w.Code != http.StatusNotFound {
+				t.Errorf("%s %s reached a sandbox by its name: %d %s", c[0], c[1], w.Code, w.Body)
+			}
 		}
 	}
 }
