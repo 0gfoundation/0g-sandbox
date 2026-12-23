@@ -1,7 +1,9 @@
 import {
-  requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, timeWords, clockTime, fullLocal, shortAddr,
+  requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, clockTime, fullLocal, shortAddr,
   sandboxState, sandboxSealed, providerState, decisionWord, offersOf, filterOffers, regionsOf, pausedListings, sizeLine,
-  imagesOf, cheapestOf, errorSentence, dialogCheck, dialogBody, clockSkew, brokerNow,
+  imagesOf, errorSentence, dialogCheck, dialogBody, clockSkew, brokerNow,
+  walletByRdns, agoWords as wordsAgo, adminAction, codeLine, stoppedLine,
+  safeUrl as safeHref, cheapestThatTakes, sealedIsLocked,
 } from './lib.js';
 
 const encoder = new TextEncoder();
@@ -186,16 +188,8 @@ function openDialog(title, buildBody, foot) {
   return close;
 }
 
-function safeUrl(u) {
-  try {
-    const url = new URL(String(u ?? ''));
-    return url.protocol === 'https:' ? url.href : null;
-  } catch {
-    return null;
-  }
-}
 function linkOrText(u) {
-  const href = safeUrl(u);
+  const href = safeHref(u);
   const inner = el('bdi', { text: String(u ?? '') });
   if (href) return el('a', { class: 'safe-link mono', href, rel: 'noopener noreferrer', target: '_blank' }, inner);
   return el('span', { class: 'mono' }, inner);
@@ -221,10 +215,7 @@ function walletArea() {
 }
 
 function storedWallet() {
-  const rdns = localStorage.getItem('walletRdns');
-  if (!rdns) return null;
-  for (const p of S.providers.values()) if (p.info.rdns === rdns) return p;
-  return null;
+  return walletByRdns([...S.providers.values()], localStorage.getItem('walletRdns'));
 }
 
 const rememberWallet = (provider) => { try { localStorage.setItem('walletRdns', String(provider.info.rdns ?? '')); } catch {} };
@@ -568,7 +559,7 @@ function offerRow(r) {
         r.imageHash ? el('div', { class: 'row-hint', text: 'The certificate of a sealed sandbox names this hash.' }) : null),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(r.rate) }),
       el('dt', { text: 'While stopped' }),
-      el('dd', { text: diskMicros ? `While it is stopped only its disk is billed: ${sumMoney(diskMicros)} a month.` : 'While it is stopped it costs nothing.' }),
+      el('dd', { text: stoppedLine(diskMicros) }),
       el('dt', { text: 'Code' }), el('dd', {}, el('bdi', { text: r.code || 'not approved' })),
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(r.owner)),
       el('dt', { text: 'Url' }), el('dd', {}, linkOrText(r.url)))));
@@ -892,22 +883,15 @@ function adminView() {
   return wrap;
 }
 
-const agoWords = (at, now) => {
-  const t = Number(at || 0);
-  if (!t) return { text: 'never', title: '' };
-  const s = Math.max(0, now - t);
-  return { text: timeWords(s), title: fullLocal(new Date(t * 1000)) };
-};
-
 function pendingCard(p, now, releases) {
   const code = String(p.code || '');
-  const firstSeen = agoWords(p.first_seen_at, now);
+  const firstSeen = wordsAgo(p.first_seen_at, now);
   const apps = p.other_apps ?? [];
   return el('div', { class: 'card' },
     el('h2', {}, el('bdi', { text: p.app_id }), firstSeen.text ? el('span', { class: 'sub' }, ` first seen ${firstSeen.text}`) : null),
     el('p', { class: 'sub' }, linkOrText(p.url), el('span', {}, p.region ? el('span', { class: 'sub' }, ` · ${p.region} (as they say)`) : null)),
     el('dl', {},
-      el('dt', { text: 'Code' }), el('dd', { text: code ? `${code}, approved` : 'not approved' }),
+      el('dt', { text: 'Code' }), el('dd', { text: codeLine(code) }),
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(p.owner)),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
       el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => s.name).join(' · ') || 'none' })),
@@ -922,12 +906,13 @@ function providerRow(p, now, releases) {
   const state = providerState(p);
   const isOpen = S.admin.expanded?.has(p.app_id);
   const code = String(p.code || '');
-  const checkin = agoWords(p.last_checkin_at, now);
-  const reported = agoWords(p.last_report_at, now);
+  const checkin = wordsAgo(p.last_checkin_at, now);
+  const reported = wordsAgo(p.last_report_at, now);
   const admission = String(p.admission?.state ?? '');
-  const action = admission === 'admitted'
+  const actionWord = adminAction(admission);
+  const action = actionWord === 'Stop'
     ? el('button', { class: 'btn small', type: 'button', text: 'Stop', onclick: () => reasonDialog('stop', p) })
-    : admission === 'pending'
+    : actionWord === 'Refuse'
       ? el('button', { class: 'btn small', type: 'button', text: 'Refuse', onclick: () => reasonDialog('refuse', p) })
       : el('button', { class: 'btn small', type: 'button', text: 'Let in again', onclick: () => admitDialog(p, true) });
   const main = el('div', { class: 'row', role: 'row', 'data-row-key': p.app_id },
@@ -944,7 +929,7 @@ function providerRow(p, now, releases) {
       el('bdi', { text: p.app_id })),
     el('span', { class: 'cell', role: 'cell' },
       el('span', { class: `state ${state.tone}` }, el('span', { class: 'dot' }), el('bdi', { text: state.word }))),
-    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: code ? `${code}, approved` : 'not approved' })),
+    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: codeLine(code) })),
     el('span', { class: 'cell num', role: 'cell', text: String(p.open_orders ?? 0) }),
     el('span', { class: 'cell', role: 'cell', title: checkin.title }, el('bdi', { text: checkin.text })),
     el('span', { class: 'cell', role: 'cell', title: reported.title }, el('bdi', { text: reported.text })),
@@ -961,7 +946,7 @@ function providerDetail(p, now, releases) {
       ...Object.entries(m.files ?? {}).flatMap(([k, v]) => [el('dt', { text: `file ${k}` }), el('dd', {}, copyLine(v))]));
     return el('div', { class: 'fields' },
       el('div', {}, copyLine(m.node)),
-      el('div', { class: 'hint' }, `${agoWords(m.at, now).text} · ${m.release || 'not on the list'}${m.result && m.result !== 'success' ? ` · ${m.result}` : ''}`),
+      el('div', { class: 'hint' }, `${wordsAgo(m.at, now).text} · ${m.release || 'not on the list'}${m.result && m.result !== 'success' ? ` · ${m.result}` : ''}`),
       el('div', {}, copyLine(m.compose_hash)),
       el('details', { class: 'panel' },
         el('summary', { text: 'Images and files' }),
@@ -977,7 +962,7 @@ function providerDetail(p, now, releases) {
     el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
     el('dt', { text: 'Sealed only' }), el('dd', { text: p.sealed_only ? 'This provider takes only sealed sandboxes.' : 'It takes sandboxes that are not sealed too.' }),
     el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => `${s.name} · ${sizeLine(s)} · ${money(s.hourly_micros)} per hour`).join(' · ') || 'none' })),
-    el('dt', { text: 'First seen' }), el('dd', { text: agoWords(p.first_seen_at, now).text, title: agoWords(p.first_seen_at, now).title }),
+    el('dt', { text: 'First seen' }), el('dd', { text: wordsAgo(p.first_seen_at, now).text, title: wordsAgo(p.first_seen_at, now).title }),
     el('dt', { text: 'Decisions' }),
     el('dd', {}, (p.decisions ?? []).length
       ? (p.decisions ?? []).map((d) =>
@@ -1169,12 +1154,7 @@ async function openCreateDialog(offer) {
   priceErr.id = 'dlg-price-err';
   priceInput.setAttribute('aria-describedby', 'dlg-price-hint dlg-price-err');
 
-  const fitsSeal = (r) => D.sealed || !r.sealedOnly;
-  const cheapestFits = () => {
-    let best = null;
-    for (const r of rows) if (r.snapshot === D.image && fitsSeal(r) && (best === null || r.hourly < best.hourly)) best = r;
-    return best;
-  };
+  const cheapestFits = () => cheapestThatTakes(rows, D.image, D.sealed);
   const defaultPrice = () => {
     const p = D.mode === 'this' && chosenOffer() ? chosenOffer().hourly : cheapestFits()?.hourly;
     if (p === undefined || p === null) return '';
@@ -1201,7 +1181,7 @@ async function openCreateDialog(offer) {
     providerChoices.append(make('cheapest', D.image ? `the cheapest that has this image (${money(cheapestFits()?.hourly ?? 0)} per hour)` : 'the cheapest that has this image'));
     const named = D.mode === 'this' ? thisOne : null;
     const withImage = rows.filter((r) => r.snapshot === D.image);
-    const locked = named ? named.sealedOnly : withImage.length > 0 && withImage.every((r) => r.sealedOnly);
+    const locked = sealedIsLocked(named, withImage);
     sealedCheck.disabled = locked;
     sealedCheck.checked = locked || D.sealed;
     if (locked) { D.sealed = true; }

@@ -45,6 +45,57 @@ export function stoppedDiskMonthMicros(diskGb, rate) {
   return Math.round(diskGb * (rate.disk_gb_kmin_micros || 0) / 1000) * 43800;
 }
 
+export function walletByRdns(providers, rdns) {
+  if (!rdns) return null;
+  for (const p of providers || []) if (p?.info?.rdns === rdns) return p;
+  return null;
+}
+
+export function agoWords(at, now) {
+  const t = Number(at || 0);
+  if (!t) return { text: 'never', title: '' };
+  return { text: timeWords(Math.max(0, now - t)), title: fullLocal(new Date(t * 1000)) };
+}
+
+export function adminAction(admissionState) {
+  if (admissionState === 'admitted') return 'Stop';
+  if (admissionState === 'pending') return 'Refuse';
+  return 'Let in again';
+}
+
+export function codeLine(code) {
+  const c = String(code || '');
+  return c ? `${c}, approved` : 'not approved';
+}
+
+export function stoppedLine(diskMicros) {
+  return diskMicros ? `While it is stopped only its disk is billed: ${sumMoney(diskMicros)} a month.` : 'While it is stopped it costs nothing.';
+}
+
+export function safeUrl(u) {
+  try {
+    const url = new URL(String(u ?? ''));
+    return url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export function cheapestThatTakes(rows, image, sealed) {
+  let best = null;
+  for (const r of rows || []) {
+    if (r.snapshot !== image) continue;
+    if (!sealed && r.sealedOnly) continue;
+    if (best === null || r.hourly < best.hourly) best = r;
+  }
+  return best;
+}
+
+export function sealedIsLocked(named, withImage) {
+  if (named) return named.sealedOnly;
+  return (withImage || []).length > 0 && withImage.every((r) => r.sealedOnly);
+}
+
 export function timeWords(diffSeconds) {
   const s = Math.max(0, Math.round(diffSeconds));
   if (s < 60) return `${s} s ago`;
