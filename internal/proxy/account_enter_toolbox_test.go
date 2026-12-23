@@ -178,6 +178,15 @@ func TestAccountEnter_ToolboxAppHeadersNotForwarded(t *testing.T) {
 			t.Errorf("%q reached the runtime", name)
 		}
 	}
+	if w := f.appDoP(t, http.MethodPost, "/api/sandbox/sb-a/start", "/api/sandbox/sb-a/start", []byte("{}"), withRatePayload()); w.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	h = f.rt.forwardedHeader()
+	for _, name := range []string{"X-App-Id", "X-App-Signed-Message", "X-App-Signature"} {
+		if h.Get(name) != "" {
+			t.Errorf("%q reached the runtime on start", name)
+		}
+	}
 }
 
 func TestAccountEnter_ToolboxWritesNothingToRedis(t *testing.T) {
