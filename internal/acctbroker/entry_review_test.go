@@ -388,3 +388,31 @@ func TestAProvidersAddressLeavesNothingBehind(t *testing.T) {
 	asked.Wait()
 	waitFor(t, func() bool { return open.Load() == 0 })
 }
+
+func TestAProviderThatHasMovedIsFoundWhateverElseIsWrong(t *testing.T) {
+	const next = "https://prov-1.example:8443"
+	for name, wrong := range map[string]func(w *checkWorld){
+		"its code is not approved":    func(w *checkWorld) { w.code.running = e3WrongRunning() },
+		"its code cannot be read":     func(w *checkWorld) { w.code.err = errors.New("down"); w.now.Add(700) },
+		"its owner cannot be read":    func(w *checkWorld) { w.owners.errs["prov-1"] = errors.New("down"); w.now.Add(1) },
+		"it works for another broker": func(w *checkWorld) { w.web.infos[next].BrokerAppID = "broker-2" },
+	} {
+		for _, there := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, answers %v", name, there), func(t *testing.T) {
+				w := newCheckWorld(t)
+				w.provider(t, "prov-1", AdmissionAdmitted)
+				w.web.infos[next] = goodInfo()
+				wrong(w)
+				want := next
+				if !there {
+					delete(w.web.infos, next)
+					want = "https://prov-1.example"
+				}
+				w.br.checkNow(context.Background(), "prov-1", next)
+				if l := w.row(t, "prov-1"); l.URL != want || l.RefreshNote == "" {
+					t.Fatalf("its address is %s, note %q", l.URL, l.RefreshNote)
+				}
+			})
+		}
+	}
+}

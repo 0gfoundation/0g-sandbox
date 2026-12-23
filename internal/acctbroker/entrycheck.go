@@ -38,6 +38,7 @@ type finding struct {
 	code     *codeReading
 	info     *ProviderInfo
 	snaps    []SnapshotSize
+	answered bool // /api/info was read at the address that was checked
 }
 
 func (f finding) good() bool    { return f.note == "" }
@@ -91,24 +92,34 @@ func (b *Broker) inspect(ctx context.Context, l Listing, url string) finding {
 	case err != nil:
 		return stop(noteIdentityFailed, false)
 	}
+	// Customers stop and delete their sandboxes where the provider is now, so one
+	// that has moved is asked there also when the check ends early.
+	stopAfterAsking := func(note string, definite bool) finding {
+		if url != l.URL {
+			_, err := b.InfoClient.FetchInfo(ctx, url, id.tlsPins)
+			f.answered = err == nil
+		}
+		return stop(note, definite)
+	}
 	f.code, err = b.readCode(ctx, l)
 	switch {
 	case errors.Is(err, ErrAppNotVerified):
 		return stop(noteUnverified, true)
 	case err != nil:
-		return stop(noteCodeUnreadable, false)
+		return stopAfterAsking(noteCodeUnreadable, false)
 	case !f.code.approved:
-		return stop(noteCodeNotApproved, true)
+		return stopAfterAsking(noteCodeNotApproved, true)
 	}
 	owner, err := b.ownerOf(ctx, l.AppID, b.ownerCacheTTL)
 	switch {
 	case errors.Is(err, ErrAppNotVerified):
 		return stop(noteUnverified, true)
 	case err != nil:
-		return stop(noteOwnerUnreadable, false)
+		return stopAfterAsking(noteOwnerUnreadable, false)
 	}
 	f.owner = strings.ToLower(owner.Hex())
 	f.info, err = b.InfoClient.FetchInfo(ctx, url, id.tlsPins)
+	f.answered = err == nil
 	switch {
 	case err != nil:
 		// It may have another TLS key now than the one that was looked up.
@@ -158,7 +169,7 @@ func (b *Broker) afterCheck(l Listing, url string, f finding, fails int) CheckWr
 			w.Admission = AdmissionPending
 		}
 	}
-	if f.info != nil && url != "" {
+	if f.answered && url != "" {
 		w.URL = url
 	}
 	switch {
