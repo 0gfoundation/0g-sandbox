@@ -34,7 +34,7 @@ func TestAccountCheckinSettings(t *testing.T) {
 	})
 	cases := []struct {
 		name, env, value, wantErr string
-		want                     string
+		want                      string
 	}{
 		{"public url https", "ACCOUNT_PUBLIC_URL", "https://provider.example", "", "https://provider.example"},
 		{"public url trailing slash dropped", "ACCOUNT_PUBLIC_URL", "https://provider.example/", "", "https://provider.example"},
