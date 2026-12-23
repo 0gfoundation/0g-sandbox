@@ -244,6 +244,7 @@ test('error sentences: create, provider, admin', () => {
   assert.equal(errorSentence({ json: { error: 'not_found' } }), 'This sandbox no longer exists.');
   assert.equal(errorSentence({ json: { error: 'owner_changed' } }), 'The owner is another one since this list was loaded. Refresh and look again.');
   assert.equal(errorSentence({ json: { error: 'code_not_approved' } }), 'Its code is not approved, so it cannot be let in.');
+  assert.equal(errorSentence({ json: { error: 'decided_meanwhile' } }), 'Another admin has decided about it in the meantime. Refresh and look again.');
 });
 
 test('error sentences: signature, busy, other, transport', () => {

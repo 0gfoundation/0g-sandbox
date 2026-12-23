@@ -274,6 +274,7 @@ export function errorSentence({ status, json, address } = {}) {
       }
       case 'not_found': return 'This sandbox no longer exists.';
       case 'owner_changed': return 'The owner is another one since this list was loaded. Refresh and look again.';
+      case 'decided_meanwhile': return 'Another admin has decided about it in the meantime. Refresh and look again.';
       case 'rate_mismatch': return 'The price has just changed. Look at the offer again.';
       case 'create_unanswered': return 'The provider did not answer in time. Nothing is billed; if a sandbox was made after all, it is deleted.';
       case 'size_mismatch':

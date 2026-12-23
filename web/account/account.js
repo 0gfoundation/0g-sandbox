@@ -885,10 +885,15 @@ function adminView() {
   return wrap;
 }
 
+function otherAppsLine(apps) {
+  return apps.length
+    ? el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `The machine has also started: ${apps.join(', ')}. They can reach into this provider's containers.` })))
+    : el('div', { class: 'hint', text: 'The machine has started nothing else since it booted.' });
+}
+
 function pendingCard(p, now, releases) {
   const code = String(p.code || '');
   const firstSeen = wordsAgo(p.first_seen_at, now);
-  const apps = p.other_apps ?? [];
   return el('div', { class: 'card' },
     el('h2', {}, el('bdi', { text: p.app_id }), firstSeen.text ? el('span', { class: 'sub' }, ` first seen ${firstSeen.text}`) : null),
     el('p', { class: 'sub' }, linkOrText(p.url), el('span', {}, p.region ? el('span', { class: 'sub' }, ` · ${p.region} (as they say)`) : null)),
@@ -897,8 +902,7 @@ function pendingCard(p, now, releases) {
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(p.owner)),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
       el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => s.name).join(' · ') || 'none' })),
-      el('dt', { text: 'Machines' }), el('dd', { text: 'The machine has started nothing else since it booted.' }),
-      apps.length ? el('dd', {}, el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `The machine has also started: ${apps.join(', ')}. They can reach into this provider's containers.` })))) : null),
+      el('dt', { text: 'Machines' }), el('dd', {}, otherAppsLine(p.other_apps ?? []))),
     el('div', { class: 'foot' },
       el('button', { class: 'btn primary', type: 'button', text: 'Let in', onclick: () => admitDialog(p) }),
       el('button', { class: 'btn', type: 'button', text: 'Refuse', onclick: () => reasonDialog('refuse', p) })));
@@ -971,10 +975,7 @@ function providerDetail(p, now, releases) {
         el('div', {}, el('bdi', { text: `${shortDate(d.at)} · ${shortAddr(d.by)}: ${decisionWord(d.action)}${d.reason ? ` — ${d.reason}` : ''}` })))
       : el('span', { text: 'none' })),
     el('dt', { text: 'Machines started' }),
-    el('dd', {}, (p.other_apps ?? []).length
-      ? el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: `The machine has also started: ${(p.other_apps ?? []).join(', ')}. They can reach into this provider's containers.` })))
-      : el('div', { class: 'hint', text: 'The machine has started nothing else since it booted.' }),
-      ...machines.map(machineBlock)),
+    el('dd', {}, otherAppsLine(p.other_apps ?? []), ...machines.map(machineBlock)),
   );
   if (!p.code) {
     dl.append(
