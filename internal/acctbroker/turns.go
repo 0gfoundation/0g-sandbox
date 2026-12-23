@@ -26,6 +26,7 @@ var drainWriteTimeout = 5 * time.Second
 type reportTurn struct {
 	lastCall int64 // the latest call that came to an end, counted over all accounts
 	failing  bool  // it brought no full answer
+	failures int   // calls in a row that failed
 	maxItems int   // of the next call; 0 is the full size
 	lastPass int64 // the latest pass that found charges waiting
 }
@@ -220,10 +221,15 @@ func (b *Broker) noteCall(account *waitingAccount, items int, took time.Duration
 	turn := b.reportTurns[account.id]
 	turn.lastCall, account.lastCall = b.reportCalls, b.reportCalls
 	account.inPart = account.inPart || end == callAnsweredInPart
+	turn.failures++
+	if !failed {
+		turn.failures = 0
+	}
 	if account.standing != onlyTooOld {
 		turn.failing = failed || account.inPart
-		account.standing = answering
-		if failed {
+		if !failed {
+			account.standing = answering
+		} else if end == callHung || turn.failures > 1 { // a first error may be due to the size: the smaller call keeps the place
 			account.standing = failing
 		}
 	}

@@ -338,14 +338,14 @@ func TestM1AnAccountThatAnswersLosesNothing(t *testing.T) {
 			}
 			return accounts
 		}, nil},
-		{"26 ms an item for 80 sandboxes, and a gateway that gives up after 5 s", 120, []int{0}, func() []*m1Account {
-			return []*m1Account{{id: "acc", sandboxes: 80, call: func(_, items int) (time.Duration, m1End) {
+		{"26 ms an item for 80 sandboxes and a gateway that gives up after 5 s, beside 20 that hang", 120, []int{2, 0}, func() []*m1Account {
+			return append(m1Many(20, "hangs", m1HangsFrom(5, 300*time.Millisecond)), &m1Account{id: "acc", sandboxes: 80, call: func(_, items int) (time.Duration, m1End) {
 				if takes := time.Duration(items) * 26 * time.Millisecond; takes < 5*time.Second {
 					return takes, m1Answers
 				}
 				return 5 * time.Second, m1Fails
-			}}}
-		}, nil},
+			}})
+		}, map[string]bool{"hangs": true}},
 		{"20 hang for good and new ones come", 80, []int{2}, func() []*m1Account {
 			accounts := append(m1Many(20, "hangs", m1HangsFrom(5, 300*time.Millisecond)), m1Many(3, "good", m1Always(300*time.Millisecond))...)
 			for i := 0; i < 3; i++ {
@@ -689,7 +689,10 @@ func TestM12WhereACallPutsItsAccount(t *testing.T) {
 		{"an answer", failing, []callEnd{callAnswered}, answering, false, 1},
 		{"an answer in part", answering, []callEnd{callAnsweredInPart}, answering, true, 1},
 		{"a full answer after one in part", answering, []callEnd{callAnsweredInPart, callAnswered}, answering, true, 2},
-		{"a failure", answering, []callEnd{callFailed}, failing, true, 1},
+		{"an error", answering, []callEnd{callFailed}, answering, true, 1},
+		{"a second error in a row", answering, []callEnd{callFailed, callFailed}, failing, true, 2},
+		{"errors with an answer between them", answering, []callEnd{callFailed, callAnswered, callFailed}, answering, true, 3},
+		{"an error of one that failed before", failing, []callEnd{callFailed}, failing, true, 1},
 		{"no answer", answering, []callEnd{callHung}, failing, true, 1},
 		{"an answer after a failure", answering, []callEnd{callFailed, callAnswered}, answering, false, 2},
 		{"a call the end of the pass cut off", answering, []callEnd{callCut}, answering, false, 0},
