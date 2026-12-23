@@ -194,6 +194,9 @@ func TestStartupProductionServesTLSWithAppSigner(t *testing.T) {
 	}
 	serveApp(t, app)
 
+	if app.broker.CodeReader == nil {
+		t.Fatal("the broker has nobody to ask what a provider runs, so it can let nobody in")
+	}
 	if app.srv.TLSConfig == nil || app.srv.TLSConfig.MinVersion < tls.VersionTLS12 {
 		t.Fatal("the broker must serve TLS 1.2 or later in production")
 	}

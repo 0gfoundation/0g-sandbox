@@ -248,13 +248,15 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	}
 
 	var resolver appauth.Resolver
+	var codeReader acctbroker.CodeReader
 	if mockTee {
 		resolver, err = appauth.NewStaticResolver(envOrFunc(getenv, "APP_SIGNERS", ""))
 		if err != nil {
 			return nil, fmt.Errorf("bad APP_SIGNERS: %w", err)
 		}
 	} else {
-		resolver = acctbroker.NewTeeResolver(chainID, registry)
+		teeResolver := acctbroker.NewTeeResolver(chainID, registry)
+		resolver, codeReader = teeResolver, acctbroker.NewTeeCodeReader(teeResolver, time.Now)
 	}
 
 	var owners acctbroker.OwnerReader
@@ -316,6 +318,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	)
 	broker.UsageKeepDays = usageKeepDays
 	broker.Approved = approved
+	broker.CodeReader = codeReader
 	broker.CodeUnchecked = mockTee
 	broker.AutoAdmit = autoAdmit
 	broker.AdminAddresses = admins
