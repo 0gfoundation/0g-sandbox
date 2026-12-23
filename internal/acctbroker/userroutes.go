@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -112,11 +114,14 @@ func (b *Broker) authenticateMessage(w http.ResponseWriter, r *http.Request) (*u
 func (b *Broker) holdUserBody(w http.ResponseWriter, r *http.Request, m *walletMessage, bodyLimit int64) ([]byte, bool) {
 	body, err := readAllLimit(r, bodyLimit)
 	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
+		switch {
+		case errors.Is(err, errBodyTooLarge):
 			writeUserError(w, http.StatusRequestEntityTooLarge, "too_large", nil)
-			return nil, false
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			writeUserError(w, http.StatusRequestTimeout, "too_slow", nil)
+		default:
+			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 		}
-		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 		return nil, false
 	}
 	if !walletBodyMatches(*m, body) {
@@ -658,10 +663,9 @@ func providerErrorField(body []byte) string {
 func cleanProviderText(s string, limit int) string {
 	var b strings.Builder
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			continue
+		if unicode.IsGraphic(r) {
+			b.WriteRune(r)
 		}
-		b.WriteRune(r)
 	}
 	runes := []rune(b.String())
 	if len(runes) > limit {

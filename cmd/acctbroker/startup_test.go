@@ -205,8 +205,8 @@ func TestStartupProductionServesTLSWithAppSigner(t *testing.T) {
 		t.Fatalf("server limits wrong: header=%v read=%v idle=%v maxheader=%d",
 			app.srv.ReadHeaderTimeout, app.srv.ReadTimeout, app.srv.IdleTimeout, app.srv.MaxHeaderBytes)
 	}
-	if app.srv.WriteTimeout != 0 {
-		t.Fatal("WriteTimeout must not be shorter than the longest create")
+	if app.srv.WriteTimeout != 10*time.Minute || app.srv.HTTP2 == nil || app.srv.HTTP2.WriteByteTimeout != 30*time.Second {
+		t.Fatal("WriteTimeout must outlast a create that tries three providers for 2 minutes each, and a connection that takes no byte must end")
 	}
 
 	client := &http.Client{Transport: &http.Transport{

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,8 +28,6 @@ var (
 	providerReadLimit = 10 * time.Second
 	reaperQuietAfter  = 180 * time.Second
 	orderClaimSpan    = 150 * time.Second
-
-	gatewayIdleConnTimeout = 30 * time.Second
 )
 
 var (
@@ -60,53 +57,32 @@ func callLimitFor(method, pathAndQuery string) time.Duration {
 }
 
 type GatewayClient struct {
-	key           *ecdsa.PrivateKey
-	appID         string
-	pinned        bool
-	client        *http.Client
-	pinSource     func(ctx context.Context, appID string) ([]string, error)
-	dialOverride  func(ctx context.Context, network, addr string) (net.Conn, error)
-	mu            sync.Mutex
-	pinnedConns   map[string]string
-	pinnedClients map[string]*http.Client
+	key          *ecdsa.PrivateKey
+	appID        string
+	pinned       bool
+	client       *http.Client
+	pinSource    func(ctx context.Context, appID string) ([]string, error)
+	dialOverride func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 func NewGateway(key *ecdsa.PrivateKey, appID string, pinned bool) *GatewayClient {
-	tr := &http.Transport{TLSHandshakeTimeout: connectCallLimit, IdleConnTimeout: gatewayIdleConnTimeout}
 	return &GatewayClient{key: key, appID: appID, pinned: pinned,
-		client: &http.Client{Transport: tr, CheckRedirect: noRedirect}}
+		client: &http.Client{Transport: providerTransport(), CheckRedirect: noRedirect}}
 }
 
 func (g *GatewayClient) SetPinSource(fn func(ctx context.Context, appID string) ([]string, error)) {
 	g.pinSource = fn
 }
 
-func (g *GatewayClient) pinnedClient(appID string, pins []string) (*http.Client, error) {
-	key := strings.Join(pins, ",")
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.pinnedClients == nil {
-		g.pinnedClients = map[string]*http.Client{}
-		g.pinnedConns = map[string]string{}
-	}
-	if c, ok := g.pinnedClients[appID]; ok && g.pinnedConns[appID] == key {
-		return c, nil
-	}
-	if old, ok := g.pinnedClients[appID]; ok {
-		old.Transport.(*http.Transport).CloseIdleConnections()
-	}
+func (g *GatewayClient) pinnedClient(pins []string) (*http.Client, error) {
 	tr, err := pinnedTransport(pins)
 	if err != nil {
 		return nil, err
 	}
-	tr.TLSHandshakeTimeout = connectCallLimit
 	if g.dialOverride != nil {
 		tr.DialContext = g.dialOverride
 	}
-	c := &http.Client{Transport: tr, CheckRedirect: noRedirect}
-	g.pinnedClients[appID] = c
-	g.pinnedConns[appID] = key
-	return c, nil
+	return &http.Client{Transport: tr, CheckRedirect: noRedirect}, nil
 }
 
 func (g *GatewayClient) prepare(ctx context.Context, listing *Listing, method, pathAndQuery string, body, payload []byte) (*http.Client, map[string]string, error) {
@@ -125,7 +101,7 @@ func (g *GatewayClient) prepare(ctx context.Context, listing *Listing, method, p
 		if len(pins) == 0 {
 			return nil, nil, errNoTLSPins
 		}
-		pinned, err := g.pinnedClient(listing.AppID, pins)
+		pinned, err := g.pinnedClient(pins)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -157,6 +133,12 @@ func (g *GatewayClient) newCall(ctx context.Context, client *http.Client, header
 			return nil, nil, fmt.Errorf("%w: %v", ErrRequestUnsent, err)
 		}
 		return nil, nil, fmt.Errorf("%w: %v", ErrRequestUnanswered, err)
+	}
+	// A 101 hands over the bare connection, which neither span nor cancel ends.
+	if resp.StatusCode < 200 || resp.StatusCode > 599 {
+		resp.Body.Close()
+		cancel()
+		return nil, nil, fmt.Errorf("%w: status %d", ErrRequestUnanswered, resp.StatusCode)
 	}
 	return resp, cancel, nil
 }

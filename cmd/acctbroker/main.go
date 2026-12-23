@@ -346,8 +346,11 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		Handler:           broker.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      10 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+		// Over HTTP/2 the limits above end a stream, not a connection that takes no byte.
+		HTTP2: &http.HTTP2Config{WriteByteTimeout: 30 * time.Second},
 	}
 	if !mockTee {
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: newTLSChoice(envOrFunc(getenv, "TLS_CERT_FILE", ""), certPEMKey, log, time.Now).certificate}

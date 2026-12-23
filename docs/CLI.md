@@ -774,8 +774,10 @@ left), a key that is not accepted, no provider within the limits (how many each
 limit excluded), a price that changed in between, or a create that was sent and
 not answered (look at `list` in a few minutes before you create again; the
 broker removes a sandbox that still appears). `exec`, `toolbox` and `ssh-access`
-do not work through a broker: an account sandbox is reached through its public
-ports.
+work through a broker as against a provider, for every key of the account and
+for sandboxes that are not sealed. `toolbox` prints a JSON answer indented and
+anything else, such as a downloaded file, byte for byte; an answer that breaks
+off ends with an error and never as a short file.
 
 ---
 

@@ -70,13 +70,11 @@ type HTTPInfoClient struct {
 	dialOverride func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-// clientFor keeps nothing for the next request: a provider is asked every few
-// minutes, and anybody can name one new address after the other.
 func (h *HTTPInfoClient) clientFor(url string, pins []string) (*http.Client, error) {
 	if h.Client != nil {
 		return h.Client, nil
 	}
-	transport := &http.Transport{DisableKeepAlives: true}
+	transport := providerTransport()
 	if h.Pinned {
 		if err := validateProviderURL(url); err != nil {
 			return nil, err
@@ -84,15 +82,14 @@ func (h *HTTPInfoClient) clientFor(url string, pins []string) (*http.Client, err
 		if len(pins) == 0 {
 			return nil, errNoTLSPins
 		}
-		pinned, err := appauth.PinnedTLSConfig(pins)
+		pinned, err := pinnedTransport(pins)
 		if err != nil {
 			return nil, err
 		}
-		transport.TLSClientConfig, transport.TLSHandshakeTimeout = pinned, h.Timeout
-		transport.DialContext = guardedDialer().DialContext
 		if h.dialOverride != nil {
-			transport.DialContext = h.dialOverride
+			pinned.DialContext = h.dialOverride
 		}
+		transport = pinned
 	}
 	return &http.Client{Transport: transport, Timeout: providerReadLimit, CheckRedirect: noRedirect}, nil
 }

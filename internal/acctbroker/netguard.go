@@ -46,15 +46,22 @@ func noRedirect(req *http.Request, via []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// providerTransport keeps no connection for the next call: what a provider sends
+// unasked on an idle one would go to the broker's log.
+func providerTransport() *http.Transport {
+	return &http.Transport{
+		DisableKeepAlives:      true,
+		TLSHandshakeTimeout:    connectCallLimit,
+		MaxResponseHeaderBytes: 64 << 10,
+	}
+}
+
 func pinnedTransport(pins []string) (*http.Transport, error) {
 	cfg, err := appauth.PinnedTLSConfig(pins)
 	if err != nil {
 		return nil, err
 	}
-	return &http.Transport{
-		TLSClientConfig:   cfg,
-		DialContext:       guardedDialer().DialContext,
-		ForceAttemptHTTP2: false,
-		IdleConnTimeout:   gatewayIdleConnTimeout,
-	}, nil
+	tr := providerTransport()
+	tr.TLSClientConfig, tr.DialContext = cfg, guardedDialer().DialContext
+	return tr, nil
 }

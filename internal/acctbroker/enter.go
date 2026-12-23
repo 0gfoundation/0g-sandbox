@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ var (
 	enterAccountPlaceLimit = 8
 	enterTotalPlaceLimit   = 64
 	enterStreamSpan        = 10 * time.Minute
+	enterStallLimit        = 30 * time.Second
 	enterAnswerLimit       = int64(256 << 20)
 	toolboxBodyLimit       = int64(8 << 20)
 
@@ -284,7 +287,12 @@ func (b *Broker) serveSSHAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A provider that does not know its own address writes localhost.
-	if at, err := url.Parse(listing.URL); err == nil && parts.host == "localhost" && hostChars(at.Hostname()) {
+	if parts.host == "localhost" {
+		at, err := url.Parse(listing.URL)
+		if err != nil || !hostChars(at.Hostname()) && net.ParseIP(at.Hostname()) == nil {
+			writeUserError(w, http.StatusBadGateway, "provider_answer_invalid", nil)
+			return
+		}
 		parts.host = at.Hostname()
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -302,54 +310,83 @@ type providerStream interface {
 
 var toolboxPassedHeaders = []string{"Content-Type", "Content-Length", "Content-Disposition", "Cache-Control"}
 
-func segmentIsDot(s string) bool {
-	once, err := url.PathUnescape(s)
-	if err != nil {
-		return true
+// readsOneWay is the provider's own rule (internal/proxy/pathguard.go): no path
+// that means another place once somebody cleans it or decodes it again.
+func readsOneWay(u *url.URL) bool {
+	clean := path.Clean(u.Path)
+	if strings.HasSuffix(u.Path, "/") {
+		clean += "/"
 	}
-	if once == "." || once == ".." {
-		return true
-	}
-	twice, err := url.PathUnescape(once)
-	if err != nil {
-		return true
-	}
-	return twice == "." || twice == ".."
-}
-
-func toolboxForwardPath(escapedPath, id string) (string, bool) {
-	trimmed := strings.TrimPrefix(escapedPath, "/api/toolbox/")
-	cut := strings.IndexByte(trimmed, '/')
-	if cut < 0 {
-		return "", false
-	}
-	seg, rest := trimmed[:cut], trimmed[cut+1:]
-	decoded, err := url.PathUnescape(seg)
-	if err != nil || decoded != id || rest == "" {
-		return "", false
-	}
-	for _, part := range strings.Split(escapedPath, "/") {
-		if part != "" && segmentIsDot(part) {
-			return "", false
+	written := strings.ToLower(u.EscapedPath())
+	for _, hidden := range []string{"%2e", "%2f", "%5c", "%25"} {
+		if strings.Contains(written, hidden) {
+			return false
 		}
 	}
-	return "/api/toolbox/" + seg + "/" + rest, true
+	return clean == u.Path
+}
+
+func toolboxForwardPath(u *url.URL, id string) (string, bool) {
+	written := u.EscapedPath()
+	seg, rest, _ := strings.Cut(strings.TrimPrefix(written, "/api/toolbox/"), "/")
+	decoded, err := url.PathUnescape(seg)
+	return written, err == nil && decoded == id && rest != "" && readsOneWay(u)
+}
+
+// userSide is the user's end of a transfer, which may take long as long as it
+// moves: whoever stands still for enterStallLimit gives the place back.
+type userSide struct {
+	w     http.ResponseWriter
+	conn  *http.ResponseController
+	until time.Time
+}
+
+func newUserSide(w http.ResponseWriter) *userSide {
+	u := &userSide{w: w, conn: http.NewResponseController(w), until: time.Now().Add(enterStreamSpan)}
+	// The server's own WriteTimeout counts from the request's head, upload included.
+	_ = u.conn.SetWriteDeadline(u.until.Add(enterStallLimit))
+	return u
+}
+
+func (u *userSide) deadline() time.Time {
+	if next := time.Now().Add(enterStallLimit); next.Before(u.until) {
+		return next
+	}
+	return u.until
+}
+
+func (u *userSide) send(piece []byte) error {
+	_ = u.conn.SetWriteDeadline(u.deadline())
+	if _, err := u.w.Write(piece); err != nil {
+		return err
+	}
+	if err := u.conn.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}
+
+type userUpload struct {
+	io.ReadCloser
+	from *userSide
+}
+
+func (u userUpload) Read(b []byte) (int, error) {
+	_ = u.from.conn.SetReadDeadline(u.from.deadline())
+	return u.ReadCloser.Read(b)
 }
 
 // writeStreamed hands on each piece as it comes: somebody follows a log.
-func writeStreamed(w http.ResponseWriter, src io.Reader, limit int64) (int64, bool) {
+func writeStreamed(to *userSide, src io.Reader, limit int64) (int64, bool) {
 	buf := make([]byte, 32<<10)
-	out := http.NewResponseController(w)
 	total := int64(0)
 	for total < limit {
 		n, err := src.Read(buf)
 		if n > 0 {
-			wrote, werr := w.Write(buf[:n])
-			total += int64(wrote)
-			if werr != nil {
+			if to.send(buf[:n]) != nil {
 				return total, false
 			}
-			_ = out.Flush()
+			total += int64(n)
 		}
 		if err == io.EOF {
 			return total, false
@@ -373,6 +410,11 @@ func writeStreamed(w http.ResponseWriter, src io.Reader, limit int64) (int64, bo
 }
 
 func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
+	// Over HTTP/1.0 an answer that breaks off would end like a whole one.
+	if !r.ProtoAtLeast(1, 1) {
+		writeUserError(w, http.StatusHTTPVersionNotSupported, "http_1_1_needed", nil)
+		return
+	}
 	streamer, ok := b.ProviderGateway.(providerStream)
 	if !ok {
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
@@ -397,7 +439,7 @@ func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
 	}
-	forward, ok := toolboxForwardPath(r.URL.EscapedPath(), id)
+	forward, ok := toolboxForwardPath(r.URL, id)
 	if !ok {
 		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 		return
@@ -411,6 +453,11 @@ func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer b.releasePlace(uc.key.AccountID)
+	// Without a body the server already listens for the user's leaving, and a
+	// deadline would look like it.
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body = userUpload{r.Body, newUserSide(w)}
+	}
 	body, ok := b.holdUserBody(w, r, msg, toolboxBodyLimit)
 	if !ok {
 		return
@@ -426,6 +473,7 @@ func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
 		"principal_id": uc.key.PrincipalID,
 		"key_id":       uc.key.KeyID,
 	})
+	user := newUserSide(w)
 	started := time.Now()
 	resp, cancel, err := streamer.Stream(r.Context(), listing, r.Method, forward, r.Header.Get("Content-Type"), body, payload, enterStreamSpan)
 	if err != nil {
@@ -446,7 +494,10 @@ func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	n, cut := writeStreamed(w, resp.Body, enterAnswerLimit)
+	n, cut := int64(0), false
+	if user.send(nil) == nil {
+		n, cut = writeStreamed(user, resp.Body, enterAnswerLimit)
+	}
 	enterLog(order.ID, order.ProviderAppID, "toolbox", resp.StatusCode, n, time.Since(started))
 	if cut {
 		panic(http.ErrAbortHandler)

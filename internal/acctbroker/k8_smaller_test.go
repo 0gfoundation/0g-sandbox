@@ -9,8 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,52 +55,34 @@ func TestK8RefusedClosedItemKeepsOrderOpen(t *testing.T) {
 	}
 }
 
-type countingListener struct {
-	net.Listener
-	mu      sync.Mutex
-	accepts int
-}
-
-func (l *countingListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err == nil {
-		l.mu.Lock()
-		l.accepts++
-		l.mu.Unlock()
-	}
-	return c, err
-}
-
-func (l *countingListener) count() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.accepts
-}
-
-func TestK8PinnedTransportIsReusedPerPinSet(t *testing.T) {
-	providerCert, providerLeaf := selfSignedCert(t, "reuse-provider")
-	pin := pinOf(t, providerLeaf)
-	unstarted := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestNoConnectionToAProviderStaysOpen(t *testing.T) {
+	providerCert, providerLeaf := selfSignedCert(t, "closing-provider")
+	var made, closed atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"id":"sbx-1","state":"started"}`))
 	}))
-	unstarted.TLS = &tls.Config{Certificates: []tls.Certificate{providerCert}, MinVersion: tls.VersionTLS12}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{providerCert}, MinVersion: tls.VersionTLS12}
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			made.Add(1)
+		case http.StateClosed:
+			closed.Add(1)
+		}
 	}
-	counted := &countingListener{Listener: listener}
-	unstarted.Listener = counted
-	unstarted.StartTLS()
-	t.Cleanup(unstarted.Close)
-	gw := plainDialGateway(t, mustECDSA(t), []string{pin})
-	l := &Listing{AppID: "prov-1", URL: "https://localhost:" + fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	gw := plainDialGateway(t, mustECDSA(t), []string{pinOf(t, providerLeaf)})
+	l := &Listing{AppID: "prov-1", URL: "https://localhost:" + fmt.Sprint(srv.Listener.Addr().(*net.TCPAddr).Port)}
 	for i := 0; i < 3; i++ {
 		if _, _, err := gw.Forward(context.Background(), l, http.MethodGet, "/api/sandbox", nil, nil); err != nil {
 			t.Fatalf("forward %d: %v", i, err)
 		}
 	}
-	if got := counted.count(); got != 1 {
-		t.Fatalf("pinned forwards opened %d connections for one pin set, want 1", got)
+	for end := time.Now().Add(5 * time.Second); closed.Load() != 3; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d connections made, %d closed, want 3 and 3", made.Load(), closed.Load())
+		}
 	}
 }
 
@@ -196,38 +177,5 @@ func k8Listing(t *testing.T, f *userFixture, appID, url string, rate appauth.Rat
 		FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestK8PinnedClientReusedUntilPinsChange(t *testing.T) {
-	gw := NewGateway(mustECDSA(t), "broker-1", true)
-	pinsA := []string{strings.Repeat("ab", 32)}
-	c1, err := gw.pinnedClient("prov-1", pinsA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c2, err2 := gw.pinnedClient("prov-1", pinsA)
-	if err2 != nil {
-		t.Fatal(err2)
-	}
-	if c1 != c2 {
-		t.Fatal("the same pin set did not reuse the pinned client")
-	}
-	tr := c1.Transport.(*http.Transport)
-	if tr.IdleConnTimeout != gatewayIdleConnTimeout {
-		t.Fatalf("pinned transport idle timeout = %s, want %s", tr.IdleConnTimeout, gatewayIdleConnTimeout)
-	}
-	c3, err3 := gw.pinnedClient("prov-1", []string{strings.Repeat("cd", 32)})
-	if err3 != nil {
-		t.Fatal(err3)
-	}
-	if c3 == c1 {
-		t.Fatal("changing the pins did not replace the pinned client")
-	}
-	gw.mu.Lock()
-	n := len(gw.pinnedClients)
-	gw.mu.Unlock()
-	if n != 1 {
-		t.Fatalf("the provider kept %d cached transports, want 1", n)
 	}
 }

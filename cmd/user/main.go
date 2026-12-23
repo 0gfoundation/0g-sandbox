@@ -50,6 +50,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -958,7 +959,12 @@ func runToolbox(args []string) {
 
 	privKey := mustLoadKey(*keyHex)
 	client := userHTTPClient(*tlsPin, 0)
-	path := "/api/toolbox/" + *id + "/toolbox/" + strings.TrimPrefix(*action, "/")
+	target, err := url.ParseRequestURI("/api/toolbox/" + *id + "/toolbox/" + strings.TrimPrefix(*action, "/"))
+	if err != nil {
+		fatalf("--action: %v", err)
+	}
+	target.RawQuery = strings.ReplaceAll(target.RawQuery, " ", "%20")
+	path := target.RequestURI() // as it is sent: what is signed must be the same
 	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), strings.ToUpper(*method), path, *id, []byte(*body))
 
 	req, err := http.NewRequest(strings.ToUpper(*method), *apiURL+path, strings.NewReader(*body))
@@ -972,8 +978,13 @@ func runToolbox(args []string) {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	respBody := readBody("toolbox", sendRequest(client, req, "toolbox"))
-	fmt.Println(prettyJSON(json.RawMessage(respBody)))
+	resp := sendRequest(client, req, "toolbox")
+	respBody := readBody("toolbox", resp)
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && json.Valid(respBody) {
+		fmt.Println(prettyJSON(json.RawMessage(respBody)))
+		return
+	}
+	os.Stdout.Write(respBody) //nolint:errcheck
 }
 
 // ── start ─────────────────────────────────────────────────────────────────────
@@ -1007,6 +1018,15 @@ func runStart(args []string) {
 }
 
 // ── ssh-access ────────────────────────────────────────────────────────────────
+
+// sshCommandAt puts the server's own host where the runtime wrote localhost.
+func sshCommandAt(command, apiURL string) string {
+	server, err := url.Parse(apiURL)
+	if err != nil || server.Hostname() == "" || !strings.HasSuffix(command, "@localhost") {
+		return command
+	}
+	return strings.TrimSuffix(command, "localhost") + server.Hostname()
+}
 
 // runSSHAccess fetches a temporary SSH token and prints the connect command.
 func runSSHAccess(args []string) {
@@ -1044,12 +1064,7 @@ func runSSHAccess(args []string) {
 		fatalf("parse response: %v", err)
 	}
 
-	// Replace localhost with the actual host from the API URL
-	apiHost := strings.TrimPrefix(strings.TrimPrefix(*apiURL, "https://"), "http://")
-	apiHost = strings.Split(apiHost, ":")[0]
-	sshCmd := strings.ReplaceAll(result.SSHCommand, "localhost", apiHost)
-
-	fmt.Println(sshCmd)
+	fmt.Println(sshCommandAt(result.SSHCommand, *apiURL))
 	if result.ExpiresAt != "" {
 		fmt.Fprintf(os.Stderr, "Token expires: %s\n", result.ExpiresAt)
 	}

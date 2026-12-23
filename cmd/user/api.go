@@ -70,9 +70,12 @@ func sendRequest(client *http.Client, req *http.Request, action string) *http.Re
 
 func readBody(action string, resp *http.Response) []byte {
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
 		fatalf("%s", statusFailure(action, resp.StatusCode, body))
+	}
+	if err != nil {
+		fatalf("%s: the answer broke off after %d bytes: %v", action, len(body), err)
 	}
 	return body
 }

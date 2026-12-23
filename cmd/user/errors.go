@@ -52,6 +52,8 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		return "the broker does not offer this route: into a sandbox it takes ssh-access, exec and toolbox requests, no websocket", answer.Error, true
 	case "busy":
 		return "too many transfers into sandboxes at the moment, eight for one account: try again in a second", answer.Error, true
+	case "too_slow":
+		return "the server waited too long for the rest of the request", answer.Error, true
 	case "provider_answer_invalid":
 		return "the provider's ssh answer was not understood", answer.Error, true
 	case "create_failed":

@@ -55,6 +55,20 @@ type cliFixture struct {
 
 func newCLIFixture(t *testing.T) *cliFixture {
 	t.Helper()
+	return newCLIFixtureAt(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/ssh-access"):
+			w.Write([]byte(`{"token":"tok-cli","expiresAt":"2030-01-01T00:00:00Z","sshCommand":"ssh -p 2222 tok-cli@host.example.com"}`))
+		case strings.HasSuffix(r.URL.Path, "/process/execute"):
+			w.Write([]byte(`{"exitCode":0,"result":"hi from the sandbox"}`))
+		default:
+			w.Write([]byte(`{"ok":true,"files":[]}`))
+		}
+	})
+}
+
+func newCLIFixtureAt(t *testing.T, answer http.HandlerFunc) *cliFixture {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "usercli")
 	if err != nil {
 		t.Fatal(err)
@@ -72,16 +86,7 @@ func newCLIFixture(t *testing.T) *cliFixture {
 		t.Fatal(err)
 	}
 	keyAddr := strings.ToLower(crypto.PubkeyToAddress(userKey.PublicKey).Hex())
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/ssh-access"):
-			w.Write([]byte(`{"token":"tok-cli","expiresAt":"2030-01-01T00:00:00Z","sshCommand":"ssh -p 2222 tok-cli@host.example.com"}`))
-		case strings.HasSuffix(r.URL.Path, "/process/execute"):
-			w.Write([]byte(`{"exitCode":0,"result":"hi from the sandbox"}`))
-		default:
-			w.Write([]byte(`{"ok":true,"files":[]}`))
-		}
-	}))
+	provider := httptest.NewServer(answer)
 	brokerKey, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +205,7 @@ func TestCLIExplainsTheNewErrors(t *testing.T) {
 		{"busy", `{"error":"busy"}`, "too many transfers into sandboxes at the moment, eight for one account: try again in a second"},
 		{"provider_answer_invalid", `{"error":"provider_answer_invalid"}`, "the provider's ssh answer was not understood"},
 		{"not_offered", `{"error":"not_offered"}`, "the broker does not offer this route"},
+		{"too_slow", `{"error":"too_slow"}`, "waited too long for the rest of the request"},
 	} {
 		sentence, code, ok := userErrorSentence([]byte(tc.body))
 		if !ok || code != tc.code {
