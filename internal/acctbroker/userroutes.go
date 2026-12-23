@@ -29,8 +29,16 @@ func (b *Broker) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		signer := strings.ToLower(b.SignerAddress.Hex())
-		w.Write(writeJSON(http.StatusOK, map[string]any{"app_id": b.AppID, "signer": signer, "provider_address": signer}))
+		apps := b.granteeApps
+		if apps == nil {
+			apps = []string{}
+		}
+		w.Write(writeJSON(http.StatusOK, map[string]any{"app_id": b.AppID, "signer": signer, "provider_address": signer, "grantee_apps": apps}))
 	})
+	mux.HandleFunc("POST /api/grants", b.serveGrantCreate)
+	mux.HandleFunc("GET /api/grants", b.serveGrantList)
+	mux.HandleFunc("DELETE /api/grants/{grantee}", b.serveGrantRevoke)
+	mux.HandleFunc("GET /api/grants/{owner}/{grantee}", b.serveGrantLookup)
 	mux.HandleFunc("POST /api/sandbox", b.serveCreate)
 	mux.HandleFunc("GET /api/sandbox", b.serveListSandboxes)
 	mux.HandleFunc("GET /v1/account", b.serveAccount)
