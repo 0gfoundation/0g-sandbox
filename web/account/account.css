@@ -190,8 +190,12 @@ details.panel[open] summary::before{content:"▾ "}
   .btn.small{padding:6px 12px;font-size:14px}
   input[type="text"],input[type="search"],select,textarea{min-height:44px}
   .tbl-head{display:none}
-  .tbl{border:none;border-radius:0;display:grid;gap:12px;padding:0}
-  .row{grid-template-columns:1fr;gap:6px;border:1px solid var(--border);border-radius:var(--r-lg);padding:14px;min-height:0}
+  .tbl{--grid:1fr;border:none;border-radius:0;display:grid;gap:12px;padding:0}
+  .row{grid-template-columns:1fr auto;gap:6px 12px;border:1px solid var(--border);border-radius:var(--r-lg);padding:14px;min-height:0}
+  .row .cell{grid-column:1 / -1}
+  .row .cell.image-cell{grid-column:1 / 2;min-width:0}
+  .row .cell.num{grid-column:2 / 3;grid-row:1;text-align:right}
+  .detail [role=cell]{grid-column:1 / -1}
   .row .price{order:2}
   .row .actions{justify-content:stretch}
   .row .actions .btn{flex:1}

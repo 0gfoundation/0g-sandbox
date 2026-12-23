@@ -560,6 +560,7 @@ function offerRow(r) {
   if (!isOpen) return [main];
   const diskMicros = stoppedDiskMonthMicros(r.disk, r.rate);
   const detail = el('div', { class: 'detail', role: 'row' },
+    el('div', { class: 'cell', role: 'cell' },
     el('dl', {},
       el('dt', { text: 'Image' }),
       el('dd', {},
@@ -570,7 +571,7 @@ function offerRow(r) {
       el('dd', { text: diskMicros ? `While it is stopped only its disk is billed: ${sumMoney(diskMicros)} a month.` : 'While it is stopped it costs nothing.' }),
       el('dt', { text: 'Code' }), el('dd', {}, el('bdi', { text: r.code || 'not approved' })),
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(r.owner)),
-      el('dt', { text: 'Url' }), el('dd', {}, linkOrText(r.url))));
+      el('dt', { text: 'Url' }), el('dd', {}, linkOrText(r.url)))));
   return [main, detail];
 }
 
@@ -720,6 +721,7 @@ function sandboxRow(sb, providerRegion) {
   const labels = sb.labels || {};
   const sealed = sandboxSealed(sb);
   const detail = el('div', { class: 'detail', role: 'row' },
+    el('div', { class: 'cell', role: 'cell' },
     el('dl', {},
       el('dt', { text: 'Id' }), el('dd', {}, copyLine(sb.id)),
       el('dt', { text: 'Image' }), el('dd', {}, el('bdi', { class: 'mono', text: sb.snapshot || '' })),
@@ -727,7 +729,7 @@ function sandboxRow(sb, providerRegion) {
       sealed && labels['0g-seal-id'] ? el('dt', { text: 'Seal id' }) : null,
       sealed && labels['0g-seal-id'] ? el('dd', {}, copyLine(labels['0g-seal-id'])) : null,
       el('dt', { text: 'Created' }), el('dd', { text: sb.createdAt ? fullLocal(sb.createdAt) : '' }),
-      el('dt', { text: 'Key' }), el('dd', {}, copyLine(S.acct.data?.key_id || ''))));
+      el('dt', { text: 'Key' }), el('dd', {}, copyLine(S.acct.data?.key_id || '')))));
   return [main, detail];
 }
 
@@ -992,7 +994,7 @@ function providerDetail(p, now, releases) {
       el('dt', { text: 'Code note' }), el('dd', {}, el('bdi', { text: p.code_note || '' })),
       el('dt', { text: 'Releases on the list' }), el('dd', { text: onList }));
   }
-  return el('div', { class: 'detail', role: 'row' }, dl);
+  return el('div', { class: 'detail', role: 'row' }, el('div', { class: 'cell', role: 'cell' }, dl));
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
