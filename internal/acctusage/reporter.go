@@ -1,21 +1,18 @@
 package acctusage
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
-	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"go.uber.org/zap"
@@ -121,9 +118,7 @@ func (l *Ledger) FirstReporterStart(ctx context.Context) (int64, error) {
 
 type Reporter struct {
 	deps         ReporterDeps
-	client       *http.Client
-	clientPins   string
-	mockClient   *http.Client
+	cache        clientCache
 	staleQueued  map[string]int64
 	startedAt    int64
 	lastFailure  string
@@ -382,17 +377,8 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	if err != nil {
 		return err
 	}
-	hdr, err := appauth.Sign(r.deps.SignKey, r.deps.OwnAppID, r.deps.BrokerAppID, http.MethodPost, "/v1/usage", raw, json.RawMessage("{}"), r.deps.Now())
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(r.deps.BrokerURL, "/")+"/v1/usage", bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	for k, v := range hdr {
-		req.Header.Set(k, v)
-	}
+	req, err := appSignedRequest(ctx, r.deps.SignKey, r.deps.OwnAppID, r.deps.BrokerAppID, r.deps.BrokerURL,
+		http.MethodPost, "/v1/usage", raw, []byte("{}"), r.deps.Now())
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -444,52 +430,8 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
 }
 
-var reportSilence = 15 * time.Second
-
 func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
-	if r.deps.Mock {
-		if r.mockClient == nil {
-			r.mockClient = &http.Client{Timeout: 2 * time.Minute}
-		}
-		return r.mockClient, nil
-	}
-	var pins []string
-	if r.deps.TLSPins != nil {
-		var err error
-		pins, err = r.deps.TLSPins(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(pins) == 0 {
-		return nil, errNoPin
-	}
-	key := strings.Join(sortedPins(pins), ",")
-	if r.client != nil && r.clientPins == key {
-		return r.client, nil
-	}
-	tlsCfg, err := appauth.PinnedTLSConfig(pins)
-	if err != nil {
-		return nil, err
-	}
-	if r.client != nil {
-		r.client.CloseIdleConnections()
-	}
-	transport := &http.Transport{
-		DialContext:       (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
-		TLSClientConfig:   tlsCfg,
-		ForceAttemptHTTP2: true,
-		HTTP2:             &http.HTTP2Config{SendPingTimeout: reportSilence, PingTimeout: reportSilence},
-	}
-	r.client = &http.Client{Transport: transport, Timeout: 2 * time.Minute}
-	r.clientPins = key
-	return r.client, nil
-}
-
-func sortedPins(pins []string) []string {
-	out := append([]string(nil), pins...)
-	sort.Strings(out)
-	return out
+	return pinnedClient(ctx, r.deps.Mock, r.deps.TLSPins, &r.cache)
 }
 
 func (l *Ledger) MarkReportOK(ctx context.Context, ts int64) error {
@@ -533,5 +475,3 @@ func (l *Ledger) RetireRecord(ctx context.Context, sandboxID string) error {
 	_, err := pipe.Exec(ctx)
 	return err
 }
-
-var errNoPin = errors.New("no certificate matching the broker's pinned TLS keys")

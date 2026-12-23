@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"crypto/ecdsa"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -25,14 +26,16 @@ type checkinAnswer struct {
 }
 
 type checkinBroker struct {
-	mu       sync.Mutex
-	script   []checkinAnswer
-	fallback checkinAnswer
-	calls    []capturedReport
-	refused  int
-	srv      *httptest.Server
-	resolver appauth.Resolver
-	nonces   *setNonces
+	mu         sync.Mutex
+	script     []checkinAnswer
+	fallback   checkinAnswer
+	rawCalls   []capturedReport
+	refused    int
+	refuseErrs []string
+	srv        *httptest.Server
+	resolver   appauth.Resolver
+	nonces     *setNonces
+	key        *ecdsa.PrivateKey
 }
 
 type setNonces struct {
@@ -47,24 +50,25 @@ func (s *setNonces) Use(context.Context, string, time.Time) (bool, error) {
 func newCheckinBroker(t *testing.T, script []checkinAnswer) *checkinBroker {
 	t.Helper()
 	key, _ := crypto.GenerateKey()
-	res, err := appauth.NewStaticResolver("provider-app=" + crypto.PubkeyToAddress(key.PrivateKey.PublicKey).Hex())
+	res, err := appauth.NewStaticResolver("provider-app=" + crypto.PubkeyToAddress(key.PublicKey).Hex())
 	if err != nil {
 		t.Fatal(err)
 	}
-	cb := &checkinBroker{script: script, fallback: checkinAnswer{Status: 200, Body: `{"app_id":"the-broker","state":"pending","note":"","code":""}`}, resolver: res, nonces: &setNonces{}}
+	cb := &checkinBroker{script: script, fallback: checkinAnswer{Status: 200, Body: `{"app_id":"the-broker","state":"pending","note":"","code":""}`}, resolver: res, nonces: &setNonces{}, key: key}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/checkin", func(w http.ResponseWriter, r *http.Request) {
 		_, _, err := appauth.Verify(r, "the-broker", func(string) bool { return true }, cb.resolver, cb.nonces, time.Now())
 		if err != nil {
 			cb.mu.Lock()
 			cb.refused++
+			cb.refuseErrs = append(cb.refuseErrs, err.Error())
 			cb.mu.Unlock()
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
 		cb.mu.Lock()
-		cb.calls = append(cb.calls, capturedReport{r.Method, r.URL.Path, body, r.Header.Clone()})
+		cb.rawCalls = append(cb.rawCalls, capturedReport{r.Method, r.URL.Path, body, r.Header.Clone()})
 		answer := cb.fallback
 		if len(cb.script) > 0 {
 			answer = cb.script[0]
@@ -90,7 +94,7 @@ func newCheckinBroker(t *testing.T, script []checkinAnswer) *checkinBroker {
 func (cb *checkinBroker) calls() []capturedReport {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
-	return append([]capturedReport(nil), cb.calls...)
+	return append([]capturedReport(nil), cb.rawCalls...)
 }
 
 type alertRecorder struct {
@@ -123,9 +127,11 @@ type logSink struct {
 	log *zap.Logger
 }
 
-func newCheckinFixture(t *testing.T, brokerURL string) (*Checkin, *alertRecorder, *logSink) {
+func newCheckinFixture(t *testing.T, brokerURL string, key *ecdsa.PrivateKey) (*Checkin, *alertRecorder, *logSink) {
 	t.Helper()
-	key, _ := crypto.GenerateKey()
+	if key == nil {
+		key, _ = crypto.GenerateKey()
+	}
 	alerts := &alertRecorder{}
 	core, obs := observer.New(zap.InfoLevel)
 	c := NewCheckin(CheckinDeps{
@@ -141,9 +147,12 @@ func newCheckinFixture(t *testing.T, brokerURL string) (*Checkin, *alertRecorder
 
 func TestCheckinSendsSignedUrl(t *testing.T) {
 	cb := newCheckinBroker(t, nil)
-	c, _, _ := newCheckinFixture(t, cb.srv.URL)
+	c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 	if ok := c.call(context.Background()); !ok {
-		t.Fatal("the first check-in must succeed")
+		cb.mu.Lock()
+		errs := append([]string(nil), cb.refuseErrs...)
+		cb.mu.Unlock()
+		t.Fatalf("the first check-in must succeed, broker refusals %v", errs)
 	}
 	calls := cb.calls()
 	if len(calls) != 1 {
@@ -169,7 +178,7 @@ func TestCheckinRetriesUntilFirst200ThenSteady(t *testing.T) {
 		{Status: 503, Body: ""},
 		{Status: 503, Body: ""},
 	})
-	c, _, _ := newCheckinFixture(t, cb.srv.URL)
+	c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	start := time.Now()
@@ -195,7 +204,7 @@ func TestCheckinStateChangesAndPauseAlerts(t *testing.T) {
 		{Status: 200, Body: `{"app_id":"the-broker","state":"listed","note":"","code":""}`},
 		{Status: 200, Body: `{"app_id":"the-broker","state":"suspended","note":"again","code":"x"}`},
 	})
-	c, alerts, _ := newCheckinFixture(t, cb.srv.URL)
+	c, alerts, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 	for range 6 {
 		c.call(context.Background())
 	}
@@ -211,7 +220,7 @@ func TestCheckinStateChangesAndPauseAlerts(t *testing.T) {
 func TestCheckinAnswerTable(t *testing.T) {
 	t.Run("refused status", func(t *testing.T) {
 		cb := newCheckinBroker(t, []checkinAnswer{{Status: 400, Body: ""}})
-		c, _, _ := newCheckinFixture(t, cb.srv.URL)
+		c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 		c.call(context.Background())
 		if got := c.State().Error; got != "the broker refused it: 400" {
 			t.Errorf("error %q", got)
@@ -220,7 +229,7 @@ func TestCheckinAnswerTable(t *testing.T) {
 	t.Run("no answer", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		srv.Close()
-		c, _, _ := newCheckinFixture(t, srv.URL)
+		c, _, _ := newCheckinFixture(t, srv.URL, nil)
 		c.call(context.Background())
 		if got := c.State().Error; got != "the broker does not answer" {
 			t.Errorf("error %q", got)
@@ -228,7 +237,7 @@ func TestCheckinAnswerTable(t *testing.T) {
 	})
 	t.Run("identity cannot be read", func(t *testing.T) {
 		cb := newCheckinBroker(t, nil)
-		c, _, _ := newCheckinFixture(t, cb.srv.URL)
+		c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 		c.deps.Mock = false
 		c.deps.TLSPins = func(context.Context) ([]string, error) { return nil, context.DeadlineExceeded }
 		c.call(context.Background())
@@ -243,7 +252,7 @@ func TestCheckinAnswerTable(t *testing.T) {
 			`{"app_id":"the-broker","state":"listed"` + string(make([]byte, 17*1024)) + `}`,
 		} {
 			cb := newCheckinBroker(t, []checkinAnswer{{Status: 200, Body: body}})
-			c, _, _ := newCheckinFixture(t, cb.srv.URL)
+			c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 			c.call(context.Background())
 			if got := c.State().Error; got != "the answer cannot be read" {
 				t.Errorf("body %.20q: error %q", body, got)
@@ -258,7 +267,7 @@ func TestCheckinAnswerTable(t *testing.T) {
 		copy(long, "a\x01b\x7fc")
 		body, _ := json.Marshal(map[string]any{"app_id": "the-broker", "state": "pending", "note": string(long), "code": ""})
 		cb := newCheckinBroker(t, []checkinAnswer{{Status: 200, Body: string(body)}})
-		c, _, _ := newCheckinFixture(t, cb.srv.URL)
+		c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 		c.call(context.Background())
 		st := c.State()
 		if len(st.Note) != 200 {
@@ -275,7 +284,7 @@ func TestCheckinAnswerTable(t *testing.T) {
 			{Status: 200, Body: `{"app_id":"the-broker","state":"listed","note":"welcome","code":""}`},
 			{Status: 503, Body: ""},
 		})
-		c, _, _ := newCheckinFixture(t, cb.srv.URL)
+		c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 		c.call(context.Background())
 		first := c.State()
 		c.call(context.Background())
@@ -288,7 +297,7 @@ func TestCheckinAnswerTable(t *testing.T) {
 		}
 	})
 	t.Run("state empty before the first answer", func(t *testing.T) {
-		c, _, _ := newCheckinFixture(t, "http://unused.invalid")
+		c, _, _ := newCheckinFixture(t, "http://unused.invalid", nil)
 		if st := c.State(); st.State != "" || st.Note != "" || st.At != 0 {
 			t.Errorf("zero state expected, got %+v", st)
 		}
@@ -297,7 +306,7 @@ func TestCheckinAnswerTable(t *testing.T) {
 
 func TestCheckinHangingBrokerDoesNotDelayUsageReport(t *testing.T) {
 	cb := newCheckinBroker(t, []checkinAnswer{{Status: 200, Hang: true}})
-	c, _, _ := newCheckinFixture(t, cb.srv.URL)
+	c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -323,7 +332,7 @@ func TestCheckinHangingBrokerDoesNotDelayUsageReport(t *testing.T) {
 
 func TestCheckinEndsWithContext(t *testing.T) {
 	cb := newCheckinBroker(t, nil)
-	c, _, _ := newCheckinFixture(t, cb.srv.URL)
+	c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	done := make(chan struct{})
@@ -344,7 +353,7 @@ func (cb *checkinBroker) setFallback(answer checkinAnswer) {
 func TestCheckinSilenceAlert(t *testing.T) {
 	cb := newCheckinBroker(t, []checkinAnswer{{Status: 503, Body: ""}})
 	cb.setFallback(checkinAnswer{Status: 503, Body: ""})
-	c, alerts, _ := newCheckinFixture(t, cb.srv.URL)
+	c, alerts, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -370,7 +379,7 @@ func TestCheckinLogsOncePerChange(t *testing.T) {
 		{Status: 503, Body: ""},
 		{Status: 200, Body: `{"app_id":"the-broker","state":"listed","note":"","code":""}`},
 	})
-	c, _, logs := newCheckinFixture(t, cb.srv.URL)
+	c, _, logs := newCheckinFixture(t, cb.srv.URL, cb.key)
 	for range 6 {
 		c.call(context.Background())
 	}

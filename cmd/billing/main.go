@@ -380,6 +380,7 @@ func main() {
 		}
 		return owner
 	}
+	var accountCheckin *acctusage.Checkin
 
 	rpcOrigin := cfg.Chain.RPCURL
 	if u, err := url.Parse(cfg.Chain.RPCURL); err == nil {
@@ -690,6 +691,23 @@ func main() {
 			},
 			Now: time.Now, Log: log.Named("acctusage"),
 		}).Run(ctx)
+		accountCheckin = acctusage.NewCheckin(acctusage.CheckinDeps{
+			SignKey: onchain.ProviderKey(), OwnAppID: backendAppName,
+			BrokerAppID: cfg.Account.BrokerAppID, BrokerURL: cfg.Account.BrokerURL,
+			PublicURL: cfg.Account.PublicURL, Mock: os.Getenv("MOCK_TEE") == "true",
+			Alerter: alerter, Now: time.Now, Log: log.Named("acctusage"),
+			TLSPins: func(pinCtx context.Context) ([]string, error) {
+				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
+				if err != nil {
+					return nil, err
+				}
+				if signer == (common.Address{}) {
+					return nil, errors.New("the broker's app id has no app signer")
+				}
+				return pins, nil
+			},
+		})
+		go accountCheckin.Run(ctx)
 		log.Info("account usage sampler on", zap.String("broker_app_id", cfg.Account.BrokerAppID), zap.String("broker_url", cfg.Account.BrokerURL))
 	}
 

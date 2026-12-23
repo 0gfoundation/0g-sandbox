@@ -100,7 +100,11 @@ func TestAConnectionThatDiedBetweenReportsIsNotUsedAgain(t *testing.T) {
 	if err := f.reporter.ReportOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	f.reporter.client.Timeout = 2 * time.Second
+	liveClient, err := f.reporter.httpClient(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveClient.Timeout = 2 * time.Second
 	for i := int64(2); i <= 4; i++ {
 		line.cut()
 		f.clock.t += 60
