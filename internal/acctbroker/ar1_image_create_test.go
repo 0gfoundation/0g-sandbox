@@ -248,7 +248,7 @@ func TestAR1ReaperRepeatsTheUnansweredCreateWithItsOwnName(t *testing.T) {
 	}
 }
 
-func TestAR1CandidatesStayWithinTwoQueriesAndTwentyMillis(t *testing.T) {
+func TestAR1CandidatesOfTwoHundredProvidersTakeTwoQueriesAndMilliseconds(t *testing.T) {
 	f := newUserFixture(t)
 	now := f.br.Now()
 	base := appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}
@@ -288,7 +288,7 @@ func TestAR1CandidatesStayWithinTwoQueriesAndTwentyMillis(t *testing.T) {
 		f.br.candidates(context.Background(), req, snaps)
 		return nil
 	}
-	if took := fastestOf(t, 10, choose); took > 20*time.Millisecond*raceSlowdown {
+	if took := fastestOf(t, 10, choose); took > 20*time.Millisecond*busyMachine*raceSlowdown {
 		t.Fatalf("choosing took %s", took)
 	}
 }

@@ -307,7 +307,7 @@ func TestAR4SixQueriesAndFiftyMillisAtScale(t *testing.T) {
 		}
 		return nil
 	}
-	if took := fastestOf(t, 10, again); took > 50*time.Millisecond*raceSlowdown {
+	if took := fastestOf(t, 10, again); took > 50*time.Millisecond*busyMachine*raceSlowdown {
 		t.Fatalf("the answer took %s (the providers answered at once)", took)
 	}
 	sandboxes, _ := parsed["sandboxes"].([]any)

@@ -338,22 +338,38 @@ func (cb *checkinBroker) setFallback(answer checkinAnswer) {
 }
 
 func TestCheckinSilenceAlert(t *testing.T) {
-	cb := newCheckinBroker(t, []checkinAnswer{{Status: 503, Body: ""}})
-	cb.setFallback(checkinAnswer{Status: 503, Body: ""})
+	down := checkinAnswer{Status: 503, Body: ""}
+	up := checkinAnswer{Status: 200, Body: `{"app_id":"the-broker","state":"listed","note":"","code":""}`}
+	cb := newCheckinBroker(t, nil)
+	cb.setFallback(down)
 	c, alerts, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
-	time.Sleep(600 * time.Millisecond)
-	if got := alerts.count(alert.KindCheckinSilent); got != 1 {
-		t.Errorf("an hour of silence must alert once, got %d", got)
+	waitFor := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("waited 20 s for %s", what)
+			}
+		}
 	}
-	cb.setFallback(checkinAnswer{Status: 200, Body: `{"app_id":"the-broker","state":"listed","note":"","code":""}`})
-	time.Sleep(100 * time.Millisecond)
-	cb.setFallback(checkinAnswer{Status: 503, Body: ""})
-	time.Sleep(600 * time.Millisecond)
-	if got := alerts.count(alert.KindCheckinSilent); got != 2 {
-		t.Errorf("a second silent hour after a good check-in must alert again, got %d", got)
+	silent := func() int { return alerts.count(alert.KindCheckinSilent) }
+	afterThreeMoreCalls := func() int {
+		seen := len(cb.calls())
+		waitFor("three more calls", func() bool { return len(cb.calls()) >= seen+3 })
+		return silent()
+	}
+	waitFor("the alert of the first silence", func() bool { return silent() > 0 })
+	if got := afterThreeMoreCalls(); got != 1 {
+		t.Errorf("a silence must alert once, got %d", got)
+	}
+	cb.setFallback(up)
+	waitFor("a good check-in", func() bool { return c.State().State == "listed" })
+	cb.setFallback(down)
+	waitFor("the alert of the second silence", func() bool { return silent() > 1 })
+	if got := afterThreeMoreCalls(); got != 2 {
+		t.Errorf("a second silence after a good check-in must alert once more, got %d", got)
 	}
 }
 
