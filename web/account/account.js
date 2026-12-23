@@ -567,7 +567,7 @@ function offerRow(r) {
         r.imageHash ? el('div', { class: 'row-hint', text: 'The certificate of a sealed sandbox names this hash.' }) : null),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(r.rate) }),
       el('dt', { text: 'While stopped' }),
-      el('dd', { text: diskMicros ? `While it is stopped only its disk is billed: ${sumMoney(diskMicros)} a month.` : 'While it is stopped only its disk is billed: nothing while it is stopped.' }),
+      el('dd', { text: diskMicros ? `While it is stopped only its disk is billed: ${sumMoney(diskMicros)} a month.` : 'While it is stopped it costs nothing.' }),
       el('dt', { text: 'Code' }), el('dd', {}, el('bdi', { text: r.code || 'not approved' })),
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(r.owner)),
       el('dt', { text: 'Url' }), el('dd', {}, linkOrText(r.url))));
