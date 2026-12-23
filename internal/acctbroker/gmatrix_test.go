@@ -55,18 +55,18 @@ func newGMatrixFixture(t *testing.T) *gMatrixFixture {
 	f.br.SetGranteeApps(names)
 	now := f.br.Now().Unix()
 	put := func(owner, app string, actions []string, until int64) {
-		if err := f.store.PutGrant(context.Background(), Grant{Owner: owner, Grantee: app, AppID: "x", Actions: actions, ValidUntil: until, CreatedAt: now}); err != nil {
+		if err := f.store.PutGrant(context.Background(), Grant{Owner: owner, Grantee: m.addrs[app], AppID: app, Actions: actions, ValidUntil: until, CreatedAt: now}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	put(f.addr, m.addrs["app-granted"], []string{"create", "start", "stop", "delete"}, now+86400)
-	put(f.addr, m.addrs["app-ended"], []string{"create", "start"}, now-100)
-	put(f.addr, m.addrs["app-revoked"], []string{"create"}, now+86400)
+	put(f.addr, "app-granted", []string{"create", "start", "stop", "delete"}, now+86400)
+	put(f.addr, "app-ended", []string{"create", "start"}, now-100)
+	put(f.addr, "app-revoked", []string{"create"}, now+86400)
 	if _, err := f.store.DeleteGrant(context.Background(), f.addr, m.addrs["app-revoked"]); err != nil {
 		t.Fatal(err)
 	}
-	put(f.addr, m.addrs["app-other"], []string{"stop"}, now+86400)
-	put(otherAddr2, m.addrs["app-otherkey"], []string{"create"}, now+86400)
+	put(f.addr, "app-other", []string{"stop"}, now+86400)
+	put(otherAddr2, "app-otherkey", []string{"create"}, now+86400)
 	f.accounts.lookupHook = func(a string) (Key, error) {
 		if k, ok := f.accounts.keys[strings.ToLower(a)]; ok {
 			return k, nil

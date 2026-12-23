@@ -98,22 +98,25 @@ func TestGMatrixStartByAnotherKeyThenByTheGranteeAgain(t *testing.T) {
 	startPath := "/api/sandbox/" + sbx + "/start"
 	hdr := g2Sign(t, f, http.MethodPost, startPath, nil, appKey, "", nil)
 	code2, resp2 := g2Call(t, f, http.MethodPost, startPath, nil, hdr)
-	if code2 != http.StatusForbidden || !strings.Contains(string(resp2), "no_grant") {
-		t.Fatalf("the grantee's start of the member's order without the member's grant: %d %s", code2, resp2)
+	if code2 != http.StatusOK {
+		t.Fatalf("the grantee's start with the grant it ordered under: %d %s", code2, resp2)
+	}
+	orders2, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
+	o2 := orders2[len(orders2)-1]
+	if o2.KeyID != f.addr || o2.OrderedByApp != "attestor" {
+		t.Fatalf("the grantee's start is not paid by the key that allowed it: %+v", o2)
 	}
 	appAddr := strings.ToLower(crypto.PubkeyToAddress(appKey.PublicKey).Hex())
+	if _, err := f.store.DeleteGrant(context.Background(), f.addr, appAddr); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.store.PutGrant(context.Background(), Grant{Owner: mAddr, Grantee: appAddr, AppID: "attestor", Actions: []string{"start"}, ValidUntil: g2Future(), CreatedAt: 1800000000}); err != nil {
 		t.Fatal(err)
 	}
 	hdr2 := g2Sign(t, f, http.MethodPost, startPath, nil, appKey, "", nil)
 	code3, resp3 := g2Call(t, f, http.MethodPost, startPath, nil, hdr2)
-	if code3 != http.StatusOK {
-		t.Fatalf("the grantee's start after the member's with that key's grant: %d %s", code3, resp3)
-	}
-	orders2, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
-	o2 := orders2[len(orders2)-1]
-	if o2.KeyID != mAddr || o2.OrderedByApp != "attestor" {
-		t.Fatalf("the grantee's start did not pay with the order's key: %+v", o2)
+	if code3 != http.StatusForbidden || !strings.Contains(string(resp3), "no_grant") {
+		t.Fatalf("a start with the grant of a key the sandbox was not ordered for: %d %s", code3, resp3)
 	}
 }
 
