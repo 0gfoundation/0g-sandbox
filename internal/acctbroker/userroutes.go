@@ -18,8 +18,6 @@ import (
 
 func (b *Broker) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/listings", b.serveListingSubmit)
-	mux.HandleFunc("DELETE /v1/listings/{app_id}", b.serveDelisting)
 	mux.HandleFunc("GET /v1/listings", b.serveListingList)
 	mux.HandleFunc("POST /v1/checkin", b.serveCheckin)
 	mux.HandleFunc("GET /v1/admin/providers", b.serveAdminProviders)
@@ -53,45 +51,6 @@ func withForbiddenDefault(next *http.ServeMux) http.HandlerFunc {
 		}
 		next.ServeHTTP(w, r)
 	}
-}
-
-func (b *Broker) serveListingSubmit(w http.ResponseWriter, r *http.Request) {
-	body, err := readAll(r)
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	resp := b.HandleListingSubmit(r.Context(), body, r.Header.Get("X-Owner-Signature"))
-	var m map[string]any
-	json.Unmarshal(resp, &m)
-	status, _ := m["status"].(float64)
-	w.WriteHeader(int(status))
-	w.Write(resp)
-}
-
-func (b *Broker) serveDelisting(w http.ResponseWriter, r *http.Request) {
-	body, err := readAll(r)
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	resp, err2 := b.HandleDelisting(r.Context(), r.PathValue("app_id"), body, r.Header.Get("X-Owner-Signature"))
-	if err2 != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	var m map[string]any
-	json.Unmarshal(resp, &m)
-	status, _ := m["status"].(float64)
-	w.WriteHeader(int(status))
 }
 
 func (b *Broker) serveListingList(w http.ResponseWriter, r *http.Request) {
@@ -673,6 +632,10 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"key_id":       uc.key.KeyID,
 	}
 	start := strings.HasSuffix(forwardPath, "/start")
+	if start && listing.State == ListingSuspended && listing.CodeReadAt > 0 && !listing.CodeApproved {
+		writeUserError(w, http.StatusForbidden, "provider_code_not_approved", nil)
+		return
+	}
 	started, startedAt, before := false, int64(0), order
 	if start {
 		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)

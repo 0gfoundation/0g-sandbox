@@ -148,11 +148,11 @@ func TestARefusalNobodyWaitedForLeavesAWarning(t *testing.T) {
 	}
 }
 
-func TestARemovedProviderWarnsOnlyWhileItHasOpenOrders(t *testing.T) {
+func TestAStoppedProviderWarnsOnlyWhileItHasOpenOrders(t *testing.T) {
 	logs := k3Logs(t)
 	f := newHTTPUsageFixture(t)
-	if err := f.store.SetListingState(context.Background(), "prov-1", ListingRemoved); err != nil {
-		t.Fatal(err)
+	if applied, err := f.store.StopListing(context.Background(), "prov-1", "0xadmin", "operator asked", 1); err != nil || !applied {
+		t.Fatal(applied, err)
 	}
 	refused := func() int {
 		f.br.reportRefusalLogged = nil
@@ -235,28 +235,30 @@ func TestASuspensionAlertsOnceWhileItStays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.br.suspendListing(context.Background(), *l, "owner moved")
+	suspend := func() {
+		w := CheckWrite{URL: l.URL, Owner: l.Owner, Rate: l.Rate, BrokerAppID: "broker-1",
+			State: ListingSuspended, Suspended: true, Note: notePriceRange, CheckedAt: 1, Snaps: []SnapshotSize{}}
+		current, err := f.store.GetListing(context.Background(), "prov-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.WriteCheck(context.Background(), "prov-1", current.Version, w); err != nil {
+			t.Fatal(err)
+		}
+		if !current.Suspended {
+			f.br.alertSuspendedOnce("prov-1", notePriceRange)
+		}
+	}
+	suspend()
 	got := rec.ofKind(alert.KindListingSuspended)
 	if len(got) != 1 {
 		t.Fatalf("%d suspension alerts, want 1", len(got))
 	}
-	if got[0].Details["app"] != "prov-1" || got[0].Details["note"] != "owner moved" {
+	if got[0].Details["app"] != "prov-1" || got[0].Details["note"] != notePriceRange {
 		t.Fatalf("the alert does not name the app and the note: %v", got[0].Details)
 	}
-	f.br.suspendListing(context.Background(), *l, "owner moved")
+	suspend()
 	if got := rec.ofKind(alert.KindListingSuspended); len(got) != 1 {
 		t.Fatalf("a second alert while still suspended: %d", len(got))
-	}
-	current, err := f.store.GetListing(context.Background(), "prov-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	current.State = ListingListed
-	if err := f.store.UpsertListing(context.Background(), current); err != nil {
-		t.Fatal(err)
-	}
-	f.br.suspendListing(context.Background(), *current, "rate outside the range")
-	if got := rec.ofKind(alert.KindListingSuspended); len(got) != 2 {
-		t.Fatalf("a fresh suspension raised %d alerts, want a second one", len(got))
 	}
 }

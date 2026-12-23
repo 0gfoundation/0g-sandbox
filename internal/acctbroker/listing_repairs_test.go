@@ -2,7 +2,6 @@ package acctbroker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -70,73 +69,6 @@ func TestOnlyNotFoundOfTappSaysTheAppIsNotVerified(t *testing.T) {
 		if err == nil || errors.Is(err, ErrAppNotVerified) != want {
 			t.Errorf("%s: %v", code, err)
 		}
-	}
-}
-
-func TestAResubmissionStartsTheFailureCountAgain(t *testing.T) {
-	f := newB4Fixture(t, "prov-a")
-	f.br.insecureListings = true
-	s := f.srvs["prov-a"]
-	s.failList.Store(true)
-	f.refresh()
-	f.refresh()
-	s.failList.Store(false)
-	raw, err := json.Marshal(map[string]any{
-		"app_id": "prov-a", "chain_id": 16602, "expires_at": f.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce": strings.Repeat("d", 32), "payout": "0x9999999999999999999999999999999999999999",
-		"registry": f.br.Registry, "type": ListingTypeV1, "url": f.urls["prov-a"],
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertCode(t, f.br.HandleListingSubmit(context.Background(), raw, signBytesByKey(t, f.ownKey, raw)), http.StatusOK)
-	s.failList.Store(true)
-	f.refresh()
-	if state := f.listing("prov-a").State; state != ListingListed {
-		t.Fatalf("one failure after a resubmission: %s", state)
-	}
-}
-
-type delistsAfterRefresh struct {
-	Store
-	after func()
-}
-
-func (s delistsAfterRefresh) WriteCheck(ctx context.Context, appID string, fromVersion int64, w CheckWrite) (bool, error) {
-	applied, err := s.Store.WriteCheck(ctx, appID, fromVersion, w)
-	if applied {
-		s.after()
-	}
-	return applied, err
-}
-
-func TestADelistingRightAfterARefreshWasStoredLeavesTheProviderUntrusted(t *testing.T) {
-	f := newB4Fixture(t, "prov-a")
-	raw, err := json.Marshal(map[string]any{
-		"app_id": "prov-a", "chain_id": 16602, "expires_at": f.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce": "delist-prov-a", "registry": f.br.Registry, "type": DelistingTypeV1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	delisted := make(chan struct{})
-	f.br.Store = delistsAfterRefresh{Store: f.store, after: func() {
-		go func() {
-			defer close(delisted)
-			resp, err := f.br.HandleDelisting(context.Background(), "prov-a", raw, signBytesByKey(t, f.ownKey, raw))
-			if err != nil || !strings.Contains(string(resp), "200") {
-				t.Errorf("delisting: %s, %v", resp, err)
-			}
-		}()
-		select {
-		case <-delisted:
-		case <-time.After(200 * time.Millisecond):
-		}
-	}}
-	f.refresh()
-	<-delisted
-	if f.br.trustsApp("prov-a") || f.listing("prov-a").State != ListingRemoved {
-		t.Fatalf("a delisted provider: trusted %v, %s", f.br.trustsApp("prov-a"), f.listing("prov-a").State)
 	}
 }
 

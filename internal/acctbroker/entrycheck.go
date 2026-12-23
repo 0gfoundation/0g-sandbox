@@ -204,9 +204,6 @@ func (b *Broker) runCheckWithRetry(parent context.Context, l Listing, url string
 				return
 			}
 			l = *fresh
-			if l.State == ListingRemoved {
-				return
-			}
 			if !override {
 				url = fresh.URL
 			}
@@ -268,6 +265,12 @@ func (b *Broker) afterCheck(ctx context.Context, l Listing, res checkResult) {
 		}
 	}
 	b.noteNewOtherApps(l, res.running)
+}
+
+func (b *Broker) forgetListingFailures(appID string) {
+	b.listingFailMu.Lock()
+	defer b.listingFailMu.Unlock()
+	delete(b.listingFails, appID)
 }
 
 func (b *Broker) passingStreak(appID string, passing bool) int {

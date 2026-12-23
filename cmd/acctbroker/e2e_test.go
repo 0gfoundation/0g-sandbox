@@ -235,42 +235,58 @@ func newWorld(t *testing.T) *world {
 	srv := httptest.NewServer(br.Handler())
 	t.Cleanup(srv.Close)
 
-	seed := &acctbroker.Listing{AppID: provApp, URL: prov.URL, Registry: "0x1234567890123456789012345678901234567890",
-		ChainID: 16602, Owner: ownerAddr, Nonce: strings.Repeat("0", 32), ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		State: acctbroker.ListingSuspended, BrokerAppID: "broker-1", FirstListedAt: time.Now().Unix() - 3600,
-		CreatedAt: time.Now().Unix() - 3600, UpdatedAt: time.Now().Unix() - 3600, Rate: rate}
-	if err := store.UpsertListing(context.Background(), seed); err != nil {
-		t.Fatal(err)
-	}
-	listing := map[string]any{
-		"app_id":     provApp,
-		"chain_id":   int64(16602),
-		"expires_at": time.Now().Add(2 * time.Minute).Unix(),
-		"nonce":      strings.Repeat("1", 32),
-		"payout":     "",
-		"registry":   "0x1234567890123456789012345678901234567890",
-		"type":       "0g-sandbox-listing-v1",
-		"url":        prov.URL,
-	}
-	listingRaw, _ := json.Marshal(listing)
-	sig, err := crypto.Sign(appauth.HashMessage(listingRaw), ownerKey)
+	adminKey, _ := crypto.GenerateKey()
+	br.AdminAddresses = []common.Address{crypto.PubkeyToAddress(adminKey.PublicKey)}
+	br.CodeUnchecked = true
+
+	checkinBody, _ := json.Marshal(map[string]any{"url": prov.URL})
+	checkinHdrs, err := appauth.Sign(provKey, provApp, "broker-1", http.MethodPost, "/v1/checkin", checkinBody, nil, w.now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sig[64] < 27 {
-		sig[64] += 27
+	checkinReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/checkin", bytes.NewReader(checkinBody))
+	for k, v := range checkinHdrs {
+		checkinReq.Header.Set(k, v)
 	}
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/listings", bytes.NewReader(listingRaw))
-	req.Header.Set("X-Owner-Signature", hex.EncodeToString(sig))
-	listResp, err := http.DefaultClient.Do(req)
+	checkinResp, err := http.DefaultClient.Do(checkinReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	listBody, _ := io.ReadAll(listResp.Body)
-	listResp.Body.Close()
-	if listResp.StatusCode != 200 {
-		t.Fatalf("list: %d %s", listResp.StatusCode, listBody)
+	checkinRaw, _ := io.ReadAll(checkinResp.Body)
+	checkinResp.Body.Close()
+	if checkinResp.StatusCode != http.StatusOK {
+		t.Fatalf("check-in: %d %s", checkinResp.StatusCode, checkinRaw)
 	}
+	var checkinAnswer struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(checkinRaw, &checkinAnswer); err != nil || checkinAnswer.State != "pending" {
+		t.Fatalf("check-in answer %s", checkinRaw)
+	}
+
+	admitBody, _ := json.Marshal(map[string]any{"owner": ownerAddr})
+	admitPath := "/v1/admin/providers/" + provApp + "/admit"
+	admitHdrs := signUser(t, adminKey, http.MethodPost, admitPath, admitBody, crypto.PubkeyToAddress(brokerKey.PublicKey))
+	admitReq, _ := http.NewRequest(http.MethodPost, srv.URL+admitPath, bytes.NewReader(admitBody))
+	for k, v := range admitHdrs {
+		admitReq.Header.Set(k, v)
+	}
+	admitResp, err := http.DefaultClient.Do(admitReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitRaw, _ := io.ReadAll(admitResp.Body)
+	admitResp.Body.Close()
+	if admitResp.StatusCode != http.StatusOK {
+		t.Fatalf("admit: %d %s", admitResp.StatusCode, admitRaw)
+	}
+	var admitted struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(admitRaw, &admitted); err != nil || admitted.State != "listed" {
+		t.Fatalf("admit answer %s", admitRaw)
+	}
+
 	w.broker, w.accounts, w.url, w.provApp, w.rate = br, accounts, srv.URL, provApp, rate
 	w.provKey, w.userKey, w.brokerKey = provKey, userKey, brokerKey
 	return w

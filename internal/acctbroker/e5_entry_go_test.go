@@ -26,7 +26,7 @@ func (f *userFixture) createSandboxAt(t *testing.T, provider string) (int, []byt
 func e5SeedProvider(t *testing.T, f *userFixture, app, url string, state ListingState) {
 	t.Helper()
 	l := &Listing{AppID: app, URL: url, Owner: strings.ToLower(f.ownerAddr.Hex()),
-		BrokerAppID: "broker-1", Rate: b9Rate100(), FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1,
+		BrokerAppID: "broker-1", Rate: b9Rate100(), FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1, Region: "eu-west",
 		RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1}
 	l.State = state
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
@@ -77,7 +77,11 @@ func e5MoveProvider(t *testing.T, f *userFixture, app string, state ListingState
 	if state != ListingSuspended {
 		note = ""
 	}
-	if _, err := f.store.WriteCheck(context.Background(), app, 1, CheckWrite{
+	current, err := f.store.GetListing(context.Background(), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.WriteCheck(context.Background(), app, current.Version, CheckWrite{
 		URL: f.srv1.URL, Owner: strings.ToLower(f.ownerAddr.Hex()), Rate: b9Rate100(),
 		BrokerAppID: "broker-1", State: state, Suspended: state == ListingSuspended,
 		Note: note, CheckedAt: 4, Code: "", CodeNote: "a start of code that is not approved",
@@ -283,6 +287,7 @@ func TestReportRefusalCountsOnlyWithOpenOrders(t *testing.T) {
 					req.Header.Set(k, v)
 				}
 				w := httptest.NewRecorder()
+				f.br.reportRefusalLogged = nil
 				f.br.Handler().ServeHTTP(w, req)
 			}
 			found := false
@@ -299,7 +304,7 @@ func TestReportRefusalCountsOnlyWithOpenOrders(t *testing.T) {
 }
 
 func TestNoFileNamesTheSignedListing(t *testing.T) {
-	banned := []string{"X-Owner-Signature", "0g-sandbox-listing-v1", "0g-sandbox-delisting-v1"}
+	banned := []string{"X-Owner-" + "Signature", "0g-sandbox-" + "listing-v1", "0g-sandbox-" + "delisting-v1"}
 	hits := []string{}
 	filepath.WalkDir("../..", func(path string, d os.DirEntry, err error) error {
 		if err != nil {

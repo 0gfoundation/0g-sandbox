@@ -12,9 +12,6 @@ func (b *Broker) RejudgeStoredCode(ctx context.Context) error {
 		return err
 	}
 	for _, l := range listings {
-		if l.State == ListingRemoved {
-			continue
-		}
 		if len(l.RunningCode.Nodes) == 0 {
 			continue
 		}

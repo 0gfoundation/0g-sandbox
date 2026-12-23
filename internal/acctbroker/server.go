@@ -153,7 +153,7 @@ func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int
 	if err != nil {
 		return
 	}
-	if listing.State == ListingRemoved {
+	if listing.State == ListingStopped || listing.State == ListingPending {
 		if open, err := b.Store.ProviderHasOpenOrders(lookup, appID); err != nil || !open {
 			return
 		}

@@ -3,7 +3,6 @@ package acctbroker
 import (
 	"context"
 	"crypto/ecdsa"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -115,27 +114,12 @@ func (f *trustFixture) postReport(windowStart int64, closed bool) int {
 	return rec.Code
 }
 
-func (f *trustFixture) delist() {
+func (f *trustFixture) stopProvider() {
 	f.t.Helper()
-	delisting := map[string]any{"app_id": "prov-1", "chain_id": 16602, "expires_at": f.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce": strings.Repeat("e", 32), "registry": f.br.Registry, "type": "0g-sandbox-delisting-v1"}
-	raw, _ := json.Marshal(delisting)
-	sig, err := crypto.Sign(appauth.HashMessage(raw), f.ownerKey)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	if sig[64] < 27 {
-		sig[64] += 27
-	}
-	resp, err := f.br.HandleDelisting(context.Background(), "prov-1", raw, hex.EncodeToString(sig))
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	if statusOf(resp) != http.StatusOK {
-		f.t.Fatalf("delist body = %s", resp)
+	if applied, err := f.store.StopListing(context.Background(), "prov-1", "0xadmin", "operator asked", 1); err != nil || !applied {
+		f.t.Fatal(applied, err)
 	}
 }
-
 func TestRestartTrustsListedListingAndKeepsOpenOrdersBillable(t *testing.T) {
 	f := newTrustFixture(t)
 	if f.br.trustsApp("prov-1") {
@@ -158,8 +142,15 @@ func TestRestartTrustsListedListingAndKeepsOpenOrdersBillable(t *testing.T) {
 
 func TestSuspendedListingNotTrustedAfterRestart(t *testing.T) {
 	f := newTrustFixture(t)
-	if err := f.store.SetListingState(context.Background(), "prov-1", ListingSuspended); err != nil {
+	current, err := f.store.GetListing(context.Background(), "prov-1")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if applied, err := f.store.WriteCheck(context.Background(), "prov-1", current.Version, CheckWrite{
+		URL: "https://prov-1.example", Owner: "0xowner", BrokerAppID: "broker-1",
+		State: ListingSuspended, Suspended: true, Note: noteUnreachable, CheckedAt: 1, Snaps: []SnapshotSize{},
+	}); err != nil || !applied {
+		t.Fatal(applied, err)
 	}
 	if err := f.br.RebuildTrust(context.Background()); err != nil {
 		t.Fatal(err)
@@ -169,22 +160,22 @@ func TestSuspendedListingNotTrustedAfterRestart(t *testing.T) {
 	}
 }
 
-func TestDelistedProviderGetsNoNewOrder(t *testing.T) {
+func TestStoppedProviderGetsNoNewOrder(t *testing.T) {
 	f := newTrustFixture(t)
 	if err := f.br.RebuildTrust(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	f.delist()
+	f.stopProvider()
 	cands, counts := f.br.candidates(context.Background(), createRequest{Snapshot: "agentdna-base"}, nil)
 	if len(cands) != 0 {
-		t.Fatalf("delisted provider still a candidate: %+v", cands)
+		t.Fatalf("stopped provider still a candidate: %+v", cands)
 	}
 	if counts.NotListed != 1 {
 		t.Fatalf("excluded counts = %+v", counts)
 	}
 }
 
-func TestDelistedProviderReportsWhileOpenThen401AfterClose(t *testing.T) {
+func TestStoppedProviderReportsWhileOpenThen401AfterClose(t *testing.T) {
 	f := newTrustFixture(t)
 	if err := f.br.RebuildTrust(context.Background()); err != nil {
 		t.Fatal(err)
@@ -193,9 +184,12 @@ func TestDelistedProviderReportsWhileOpenThen401AfterClose(t *testing.T) {
 	if code := f.postReport(wsBase, false); code != http.StatusOK {
 		t.Fatalf("open-order report before delist: code %d", code)
 	}
-	f.delist()
+	f.stopProvider()
+	if err := f.br.RebuildTrust(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if f.br.trustsApp("prov-1") {
-		t.Fatal("delisted provider still in the trust set")
+		t.Fatal("stopped provider still in the trust set")
 	}
 	if code := f.postReport(wsBase-60, true); code != http.StatusOK {
 		t.Fatalf("open-order report after delist: code %d", code)

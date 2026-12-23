@@ -663,60 +663,6 @@ func (s *SQLiteStore) SetListingRefreshNote(ctx context.Context, appID string, n
 	return err
 }
 
-func (s *SQLiteStore) SetListingState(ctx context.Context, appID string, state ListingState) error {
-	_, err := s.exec(ctx, `UPDATE listings SET state=?, updated_at=strftime('%s','now'), version=version+1 WHERE app_id=?`, string(state), appID)
-	return err
-}
-
-func (s *SQLiteStore) UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error) {
-	kept, duplicates, truncated := prepareSnapshots(snaps)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, "", err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE listings
-		SET cpu_ksec_micros=?, mem_gb_ksec_micros=?, disk_gb_kmin_micros=?, sealed_only=?, broker_app_id=?, state=?, refresh_note=?, updated_at=?
-		WHERE app_id=? AND nonce=? AND state!='removed'`,
-		rate.CPUKSecMicros, rate.MemGBKSecMicros, rate.DiskGBKMinMicros, boolInt(sealedOnly), brokerAppID,
-		string(state), snapshotNote(duplicates, truncated), updatedAt, appID, nonce)
-	if err != nil {
-		return false, "", err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return false, "", err
-	}
-	if affected == 0 {
-		return false, "", nil
-	}
-	if err := replaceSnapshotsTx(ctx, tx, appID, kept); err != nil {
-		return false, "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, "", err
-	}
-	return true, snapshotNote(duplicates, truncated), nil
-}
-
-func (s *SQLiteStore) UpdateListingOutcome(ctx context.Context, appID, nonce string, state ListingState, note string, updatedAt int64) (bool, error) {
-	res, err := s.exec(ctx, `UPDATE listings SET state=?, refresh_note=?, updated_at=? WHERE app_id=? AND nonce=? AND state!='removed'`,
-		string(state), note, updatedAt, appID, nonce)
-	if err != nil {
-		return false, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return affected > 0, nil
-}
-
-func (s *SQLiteStore) UpdateListingNote(ctx context.Context, appID, nonce string, note string) error {
-	_, err := s.exec(ctx, `UPDATE listings SET refresh_note=? WHERE app_id=? AND nonce=? AND state!='removed'`, note, appID, nonce)
-	return err
-}
-
 func snapshotNote(duplicates, truncated int) string {
 	var parts []string
 	if duplicates > 0 {
@@ -780,7 +726,7 @@ func (s *SQLiteStore) WriteCheck(ctx context.Context, appID string, fromVersion 
 		first_listed_at=CASE WHEN ?='listed' AND first_listed_at=0 THEN ? ELSE first_listed_at END,
 		version=version+1,
 		admission=CASE WHEN ?='' THEN admission ELSE ? END
-		WHERE app_id=? AND version=? AND state!='removed'`,
+		WHERE app_id=? AND version=?`,
 		w.URL, w.Owner, w.Payout, w.Region, w.Rate.CPUKSecMicros, w.Rate.MemGBKSecMicros, w.Rate.DiskGBKMinMicros,
 		boolInt(w.SealedOnly), w.BrokerAppID, w.Code, w.CodeNote, boolInt(w.CodeApproved), string(running), w.CodeReadAt,
 		w.Note, string(w.State), boolInt(w.Suspended), w.CheckedAt, w.CheckedAt,
@@ -1122,17 +1068,6 @@ func (s *SQLiteStore) ListListings(ctx context.Context) ([]Listing, error) {
 		out = append(out, *l)
 	}
 	return out, rows.Err()
-}
-
-func (s *SQLiteStore) ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error) {
-	_, err := s.exec(ctx, `INSERT INTO listing_nonces(nonce, expires_at) VALUES (?,?)`, nonce, expiresAt)
-	if errors.Is(err, ErrUniqueViolation) {
-		return false, nil
-	}
-	if _, err := s.exec(ctx, `DELETE FROM listing_nonces WHERE expires_at < strftime('%s','now')`); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at`

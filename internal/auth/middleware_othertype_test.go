@@ -31,12 +31,12 @@ func signedMessageHeaders(key *ecKey, raw []byte) (*http.Request, string) {
 	return req, wallet
 }
 
-func listingMessage(nonce string) []byte {
-	return []byte(fmt.Sprintf(`{"type":"0g-sandbox-listing-v1","expires_at":%d,"nonce":"%s"}`, time.Now().Add(2*time.Minute).Unix(), nonce))
+func otherMessage(nonce string) []byte {
+	return []byte(fmt.Sprintf(`{"type":"0g-something-else-v1","expires_at":%d,"nonce":"%s"}`, time.Now().Add(2*time.Minute).Unix(), nonce))
 }
 
-func listingMessageUpperType(nonce string) []byte {
-	return []byte(fmt.Sprintf(`{"Type":"0g-sandbox-listing-v1","expires_at":%d,"nonce":"%s"}`, time.Now().Add(2*time.Minute).Unix(), nonce))
+func otherMessageUpperType(nonce string) []byte {
+	return []byte(fmt.Sprintf(`{"Type":"0g-something-else-v1","expires_at":%d,"nonce":"%s"}`, time.Now().Add(2*time.Minute).Unix(), nonce))
 }
 
 func clientMessage(t *testing.T, key *ecKey, nonce string) *http.Request {
@@ -98,7 +98,7 @@ func assertNonceUnused(t *testing.T, r *gin.Engine, rdb *redis.Client, key *ecKe
 func TestMiddlewareSignedListingIsNotARequestStrictOff(t *testing.T) {
 	key := newAppKey(t)
 	r, rdb, _ := forceDeleteEngine(t, Options{ProviderAddress: testProvider})
-	req, wallet := signedMessageHeaders(key, listingMessage("listingnonce00000000000000001"))
+	req, wallet := signedMessageHeaders(key, otherMessage("listingnonce00000000000000001"))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assertNotARequest(t, w)
@@ -108,7 +108,7 @@ func TestMiddlewareSignedListingIsNotARequestStrictOff(t *testing.T) {
 func TestMiddlewareSignedListingIsNotARequestStrictOn(t *testing.T) {
 	key := newAppKey(t)
 	r, rdb, _ := forceDeleteEngine(t, Options{ProviderAddress: testProvider, Strict: true})
-	req, wallet := signedMessageHeaders(key, listingMessage("listingnonce00000000000000002"))
+	req, wallet := signedMessageHeaders(key, otherMessage("listingnonce00000000000000002"))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assertNotARequest(t, w)
@@ -118,7 +118,7 @@ func TestMiddlewareSignedListingIsNotARequestStrictOn(t *testing.T) {
 func TestMiddlewareOtherCaseTypeIsNotARequest(t *testing.T) {
 	key := newAppKey(t)
 	r, _, _ := forceDeleteEngine(t, Options{ProviderAddress: testProvider})
-	req, _ := signedMessageHeaders(key, listingMessageUpperType("listingnonce00000000000000003"))
+	req, _ := signedMessageHeaders(key, otherMessageUpperType("listingnonce00000000000000003"))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assertNotARequest(t, w)

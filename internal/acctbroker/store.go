@@ -22,7 +22,6 @@ const (
 	ListingPending   ListingState = "pending"
 	ListingListed    ListingState = "listed"
 	ListingSuspended ListingState = "suspended"
-	ListingRemoved   ListingState = "removed"
 	ListingStopped   ListingState = "stopped"
 )
 
@@ -301,14 +300,9 @@ type Store interface {
 	ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error)
 	AllProviderDecisions(ctx context.Context, limit int) (map[string][]Decision, error)
 	OpenOrderCounts(ctx context.Context) (map[string]int64, error)
-	SetListingState(ctx context.Context, appID string, state ListingState) error
 	SetListingRefreshNote(ctx context.Context, appID string, note string) error
-	UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error)
-	UpdateListingOutcome(ctx context.Context, appID, nonce string, state ListingState, note string, updatedAt int64) (bool, error)
-	UpdateListingNote(ctx context.Context, appID, nonce string, note string) error
 	GetListing(ctx context.Context, appID string) (*Listing, error)
 	ListListings(ctx context.Context) ([]Listing, error)
-	ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error)
 	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error)
 	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error
