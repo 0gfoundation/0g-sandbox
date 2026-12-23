@@ -131,6 +131,9 @@ func TestG3GranteeCreateOrdersForThePayingKey(t *testing.T) {
 	if len(got) != 1 || got[0]["id"] != o.SandboxID || got[0]["ordered_by"] != "attestor" {
 		t.Fatalf("the grantee's list = %s", resp2)
 	}
+	if o.CreatedAt <= 0 || got[0]["ordered_at"] != float64(o.CreatedAt) {
+		t.Fatalf("the order of %d is listed as %s", o.CreatedAt, resp2)
+	}
 	hdrAccount := g2Sign(t, f, http.MethodGet, "/v1/account?on_behalf_of="+f.addr, nil, appKey, "", nil)
 	code3, resp3 := g2Call(t, f, http.MethodGet, "/v1/account?on_behalf_of="+f.addr, nil, hdrAccount)
 	if code3 != http.StatusOK {

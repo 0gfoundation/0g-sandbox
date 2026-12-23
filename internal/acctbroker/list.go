@@ -49,6 +49,21 @@ func orderGroup(o Order) string {
 	return o.ProviderAppID + "/" + o.AccountID + "/" + o.PrincipalID + "/" + o.KeyID
 }
 
+// listEntry is an open order as its provider describes the sandbox now, nil
+// when the provider did not.
+func listEntry(o Order, sb map[string]any) map[string]any {
+	if sb == nil {
+		sb = map[string]any{"state": "unknown"}
+	}
+	sb["id"], sb["provider_app_id"], sb["ordered_at"] = o.SandboxID, o.ProviderAppID, o.CreatedAt
+	sb["cpu"], sb["memory"], sb["disk"] = o.CPU, o.MemGB, o.DiskGB
+	sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
+	if o.OrderedByApp != "" {
+		sb["ordered_by"] = o.OrderedByApp
+	}
+	return sb
+}
+
 func (b *Broker) granteeSandboxList(ctx context.Context, caller, forKey string) ([]map[string]any, error) {
 	orders, err := b.Store.OpenOrdersFor(ctx, caller, forKey)
 	if err != nil || len(orders) == 0 {
@@ -108,17 +123,7 @@ func (b *Broker) granteeSandboxList(ctx context.Context, caller, forKey string) 
 	wg.Wait()
 	out := make([]map[string]any, 0, len(orders))
 	for _, o := range orders {
-		sb := seen[orderGroup(o)][o.SandboxID]
-		if sb == nil {
-			sb = map[string]any{"state": "unknown"}
-		}
-		sb["id"], sb["provider_app_id"] = o.SandboxID, o.ProviderAppID
-		sb["cpu"], sb["memory"], sb["disk"] = o.CPU, o.MemGB, o.DiskGB
-		sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
-		if o.OrderedByApp != "" {
-			sb["ordered_by"] = o.OrderedByApp
-		}
-		out = append(out, sb)
+		out = append(out, listEntry(o, seen[orderGroup(o)][o.SandboxID]))
 	}
 	return out, nil
 }
@@ -148,17 +153,7 @@ func (b *Broker) accountSandboxList(ctx context.Context, key Key, orders []Order
 	seen := b.sandboxesAtProviders(ctx, orders, byApp, payload)
 	out := make([]map[string]any, 0, len(orders))
 	for _, o := range orders {
-		sb := seen[o.ProviderAppID][o.SandboxID]
-		if sb == nil {
-			sb = map[string]any{"state": "unknown"}
-		}
-		sb["id"], sb["provider_app_id"] = o.SandboxID, o.ProviderAppID
-		sb["cpu"], sb["memory"], sb["disk"] = o.CPU, o.MemGB, o.DiskGB
-		sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
-		if o.OrderedByApp != "" {
-			sb["ordered_by"] = o.OrderedByApp
-		}
-		out = append(out, sb)
+		out = append(out, listEntry(o, seen[o.ProviderAppID][o.SandboxID]))
 	}
 	return out, nil
 }

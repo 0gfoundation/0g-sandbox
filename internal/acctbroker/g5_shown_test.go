@@ -53,8 +53,8 @@ func TestG5OrderedByNamesTheAppInTheAccountToo(t *testing.T) {
 	if !asked {
 		t.Fatal("the account view did not ask a provider")
 	}
-	if !strings.Contains(string(body), `"ordered_by":"attestor"`) {
-		t.Fatalf("the account view hides who ordered: %s", body)
+	if !strings.Contains(string(body), `"ordered_by":"attestor"`) || !strings.Contains(string(body), `"ordered_at":`) {
+		t.Fatalf("the account view hides who ordered, or when: %s", body)
 	}
 }
 
