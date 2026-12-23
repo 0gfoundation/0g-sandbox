@@ -226,6 +226,9 @@ func TestCheckinListedProviderAnswersListed(t *testing.T) {
 	if body["state"] != string(ListingListed) {
 		t.Fatalf("answer %v", body)
 	}
+	if l, err := f.store.GetListing(context.Background(), "prov-1"); err != nil || time.Now().Unix()-l.LastCheckinAt > 5 {
+		t.Fatalf("the check-in was kept as of %d, %v", l.LastCheckinAt, err)
+	}
 }
 
 func TestCheckinRefusesBadSignaturesAndBodies(t *testing.T) {

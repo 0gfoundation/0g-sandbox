@@ -163,6 +163,9 @@ func TestPriceListForEachState(t *testing.T) {
 		[]SnapshotSize{{Name: "small", CPU: 2, MemGB: 4, DiskGB: 10, ImageHash: "sha256:" + strings.Repeat("c", 64)}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.store.ReplaceProviderSnapshots(context.Background(), "p-susp", []SnapshotSize{{Name: "small", CPU: 2, MemGB: 4, DiskGB: 10}}); err != nil {
+		t.Fatal(err)
+	}
 	resp, err := f.br.ListPublicListings(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -266,6 +269,7 @@ func TestReportRefusalCountsOnlyWithOpenOrders(t *testing.T) {
 					req.Header.Set(k, v)
 				}
 				w := httptest.NewRecorder()
+				f.br.reportRefusalLogged = nil
 				f.br.Handler().ServeHTTP(w, req)
 				if w.Code == http.StatusOK {
 					t.Fatal("a bad report was accepted")

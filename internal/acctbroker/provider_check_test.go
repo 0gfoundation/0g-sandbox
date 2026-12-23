@@ -308,6 +308,30 @@ func (w *checkWorld) stranger(t *testing.T, app string, lastCheckin int64) {
 	}
 }
 
+func TestTheQuickPassLooksOnlyAtAdmittedProvidersThatFail(t *testing.T) {
+	w := newCheckWorld(t)
+	for _, app := range []string{"in-order", "failing", "stopped"} {
+		w.provider(t, app, AdmissionAdmitted)
+	}
+	w.stranger(t, "stranger", w.now.Load())
+	for _, app := range []string{"failing", "stopped", "stranger"} {
+		w.web.infos["https://"+app+".example"] = nil
+		w.br.checkNow(context.Background(), app, "")
+	}
+	if _, err := w.store.StopListing(context.Background(), "stopped", "0xadmin", "too slow", w.now.Load()); err != nil {
+		t.Fatal(err)
+	}
+	w.now.Add(60)
+	if err := w.br.RefreshFailingListings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for app, looked := range map[string]bool{"in-order": false, "failing": true, "stopped": false, "stranger": false} {
+		if got := w.row(t, app).CheckedAt == w.now.Load(); got != looked {
+			t.Errorf("%s was looked at: %v, want %v", app, got, looked)
+		}
+	}
+}
+
 func TestStrangersAreCheckedOnlyWhileTheyCheckIn(t *testing.T) {
 	w := newCheckWorld(t)
 	now := w.now.Load()
@@ -428,6 +452,9 @@ func TestAnotherOwnerEndsTheAdmissionAndTellsTheAdminOnce(t *testing.T) {
 	w.pass(t)
 	if l := w.row(t, "prov-1"); l.State != ListingPending || l.Owner != strings.ToLower(next.Hex()) || l.ShownNote() != noteUnreachable {
 		t.Fatalf("%s, owner %s, note %q", l.State, l.Owner, l.ShownNote())
+	}
+	if n := w.alerts.count(alert.KindProviderWaits); n != 1 {
+		t.Fatalf("%d alerts while the provider of the new owner does not answer, want 1", n)
 	}
 	w.web.infos["https://prov-1.example"] = goodInfo()
 	w.now.Add(60)

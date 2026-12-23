@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,17 @@ func TestAnAdminStopsAndLetsInAgain(t *testing.T) {
 	}
 }
 
+func TestAnAdminRouteTakesOneKindOfSignature(t *testing.T) {
+	f := newAdminWorld(t)
+	req := f.signedAdminReq(t, f.adminKey, http.MethodGet, "/v1/admin/providers", nil)
+	req.Header.Set(appauth.AppIDHeader, "prov-1")
+	rec := httptest.NewRecorder()
+	f.br.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestABrokerWithoutAChainSaysSo(t *testing.T) {
 	f := newAdminWorld(t)
 	f.br.OwnerReader = nil
@@ -149,5 +161,22 @@ func TestABrokerWithoutAChainSaysSo(t *testing.T) {
 	}
 	if all, _ := f.providers(t); len(all["admins"].([]any)) != 1 {
 		t.Fatalf("%v", all["admins"])
+	}
+}
+
+func TestAnAdmissionDoesNotEndAPause(t *testing.T) {
+	f := newAdminWorld(t)
+	f.e4wired(t, "prov-1", false)
+	for range suspendAfterFails {
+		f.br.checkNow(context.Background(), "prov-1", "")
+	}
+	if code, body := f.admit(t, "prov-1", f.owners.owners["prov-1"]); code != http.StatusOK || body["state"] != "suspended" || body["note"] != noteUnreachable {
+		t.Fatalf("%d %v", code, body)
+	}
+	l, _ := f.store.GetListing(context.Background(), "prov-1")
+	f.br.InfoClient.(*e3Info).infos[l.URL] = goodInfo()
+	f.br.checkNow(context.Background(), "prov-1", "")
+	if l, _ = f.store.GetListing(context.Background(), "prov-1"); l.State != ListingListed {
+		t.Fatalf("%s, %q", l.State, l.ShownNote())
 	}
 }

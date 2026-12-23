@@ -66,6 +66,13 @@ func (f *e4Fixture) e4wired(t *testing.T, appID string, admit bool, mut ...func(
 
 func (f *e4Fixture) adminReq(t *testing.T, key *ecdsa.PrivateKey, method, path string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
+	rec := httptest.NewRecorder()
+	f.br.Handler().ServeHTTP(rec, f.signedAdminReq(t, key, method, path, body))
+	return rec
+}
+
+func (f *e4Fixture) signedAdminReq(t *testing.T, key *ecdsa.PrivateKey, method, path string, body []byte) *http.Request {
+	t.Helper()
 	if body == nil {
 		body = []byte{}
 	}
@@ -89,9 +96,7 @@ func (f *e4Fixture) adminReq(t *testing.T, key *ecdsa.PrivateKey, method, path s
 	req.Header.Set("X-Wallet-Address", strings.ToLower(crypto.PubkeyToAddress(key.PublicKey).Hex()))
 	req.Header.Set("X-Signed-Message", base64.StdEncoding.EncodeToString(rawMsg))
 	req.Header.Set("X-Wallet-Signature", hex.EncodeToString(sig))
-	rec := httptest.NewRecorder()
-	f.br.Handler().ServeHTTP(rec, req)
-	return rec
+	return req
 }
 
 func decodeBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
