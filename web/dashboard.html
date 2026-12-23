@@ -248,6 +248,18 @@ tbody tr:hover td{background:var(--surf2)}
         </div>
       </div>
 
+      <!-- ── 0G Account: how the account broker sees this provider ── -->
+      <div class="card" id="accountCard" style="display:none">
+        <div class="card-head"><span class="card-title">0G Account</span></div>
+        <div class="card-body">
+          <div class="info-row"><span class="ik">Broker</span><span class="iv" id="acctBroker">—</span></div>
+          <div class="info-row"><span class="ik">Status</span><span id="acctStatus">—</span></div>
+          <div class="info-row"><span class="ik">Prices</span><span class="iv" id="acctPrices">—</span></div>
+          <div class="info-row"><span class="ik">Region</span><span class="iv" id="acctRegion">—</span></div>
+          <div class="info-row"><span class="ik">Paid to</span><span class="iv" id="acctPayout">—</span></div>
+        </div>
+      </div>
+
       <!-- Contract -->
       <div class="card">
         <div class="card-head"><span class="card-title">Contract</span></div>
@@ -455,11 +467,78 @@ const ABI = [
 window.addEventListener('eip6963:announceProvider', e => eip6963Providers.set(e.detail.info.uuid, e.detail));
 window.dispatchEvent(new Event('eip6963:requestProvider'));
 
+/*ACCOUNT-CARD-START*/
+function accountPriceLines(rate) {
+  if (!rate) return '—';
+  const usd = (micros) => '$' + (micros / 1e6).toFixed(4);
+  const cpu = usd((rate.cpu_ksec_micros || 0) * 3.6);
+  const mem = usd((rate.mem_gb_ksec_micros || 0) * 3.6);
+  const disk = usd((rate.disk_gb_kmin_micros || 0) * 0.06 * 730);
+  return cpu + ' per vCPU hour · ' + mem + ' per GB of memory and hour · ' + disk + ' per GB of disk and month';
+}
+function accountBadge(state) {
+  switch (state) {
+    case 'listed': return { text: 'Listed', cls: 'badge green' };
+    case 'pending': return { text: "Waiting for the broker's admin", cls: 'badge orange' };
+    case 'suspended': return { text: 'Paused', cls: 'badge red' };
+    case 'stopped': return { text: 'Stopped by the broker', cls: 'badge red' };
+    default: return { text: 'Not checked in yet', cls: 'badge gray' };
+  }
+}
+function accountAsOf(at, now) {
+  if (!at) return '';
+  const s = Math.max(0, Math.floor(now / 1000) - at);
+  if (s < 60) return 'as of just now';
+  if (s < 3600) return 'as of ' + Math.floor(s / 60) + ' min ago';
+  return 'as of ' + Math.floor(s / 3600) + ' h ago';
+}
+function renderAccountCard(card, info, now) {
+  const acct = info && info.account;
+  if (!acct) { if (card.style.display !== 'none') card.style.display = 'none'; return; }
+  card.style.display = '';
+  card.querySelector('#acctBroker').textContent = acct.broker_app_id || '—';
+  const statusCell = card.querySelector('#acctStatus');
+  statusCell.replaceChildren();
+  const badge = document.createElement('span');
+  const b = accountBadge(acct.checkin ? acct.checkin.state : '');
+  badge.className = b.cls;
+  badge.textContent = b.text;
+  statusCell.appendChild(badge);
+  const noteAndTime = document.createElement('div');
+  noteAndTime.className = 'acct-note';
+  const behind = [];
+  const note = (acct.checkin && acct.checkin.note) || '';
+  const asOf = acct.checkin ? accountAsOf(acct.checkin.at, now) : '';
+  if (note) behind.push(note);
+  if (asOf) behind.push(asOf);
+  noteAndTime.textContent = behind.join(' · ');
+  statusCell.appendChild(noteAndTime);
+  if (acct.checkin && acct.checkin.error) {
+    const err = document.createElement('div');
+    err.className = 'acct-error';
+    err.textContent = 'The last check-in failed: ' + acct.checkin.error;
+    statusCell.appendChild(err);
+  }
+  card.querySelector('#acctPrices').textContent = accountPriceLines(acct.rate);
+  card.querySelector('#acctRegion').textContent = acct.region || 'not named';
+  card.querySelector('#acctPayout').textContent = acct.payout || "the app's owner";
+}
+async function refreshAccountCard(card, now) {
+  try {
+    const resp = await fetch('/api/info');
+    if (!resp.ok) throw new Error('http ' + resp.status);
+    const fresh = await resp.json();
+    renderAccountCard(card, fresh, now);
+  } catch (_) {}
+}
+/*ACCOUNT-CARD-END*/
+
 window.onload = async () => {
   // Load server info from the billing server itself (same origin)
   info = await fetch('/api/info').then(r => r.json()).catch(() => null);
   if (info) {
     document.getElementById('chainTag').innerHTML = `<div class="dot"></div>Chain ${info.chain_id}`;
+    renderAccountCard(document.getElementById('accountCard'), info, Date.now());
     const cEl = document.getElementById('infoContract'); cEl.textContent = shortAddr(info.contract_address||'') || '—'; cEl.title = info.contract_address || '';
     document.getElementById('infoChain').textContent = info.chain_id || '—';
     const pEl = document.getElementById('infoProvider'); pEl.textContent = shortAddr(info.provider_address||'') || '—'; pEl.title = info.provider_address || '';
@@ -550,7 +629,7 @@ async function initWallet(addr, prov) {
   if (_activeProvider && _activeProvider !== prov) try { _activeProvider.removeListener('accountsChanged', _onAccountsChanged); } catch (_) {}
   if (_activeProvider !== prov) { prov.on('accountsChanged', _onAccountsChanged); _activeProvider = prov; }
   if (_refreshTimer) clearInterval(_refreshTimer);
-  _refreshTimer = setInterval(() => { if (walletAddr) loadProviderData(); }, 30000);
+  _refreshTimer = setInterval(() => { if (walletAddr) loadProviderData(); refreshAccountCard(document.getElementById('accountCard'), Date.now()); }, 30000);
 
   try {
     const nativeBal = await provider.getBalance(addr);

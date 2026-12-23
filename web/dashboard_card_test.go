@@ -15,7 +15,9 @@ globalThis.document = {
 };
 function makeCard() {
   const cells = {};
-  for (const id of ['acctBroker','acctStatus','acctPrices','acctRegion','acctPayout']) cells[id] = { textContent: '', children: [] };
+  for (const id of ['acctBroker','acctStatus','acctPrices','acctRegion','acctPayout']) {
+    cells[id] = { textContent: '', children: [], appendChild(c){ this.children.push(c); }, replaceChildren(){ this.children = []; } };
+  }
   return {
     style: { display: 'unset' },
     cells,
@@ -129,8 +131,8 @@ func TestDashboardAccountCardStatuses(t *testing.T) {
 }`
 	cases := runCardDriver(t, fixture)
 	byName := func(i int) cardSnapshot { return cases[i].Snapshot }
-	if len(cases) != 7 {
-		t.Fatalf("7 answers, got %d", len(cases))
+	if len(cases) != 8 {
+		t.Fatalf("8 answers, got %d", len(cases))
 	}
 	if byName(0).Display != "none" || byName(1).Display != "none" {
 		t.Errorf("without an account the card is hidden, got %q %q", byName(0).Display, byName(1).Display)
@@ -175,7 +177,7 @@ func TestDashboardAccountCardStatuses(t *testing.T) {
 			t.Errorf("state %d must have no error line, got %q", i, got.Error)
 		}
 	}
-	failing := byName(6)
+	failing := byName(7)
 	if failing.Error != "The last check-in failed: the broker does not answer" {
 		t.Errorf("error line: got %q", failing.Error)
 	}

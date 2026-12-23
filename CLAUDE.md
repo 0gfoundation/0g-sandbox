@@ -266,6 +266,15 @@ for providers that only host attested workloads (e.g. an AgenticID-only operator
 The current setting is also surfaced through `GET /api/info` as `sealed_only`, so
 clients can pre-check.
 
+**Account-route env** — `BROKER_APP_ID` (empty: the account route is off), with it
+`ACCOUNT_BROKER_URL` (where the check-in and usage reports go), `ACCOUNT_PUBLIC_URL`
+(the public address users and the broker reach this provider by — https, a host, no
+user/query/fragment, http only under `MOCK_TEE`), `ACCOUNT_REGION` (one of the names
+in docs/ACCOUNT_ROUTE.md, empty = not named), `ACCOUNT_PAYOUT` (an address, empty =
+the app's owner is paid) and the three `PRICE_USD_*` micro-USD prices. Nobody signs
+a listing: the provider checks in with the broker when it starts
+(`docs/ACCOUNT_ROUTE.md`, "Joining the broker").
+
 **sealdebug build tag** — for development/inspection of sealed containers:
 - Default (production) build: `sealed: true` → blocks SSH and toolbox
 - `go build -tags sealdebug`: `sealed: true` → TEE attestation injected but SSH/toolbox remain open
@@ -465,13 +474,13 @@ The server starts on port 8080 (`PORT` env var) and exposes:
 **Public / unauthenticated:**
 - `GET /healthz` — liveness probe
 - `GET /dashboard` — operator dashboard (embedded HTML)
-- `GET /api/info` — provider info (address, contract, pricing, `sealed_only`)
+- `GET /api/info` — provider info (address, contract, pricing, `sealed_only`; with `BROKER_APP_ID` set also `account` — broker app id, `rate` (the three `PRICE_USD_*` micro-USD prices), `payout` (`ACCOUNT_PAYOUT`, empty = the app's owner), `region` (`ACCOUNT_REGION`, one of the names in docs/ACCOUNT_ROUTE.md, empty = not named) and `checkin` — the account broker's last answer to this provider's check-in: state, note, time, error)
 - `GET /api/attestor-tls` — the attestor's TLS SPKI pins, EIP-712-signed by the provider key
   (`Cache-Control: no-store`; a cached statement costs no rate-limit token; requests that
   wait for a refresh share 20 req/s, burst 50, and beyond it get 429 when no statement is
   servable; 503 without `ATTESTOR_APP_ID` + KMS provider)
 - `GET /api/providers` — list registered providers
-- `GET /api/snapshots` — list available snapshots
+- `GET /api/snapshots` — list available snapshots, each with an `image_hash` (the digest a sealed create's certificate names, read through a 10-minute digest cache; empty for a snapshot that is not active, is built from a Dockerfile, or whose image the registry does not give)
 - `GET /api/sandbox_list` — list all sandboxes (admin view, no auth)
 - `GET /api/registry/images` — list images in internal registry
 
