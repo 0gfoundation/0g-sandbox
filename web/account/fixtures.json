@@ -1,0 +1,807 @@
+{
+ "now": 1797990000,
+ "info": {
+  "app_id": "0g-sandbox-account-broker",
+  "signer": "0x294e0237a40c2f337cd11458f207949c761a93f2",
+  "provider_address": "0x294e0237a40c2f337cd11458f207949c761a93f2"
+ },
+ "listings": [
+  {
+   "app_id": "0g-sandbox-provider",
+   "url": "https://sandbox.0g.example",
+   "state": "listed",
+   "refresh_note": "",
+   "owner": "0x0da6a307c3098dc26e53aebbaf7fb2ddb2cb152e",
+   "region": "us-central",
+   "code": "provider 0.6.0",
+   "rate": {
+    "cpu_ksec_micros": 9000,
+    "mem_gb_ksec_micros": 1250,
+    "disk_gb_kmin_micros": 60
+   },
+   "sealed_only": true,
+   "snapshots": [
+    {
+     "name": "0g-sealed-harness-v060e",
+     "image_hash": "sha256:5e89200dc80c6bdb593e20bafbc03ce61a59568ee191f28fc515c7fa82acb729",
+     "cpu": 2,
+     "mem_gb": 4,
+     "disk_gb": 10,
+     "hourly_micros": 82836
+    },
+    {
+     "name": "agentdna-base-09cf0b57",
+     "image_hash": "sha256:793c0c4f19ebbf19e6676ddc9a5964b35eecfc044dacca8144e1cb088f9d1a3e",
+     "cpu": 2,
+     "mem_gb": 4,
+     "disk_gb": 10,
+     "hourly_micros": 82836
+    },
+    {
+     "name": "daytonaio/sandbox:0.5.0-slim",
+     "image_hash": "sha256:e388a9ee5e5935139a64cb34192cc53e79d06fe723933d3bf08baaac34e0887c",
+     "cpu": 1,
+     "mem_gb": 1,
+     "disk_gb": 3,
+     "hourly_micros": 36911
+    }
+   ]
+  },
+  {
+   "app_id": "acme-sandbox",
+   "url": "https://sandbox.acme.example",
+   "state": "listed",
+   "refresh_note": "",
+   "owner": "0x822b33ad87c148a0a20a5ba7cd5ebcaa68d36a18",
+   "region": "eu-central",
+   "code": "provider 0.6.0",
+   "rate": {
+    "cpu_ksec_micros": 7800,
+    "mem_gb_ksec_micros": 1400,
+    "disk_gb_kmin_micros": 45
+   },
+   "sealed_only": false,
+   "snapshots": [
+    {
+     "name": "agentdna-base-09cf0b57",
+     "image_hash": "sha256:793c0c4f19ebbf19e6676ddc9a5964b35eecfc044dacca8144e1cb088f9d1a3e",
+     "cpu": 2,
+     "mem_gb": 4,
+     "disk_gb": 10,
+     "hourly_micros": 76347
+    },
+    {
+     "name": "python-3.13",
+     "image_hash": "sha256:d888c03a3a9b75680ed402cb914d0036dccc7394f0c694d8224aed83bc6902f6",
+     "cpu": 1,
+     "mem_gb": 2,
+     "disk_gb": 10,
+     "hourly_micros": 38187
+    },
+    {
+     "name": "node-24",
+     "image_hash": "sha256:56f05af43409d1f1b1ae4a6d313e8c0d8492d898d102fb37ea7655b4d2552b87",
+     "cpu": 1,
+     "mem_gb": 2,
+     "disk_gb": 10,
+     "hourly_micros": 38187
+    },
+    {
+     "name": "ubuntu-26.04-large",
+     "image_hash": "sha256:ad199e3a51cbf67aea6298a3dd6a7a59cfb16df6bca36a227a1663778ebc328e",
+     "cpu": 8,
+     "mem_gb": 32,
+     "disk_gb": 200,
+     "hourly_micros": 386460
+    }
+   ]
+  },
+  {
+   "app_id": "hinterland",
+   "url": "https://hinterland.example",
+   "state": "listed",
+   "refresh_note": "",
+   "owner": "0xea07bd160461cdaa1ba25f4f9352ebdaa134a159",
+   "region": "",
+   "code": "provider 0.5.4",
+   "rate": {
+    "cpu_ksec_micros": 12500,
+    "mem_gb_ksec_micros": 1100,
+    "disk_gb_kmin_micros": 80
+   },
+   "sealed_only": false,
+   "snapshots": [
+    {
+     "name": "python-3.13",
+     "image_hash": "sha256:d888c03a3a9b75680ed402cb914d0036dccc7394f0c694d8224aed83bc6902f6",
+     "cpu": 1,
+     "mem_gb": 2,
+     "disk_gb": 10,
+     "hourly_micros": 52968
+    }
+   ]
+  },
+  {
+   "app_id": "north-node",
+   "url": "https://north.example",
+   "state": "suspended",
+   "refresh_note": "provider unreachable",
+   "owner": "0xdc365e79d41cfae1c3c0d969319ae62165b81b18",
+   "region": "eu-north",
+   "code": "provider 0.6.0",
+   "rate": {
+    "cpu_ksec_micros": 7800,
+    "mem_gb_ksec_micros": 1400,
+    "disk_gb_kmin_micros": 45
+   },
+   "sealed_only": false,
+   "snapshots": []
+  }
+ ],
+ "account": {
+  "account_id": "5b1f0c1e-6b7b-4a53-9a0e-2f3d8f0a9c11",
+  "principal_id": "9a4a7d0e-02d9-4a7b-8a86-c0a4cf4ad2f0",
+  "key_id": "",
+  "key_expires_at": 1803174000,
+  "serve": true,
+  "reason": "",
+  "left_micros": 4982350,
+  "open_orders": 5,
+  "running_hourly_micros": 82836,
+  "spent": {
+   "today_micros": 421870,
+   "month_micros": 12406310
+  }
+ },
+ "sandboxes": [
+  {
+   "id": "8f5f9909-782a-43a9-b7b4-ceca20e75a26",
+   "name": "research-agent",
+   "state": "started",
+   "snapshot": "agentdna-base-09cf0b57",
+   "cpu": 2,
+   "memory": 4,
+   "disk": 10,
+   "labels": {
+    "0g-sealed": "true",
+    "0g-seal-id": "0039b6acd866eba66727e5131b637797fb8f19e174b60d823e4275384626a581"
+   },
+   "provider_app_id": "0g-sandbox-provider",
+   "rate": {
+    "cpu_ksec_micros": 9000,
+    "mem_gb_ksec_micros": 1250,
+    "disk_gb_kmin_micros": 60
+   },
+   "hourly_micros": 82836,
+   "createdAt": "2026-12-22T16:59:31Z"
+  },
+  {
+   "id": "1c0f2be4-3b2a-4b1f-9f0a-5a3f7c1d2e88",
+   "name": "scratch",
+   "state": "stopped",
+   "snapshot": "python-3.13",
+   "cpu": 1,
+   "memory": 2,
+   "disk": 10,
+   "labels": {},
+   "provider_app_id": "acme-sandbox",
+   "rate": {
+    "cpu_ksec_micros": 7800,
+    "mem_gb_ksec_micros": 1400,
+    "disk_gb_kmin_micros": 45
+   },
+   "hourly_micros": 38187,
+   "createdAt": "2026-12-20T08:12:05Z"
+  },
+  {
+   "id": "d52b0f31-6a6e-4f5e-8a55-0b9a4a1c7711",
+   "name": "build-42",
+   "state": "archived",
+   "snapshot": "node-24",
+   "cpu": 1,
+   "memory": 2,
+   "disk": 10,
+   "labels": {},
+   "provider_app_id": "acme-sandbox",
+   "rate": {
+    "cpu_ksec_micros": 7800,
+    "mem_gb_ksec_micros": 1400,
+    "disk_gb_kmin_micros": 45
+   },
+   "hourly_micros": 38187,
+   "createdAt": "2026-12-11T10:44:00Z"
+  },
+  {
+   "id": "a7e1c9d0-11f4-4d0e-9d3b-77c2b9e0f1a4",
+   "name": "nightly",
+   "state": "unknown",
+   "snapshot": "python-3.13",
+   "cpu": 1,
+   "memory": 2,
+   "disk": 10,
+   "labels": {},
+   "provider_app_id": "north-node",
+   "rate": {
+    "cpu_ksec_micros": 7800,
+    "mem_gb_ksec_micros": 1400,
+    "disk_gb_kmin_micros": 45
+   },
+   "hourly_micros": 38187,
+   "createdAt": "2026-12-19T22:00:00Z"
+  },
+  {
+   "id": "0b6c4f52-58d1-4c7e-a1f9-3e2d1c0b9a87",
+   "name": "import",
+   "state": "error",
+   "snapshot": "python-3.13",
+   "cpu": 1,
+   "memory": 2,
+   "disk": 10,
+   "labels": {},
+   "provider_app_id": "hinterland",
+   "rate": {
+    "cpu_ksec_micros": 12500,
+    "mem_gb_ksec_micros": 1100,
+    "disk_gb_kmin_micros": 80
+   },
+   "hourly_micros": 52968,
+   "createdAt": "2026-12-23T07:31:10Z",
+   "errorReason": "Sandbox exited with code 1 during start"
+  }
+ ],
+ "admin": {
+  "admins": [
+   "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f"
+  ],
+  "auto_admit": false,
+  "releases": [
+   {
+    "name": "provider 0.6.0",
+    "retired": false
+   },
+   {
+    "name": "provider 0.5.4",
+    "retired": false
+   },
+   {
+    "name": "provider 0.5.1",
+    "retired": true
+   }
+  ],
+  "providers": [
+   {
+    "app_id": "kiwi-cloud",
+    "url": "https://sandbox.kiwi.example",
+    "state": "pending",
+    "note": "",
+    "owner": "0x1a5afeda973d776e31d1d7266f184468f84d99be",
+    "payout": "",
+    "region": "australia",
+    "rate": {
+     "cpu_ksec_micros": 7800,
+     "mem_gb_ksec_micros": 1400,
+     "disk_gb_kmin_micros": 45
+    },
+    "sealed_only": false,
+    "code": "provider 0.6.0",
+    "code_note": "",
+    "running_code": [
+     {
+      "node": "0x50e887d54fd1c559fe340bd901104a1cac3c2e52",
+      "at": 1797903600,
+      "result": "success",
+      "proven": true,
+      "release": "provider 0.6.0",
+      "compose_hash": "26a8f0d5fa63f35fddbfda32a2d98524d6f3f70f524b161e83651c9933928781964fdb1dbf2d3237a63297d5b6218da6",
+      "images": {
+       "sandbox": "sha256:81cbe5a84217d2300ed011c2e2009b1756702e6bf84adc8ef573d192adad1274",
+       "runner": "sha256:1b0411673969328d0ddf5e6aae87a2fbdc547ac2ee9582eb69e59079e57eb488",
+       "api": "sha256:12c92ee3bbd58d3a71385a4804181e9c6169842fde4ac665d704de44c8d3bbf6"
+      },
+      "files": {
+       ".env": "8c2de64c56ad09dce90c28e79ed9adb8a569dd35fa70a749847eb58a07c6a944acc64e3a69c678f97e9b7cbe8ac11d13",
+       "config.yaml": "8b3ae776c8ad83dbb34e3076d527b425c765ee1c01d5c9314e6ac60caebc963cf2fbadf465ebfeaa72061f5e2b388c0a"
+      }
+     }
+    ],
+    "other_apps": [],
+    "snapshots": [
+     {
+      "name": "python-3.13",
+      "image_hash": "sha256:d888c03a3a9b75680ed402cb914d0036dccc7394f0c694d8224aed83bc6902f6",
+      "cpu": 1,
+      "mem_gb": 2,
+      "disk_gb": 10,
+      "hourly_micros": 38187
+     },
+     {
+      "name": "agentdna-base-09cf0b57",
+      "image_hash": "sha256:793c0c4f19ebbf19e6676ddc9a5964b35eecfc044dacca8144e1cb088f9d1a3e",
+      "cpu": 2,
+      "mem_gb": 4,
+      "disk_gb": 10,
+      "hourly_micros": 76347
+     }
+    ],
+    "first_seen_at": 1797986400,
+    "last_checkin_at": 1797989760,
+    "last_report_at": 1797989970,
+    "checked_at": 1797989760,
+    "open_orders": 0,
+    "admission": {
+     "state": "pending",
+     "by": "",
+     "at": 0,
+     "reason": ""
+    },
+    "decisions": []
+   },
+   {
+    "app_id": "fast-and-loose",
+    "url": "https://fal.example",
+    "state": "suspended",
+    "note": "code not approved",
+    "owner": "0x2834e64f3da4f1eb41677ad96d9205c4dfe35997",
+    "payout": "",
+    "region": "us-east",
+    "rate": {
+     "cpu_ksec_micros": 7800,
+     "mem_gb_ksec_micros": 1400,
+     "disk_gb_kmin_micros": 45
+    },
+    "sealed_only": true,
+    "code": "",
+    "code_note": "0x08e84f6b2f5bbe464dc7722a2c8a35063bc96363: a start of code that is not approved",
+    "running_code": [
+     {
+      "node": "0x08e84f6b2f5bbe464dc7722a2c8a35063bc96363",
+      "at": 1797903600,
+      "result": "success",
+      "proven": true,
+      "release": "",
+      "compose_hash": "240aacaff876f319b2d57a1c1e66173c8328d8f3db4ae0f08067b7006998f6a39e84c80a480efef99c6995072e8a3821",
+      "images": {
+       "sandbox": "sha256:34d8f7f5f7713831fbb4fd62adbbcc07d5151168580a181cd324254417be3409",
+       "runner": "sha256:b626f48ecbbeb9663229fd22b5d228565117f803f8293c81e2ea78c982d036a9",
+       "api": "sha256:1c197d9d51da3d8cd9f693ef6065719f863107797827fe0f0a9c3eab4b194ad6"
+      },
+      "files": {
+       ".env": "c0e7f2849477320a628a12fc5ae4447b07fb745975c307ba4296fad3968296c8095e0b12ff7674259ad458df11e085e5",
+       "config.yaml": "8b3ae776c8ad83dbb34e3076d527b425c765ee1c01d5c9314e6ac60caebc963cf2fbadf465ebfeaa72061f5e2b388c0a"
+      }
+     }
+    ],
+    "other_apps": [],
+    "snapshots": [],
+    "first_seen_at": 1797982800,
+    "last_checkin_at": 1797989760,
+    "last_report_at": 1797989970,
+    "checked_at": 1797989760,
+    "open_orders": 0,
+    "admission": {
+     "state": "pending",
+     "by": "",
+     "at": 0,
+     "reason": ""
+    },
+    "decisions": []
+   },
+   {
+    "app_id": "0g-sandbox-provider",
+    "url": "https://sandbox.0g.example",
+    "state": "listed",
+    "note": "",
+    "owner": "0x0da6a307c3098dc26e53aebbaf7fb2ddb2cb152e",
+    "payout": "0x06e4829e0cac0417da1e63feef3b5e71532fbd26",
+    "region": "us-central",
+    "rate": {
+     "cpu_ksec_micros": 9000,
+     "mem_gb_ksec_micros": 1250,
+     "disk_gb_kmin_micros": 60
+    },
+    "sealed_only": true,
+    "code": "provider 0.6.0",
+    "code_note": "",
+    "running_code": [
+     {
+      "node": "0xf6800c3186172732f5168e416ceea88d30dcd40a",
+      "at": 1797903600,
+      "result": "success",
+      "proven": true,
+      "release": "provider 0.6.0",
+      "compose_hash": "26a8f0d5fa63f35fddbfda32a2d98524d6f3f70f524b161e83651c9933928781964fdb1dbf2d3237a63297d5b6218da6",
+      "images": {
+       "sandbox": "sha256:81cbe5a84217d2300ed011c2e2009b1756702e6bf84adc8ef573d192adad1274",
+       "runner": "sha256:1b0411673969328d0ddf5e6aae87a2fbdc547ac2ee9582eb69e59079e57eb488",
+       "api": "sha256:12c92ee3bbd58d3a71385a4804181e9c6169842fde4ac665d704de44c8d3bbf6"
+      },
+      "files": {
+       ".env": "56582e5f430a0071e5849291b9122e84d386d0080f6e41d2e619ff13ee66b9554592445f4d572f2343aa21a043871cca",
+       "config.yaml": "8b3ae776c8ad83dbb34e3076d527b425c765ee1c01d5c9314e6ac60caebc963cf2fbadf465ebfeaa72061f5e2b388c0a"
+      }
+     }
+    ],
+    "other_apps": [
+     "0g-agentic-id",
+     "tapp-monitor"
+    ],
+    "snapshots": [
+     {
+      "name": "0g-sealed-harness-v060e",
+      "image_hash": "sha256:5e89200dc80c6bdb593e20bafbc03ce61a59568ee191f28fc515c7fa82acb729",
+      "cpu": 2,
+      "mem_gb": 4,
+      "disk_gb": 10,
+      "hourly_micros": 82836
+     },
+     {
+      "name": "agentdna-base-09cf0b57",
+      "image_hash": "sha256:793c0c4f19ebbf19e6676ddc9a5964b35eecfc044dacca8144e1cb088f9d1a3e",
+      "cpu": 2,
+      "mem_gb": 4,
+      "disk_gb": 10,
+      "hourly_micros": 82836
+     },
+     {
+      "name": "daytonaio/sandbox:0.5.0-slim",
+      "image_hash": "sha256:e388a9ee5e5935139a64cb34192cc53e79d06fe723933d3bf08baaac34e0887c",
+      "cpu": 1,
+      "mem_gb": 1,
+      "disk_gb": 3,
+      "hourly_micros": 36911
+     }
+    ],
+    "first_seen_at": 1794534000,
+    "last_checkin_at": 1797989760,
+    "last_report_at": 1797989970,
+    "checked_at": 1797989760,
+    "open_orders": 41,
+    "admission": {
+     "state": "admitted",
+     "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+     "at": 1794620400,
+     "reason": ""
+    },
+    "decisions": [
+     {
+      "at": 1794620400,
+      "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+      "action": "admit",
+      "reason": "",
+      "owner": "0x0da6a307c3098dc26e53aebbaf7fb2ddb2cb152e"
+     }
+    ]
+   },
+   {
+    "app_id": "acme-sandbox",
+    "url": "https://sandbox.acme.example",
+    "state": "listed",
+    "note": "",
+    "owner": "0x822b33ad87c148a0a20a5ba7cd5ebcaa68d36a18",
+    "payout": "",
+    "region": "eu-central",
+    "rate": {
+     "cpu_ksec_micros": 7800,
+     "mem_gb_ksec_micros": 1400,
+     "disk_gb_kmin_micros": 45
+    },
+    "sealed_only": false,
+    "code": "provider 0.6.0",
+    "code_note": "",
+    "running_code": [
+     {
+      "node": "0xdb5acfd55ad663794a6f1162ad2c089b95b4dce0",
+      "at": 1797903600,
+      "result": "success",
+      "proven": true,
+      "release": "provider 0.6.0",
+      "compose_hash": "26a8f0d5fa63f35fddbfda32a2d98524d6f3f70f524b161e83651c9933928781964fdb1dbf2d3237a63297d5b6218da6",
+      "images": {
+       "sandbox": "sha256:81cbe5a84217d2300ed011c2e2009b1756702e6bf84adc8ef573d192adad1274",
+       "runner": "sha256:1b0411673969328d0ddf5e6aae87a2fbdc547ac2ee9582eb69e59079e57eb488",
+       "api": "sha256:12c92ee3bbd58d3a71385a4804181e9c6169842fde4ac665d704de44c8d3bbf6"
+      },
+      "files": {
+       ".env": "219cbfe10d5f19e5f5b917955d750ad2b176a1e5e64ebc3ffd90748a17fd034ddebaf47a85b6ca634d61e9ae0d2ae8b6",
+       "config.yaml": "8b3ae776c8ad83dbb34e3076d527b425c765ee1c01d5c9314e6ac60caebc963cf2fbadf465ebfeaa72061f5e2b388c0a"
+      }
+     }
+    ],
+    "other_apps": [],
+    "snapshots": [
+     {
+      "name": "agentdna-base-09cf0b57",
+      "image_hash": "sha256:793c0c4f19ebbf19e6676ddc9a5964b35eecfc044dacca8144e1cb088f9d1a3e",
+      "cpu": 2,
+      "mem_gb": 4,
+      "disk_gb": 10,
+      "hourly_micros": 76347
+     },
+     {
+      "name": "python-3.13",
+      "image_hash": "sha256:d888c03a3a9b75680ed402cb914d0036dccc7394f0c694d8224aed83bc6902f6",
+      "cpu": 1,
+      "mem_gb": 2,
+      "disk_gb": 10,
+      "hourly_micros": 38187
+     },
+     {
+      "name": "node-24",
+      "image_hash": "sha256:56f05af43409d1f1b1ae4a6d313e8c0d8492d898d102fb37ea7655b4d2552b87",
+      "cpu": 1,
+      "mem_gb": 2,
+      "disk_gb": 10,
+      "hourly_micros": 38187
+     },
+     {
+      "name": "ubuntu-26.04-large",
+      "image_hash": "sha256:ad199e3a51cbf67aea6298a3dd6a7a59cfb16df6bca36a227a1663778ebc328e",
+      "cpu": 8,
+      "mem_gb": 32,
+      "disk_gb": 200,
+      "hourly_micros": 386460
+     }
+    ],
+    "first_seen_at": 1794534000,
+    "last_checkin_at": 1797989760,
+    "last_report_at": 1797989970,
+    "checked_at": 1797989760,
+    "open_orders": 7,
+    "admission": {
+     "state": "admitted",
+     "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+     "at": 1794620400,
+     "reason": ""
+    },
+    "decisions": [
+     {
+      "at": 1796953200,
+      "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+      "action": "admit",
+      "reason": "",
+      "owner": "0x822b33ad87c148a0a20a5ba7cd5ebcaa68d36a18"
+     }
+    ]
+   },
+   {
+    "app_id": "hinterland",
+    "url": "https://hinterland.example",
+    "state": "listed",
+    "note": "",
+    "owner": "0xea07bd160461cdaa1ba25f4f9352ebdaa134a159",
+    "payout": "",
+    "region": "",
+    "rate": {
+     "cpu_ksec_micros": 12500,
+     "mem_gb_ksec_micros": 1100,
+     "disk_gb_kmin_micros": 80
+    },
+    "sealed_only": false,
+    "code": "provider 0.5.4",
+    "code_note": "",
+    "running_code": [
+     {
+      "node": "0x479eca433b45ad64fc59d38e71c354ce88382191",
+      "at": 1797558000,
+      "result": "success",
+      "proven": true,
+      "release": "provider 0.5.4",
+      "compose_hash": "1b9fd5ea103c59dc0a07f3619667f320e94bb04dd45a6eb79fa76e4eb915988ad7fb6d608ea2a364519fe21ae4dd82eb",
+      "images": {
+       "sandbox": "sha256:614c634283c5f95a72cb3b5139ad7219f7b374abffa35a0b523bf3d2fd030b50",
+       "runner": "sha256:944a255f61ebed47a8e98536bc9aae776d7da4117e4c97172a58a327c5ca5d3a",
+       "api": "sha256:b22da4a150b5c64090c189dac08449b65caad05ff4b58e315b757160d4048888"
+      },
+      "files": {
+       ".env": "a9dd8fb31ced10f012d2d714ab4f4f4ef554e3250a585c1dd2d2fb6f8e8c7136814304b4d8fc15f8418acd8e52ec510a",
+       "config.yaml": "8b3ae776c8ad83dbb34e3076d527b425c765ee1c01d5c9314e6ac60caebc963cf2fbadf465ebfeaa72061f5e2b388c0a"
+      }
+     },
+     {
+      "node": "0x3e631ffcd315dc8ca2c0ce30e0a97f875b99d8d8",
+      "at": 1797644400,
+      "result": "success",
+      "proven": true,
+      "release": "provider 0.5.4",
+      "compose_hash": "1b9fd5ea103c59dc0a07f3619667f320e94bb04dd45a6eb79fa76e4eb915988ad7fb6d608ea2a364519fe21ae4dd82eb",
+      "images": {
+       "sandbox": "sha256:614c634283c5f95a72cb3b5139ad7219f7b374abffa35a0b523bf3d2fd030b50",
+       "runner": "sha256:944a255f61ebed47a8e98536bc9aae776d7da4117e4c97172a58a327c5ca5d3a",
+       "api": "sha256:b22da4a150b5c64090c189dac08449b65caad05ff4b58e315b757160d4048888"
+      },
+      "files": {
+       ".env": "d19ea9af60bfe22e6185dcb8769575b5588789449066c90d0f19efb2e60ea8ce612e02980f898dcb9a884a918f1ded3c",
+       "config.yaml": "8b3ae776c8ad83dbb34e3076d527b425c765ee1c01d5c9314e6ac60caebc963cf2fbadf465ebfeaa72061f5e2b388c0a"
+      }
+     }
+    ],
+    "other_apps": [],
+    "snapshots": [
+     {
+      "name": "python-3.13",
+      "image_hash": "sha256:d888c03a3a9b75680ed402cb914d0036dccc7394f0c694d8224aed83bc6902f6",
+      "cpu": 1,
+      "mem_gb": 2,
+      "disk_gb": 10,
+      "hourly_micros": 52968
+     }
+    ],
+    "first_seen_at": 1794534000,
+    "last_checkin_at": 1797989760,
+    "last_report_at": 1797989970,
+    "checked_at": 1797989760,
+    "open_orders": 1,
+    "admission": {
+     "state": "admitted",
+     "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+     "at": 1794620400,
+     "reason": ""
+    },
+    "decisions": [
+     {
+      "at": 1796262000,
+      "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+      "action": "admit",
+      "reason": "",
+      "owner": "0xea07bd160461cdaa1ba25f4f9352ebdaa134a159"
+     }
+    ]
+   },
+   {
+    "app_id": "north-node",
+    "url": "https://north.example",
+    "state": "suspended",
+    "note": "provider unreachable",
+    "owner": "0xdc365e79d41cfae1c3c0d969319ae62165b81b18",
+    "payout": "",
+    "region": "eu-north",
+    "rate": {
+     "cpu_ksec_micros": 7800,
+     "mem_gb_ksec_micros": 1400,
+     "disk_gb_kmin_micros": 45
+    },
+    "sealed_only": false,
+    "code": "provider 0.6.0",
+    "code_note": "",
+    "running_code": [
+     {
+      "node": "0x531f833733a379a4172b47f6d069878434783d5c",
+      "at": 1797903600,
+      "result": "success",
+      "proven": true,
+      "release": "provider 0.6.0",
+      "compose_hash": "26a8f0d5fa63f35fddbfda32a2d98524d6f3f70f524b161e83651c9933928781964fdb1dbf2d3237a63297d5b6218da6",
+      "images": {
+       "sandbox": "sha256:81cbe5a84217d2300ed011c2e2009b1756702e6bf84adc8ef573d192adad1274",
+       "runner": "sha256:1b0411673969328d0ddf5e6aae87a2fbdc547ac2ee9582eb69e59079e57eb488",
+       "api": "sha256:12c92ee3bbd58d3a71385a4804181e9c6169842fde4ac665d704de44c8d3bbf6"
+      },
+      "files": {
+       ".env": "a98ef709dd1c59fba94dab906573c24ec966ce8c4c509aa5c10c7ff3faaebb9213d9c5f14b2864868a9eb4c4cbd7c1b6",
+       "config.yaml": "8b3ae776c8ad83dbb34e3076d527b425c765ee1c01d5c9314e6ac60caebc963cf2fbadf465ebfeaa72061f5e2b388c0a"
+      }
+     }
+    ],
+    "other_apps": [],
+    "snapshots": [],
+    "first_seen_at": 1794534000,
+    "last_checkin_at": 1797982800,
+    "last_report_at": 1797982900,
+    "checked_at": 1797989760,
+    "open_orders": 2,
+    "admission": {
+     "state": "admitted",
+     "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+     "at": 1794620400,
+     "reason": ""
+    },
+    "decisions": [
+     {
+      "at": 1795398000,
+      "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+      "action": "admit",
+      "reason": "",
+      "owner": "0xdc365e79d41cfae1c3c0d969319ae62165b81b18"
+     }
+    ]
+   },
+   {
+    "app_id": "old-timer",
+    "url": "https://old.example",
+    "state": "stopped",
+    "note": "asked to leave",
+    "owner": "0xcba06b5736faf67e54b07b561eae94395e774c51",
+    "payout": "",
+    "region": "",
+    "rate": {
+     "cpu_ksec_micros": 12500,
+     "mem_gb_ksec_micros": 1100,
+     "disk_gb_kmin_micros": 80
+    },
+    "sealed_only": false,
+    "code": "provider 0.5.4",
+    "code_note": "",
+    "running_code": [
+     {
+      "node": "0xd4eb3b16108bb55718c51aaccd906b616606babc",
+      "at": 1797903600,
+      "result": "success",
+      "proven": true,
+      "release": "provider 0.5.4",
+      "compose_hash": "1b9fd5ea103c59dc0a07f3619667f320e94bb04dd45a6eb79fa76e4eb915988ad7fb6d608ea2a364519fe21ae4dd82eb",
+      "images": {
+       "sandbox": "sha256:614c634283c5f95a72cb3b5139ad7219f7b374abffa35a0b523bf3d2fd030b50",
+       "runner": "sha256:944a255f61ebed47a8e98536bc9aae776d7da4117e4c97172a58a327c5ca5d3a",
+       "api": "sha256:b22da4a150b5c64090c189dac08449b65caad05ff4b58e315b757160d4048888"
+      },
+      "files": {
+       ".env": "304862951806c5208d23767bd2fed710bbe54836a66cba8018c93eec0d75f4ad276db72a0438ad65bc295b9b56acfa2f",
+       "config.yaml": "8b3ae776c8ad83dbb34e3076d527b425c765ee1c01d5c9314e6ac60caebc963cf2fbadf465ebfeaa72061f5e2b388c0a"
+      }
+     }
+    ],
+    "other_apps": [],
+    "snapshots": [],
+    "first_seen_at": 1794534000,
+    "last_checkin_at": 1797989760,
+    "last_report_at": 1797989970,
+    "checked_at": 1797989760,
+    "open_orders": 0,
+    "admission": {
+     "state": "stopped",
+     "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+     "at": 1797817200,
+     "reason": "asked to leave"
+    },
+    "decisions": [
+     {
+      "at": 1797817200,
+      "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+      "action": "stop",
+      "reason": "asked to leave",
+      "owner": "0xcba06b5736faf67e54b07b561eae94395e774c51"
+     },
+     {
+      "at": 1794706800,
+      "by": "0xbdc7a09b9422e5c14c04fc4b3569a5a79322bb6f",
+      "action": "admit",
+      "reason": "",
+      "owner": "0xcba06b5736faf67e54b07b561eae94395e774c51"
+     }
+    ]
+   }
+  ]
+ },
+ "hostile": {
+  "listing": {
+   "app_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "url": "javascript:alert(1)",
+   "region": "",
+   "code": "<img src=x onerror=alert(1)>",
+   "refresh_note": ""
+  },
+  "snapshot": {
+   "name": "<script>alert(1)</script>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "image_hash": "",
+   "hourly_micros": 7
+  },
+  "sandbox": {
+   "id": "h-1",
+   "name": "\"><svg onload=alert(1)> \u202egnp.exe longlonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglong",
+   "state": "<b>new state</b>",
+   "labels": {
+    "0g-sealed": "true"
+   }
+  },
+  "provider": {
+   "app_id": "evil.example",
+   "url": "javascript:alert(2)",
+   "note": "<b>note</b>",
+   "code_note": "<script>alert(3)</script>",
+   "other_apps": [
+    "<i>x</i>",
+    "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+   ]
+  }
+ }
+}

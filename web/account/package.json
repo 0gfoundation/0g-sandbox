@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node standin.mjs",
+    "test": "node --test"
+  }
+}
