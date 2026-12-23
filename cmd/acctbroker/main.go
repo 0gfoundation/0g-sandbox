@@ -345,7 +345,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		MaxHeaderBytes:    64 << 10,
 	}
 	if !mockTee {
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certPEMKey}}
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: newTLSChoice(envOrFunc(getenv, "TLS_CERT_FILE", ""), certPEMKey, log, time.Now).certificate}
 	}
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {

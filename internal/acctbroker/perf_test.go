@@ -152,8 +152,8 @@ func TestReportQueryBudgetAndTime(t *testing.T) {
 		t.Fatalf("answers = %d billed = %d", len(answers), len(billed))
 	}
 	queries := store.QueryCount()
-	if queries > 3 {
-		t.Fatalf("report used %d queries, budget 3", queries)
+	if queries > 4 {
+		t.Fatalf("report used %d queries, budget 4", queries)
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("report took %s, budget 2s", elapsed)

@@ -99,6 +99,8 @@ func main() {
 		runProviders(os.Args[2:])
 	case "listings":
 		runListings(os.Args[2:])
+	case "account":
+		runAccount(os.Args[2:])
 	case "snapshots":
 		runListSnapshots(os.Args[2:])
 	case "grant":
@@ -117,7 +119,7 @@ func main() {
 func printUsage() {
 	fmt.Fprintln(os.Stderr, "usage: user <subcommand> [flags]")
 	fmt.Fprintln(os.Stderr, "  chain:  balance | deposit | acknowledge")
-	fmt.Fprintln(os.Stderr, "  api:    providers | listings | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots | grant | grants | revoke-grant")
+	fmt.Fprintln(os.Stderr, "  api:    providers | listings | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots | account | grant | grants | revoke-grant")
 }
 
 // ── Shared chain flags ───────────────────────────────────────────────────────
@@ -516,6 +518,9 @@ func runCreate(args []string) {
 	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	snapshot := fs.String("snapshot", "", "Snapshot name to use as the sandbox base (optional)")
+	imageHash := fs.String("image-hash", "", "Create from a snapshot that runs this image, whatever the provider calls it (sha256:64 hex)")
+	sealedOnly := fs.Bool("sealed-only", false, "Create only on providers that take nothing but sealed sandboxes")
+	regions := fs.String("region", "", "Comma-separated regions the provider must claim (e.g. eu-west,us-east)")
 	name := fs.String("name", "", "Sandbox display name (optional; must not contain '.')")
 	sealed := fs.Bool("sealed", false, "Create a sealed sandbox (blocks SSH and toolbox access)")
 	sealID := fs.String("seal-id", "", "Optional caller-chosen seal_id (64 hex chars); random if unset")
@@ -528,8 +533,8 @@ func runCreate(args []string) {
 	fs.Var(&envArgs, "env", "Env var KEY=VAL injected into container; repeatable")
 	_ = fs.Parse(args)
 
-	if *snapshot == "" {
-		fatalf("--snapshot is required (custom cpu/memory is not supported; pick a snapshot from `list-snapshots`)")
+	if *snapshot == "" && *imageHash == "" {
+		fatalf("--snapshot or --image-hash is required (custom cpu/memory is not supported; pick a snapshot from `list-snapshots`)")
 	}
 
 	var maxHourlyMicros int64
@@ -543,6 +548,16 @@ func runCreate(args []string) {
 	if *size != "" {
 		if _, _, _, err := parseSizeSpec(*size); err != nil {
 			fatalf("--size: %v", err)
+		}
+	}
+	var regionList []string
+	if *regions != "" {
+		for _, r := range strings.Split(*regions, ",") {
+			r = strings.TrimSpace(r)
+			if r == "" {
+				fatalf("--region must be a comma list of region names, got %q", *regions)
+			}
+			regionList = append(regionList, r)
 		}
 	}
 
@@ -561,6 +576,15 @@ func runCreate(args []string) {
 	}
 	if *sealID != "" {
 		body["seal_id"] = *sealID
+	}
+	if *imageHash != "" {
+		body["image_hash"] = *imageHash
+	}
+	if *sealedOnly {
+		body["sealed_only"] = true
+	}
+	if len(regionList) > 0 {
+		body["regions"] = regionList
 	}
 	if *providerApp != "" {
 		body["provider_app_id"] = *providerApp
@@ -627,6 +651,66 @@ func runCreate(args []string) {
 	var result map[string]any
 	json.Unmarshal(respBody, &result) //nolint:errcheck
 	fmt.Printf("Created sandbox: %s\n", prettyJSON(result))
+}
+
+// ── account ──────────────────────────────────────────────────────────────────
+
+func runAccount(args []string) {
+	fs := flag.NewFlagSet("account", flag.ExitOnError)
+	apiURL, tlsPin := addAPIFlags(fs)
+	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
+	jsonOut := fs.Bool("json", false, "Print the broker's answer as it came")
+	_ = fs.Parse(args)
+
+	privKey := mustLoadKey(*keyHex)
+	client := userHTTPClient(*tlsPin, otherWait)
+
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, "/v1/account", "", nil)
+	req, err := http.NewRequest(http.MethodGet, *apiURL+"/v1/account", nil)
+	if err != nil {
+		fatalf("build request: %v", err)
+	}
+	req.Header.Set("X-Wallet-Address", walletAddr)
+	req.Header.Set("X-Signed-Message", msg)
+	req.Header.Set("X-Wallet-Signature", sig)
+
+	respBody := readBody("account", sendRequest(client, req, "account"))
+	if *jsonOut {
+		fmt.Println(string(respBody))
+		return
+	}
+	var answer struct {
+		AccountID   string `json:"account_id"`
+		PrincipalID string `json:"principal_id"`
+		Serve       bool   `json:"serve"`
+		Reason      string `json:"reason"`
+		Left        *int64 `json:"left_micros"`
+		Running     int64  `json:"running_hourly_micros"`
+		Spent       struct {
+			TodayMicros int64 `json:"today_micros"`
+			MonthMicros int64 `json:"month_micros"`
+		} `json:"spent"`
+		Sandboxes []struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"sandboxes"`
+	}
+	if err := json.Unmarshal(respBody, &answer); err != nil {
+		fatalf("the broker's answer cannot be read: %v", err)
+	}
+	fmt.Printf("Account %s, principal %s\n", answer.AccountID, answer.PrincipalID)
+	if answer.Left == nil {
+		fmt.Println("Left: unknown")
+	} else {
+		fmt.Printf("Left: $%s\n", microsToDollars(*answer.Left))
+	}
+	fmt.Printf("Running: $%s per hour\n", microsToDollars(answer.Running))
+	fmt.Printf("Spent today: $%s\n", microsToDollars(answer.Spent.TodayMicros))
+	fmt.Printf("Spent this month: $%s\n", microsToDollars(answer.Spent.MonthMicros))
+	fmt.Printf("Open sandboxes: %d\n", len(answer.Sandboxes))
+	for _, sb := range answer.Sandboxes {
+		fmt.Printf("  %s  %s\n", sb.ID, sb.State)
+	}
 }
 
 // ── list ─────────────────────────────────────────────────────────────────────

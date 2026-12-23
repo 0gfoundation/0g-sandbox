@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"math/rand"
+	"regexp"
 	"sort"
 	"time"
 
@@ -75,13 +76,18 @@ type createRequest struct {
 	Snapshot        string        `json:"snapshot"`
 	Size            *sizeRequest  `json:"size"`
 	Sealed          bool          `json:"sealed"`
+	SealedOnly      *bool         `json:"sealed_only"`
+	Regions         []string      `json:"regions"`
 	ProviderAppID   string        `json:"provider_app_id"`
 	Providers       []string      `json:"providers"`
 	MaxRate         *appauth.Rate `json:"max_rate"`
 	MaxHourlyMicros int64         `json:"max_hourly_micros"`
+	ImageHash       string        `json:"image_hash"`
 
 	maxRateNames map[string]bool
 }
+
+var imageHashShape = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 var rateFieldNames = map[string]bool{"cpu_ksec_micros": true, "mem_gb_ksec_micros": true, "disk_gb_kmin_micros": true}
 
@@ -100,6 +106,29 @@ func refusedCreateLimit(body []byte) (string, bool) {
 		var size sizeRequest
 		if json.Unmarshal(raw, &size) != nil || size.CPU <= 0 || size.MemGB <= 0 || size.DiskGB <= 0 {
 			return "size", true
+		}
+	}
+	if raw, ok := fields["image_hash"]; ok {
+		var imageHash string
+		if json.Unmarshal(raw, &imageHash) != nil || !imageHashShape.MatchString(imageHash) {
+			return "image_hash", true
+		}
+	}
+	if raw, ok := fields["sealed_only"]; ok {
+		var sealedOnly bool
+		if json.Unmarshal(raw, &sealedOnly) != nil {
+			return "sealed_only", true
+		}
+	}
+	if raw, ok := fields["regions"]; ok {
+		var regions []string
+		if json.Unmarshal(raw, &regions) != nil || len(regions) == 0 {
+			return "regions", true
+		}
+		for _, name := range regions {
+			if !appauth.KnownRegion(name) {
+				return "regions", true
+			}
 		}
 	}
 	if raw, ok := fields["providers"]; ok {
@@ -182,9 +211,11 @@ func rawIsNumber(raw []byte) bool {
 
 type candidate struct {
 	Listing
-	CPU    int64
-	MemGB  int64
-	DiskGB int64
+	CPU          int64
+	MemGB        int64
+	DiskGB       int64
+	SnapshotName string
+	ImageHash    string
 }
 
 func (c *candidate) matchesSize() bool {
@@ -192,12 +223,14 @@ func (c *candidate) matchesSize() bool {
 }
 
 type exclusionCounts struct {
-	NotListed int64 `json:"not_listed"`
-	Sealed    int64 `json:"sealed"`
-	Providers int64 `json:"providers"`
-	MaxRate   int64 `json:"max_rate"`
-	Snapshot  int64 `json:"snapshot"`
-	MaxHourly int64 `json:"max_hourly"`
+	NotListed  int64 `json:"not_listed"`
+	Sealed     int64 `json:"sealed"`
+	SealedOnly int64 `json:"sealed_only"`
+	Regions    int64 `json:"regions"`
+	Providers  int64 `json:"providers"`
+	MaxRate    int64 `json:"max_rate"`
+	Snapshot   int64 `json:"snapshot"`
+	MaxHourly  int64 `json:"max_hourly"`
 }
 
 func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[string]map[string]SnapshotSize) ([]candidate, exclusionCounts) {
@@ -210,6 +243,10 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 	for _, p := range r.Providers {
 		provSet[p] = true
 	}
+	regionSet := map[string]bool{}
+	for _, name := range r.Regions {
+		regionSet[name] = true
+	}
 	var out []candidate
 	for _, l := range listings {
 		if l.State != ListingListed {
@@ -218,6 +255,14 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 		}
 		if l.SealedOnly && !r.Sealed {
 			counts.Sealed++
+			continue
+		}
+		if r.SealedOnly != nil && *r.SealedOnly && !l.SealedOnly {
+			counts.SealedOnly++
+			continue
+		}
+		if len(regionSet) > 0 && !regionSet[l.Region] {
+			counts.Regions++
 			continue
 		}
 		if len(provSet) > 0 && !provSet[l.AppID] {
@@ -248,17 +293,14 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 				continue
 			}
 		}
-		sz, ok := snaps[l.AppID][r.Snapshot]
+		sz, ok := chooseSnapshot(snaps[l.AppID], r, l.Rate)
 		if !ok {
 			counts.Snapshot++
 			continue
 		}
-		cand := candidate{Listing: l, CPU: sz.CPU, MemGB: sz.MemGB, DiskGB: sz.DiskGB}
+		cand := candidate{Listing: l, CPU: sz.CPU, MemGB: sz.MemGB, DiskGB: sz.DiskGB,
+			SnapshotName: sz.Name, ImageHash: sz.ImageHash}
 		if !cand.matchesSize() {
-			counts.Snapshot++
-			continue
-		}
-		if r.Size != nil && (sz.CPU != r.Size.CPU || sz.MemGB != r.Size.MemGB || sz.DiskGB != r.Size.DiskGB) {
 			counts.Snapshot++
 			continue
 		}
@@ -286,6 +328,42 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 }
 
 const triedLastSpan = 10 * time.Minute
+
+func chooseSnapshot(snaps map[string]SnapshotSize, r createRequest, rate appauth.Rate) (SnapshotSize, bool) {
+	names := make([]string, 0, len(snaps))
+	for name := range snaps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var best *SnapshotSize
+	bestCost := int64(0)
+	for _, name := range names {
+		sn := snaps[name]
+		if r.Snapshot != "" && name != r.Snapshot {
+			continue
+		}
+		if r.ImageHash != "" && sn.ImageHash != r.ImageHash {
+			continue
+		}
+		if !validSize(sn.CPU, sn.MemGB, sn.DiskGB) {
+			continue
+		}
+		if r.Size != nil && (sn.CPU != r.Size.CPU || sn.MemGB != r.Size.MemGB || sn.DiskGB != r.Size.DiskGB) {
+			continue
+		}
+		cost := appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &rate)
+		if best != nil && cost >= bestCost {
+			continue
+		}
+		copy := sn
+		best = &copy
+		bestCost = cost
+	}
+	if best == nil {
+		return SnapshotSize{}, false
+	}
+	return *best, true
+}
 
 func (b *Broker) tryLast(appID string) {
 	b.unansweredMu.Lock()
