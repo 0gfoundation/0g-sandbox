@@ -186,17 +186,6 @@ func Verify(req *http.Request, ownAppID string, trust func(appID string) bool, r
 	if m.Action != action(req.Method, req) {
 		return "", nil, ErrWrongAction
 	}
-	var body []byte
-	if req.Body != nil {
-		body, err = io.ReadAll(io.LimitReader(req.Body, maxBodyBytes))
-		if err != nil {
-			return "", nil, fmt.Errorf("%w: read body", ErrBodyMismatch)
-		}
-		req.Body = io.NopCloser(bytes.NewReader(body))
-	}
-	if m.BodySHA256 != BodySum(body) {
-		return "", nil, ErrBodyMismatch
-	}
 	if m.ExpiresAt <= now.Unix() {
 		return "", nil, ErrExpired
 	}
@@ -229,6 +218,18 @@ func Verify(req *http.Request, ownAppID string, trust func(appID string) bool, r
 	}
 	if recovered != signer {
 		return "", nil, ErrSignerMismatch
+	}
+	// Only now: whoever cannot sign shall not make the callee hold a body.
+	var body []byte
+	if req.Body != nil {
+		body, err = io.ReadAll(io.LimitReader(req.Body, maxBodyBytes))
+		if err != nil {
+			return "", nil, fmt.Errorf("%w: read body", ErrBodyMismatch)
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	if m.BodySHA256 != BodySum(body) {
+		return "", nil, ErrBodyMismatch
 	}
 	if nonces == nil {
 		return "", nil, ErrNonceSeen
