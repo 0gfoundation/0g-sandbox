@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -71,23 +73,23 @@ func TestAR5ReportTwiceCountsOnce(t *testing.T) {
 
 type ar5Accounts struct {
 	*stubAccount
-	mu       sync.Mutex
-	decided  map[string]string
-	expected int64
-	rng      *rand.Rand
+	mu          sync.Mutex
+	decided     map[string]string
+	expected    int64
+	rng         *rand.Rand
+	rejectFirst bool
 }
 
 func (a *ar5Accounts) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	outcomes := make([]ItemOutcome, 0, len(items))
-	for _, it := range items {
+	for n, it := range items {
 		kind, ok := a.decided[it.EventID]
 		if !ok {
-			if a.rng.Intn(5) == 0 {
+			kind = "applied"
+			if (a.rejectFirst && n == 0) || (a.rng != nil && a.rng.Intn(5) == 0) {
 				kind = "rejected"
-			} else {
-				kind = "applied"
 			}
 			a.decided[it.EventID] = kind
 		}
@@ -101,7 +103,7 @@ func (a *ar5Accounts) ReportUsage(ctx context.Context, items []UsageItemReport) 
 
 func TestAR5RefusedItemIsTakenOutAgain(t *testing.T) {
 	f := newUsageFixture(t)
-	acc := &ar5Accounts{stubAccount: &stubAccount{}, decided: map[string]string{}, rng: rand.New(rand.NewSource(1))}
+	acc := &ar5Accounts{stubAccount: &stubAccount{}, decided: map[string]string{}, rejectFirst: true}
 	f.br.Accounts = acc
 	_, _, code, _ := f.report(t, nil)
 	if code != 200 {
@@ -287,16 +289,22 @@ func TestAR5ReportOfAThousandItemsStaysWithinItsLimit(t *testing.T) {
 	store, br, _, _, _, _ := newPerfFixture(t, false)
 	br.MaxItemAge = 30 * 86400
 	windowStart := time.Now().Unix()/60*60 - 60
-	items := []map[string]any{}
-	for p := 0; p < 10; p++ {
-		prov := fmt.Sprintf("prov-%c", 'a'+p)
-		for i := 0; i < 100; i++ {
-			suffix := fmt.Sprintf("%c%c", 'a'+i/26, 'a'+i%26)
-			items = append(items, map[string]any{
-				"sandbox_id": "sbx-" + prov + "-" + suffix, "order_id": "ord-" + prov + "-" + suffix,
-				"account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
-				"run_secs": 45, "present": true, "closed": false})
+	for i := 0; i < 1000; i++ {
+		id := fmt.Sprintf("ord-prov-a-%04d", i)
+		o := &Order{ID: id, ProviderAppID: "prov-a", SandboxID: fmt.Sprintf("sbx-prov-a-%04d", i),
+			AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", CPU: 2, MemGB: 4, DiskGB: 10,
+			Rate:  appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+			State: OrderOpen, CreatedAt: windowStart - 180, UpdatedAt: windowStart - 180, OpenedAt: windowStart - 180}
+		if err := store.CreateOrder(context.Background(), o); err != nil {
+			t.Fatal(err)
 		}
+	}
+	items := []map[string]any{}
+	for i := 0; i < 1000; i++ {
+		items = append(items, map[string]any{
+			"sandbox_id": fmt.Sprintf("sbx-prov-a-%04d", i), "order_id": fmt.Sprintf("ord-prov-a-%04d", i),
+			"account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
+			"run_secs": 45, "present": true, "closed": false})
 	}
 	report := map[string]any{"window_start": windowStart, "window_end": windowStart + 60, "items": items}
 	raw, _ := json.Marshal(report)

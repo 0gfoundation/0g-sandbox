@@ -108,6 +108,11 @@ func (s *SQLiteStore) CleanOldRows(ctx context.Context, usageKeepDays int, now i
 			break
 		}
 	}
+	spendCutoff := time.Unix(now, 0).UTC().AddDate(0, 0, -spendKeepDays).Format("2006-01-02")
+	s.queries.Add(1)
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM account_spend WHERE day < ?`, spendCutoff); err != nil {
+		return total, err
+	}
 	return total, nil
 }
 
@@ -608,6 +613,122 @@ func (s *SQLiteStore) addRefusedItemsColumn() error {
 	return nil
 }
 
+const accountSpendTable = `CREATE TABLE account_spend (
+	account_id TEXT NOT NULL,
+	day TEXT NOT NULL,
+	micros INTEGER NOT NULL,
+	PRIMARY KEY (account_id, day)
+) WITHOUT ROWID`
+
+const spendKeepDays = 62
+
+// addAccountSpend starts the spend of an account, one row per day, from what
+// usage_days and the windows that are left add up to, once: only the current
+// and the last month are looked at, so a start on a long-lived database reads
+// a bounded slice of it.
+func (s *SQLiteStore) addAccountSpend() error {
+	var name string
+	err := s.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='account_spend'`).Scan(&name)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(accountSpendTable); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	thisMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	lastMonth := thisMonth.AddDate(0, -1, 0)
+	if _, err := tx.Exec(`INSERT INTO account_spend (account_id,day,micros)
+		SELECT account_id, day, SUM(account_micros) FROM usage_days WHERE day >= ?
+		GROUP BY account_id, day
+		ON CONFLICT(account_id,day) DO UPDATE SET micros=micros+excluded.micros`,
+		lastMonth.Format("2006-01-02")); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT window_start, account_items, refused_items FROM usage_windows WHERE window_start >= ?`,
+		lastMonth.Unix())
+	if err != nil {
+		return err
+	}
+	spend := map[[2]string]int64{}
+	for rows.Next() {
+		var windowStart int64
+		var itemsJSON, refusedJSON []byte
+		if err := rows.Scan(&windowStart, &itemsJSON, &refusedJSON); err != nil {
+			rows.Close()
+			return err
+		}
+		refused := map[string]bool{}
+		if len(refusedJSON) > 0 && string(refusedJSON) != "[]" && string(refusedJSON) != "null" {
+			var refusedIDs []string
+			if err := json.Unmarshal(refusedJSON, &refusedIDs); err != nil {
+				rows.Close()
+				return err
+			}
+			for _, id := range refusedIDs {
+				refused[id] = true
+			}
+		}
+		var items []AccountItem
+		if len(itemsJSON) > 0 && string(itemsJSON) != "[]" && string(itemsJSON) != "null" {
+			if err := json.Unmarshal(itemsJSON, &items); err != nil {
+				rows.Close()
+				return err
+			}
+		}
+		day := time.Unix(windowStart, 0).UTC().Format("2006-01-02")
+		for _, it := range items {
+			if refused[it.EventID] {
+				continue
+			}
+			spend[[2]string{it.AccountID, day}] += it.AmountMicros
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if err := s.upsertSpendTx(tx, spend); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) upsertSpendTx(tx *sql.Tx, spend map[[2]string]int64) error {
+	if len(spend) == 0 {
+		return nil
+	}
+	keys := make([][2]string, 0, len(spend))
+	for k := range spend {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	values := make([]string, 0, len(keys))
+	args := make([]any, 0, len(keys)*3)
+	for _, k := range keys {
+		values = append(values, "(?,?,?)")
+		args = append(args, k[0], k[1], spend[k])
+	}
+	s.queries.Add(1)
+	_, err := tx.Exec(`INSERT INTO account_spend (account_id,day,micros) VALUES `+strings.Join(values, ",")+
+		` ON CONFLICT(account_id,day) DO UPDATE SET micros=micros+excluded.micros`, args...)
+	return err
+}
+
 func (s *SQLiteStore) Migrate() error {
 	for _, m := range migrations {
 		if _, err := s.db.Exec(m); err != nil {
@@ -624,6 +745,9 @@ func (s *SQLiteStore) Migrate() error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addEntryColumns(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := s.addAccountSpend(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	s.QueryCountReset()
@@ -1538,6 +1662,23 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox,
 			return err
 		}
 	}
+	refusedItems := map[int64]map[string]bool{}
+	for _, e := range sent {
+		if len(e.RefusedIDs) == 0 {
+			continue
+		}
+		refusedItems[e.Seq] = map[string]bool{}
+		for _, id := range e.RefusedIDs {
+			refusedItems[e.Seq][id] = true
+		}
+	}
+	poisonedSeqs := map[int64]bool{}
+	for _, seq := range poisoned {
+		poisonedSeqs[seq] = true
+	}
+	if err := s.takeSpendOfRefused(ctx, tx, refusedItems, poisonedSeqs); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -2243,10 +2384,124 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 			return nil, wrapUnique(err)
 		}
 	}
+	if err := s.addSpendOfReport(ctx, tx, providerAppID, rowsIn); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return rowsIn, nil
+}
+
+func (s *SQLiteStore) addSpendOfReport(ctx context.Context, tx *sql.Tx, providerAppID string, rows []windowRow) error {
+	spend := map[[2]string]int64{}
+	for _, r := range rows {
+		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" || string(r.AccountItems) == "null" {
+			continue
+		}
+		var items []AccountItem
+		if err := json.Unmarshal(r.AccountItems, &items); err != nil {
+			return err
+		}
+		if len(items) == 0 {
+			continue
+		}
+		day := time.Unix(r.WindowStart, 0).UTC().Format("2006-01-02")
+		account := r.AccountID
+		if account == "" {
+			account = items[0].AccountID
+		}
+		for _, it := range items {
+			spend[[2]string{account, day}] += it.AmountMicros
+		}
+	}
+	return s.upsertSpendTx(tx, spend)
+}
+
+// takeSpendOutAgain removes what the account refused, in the same write that
+// keeps the window. A window the whole of which the account refused loses all
+// of its items.
+func (s *SQLiteStore) takeSpendOfRefused(ctx context.Context, tx *sql.Tx, sent map[int64]map[string]bool, poisoned map[int64]bool) error {
+	if len(sent) == 0 && len(poisoned) == 0 {
+		return nil
+	}
+	seqs := make([]int64, 0, len(sent)+len(poisoned))
+	for seq := range sent {
+		seqs = append(seqs, seq)
+	}
+	for seq := range poisoned {
+		seqs = append(seqs, seq)
+	}
+	ph := make([]string, len(seqs))
+	args := make([]any, 0, len(seqs)+len(seqs))
+	for i, seq := range seqs {
+		ph[i] = "?"
+		args = append(args, seq)
+	}
+	s.queries.Add(1)
+	rows, err := tx.QueryContext(ctx, `SELECT seq, window_start, items_json FROM account_outbox WHERE seq IN (`+strings.Join(ph, ",")+`)`, args...)
+	if err != nil {
+		return err
+	}
+	type refusedWindow struct {
+		seq     int64
+		window  int64
+		items   []AccountItem
+		balance map[string]bool
+	}
+	var found []refusedWindow
+	for rows.Next() {
+		var w refusedWindow
+		var itemsJSON []byte
+		if err := rows.Scan(&w.seq, &w.window, &itemsJSON); err != nil {
+			rows.Close()
+			return err
+		}
+		if len(itemsJSON) > 0 && string(itemsJSON) != "[]" && string(itemsJSON) != "null" {
+			if err := json.Unmarshal(itemsJSON, &w.items); err != nil {
+				rows.Close()
+				return err
+			}
+		}
+		w.balance = sent[w.seq]
+		found = append(found, w)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	spend := map[[2]string]int64{}
+	for _, w := range found {
+		day := time.Unix(w.window, 0).UTC().Format("2006-01-02")
+		for _, it := range w.items {
+			if w.balance == nil || w.balance[it.EventID] {
+				spend[[2]string{it.AccountID, day}] -= it.AmountMicros
+			}
+		}
+	}
+	for _, k := range sortedSpendKeys(spend) {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE account_spend SET micros=micros+? WHERE account_id=? AND day=?`,
+			spend[k], k[0], k[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sortedSpendKeys(m map[[2]string]int64) [][2]string {
+	keys := make([][2]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	return keys
 }
 
 func (s *SQLiteStore) stopRunCount(ctx context.Context, tx *sql.Tx, providerAppID, sandboxID string) (int64, error) {
