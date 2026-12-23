@@ -317,7 +317,7 @@ func TestAnAbandonedOrderHidesNoRunningSandboxFromItsApp(t *testing.T) {
 	}
 }
 
-func TestAnAppsOrderIsTheOpenOneThenTheClosedOne(t *testing.T) {
+func TestAnAbandonedOrderIsFoundLast(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	for i, o := range []*Order{

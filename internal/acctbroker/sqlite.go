@@ -1648,7 +1648,7 @@ const (
 	granteeKnownSQL = `SELECT EXISTS(SELECT 1 FROM grants WHERE grantee=?)
 		OR EXISTS(SELECT 1 FROM orders WHERE ordered_by != '' AND ordered_by=?)`
 	findOrderByOrdererSQL = `SELECT ` + orderCols + ` FROM orders WHERE ordered_by != '' AND ordered_by=? AND sandbox_id=?
-		ORDER BY state='` + string(OrderOpen) + `' DESC, state='` + string(OrderAbandoned) + `', created_at DESC LIMIT 1`
+		ORDER BY state='` + string(OrderAbandoned) + `', created_at DESC LIMIT 1`
 	orderedForCond = `ordered_by != '' AND ordered_by=? AND for_key=?`
 )
 
