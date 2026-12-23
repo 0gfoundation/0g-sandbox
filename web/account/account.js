@@ -1388,10 +1388,12 @@ function currentHash() {
 function focusFootprint(el) {
   if (!el || el === document.body || !el.isConnected || !VIEW_ID.contains(el)) return null;
   const row = el.closest('[data-row-key]');
+  const idx = row ? [...row.querySelectorAll('button, input, select, textarea')].indexOf(el) : -1;
   return {
     rowKey: row ? row.getAttribute('data-row-key') : null,
     tag: el.tagName,
     name: el.getAttribute('aria-label') || el.textContent.trim(),
+    idx,
   };
 }
 
@@ -1401,7 +1403,9 @@ function restoreFocus(f) {
   if (!f) return;
   const row = f.rowKey ? VIEW_ID.querySelector(`[data-row-key="${CSS.escape(f.rowKey)}"]`) : null;
   if (row) {
-    const same = [...row.querySelectorAll('button, input, select, textarea')].find((n) => n.tagName === f.tag && nameOf(n) === f.name && !n.disabled);
+    const list = [...row.querySelectorAll('button, input, select, textarea')];
+    const same = list.find((n) => n.tagName === f.tag && nameOf(n) === f.name && !n.disabled)
+      ?? (f.idx >= 0 && list[f.idx] && list[f.idx].tagName === f.tag && !list[f.idx].disabled ? list[f.idx] : null);
     if (same) { same.focus(); return; }
     row.setAttribute('tabindex', '-1');
     row.focus();
