@@ -234,3 +234,7 @@ func TestG3GranteeListGroupsByProviderAndAccountOfTheOrders(t *testing.T) {
 		t.Fatalf("the grantee's list after the key moved = %s", resp2)
 	}
 }
+
+func g3GranteeCreateCall(t *testing.T, f *userFixture, appKey *ecdsa.PrivateKey) (int, []byte, string) {
+	return g3GranteeCreate(t, f, appKey, nil)
+}
