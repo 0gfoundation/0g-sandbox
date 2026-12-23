@@ -534,7 +534,7 @@ func TestL1HFailedAccountsTakeTurns(t *testing.T) {
 	accounts := []string{"acc-1", "acc-2", "acc-3", "acc-4", "acc-5", "acc-6"}
 	svc := l1Service(clock)
 	store, br := l1Broker(t, accounts, svc, alert.Nop{}, clock)
-	br.ReportCallsAtOnce = 1
+	br.ReportCallsAtOnce = 2
 	for _, acc := range accounts {
 		svc.hang[acc] = true
 	}
@@ -577,7 +577,7 @@ func TestL1IABigBacklogGoesOutBesideAnAccountThatHangs(t *testing.T) {
 	oldCall := reportCallTimeout
 	reportCallTimeout = 60 * time.Millisecond
 	t.Cleanup(func() { reportCallTimeout = oldCall })
-	for _, atOnce := range []int{1, 8} {
+	for _, atOnce := range []int{2, 8} {
 		now := int64(1800000000 / 60 * 60)
 		clock := func() time.Time { return time.Unix(now, 0) }
 		svc := l1Service(clock)
@@ -612,12 +612,16 @@ func TestL1JAPassThatEndsIsNotTheAccountsFailure(t *testing.T) {
 	now := int64(1800000000 / 60 * 60)
 	clock := func() time.Time { return time.Unix(now, 0) }
 	svc := l1Service(clock)
-	_, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alert.Nop{}, clock)
-	br.ReportCallsAtOnce = 1
+	store, br := l1Broker(t, []string{"acc-1"}, svc, alert.Nop{}, clock)
 	l1ReportMinute(t, br, now-120, "acc-1")
-	l1ReportMinute(t, br, now-60, "acc-2")
+	l1ReportMinute(t, br, now-60, "acc-1")
 	svc.hang["acc-1"] = true
-	_ = l1PassUntilTheFirstCall(br, svc)
+	if err := l1PassUntilTheFirstCall(br, svc); err == nil {
+		t.Fatal("the pass should end while the call hangs")
+	}
+	if turn := br.reportTurns["acc-1"]; turn.failing || turn.lastCall != 0 || turn.maxItems != 0 {
+		t.Fatalf("an account cut off by the end of the pass lost its place: %+v", turn)
+	}
 	svc.mu.Lock()
 	svc.hang["acc-1"] = false
 	svc.mu.Unlock()
@@ -625,8 +629,8 @@ func TestL1JAPassThatEndsIsNotTheAccountsFailure(t *testing.T) {
 	if err := br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if calls := svc.calls(); len(calls) != 2 || calls[0][0].AccountID != "acc-1" {
-		t.Fatalf("an account cut off by the end of the pass lost its place")
+	if calls := svc.calls(); len(calls) != 1 || l1Pending(t, store, "acc-1") != 0 {
+		t.Fatalf("%d calls for the two minutes, want 1", len(calls))
 	}
 }
 

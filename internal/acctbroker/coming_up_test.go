@@ -208,21 +208,23 @@ func TestOfTwoStartsAtOnceTheAcceptedOnePays(t *testing.T) {
 	}
 }
 
-func TestTheOldestChargesAreSentFirst(t *testing.T) {
+func TestTheStoreTellsHowOldAnAccountsChargesAre(t *testing.T) {
 	store := openTestStore(t)
-	var want []string
-	for i, account := range []string{"acc-z", "acc-m", "acc-a"} {
-		if err := store.InsertUsageWindow(context.Background(), "prov-1", fmt.Sprintf("sbx-%d", i), 60, []byte(`{}`), []byte(`{}`), []byte(`{}`),
-			[]AccountItem{{EventID: fmt.Sprintf("event-%d", i), AccountID: account}}); err != nil {
+	for i, w := range []struct {
+		account string
+		start   int64
+	}{{"acc-both", 600}, {"acc-both", 60}, {"acc-both", 660}, {"acc-new", 720}, {"acc-old", 540}, {"acc-old", 120}} {
+		if err := store.InsertUsageWindow(context.Background(), "prov-1", fmt.Sprintf("sbx-%d", i), w.start, []byte(`{}`), []byte(`{}`), []byte(`{}`),
+			[]AccountItem{{EventID: fmt.Sprintf("event-%d", i), AccountID: w.account}}); err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, account)
 	}
-	got, err := store.PendingOutboxAccounts(context.Background())
+	got, err := store.PendingOutboxAccounts(context.Background(), 600)
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := []AccountBacklog{{"acc-both", 600, true}, {"acc-new", 720, false}, {"acc-old", 0, true}}
 	if !slices.Equal(got, want) {
-		t.Fatalf("a pass that runs out of time must have served the oldest first: got %v, want %v", got, want)
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

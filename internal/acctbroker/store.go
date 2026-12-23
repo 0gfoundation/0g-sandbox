@@ -179,6 +179,18 @@ type OutboxEntry struct {
 	Attempts      int64
 }
 
+// OutboxPlace is a place in the line of an account's waiting windows, which are sent by their minute.
+type OutboxPlace struct {
+	WindowStart int64
+	Seq         int64
+}
+
+type AccountBacklog struct {
+	AccountID string
+	Oldest    int64 // the oldest minute that is still taken; 0: none
+	TooOld    bool  // has minutes that are not taken any more
+}
+
 type SentOutbox struct {
 	Seq        int64
 	RefusedIDs []string
@@ -244,8 +256,8 @@ type Store interface {
 	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error)
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
-	PendingOutboxAccounts(ctx context.Context) ([]string, error)
-	PendingOutboxForAccount(ctx context.Context, accountID string, limit int, afterSeq int64) ([]OutboxEntry, error)
+	PendingOutboxAccounts(ctx context.Context, taken int64) ([]AccountBacklog, error)
+	PendingOutboxForAccount(ctx context.Context, accountID string, after OutboxPlace, before int64, limit int) ([]OutboxEntry, error)
 	MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error
 	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error

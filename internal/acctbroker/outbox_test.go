@@ -124,7 +124,8 @@ func tbReportWindowMulti(t *testing.T, br *acctbroker.Broker, windowStart int64)
 }
 
 func TestOutboxDrainsInOrderWithSameEventIDs(t *testing.T) {
-	store, br, client, _ := newOutboxFixture(t, 1)
+	// The call with all three windows and the one with the first of them fail; that ends the account's pass.
+	store, br, client, _ := newOutboxFixture(t, 2)
 	_, items1 := tbReportWindow(t, br, 1800000000-180, "sbx-1")
 	_, items2 := tbReportWindow(t, br, 1800000000-120, "sbx-1")
 	_, items3 := tbReportWindow(t, br, 1800000000-60, "sbx-2")

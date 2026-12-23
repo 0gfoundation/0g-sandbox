@@ -350,7 +350,25 @@ type chargedWindow struct {
 	refused map[string]bool
 }
 
-func (b *Broker) reportWindows(ctx context.Context, account string, batch []OutboxEntry) (sent []SentOutbox, poisoned []int64, charged []chargedWindow, err error) {
+type callEnd int
+
+const (
+	callAnswered callEnd = iota
+	callAnsweredInPart
+	callFailed
+	callHung // no answer within its time limit
+	callCut  // the pass came to its end first
+)
+
+type reportCall struct {
+	end     callEnd
+	took    time.Duration
+	sent    []SentOutbox
+	refused []int64
+	charged []chargedWindow
+}
+
+func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call reportCall, err error) {
 	items := make([]UsageItemReport, 0, 64)
 	for i := range batch {
 		for j := range batch[i].Items {
@@ -374,20 +392,22 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, reportCallTimeout)
+	begun := time.Now()
 	outcomes, verdicts, err := b.Accounts.ReportUsage(callCtx, items)
-	timedOut := callCtx.Err() != nil
+	call.took = time.Since(begun)
+	hung := callCtx.Err() != nil
 	cancel()
 	if err != nil {
 		switch {
-		case ctx.Err() != nil: // the pass is over; the account keeps its place for the next one
-		case timedOut:
-			b.noteCall(account, len(items), callTimedOut)
+		case ctx.Err() != nil:
+			call.end = callCut
+		case hung:
+			call.end = callHung
 		default:
-			b.noteCall(account, len(items), callFailed)
+			call.end = callFailed
 		}
-		return nil, nil, nil, err
+		return call, err
 	}
-	b.noteCall(account, len(items), callAnswered)
 	triples := []TripleVerdict{}
 	seenTriple := map[TripleVerdict]bool{}
 	for i := range batch {
@@ -452,13 +472,16 @@ func (b *Broker) reportWindows(ctx context.Context, account string, batch []Outb
 			continue
 		}
 		if !chargeable {
-			poisoned = append(poisoned, entry.Seq)
+			call.refused = append(call.refused, entry.Seq)
 			continue
 		}
-		sent = append(sent, SentOutbox{Seq: entry.Seq, RefusedIDs: refusedIDs})
-		charged = append(charged, chargedWindow{entry: entry, refused: refused})
+		call.sent = append(call.sent, SentOutbox{Seq: entry.Seq, RefusedIDs: refusedIDs})
+		call.charged = append(call.charged, chargedWindow{entry: entry, refused: refused})
 	}
-	return sent, poisoned, charged, nil
+	if len(call.sent)+len(call.refused) < len(batch) {
+		call.end = callAnsweredInPart
+	}
+	return call, nil
 }
 
 const heldAlertEveryAccount = time.Hour

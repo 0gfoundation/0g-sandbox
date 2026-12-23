@@ -18,10 +18,9 @@ type errAccountDown struct{}
 func (errAccountDown) Error() string { return "account down" }
 
 type recordingAccount struct {
-	mu              sync.Mutex
-	applied         []acctbroker.UsageItemReport
-	failAccountOnce map[string]bool
-	failed          map[string]bool
+	mu          sync.Mutex
+	applied     []acctbroker.UsageItemReport
+	failAccount map[string]bool
 }
 
 func (c *recordingAccount) ReportUsage(ctx context.Context, items []acctbroker.UsageItemReport) ([]acctbroker.ItemOutcome, []acctbroker.Verdict, error) {
@@ -31,8 +30,7 @@ func (c *recordingAccount) ReportUsage(ctx context.Context, items []acctbroker.U
 		return nil, nil, nil
 	}
 	account := items[0].AccountID
-	if c.failAccountOnce[account] && !c.failed[account] {
-		c.failed[account] = true
+	if c.failAccount[account] {
 		return nil, nil, errAccountDown{}
 	}
 	c.applied = append(c.applied, items...)
@@ -100,7 +98,7 @@ func newOutboxScaleFixture(t *testing.T, sandboxes, accounts int) *outboxScaleFi
 	if err := store.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	rec := &recordingAccount{failAccountOnce: map[string]bool{}, failed: map[string]bool{}}
+	rec := &recordingAccount{failAccount: map[string]bool{}}
 	br := &acctbroker.Broker{
 		Store: store, AppID: "broker-1", ChainID: 16602, Registry: "0x1234567890123456789012345678901234567890",
 		Accounts: rec,
@@ -180,8 +178,8 @@ func TestOutboxScaleDrainsToZeroEachMinute(t *testing.T) {
 
 func TestOutboxFailureKeepsPerAccountOrder(t *testing.T) {
 	f := newOutboxScaleFixture(t, 2, 2)
-	f.rec.failAccountOnce["acc-1"] = false
-	f.rec.failAccountOnce["acc-2"] = true
+	f.rec.failAccount["acc-1"] = false
+	f.rec.failAccount["acc-2"] = true
 	w1 := int64(1800000000/60*60 - 120)
 	w2 := int64(1800000000/60*60 - 60)
 	f.reportWindow(t, w1, 2, 2)
@@ -203,7 +201,7 @@ func TestOutboxFailureKeepsPerAccountOrder(t *testing.T) {
 		}
 	}
 	f.rec.mu.Lock()
-	f.rec.failAccountOnce = map[string]bool{}
+	f.rec.failAccount = map[string]bool{}
 	f.rec.mu.Unlock()
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)

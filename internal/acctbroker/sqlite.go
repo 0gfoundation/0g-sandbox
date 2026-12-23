@@ -505,7 +505,8 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS usage_windows_minute ON usage_windows(provider_app_id, window_start)`,
 	`CREATE INDEX IF NOT EXISTS usage_windows_cleanable ON usage_windows(provider_app_id, window_start) WHERE item_closed=0`,
 	`CREATE INDEX IF NOT EXISTS usage_windows_item_closed ON usage_windows(provider_app_id, sandbox_id) WHERE item_closed=1`,
-	`CREATE INDEX IF NOT EXISTS account_outbox_pending ON account_outbox(account_id, seq) WHERE sent_at=0 AND never_resend=0`,
+	`DROP INDEX IF EXISTS account_outbox_pending`,
+	`CREATE INDEX IF NOT EXISTS account_outbox_waiting ON account_outbox(account_id, window_start, seq) WHERE sent_at=0 AND never_resend=0`,
 	`CREATE INDEX IF NOT EXISTS orders_state ON orders(state, provider_app_id)`,
 	`CREATE INDEX IF NOT EXISTS provider_deletes_due ON provider_deletes(next_try_at) WHERE done=0 AND alerted=0`,
 	`CREATE TABLE IF NOT EXISTS usage_days (
@@ -1100,28 +1101,29 @@ func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEnt
 	return s.scanPendingOutbox(rows)
 }
 
-func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context) ([]string, error) {
-	rows, err := s.query(ctx, `SELECT account_id FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id != ''
-		GROUP BY account_id ORDER BY MIN(seq)`)
+func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context, taken int64) ([]AccountBacklog, error) {
+	rows, err := s.query(ctx, `SELECT account_id, COALESCE(MIN(CASE WHEN window_start>=? THEN window_start END),0), MIN(window_start)<?
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id != '' GROUP BY account_id`, taken, taken)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []AccountBacklog
 	for rows.Next() {
-		var accountID string
-		if err := rows.Scan(&accountID); err != nil {
+		var backlog AccountBacklog
+		if err := rows.Scan(&backlog.AccountID, &backlog.Oldest, &backlog.TooOld); err != nil {
 			return nil, err
 		}
-		out = append(out, accountID)
+		out = append(out, backlog)
 	}
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID string, limit int, afterSeq int64) ([]OutboxEntry, error) {
+func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID string, after OutboxPlace, before int64, limit int) ([]OutboxEntry, error) {
 	rows, err := s.query(ctx, `SELECT seq,provider_app_id,sandbox_id,window_start,account_id,items_json,attempts
-		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id=? AND seq>? ORDER BY seq LIMIT ?`,
-		accountID, afterSeq, limit)
+		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND account_id=? AND (window_start,seq)>(?,?) AND window_start<?
+		ORDER BY window_start,seq LIMIT ?`,
+		accountID, after.WindowStart, after.Seq, before, limit)
 	if err != nil {
 		return nil, err
 	}
