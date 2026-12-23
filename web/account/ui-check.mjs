@@ -37,6 +37,12 @@ const css = read('account.css');
 if (/url\(/i.test(css)) problems.push('account.css loads something from another host');
 if (!/prefers-reduced-motion/.test(css)) problems.push('account.css ignores reduced motion');
 
+const screenCode = read('account.js');
+const stores = [...screenCode.matchAll(/localStorage\.(setItem|getItem|removeItem)\(([^)]*)\)/g)].map((m) => `${m[1]} ${m[2]}`);
+const writes = stores.filter((s) => s.startsWith('setItem'));
+if (writes.some((w) => !/^setItem 'walletId'/.test(w))) problems.push(`account.js persists more than the chosen wallet's id: ${writes.join(', ')}`);
+if (/sessionStorage\.|document\.cookie|indexedDB/.test(screenCode)) problems.push('account.js stores something outside localStorage of the wallet id');
+
 try {
   await import(pathToFileURL(path.join(here, 'lib.js')).href);
 } catch (err) {
