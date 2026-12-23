@@ -26,49 +26,9 @@ func mustPinTransport(t *testing.T, pin string) *http.Transport {
 	return tr
 }
 
-func TestSubmitListingRefusesHTTPURL(t *testing.T) {
-	f := newListingFixture(t)
-	body := f.submit("prov-1", func(b map[string]any) { b["url"] = "http://prov-1.example" }, nil)
-	assertCode(t, body, http.StatusBadRequest)
-}
-
-func TestSubmitListingRefusesPrivateHostURL(t *testing.T) {
-	f := newListingFixture(t)
-	for _, u := range []string{
-		"https://127.0.0.1:9443",
-		"https://10.1.2.3",
-		"https://192.168.0.10",
-		"https://169.254.169.254",
-		"https://[fe80::1]",
-		"https://0.0.0.0",
-	} {
-		body := f.submit("prov-1", func(b map[string]any) { b["url"] = u }, nil)
-		if statusOf(body) != http.StatusBadRequest {
-			t.Fatalf("url %s: status %d", u, statusOf(body))
-		}
-	}
-}
-
-func TestSubmitListingRefusesWrongRegistry(t *testing.T) {
-	f := newListingFixture(t)
-	body := f.submit("prov-1", func(b map[string]any) { b["registry"] = "0x9999999999999999999999999999999999999999" }, nil)
-	assertCode(t, body, http.StatusBadRequest)
-}
-
-func TestSubmitListingOwnerReadFromChainNotCache(t *testing.T) {
-	f := newListingFixture(t)
-	assertCode(t, f.submit("prov-1", nil, nil), http.StatusOK)
-	nextOwner, _ := crypto.GenerateKey()
-	f.br.OwnerReader.(*fakeRegistry).owners["prov-1"] = crypto.PubkeyToAddress(nextOwner.PublicKey)
-	old := f.submit("prov-1", func(b map[string]any) { b["nonce"] = strings.Repeat("f", 32) }, nil)
-	assertCode(t, old, http.StatusUnauthorized)
-	fresh := f.submit("prov-1", func(b map[string]any) { b["nonce"] = strings.Repeat("g", 32) }, nextOwner)
-	assertCode(t, fresh, http.StatusOK)
-}
-
 func TestRefreshUpdatesRateAndFlags(t *testing.T) {
 	f := newListingFixture(t)
-	assertCode(t, f.submit("prov-1", nil, nil), http.StatusOK)
+	f.join()
 	f.br.InfoClient.(*fakeInfo).infos[f.url] = &ProviderInfo{
 		BrokerAppID: "broker-1",
 		Rate:        appauth.Rate{CPUKSecMicros: 777, MemGBKSecMicros: 888, DiskGBKMinMicros: 999},

@@ -60,7 +60,6 @@ func newOutboxFixture(t *testing.T, failReports int) (*acctbroker.SQLiteStore, *
 		CreatedAt: now, UpdatedAt: now, Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}); err != nil {
 		t.Fatal(err)
 	}
-	br.SetTrustedApp("prov-1")
 	for _, sbx := range []string{"sbx-1", "sbx-2"} {
 		o := tbOpenOrder("ord-"+sbx, "prov-1", sbx, "acc-1", "pr-1", "key-1")
 		if err := store.CreateOrder(context.Background(), o); err != nil {

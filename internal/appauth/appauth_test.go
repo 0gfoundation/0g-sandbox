@@ -179,6 +179,50 @@ func TestVerifyWrongAction(t *testing.T) {
 	}
 }
 
+type bodyThatMustNotBeRead struct{ t *testing.T }
+
+func (b bodyThatMustNotBeRead) Read([]byte) (int, error) {
+	b.t.Error("the body was read")
+	return 0, io.EOF
+}
+
+func TestABodyIsReadOnlyForACallerThatCanSign(t *testing.T) {
+	e := newEnv(t)
+	stranger, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, body := e.key, []byte(`{"a":1}`)
+	all := func(string) bool { return true }
+	for _, c := range []struct {
+		name    string
+		key     *ecdsa.PrivateKey
+		trust   func(string) bool
+		at      time.Time
+		want    error
+		headers func(map[string]string)
+	}{
+		{name: "another key", key: stranger, trust: all, at: e.now, want: ErrSignerMismatch},
+		{name: "an app that is not trusted", key: own, trust: func(string) bool { return false }, at: e.now, want: ErrUntrustedApp},
+		{name: "an old message", key: own, trust: all, at: e.now.Add(-time.Hour), want: ErrExpired},
+		{name: "a signature that is none", key: own, trust: all, at: e.now, want: ErrBadSignature,
+			headers: func(h map[string]string) { h[SignatureHeader] = "0xzz" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e.key = c.key
+			h := e.sign(t, "app-2", "POST", "/api/toolbox/s/x", body, nil, c.at)
+			if c.headers != nil {
+				c.headers(h)
+			}
+			req := e.request(t, h, "POST", "/api/toolbox/s/x", nil)
+			req.Body = io.NopCloser(bodyThatMustNotBeRead{t})
+			if _, _, err := Verify(req, "app-2", c.trust, e.resolver, e.nonces, e.now); !isErr(t, err, c.want) {
+				t.Fatalf("err = %v, want %v", err, c.want)
+			}
+		})
+	}
+}
+
 func TestVerifyBodyMismatch(t *testing.T) {
 	e := newEnv(t)
 	h := e.sign(t, "app-2", "POST", "/api/sandbox", []byte(`{"a":1}`), nil, e.now)

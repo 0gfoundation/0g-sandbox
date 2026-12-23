@@ -82,10 +82,6 @@ func (b *Broker) reapProviderGroup(ctx context.Context, limiter *deleteLimiter, 
 	var wg sync.WaitGroup
 	for i := range group {
 		pf := group[i]
-		listing, err := b.Store.GetListing(saveCtx, pf.ProviderAppID)
-		if err != nil {
-			continue
-		}
 		if !limiter.acquireUntil(prov, passDeadline) {
 			continue
 		}
@@ -105,13 +101,13 @@ func (b *Broker) reapProviderGroup(ctx context.Context, limiter *deleteLimiter, 
 						map[string]any{"worker": "reaper", "order": pf.OrderID, "panic": fmt.Sprint(r)})
 				}
 			}()
-			b.reapOnePlacing(saveCtx, listing, pf, now)
+			b.reapOnePlacing(saveCtx, pf, now)
 		}()
 	}
 	wg.Wait()
 }
 
-func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf PlacingForward, now time.Time) {
+func (b *Broker) reapOnePlacing(ctx context.Context, pf PlacingForward, now time.Time) {
 	saveCtx := context.WithoutCancel(ctx)
 	held, err := b.Store.ClaimOrderWork(saveCtx, pf.OrderID, now.Add(orderClaimSpan).Unix(), now.Unix())
 	if err != nil || !held {
@@ -126,6 +122,14 @@ func (b *Broker) reapOnePlacing(ctx context.Context, listing *Listing, pf Placin
 		b.alertNow(alert.KindStuckOrderGiveUp, "a placing order is given up after 30 minutes of reaping",
 			map[string]any{"order": pf.OrderID, "provider": pf.ProviderAppID})
 		b.abandonPlacing(saveCtx, pf.OrderID, now)
+		return
+	}
+	// The body carries the customer's env, so it is not repeated to a provider that
+	// may get no new order. The order is given up in time, and the sandbox, if there
+	// is one, is deleted when it is reported.
+	listing, err := b.Store.GetBriefListing(saveCtx, pf.ProviderAppID)
+	if err != nil || listing.State != ListingListed {
+		b.retryPlacingForward(saveCtx, pf)
 		return
 	}
 	status, respBody, err := b.ProviderGateway.Forward(ctx, listing, http.MethodPost, "/api/sandbox", pf.ForwardBody, pf.Payload)

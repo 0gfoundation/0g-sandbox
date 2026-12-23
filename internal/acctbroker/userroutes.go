@@ -18,9 +18,11 @@ import (
 
 func (b *Broker) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/listings", b.serveListingSubmit)
-	mux.HandleFunc("DELETE /v1/listings/{app_id}", b.serveDelisting)
 	mux.HandleFunc("GET /v1/listings", b.serveListingList)
+	mux.HandleFunc("POST /v1/checkin", b.serveCheckin)
+	mux.HandleFunc("GET /v1/admin/providers", b.adminRoute(b.serveAdminProviders))
+	mux.HandleFunc("POST /v1/admin/providers/{app_id}/admit", b.adminRoute(b.serveAdmit))
+	mux.HandleFunc("POST /v1/admin/providers/{app_id}/stop", b.adminRoute(b.serveStop))
 	mux.HandleFunc("POST /v1/usage", b.serveUsageReport)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`ok`))
@@ -49,45 +51,6 @@ func withForbiddenDefault(next *http.ServeMux) http.HandlerFunc {
 		}
 		next.ServeHTTP(w, r)
 	}
-}
-
-func (b *Broker) serveListingSubmit(w http.ResponseWriter, r *http.Request) {
-	body, err := readAll(r)
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	resp := b.HandleListingSubmit(r.Context(), body, r.Header.Get("X-Owner-Signature"))
-	var m map[string]any
-	json.Unmarshal(resp, &m)
-	status, _ := m["status"].(float64)
-	w.WriteHeader(int(status))
-	w.Write(resp)
-}
-
-func (b *Broker) serveDelisting(w http.ResponseWriter, r *http.Request) {
-	body, err := readAll(r)
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	resp, err2 := b.HandleDelisting(r.Context(), r.PathValue("app_id"), body, r.Header.Get("X-Owner-Signature"))
-	if err2 != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	var m map[string]any
-	json.Unmarshal(resp, &m)
-	status, _ := m["status"].(float64)
-	w.WriteHeader(int(status))
 }
 
 func (b *Broker) serveListingList(w http.ResponseWriter, r *http.Request) {
@@ -313,6 +276,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	var tried []createTry
 	priceChanged := false
 	for _, cand := range cands {
+		if fresh, err := b.Store.GetListing(ctx, cand.AppID); err != nil || fresh.State != ListingListed {
+			tried = append(tried, createTry{ProviderAppID: cand.AppID, Error: "provider_not_listed"})
+			continue
+		}
 		cost, costOK := checkedPrecheckCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
 		orderID := b.orderIDs()
 		order := &Order{
@@ -387,6 +354,17 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 					"order":   map[string]any{"cpu": cand.CPU, "mem_gb": cand.MemGB, "disk_gb": cand.DiskGB},
 				}), http.StatusConflict
 			}
+			if fresh, ferr := b.Store.GetListing(ctx, cand.AppID); ferr != nil || fresh.State != ListingListed {
+				if cerr := b.Store.AbandonPlacingWithDelete(context.WithoutCancel(ctx), orderID, now, cand.AppID, pr.ID, payload); cerr != nil {
+					zap.L().Warn("could not abandon the order of a provider stopped mid-create; the reaper settles it",
+						zap.String("order", orderID), zap.Error(cerr))
+				}
+				b.Store.ReleaseOrderWork(context.WithoutCancel(ctx), orderID)
+				zap.L().Info("a provider was stopped or paused while it answered a create; its sandbox is deleted",
+					zap.String("order", orderID), zap.String("provider", cand.AppID))
+				tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: status, Error: "provider_stopped"})
+				continue
+			}
 			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, cand.CPU, cand.MemGB, cand.DiskGB, cand.Rate); err != nil {
 				var taken SandboxTakenError
 				if errors.As(err, &taken) {
@@ -423,7 +401,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		newPrice := status == http.StatusConflict && isRateMismatch(respBody)
 		if newPrice {
 			priceChanged = true
-			b.refreshChangedPrice(ctx, cand.Listing)
+			b.refreshPrice(ctx, cand.AppID)
 		}
 		tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: status, Error: providerErrorField(respBody)})
 		if err := b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now); err != nil {
@@ -654,6 +632,10 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"key_id":       uc.key.KeyID,
 	}
 	start := strings.HasSuffix(forwardPath, "/start")
+	if start && listing.CodeReadAt > 0 && !listing.CodeApproved {
+		writeUserError(w, http.StatusForbidden, "provider_code_not_approved", nil)
+		return
+	}
 	started, startedAt, before := false, int64(0), order
 	if start {
 		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)

@@ -3,25 +3,49 @@ package acctbroker
 import (
 	"context"
 
-	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 )
 
 type ListingState string
 
 type SnapshotSize struct {
-	Name   string `json:"name"`
-	State  string `json:"state"`
-	CPU    int64  `json:"cpu"`
-	MemGB  int64  `json:"mem"`
-	DiskGB int64  `json:"disk"`
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	CPU       int64  `json:"cpu"`
+	MemGB     int64  `json:"mem"`
+	DiskGB    int64  `json:"disk"`
+	ImageHash string `json:"image_hash"`
 }
 
 const (
 	ListingPending   ListingState = "pending"
 	ListingListed    ListingState = "listed"
 	ListingSuspended ListingState = "suspended"
-	ListingRemoved   ListingState = "removed"
+	ListingStopped   ListingState = "stopped"
 )
+
+type ListingAdmission string
+
+const (
+	AdmissionPending  ListingAdmission = "pending"
+	AdmissionAdmitted ListingAdmission = "admitted"
+	AdmissionStopped  ListingAdmission = "stopped"
+)
+
+func StateOf(admission ListingAdmission, suspended bool) ListingState {
+	switch admission {
+	case AdmissionStopped:
+		return ListingStopped
+	}
+	if suspended {
+		return ListingSuspended
+	}
+	if admission == AdmissionPending {
+		return ListingPending
+	}
+	return ListingListed
+}
 
 type OrderState string
 
@@ -49,6 +73,67 @@ type Listing struct {
 	CreatedAt     int64
 	UpdatedAt     int64
 	RefreshNote   string
+
+	Admission       ListingAdmission
+	AdmissionBy     string
+	AdmissionAt     int64
+	AdmissionReason string
+	AdmissionOwner  string
+	Suspended       bool
+	Code            string
+	CodeNote        string
+	CodeApproved    bool
+	RunningCode     appcode.Running
+	CodeReadAt      int64
+	Region          string
+	LastCheckinAt   int64
+	LastReportAt    int64
+	CheckedAt       int64
+	Version         int64
+}
+
+// ShownNote says why the state is what it is. RefreshNote alone is what the
+// last check found.
+func (l Listing) ShownNote() string {
+	switch {
+	case l.State == ListingStopped:
+		return l.AdmissionReason
+	case l.RefreshNote == "" && l.State == ListingPending && l.AdmissionOwner != "":
+		return noteOwnerChanged
+	}
+	return l.RefreshNote
+}
+
+type Decision struct {
+	ID     int64
+	AppID  string
+	At     int64
+	By     string
+	Action string
+	Reason string
+	Owner  string
+}
+
+type CheckWrite struct {
+	URL          string
+	Owner        string
+	Payout       string
+	Region       string
+	Rate         appauth.Rate
+	SealedOnly   bool
+	BrokerAppID  string
+	Code         string
+	CodeNote     string
+	CodeApproved bool
+	RunningCode  appcode.Running
+	CodeReadAt   int64
+	Snaps        []SnapshotSize
+	SnapsRead    bool // false keeps the stored ones
+	Note         string
+	State        ListingState
+	Suspended    bool
+	Admission    ListingAdmission
+	CheckedAt    int64
 }
 
 type Order struct {
@@ -216,14 +301,24 @@ func StateMovesForward(from, to OrderState) bool {
 type Store interface {
 	Migrate() error
 	UpsertListing(ctx context.Context, l *Listing) error
-	SetListingState(ctx context.Context, appID string, state ListingState) error
+	WriteCheck(ctx context.Context, appID string, fromVersion int64, w CheckWrite) (bool, error)
+	AdmitListing(ctx context.Context, seen *Listing, by, owner string, at int64) (bool, error)
+	AdmitWaiting(ctx context.Context, appID, owner string, at int64) (bool, error)
+	StopListing(ctx context.Context, appID, by, reason string, at int64) (bool, error)
+	TouchCheckin(ctx context.Context, appID string, at int64) error
+	TouchReport(ctx context.Context, appID string, at int64) error
+	AddStranger(ctx context.Context, l *Listing, max int) error
+	NeverAdmittedAppIDs(ctx context.Context) (map[string]bool, error)
+	DropSilentStrangers(ctx context.Context, silentBefore int64) (int64, error)
+	InsertProviderDecision(ctx context.Context, d Decision) error
+	ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error)
+	AllProviderDecisions(ctx context.Context, limit int) (map[string][]Decision, error)
+	OpenOrderCounts(ctx context.Context) (map[string]int64, error)
 	SetListingRefreshNote(ctx context.Context, appID string, note string) error
-	UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error)
-	UpdateListingOutcome(ctx context.Context, appID, nonce string, state ListingState, note string, updatedAt int64) (bool, error)
-	UpdateListingNote(ctx context.Context, appID, nonce string, note string) error
 	GetListing(ctx context.Context, appID string) (*Listing, error)
-	ListListings(ctx context.Context) ([]Listing, error)
-	ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error)
+	EachListing(ctx context.Context, visit func(Listing)) error
+	GetBriefListing(ctx context.Context, appID string) (*Listing, error)
+	ListBriefListings(ctx context.Context) ([]Listing, error)
 	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error)
 	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error

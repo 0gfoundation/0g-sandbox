@@ -2,14 +2,12 @@ package acctbroker
 
 import (
 	"context"
-	"net/http"
 	"testing"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
-	"strings"
 )
 
-func TestSubmitSuspendsListingWithOutOfRangeRate(t *testing.T) {
+func TestRefreshSuspendsEachOutOfRangeRateAtOnce(t *testing.T) {
 	for _, rate := range []appauth.Rate{
 		{CPUKSecMicros: -1, MemGBKSecMicros: 200, DiskGBKMinMicros: 300},
 		{CPUKSecMicros: 100, MemGBKSecMicros: -1, DiskGBKMinMicros: 300},
@@ -19,12 +17,12 @@ func TestSubmitSuspendsListingWithOutOfRangeRate(t *testing.T) {
 		{CPUKSecMicros: 100, MemGBKSecMicros: 200, DiskGBKMinMicros: 1_000_000_001},
 	} {
 		f := newListingFixture(t)
+		f.join()
 		f.br.InfoClient.(*fakeInfo).infos[f.url].Rate = rate
-		f.submit("prov-1", func(b map[string]any) { b["nonce"] = strings.Repeat("n", 32) }, nil)
-		l, err := f.store.GetListing(context.Background(), "prov-1")
-		if err != nil {
-			t.Fatalf("rate %+v: listing not stored: %v", rate, err)
+		if err := f.br.RefreshListings(context.Background()); err != nil {
+			t.Fatal(err)
 		}
+		l, _ := f.store.GetListing(context.Background(), "prov-1")
 		if l.State != ListingSuspended {
 			t.Fatalf("rate %+v: state = %s, want suspended", rate, l.State)
 		}
@@ -34,19 +32,22 @@ func TestSubmitSuspendsListingWithOutOfRangeRate(t *testing.T) {
 	}
 }
 
-func TestSubmitKeepsListingAtExactBound(t *testing.T) {
+func TestRefreshKeepsAListingAtTheExactBound(t *testing.T) {
 	f := newListingFixture(t)
+	f.join()
 	f.br.InfoClient.(*fakeInfo).infos[f.url].Rate = appauth.Rate{CPUKSecMicros: 0, MemGBKSecMicros: 1_000_000_000, DiskGBKMinMicros: 0}
-	assertCode(t, f.submit("prov-1", nil, nil), http.StatusOK)
+	if err := f.br.RefreshListings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	l, _ := f.store.GetListing(context.Background(), "prov-1")
 	if l.State != ListingListed {
 		t.Fatalf("state = %s, want listed", l.State)
 	}
 }
 
-func TestRefreshSuspendsOutOfRangeRateAndOtherBroker(t *testing.T) {
+func TestRefreshSuspendsSlowlyByFailureThenDefinitely(t *testing.T) {
 	f := newListingFixture(t)
-	assertCode(t, f.submit("prov-1", nil, nil), http.StatusOK)
+	f.join()
 	f.br.InfoClient.(*fakeInfo).infos[f.url].Rate = appauth.Rate{CPUKSecMicros: -5, MemGBKSecMicros: 200, DiskGBKMinMicros: 300}
 	if err := f.br.RefreshListings(context.Background()); err != nil {
 		t.Fatal(err)

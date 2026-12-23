@@ -1,7 +1,6 @@
 package acctbroker
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
@@ -25,6 +24,7 @@ import (
 
 type fakeResolver struct {
 	signers map[string]common.Address
+	errs    map[string]error
 	calls   atomic.Int64
 	fail    bool
 	lease   time.Duration
@@ -34,6 +34,9 @@ func (f *fakeResolver) Resolve(ctx context.Context, appID string) (common.Addres
 	f.calls.Add(1)
 	if f.fail {
 		return common.Address{}, nil, time.Time{}, errors.New("resolve failed")
+	}
+	if err, ok := f.errs[appID]; ok {
+		return common.Address{}, nil, time.Time{}, err
 	}
 	addr, ok := f.signers[appID]
 	if !ok {
@@ -128,8 +131,11 @@ func newListingFixture(t *testing.T, opts ...func(*Broker)) *listingFixture {
 				Rate:        appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 200, DiskGBKMinMicros: 300},
 				SealedOnly:  false,
 			}}},
-		Now: func() time.Time { return time.Unix(1800000000, 0) },
+		Now:           func() time.Time { return time.Unix(1800000000, 0) },
+		ownerCacheTTL: 10 * time.Minute,
 	}
+	br.Approved = e2ApprovedList(t)
+	br.CodeReader = &e2Code{running: e2RunningGood()}
 	for _, opt := range opts {
 		opt(br)
 	}
@@ -148,32 +154,18 @@ func signBytesByKey(t *testing.T, key *ecdsa.PrivateKey, body []byte) string {
 	return hex.EncodeToString(sig)
 }
 
-func (f *listingFixture) submit(appID string, mutate func(map[string]any), signWith *ecdsa.PrivateKey) []byte {
+func (f *listingFixture) join() {
 	f.t.Helper()
-	body := map[string]any{
-		"app_id":     appID,
-		"chain_id":   16602,
-		"expires_at": f.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce":      strings.Repeat("a", 32),
-		"payout":     "",
-		"registry":   f.br.Registry,
-		"type":       "0g-sandbox-listing-v1",
-		"url":        f.url,
-	}
-	if mutate != nil {
-		mutate(body)
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
+	l := &Listing{AppID: "prov-1", URL: f.url, Registry: f.br.Registry, ChainID: f.br.ChainID,
+		Owner: strings.ToLower(f.owner.Hex()), Nonce: "prov-1", ExpiresAt: f.br.Now().Add(time.Hour).Unix(),
+		Rate:        appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 200, DiskGBKMinMicros: 300},
+		BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1,
+		RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1}
+	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		f.t.Fatal(err)
 	}
-	key := f.ownerKey
-	if signWith != nil {
-		key = signWith
-	}
-	return f.br.HandleListingSubmit(context.Background(), raw, signBytesByKey(f.t, key, raw))
+	letIn(f.t, f.store, "prov-1", strings.ToLower(f.owner.Hex()), 1)
 }
-
 func statusOf(body []byte) int {
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -195,89 +187,9 @@ func assertCode(t *testing.T, resp []byte, code int) {
 	}
 }
 
-func TestSubmitListingListsProvider(t *testing.T) {
-	f := newListingFixture(t)
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusOK)
-	l, err := f.store.GetListing(context.Background(), "prov-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if l.State != ListingListed {
-		t.Fatalf("state = %s", l.State)
-	}
-	if l.FirstListedAt == 0 {
-		t.Fatal("first_listed_at not set")
-	}
-	if l.Rate.CPUKSecMicros != 100 {
-		t.Fatalf("rate = %+v", l.Rate)
-	}
-}
-
-func TestSubmitListingRefusesUnknownField(t *testing.T) {
-	f := newListingFixture(t)
-	raw := bytes.Replace([]byte(`{"app_id":"prov-1","chain_id":16602,"expires_at":1800000050,"nonce":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","payout":"","registry":"0x1234567890123456789012345678901234567890","type":"0g-sandbox-listing-v1","url":"https://prov-1.example","extra":1}`), []byte("extra"), []byte("extrae"), -1)
-	body := f.br.HandleListingSubmit(context.Background(), raw, signBytesByKey(t, f.ownerKey, raw))
-	if statusOf(body) == http.StatusOK {
-		t.Fatal("unknown field accepted")
-	}
-}
-
-func TestSubmitListingRefusesWrongType(t *testing.T) {
-	f := newListingFixture(t)
-	body := f.submit("prov-1", func(b map[string]any) { b["type"] = "0g-sandbox-delisting-v1" }, nil)
-	assertCode(t, body, http.StatusBadRequest)
-}
-
-func TestSubmitListingRefusesPastOwner(t *testing.T) {
-	f := newListingFixture(t)
-	assertCode(t, f.submit("prov-1", nil, nil), http.StatusOK)
-	newOwner, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.br.OwnerReader.(*fakeRegistry).owners["prov-1"] = crypto.PubkeyToAddress(newOwner.PublicKey)
-	past := f.submit("prov-1", func(b map[string]any) { b["nonce"] = strings.Repeat("h", 32) }, nil)
-	assertCode(t, past, http.StatusUnauthorized)
-	fresh := f.submit("prov-1", func(b map[string]any) { b["nonce"] = strings.Repeat("i", 32) }, newOwner)
-	assertCode(t, fresh, http.StatusOK)
-}
-
-func TestSubmitListingRefusesOtherBroker(t *testing.T) {
-	f := newListingFixture(t)
-	f.br.InfoClient.(*fakeInfo).infos[f.url].BrokerAppID = "broker-2"
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusForbidden)
-	l, err := f.store.GetListing(context.Background(), "prov-1")
-	if err == nil && l.State == ListingListed {
-		t.Fatalf("provider listed under another broker")
-	}
-}
-
-func TestSubmitListingRefusesReplay(t *testing.T) {
-	f := newListingFixture(t)
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusOK)
-	body = f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusBadRequest)
-}
-
-func TestSubmitListingRefusesExpired(t *testing.T) {
-	f := newListingFixture(t)
-	body := f.submit("prov-1", func(b map[string]any) { b["expires_at"] = f.br.Now().Add(-time.Minute).Unix() }, nil)
-	assertCode(t, body, http.StatusBadRequest)
-}
-
-func TestSubmitListingRefusesChainIDMismatch(t *testing.T) {
-	f := newListingFixture(t)
-	body := f.submit("prov-1", func(b map[string]any) { b["chain_id"] = 16601 }, nil)
-	assertCode(t, body, http.StatusBadRequest)
-}
-
 func TestRefreshKeepsAResolverFailureListedThenSuspendsAndRelists(t *testing.T) {
 	f := newListingFixture(t)
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusOK)
+	f.join()
 	res := f.br.Resolver.(*fakeResolver)
 	res.fail = true
 	if err := f.br.RefreshListings(context.Background()); err != nil {
@@ -296,7 +208,7 @@ func TestRefreshKeepsAResolverFailureListedThenSuspendsAndRelists(t *testing.T) 
 	if l.State != ListingSuspended {
 		t.Fatalf("state after the third resolver failure = %s", l.State)
 	}
-	if l.RefreshNote != "resolver failed" {
+	if l.RefreshNote != noteIdentityFailed {
 		t.Fatalf("suspend note = %q", l.RefreshNote)
 	}
 	res.fail = false
@@ -311,8 +223,7 @@ func TestRefreshKeepsAResolverFailureListedThenSuspendsAndRelists(t *testing.T) 
 
 func TestRefreshKeepsAnInfoFailureListedThenSuspends(t *testing.T) {
 	f := newListingFixture(t)
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusOK)
+	f.join()
 	f.br.InfoClient.(*fakeInfo).fail = true
 	for i := 0; i < 3; i++ {
 		if err := f.br.RefreshListings(context.Background()); err != nil {
@@ -331,8 +242,7 @@ func TestRefreshKeepsAnInfoFailureListedThenSuspends(t *testing.T) {
 
 func TestRefreshSuspendsOnOwnerChange(t *testing.T) {
 	f := newListingFixture(t)
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusOK)
+	f.join()
 	newOwner, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -343,15 +253,17 @@ func TestRefreshSuspendsOnOwnerChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := f.store.GetListing(context.Background(), "prov-1")
-	if l.State != ListingSuspended {
-		t.Fatalf("state after owner change = %s", l.State)
+	if l.State != ListingPending || l.Admission != AdmissionPending {
+		t.Fatalf("state after owner change = %s/%s, want pending", l.State, l.Admission)
+	}
+	if l.ShownNote() != noteOwnerChanged {
+		t.Fatalf("note after owner change = %q", l.ShownNote())
 	}
 }
 
 func TestOwnerReadCachedTenMinutes(t *testing.T) {
 	f := newListingFixture(t)
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusOK)
+	f.join()
 	reg := f.br.OwnerReader.(*fakeRegistry)
 	if err := f.br.RefreshListings(context.Background()); err != nil {
 		t.Fatal(err)
@@ -375,10 +287,12 @@ func TestOwnerReadCachedTenMinutes(t *testing.T) {
 
 func TestResolverCalledOncePerListingPerLease(t *testing.T) {
 	f := newListingFixture(t)
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusOK)
+	f.join()
 	res := f.br.Resolver.(*fakeResolver)
 	res.lease = 10 * time.Minute
+	if err := f.br.RefreshListings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	before := res.calls.Load()
 	f.mutateResolverCache(f.br.Now().Add(9 * time.Minute))
 	if err := f.br.RefreshListings(context.Background()); err != nil {
@@ -394,42 +308,6 @@ func TestResolverCalledOncePerListingPerLease(t *testing.T) {
 	if res.calls.Load() == before {
 		t.Fatal("resolver not called after lease")
 	}
-}
-
-func TestDelistRemovesListing(t *testing.T) {
-	f := newListingFixture(t)
-	body := f.submit("prov-1", nil, nil)
-	assertCode(t, body, http.StatusOK)
-	body2 := map[string]any{
-		"app_id":     "prov-1",
-		"chain_id":   16602,
-		"expires_at": f.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce":      strings.Repeat("b", 32),
-		"registry":   f.br.Registry,
-		"type":       "0g-sandbox-delisting-v1",
-	}
-	raw, err := json.Marshal(body2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := f.br.HandleDelisting(context.Background(), "prov-1", raw, signBytesByKey(t, f.ownerKey, raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertCode(t, resp, http.StatusOK)
-	l, _ := f.store.GetListing(context.Background(), "prov-1")
-	if l.State != ListingRemoved {
-		t.Fatalf("state after delist = %s", l.State)
-	}
-	pastKey, _ := crypto.GenerateKey()
-	relist := f.submit("prov-1", func(b map[string]any) { b["nonce"] = strings.Repeat("c", 32) }, nil)
-	assertCode(t, relist, http.StatusOK)
-	raw2, _ := json.Marshal(map[string]any{
-		"app_id": "prov-1", "chain_id": 16602, "expires_at": f.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce": strings.Repeat("d", 32), "registry": f.br.Registry, "type": "0g-sandbox-delisting-v1",
-	})
-	resp2, _ := f.br.HandleDelisting(context.Background(), "prov-1", raw2, signBytesByKey(t, pastKey, raw2))
-	assertCode(t, resp2, http.StatusUnauthorized)
 }
 
 func mutateOwnerCache(b *Broker, at time.Time) {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
@@ -28,6 +29,8 @@ type ProviderInfo struct {
 	BrokerAppID string
 	Rate        appauth.Rate
 	SealedOnly  bool
+	Payout      string
+	Region      string
 }
 
 type InfoClient interface {
@@ -39,41 +42,24 @@ type OwnerReader interface {
 	AppOwner(ctx context.Context, appID string) (common.Address, error)
 }
 
-func (b *Broker) SetTrustedApp(appID string) {
-	b.trustMu.Lock()
-	defer b.trustMu.Unlock()
-	if b.trusted == nil {
-		b.trusted = map[string]bool{}
+// takesReportsFrom: usage may come from every provider that was ever let in, also
+// for the last minutes of an order that is closed by now; each item is held
+// against its order. A report without items only says that the provider is alive,
+// so every provider that has checked in may send it.
+func (b *Broker) takesReportsFrom(ctx context.Context, appID string, empty bool) bool {
+	l, err := b.Store.GetBriefListing(ctx, appID)
+	if err == nil && (empty || !l.neverAdmitted()) {
+		return true
 	}
-	b.trusted[appID] = true
+	open, err := b.Store.ProviderHasOpenOrders(ctx, appID)
+	return err == nil && open
 }
 
-func (b *Broker) UnsetTrustedApp(appID string) {
-	b.trustMu.Lock()
-	defer b.trustMu.Unlock()
-	delete(b.trusted, appID)
-}
-
-func (b *Broker) trustsApp(appID string) bool {
-	b.trustMu.Lock()
-	defer b.trustMu.Unlock()
-	return b.trusted[appID]
-}
-
-func (b *Broker) RebuildTrust(ctx context.Context) error {
-	listings, err := b.Store.ListListings(ctx)
-	if err != nil {
-		return err
+func isEmptyReport(body []byte) bool {
+	var report struct {
+		Items []json.RawMessage `json:"items"`
 	}
-	b.trustMu.Lock()
-	b.trusted = map[string]bool{}
-	for _, l := range listings {
-		if l.State == ListingListed {
-			b.trusted[l.AppID] = true
-		}
-	}
-	b.trustMu.Unlock()
-	return nil
+	return json.Unmarshal(body, &report) == nil && len(report.Items) == 0
 }
 
 func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
@@ -94,21 +80,12 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	ownAppID := b.AppID
-	trustWithOpenOrders := func(appID string) bool {
-		if b.trustsApp(appID) {
-			return true
-		}
-		open, err := b.Store.ProviderHasOpenOrders(r.Context(), appID)
-		return err == nil && open
-	}
+	empty := isEmptyReport(body)
+	trust := func(appID string) bool { return b.takesReportsFrom(r.Context(), appID, empty) }
 	view := &brokerAppView{b: b}
-	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), ownAppID, trustWithOpenOrders, view, b.appNonces, b.Now())
+	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), b.AppID, trust, view, b.appNonces, b.Now())
 	if err != nil {
-		status := http.StatusUnauthorized
-		if view.timedOut {
-			status = http.StatusServiceUnavailable
-		}
+		status := view.refusal()
 		if providerAppID == "" {
 			providerAppID = r.Header.Get(appauth.AppIDHeader)
 		}
@@ -123,7 +100,7 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code >= 200 && code < 300 {
-		b.noteReportAccepted(providerAppID)
+		b.noteReportAccepted(r.Context(), providerAppID)
 	} else {
 		b.noteReportRefusal(r.Context(), providerAppID, code, nil)
 	}
@@ -146,11 +123,11 @@ func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int
 	}
 	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalLookupLimit)
 	defer cancel()
-	listing, err := b.Store.GetListing(lookup, appID)
+	listing, err := b.Store.GetBriefListing(lookup, appID)
 	if err != nil {
 		return
 	}
-	if listing.State == ListingRemoved {
+	if listing.State == ListingStopped || listing.State == ListingPending {
 		if open, err := b.Store.ProviderHasOpenOrders(lookup, appID); err != nil || !open {
 			return
 		}
@@ -183,10 +160,13 @@ func (b *Broker) noteReportRefusal(ctx context.Context, appID string, status int
 	}
 }
 
-func (b *Broker) noteReportAccepted(appID string) {
+func (b *Broker) noteReportAccepted(ctx context.Context, appID string) {
 	b.reportRefusalMu.Lock()
 	delete(b.reportRefusalStreak, appID)
 	b.reportRefusalMu.Unlock()
+	if err := b.Store.TouchReport(ctx, appID, b.Now().Unix()); err != nil {
+		zap.L().Warn("could not store the time of a report", zap.String("app", appID), zap.Error(err))
+	}
 }
 
 func cloneRequest(r *http.Request, body []byte) *http.Request {
@@ -215,17 +195,24 @@ var (
 	resolveBackgroundSlack = 100 * time.Second
 )
 
+// brokerAppView resolves the sender of one request and keeps whether it could
+// not: that is no answer about the sender, so the request is refused with 503.
 type brokerAppView struct {
 	b        *Broker
-	timedOut bool
+	noLookup bool
+}
+
+func (v *brokerAppView) refusal() int {
+	if v.noLookup {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusUnauthorized
 }
 
 func (v *brokerAppView) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
 	resolved, err := v.b.resolveApp(ctx, appID)
 	if err != nil {
-		if errors.Is(err, errLookupTimedOut) {
-			v.timedOut = true
-		}
+		v.noLookup = !errors.Is(err, ErrAppNotVerified)
 		return common.Address{}, nil, time.Time{}, err
 	}
 	return resolved.signer, resolved.tlsPins, resolved.expiresAt, nil
@@ -255,11 +242,14 @@ type Broker struct {
 	ProviderGateway     ProviderGateway
 	ReportItemsPerCall  int
 	ReportCallsAtOnce   int
+	CodeReader          CodeReader
+	Approved            *appcode.List
+	CodeUnchecked       bool
+	AutoAdmit           bool
+	AdminAddresses      []common.Address
 	userNonces          appauth.NonceStore
 	appNonces           appauth.NonceStore
 	orderIDs            func() string
-	trustMu             sync.Mutex
-	trusted             map[string]bool
 	feedCursor          string
 	insecureListings    bool
 	refreshBackoff      refreshBackoff
@@ -284,6 +274,13 @@ type Broker struct {
 	reportRefusalMu     sync.Mutex
 	reportRefusalLogged map[string]time.Time
 	reportRefusalStreak map[string]int
+	strangerMu          sync.Mutex
+	strangerRefused     map[string]time.Time
+	strangerLane        chan struct{}
+	checksMu            sync.Mutex
+	checks              map[string]*runningCheck
+	waitsMu             sync.Mutex
+	waitsAlerted        map[string]bool
 
 	reportTurnsMu         sync.Mutex
 	reportTurns           map[string]reportTurn
@@ -299,6 +296,7 @@ type Broker struct {
 	ownerMu       sync.Mutex
 	ownerCache    map[string]ownerEntry
 	ownerCacheTTL time.Duration
+	checkinRest   time.Duration
 	resolverLease time.Duration
 }
 
@@ -318,7 +316,8 @@ func NewBroker(store Store, appID string, chainID int64, registry string, resolv
 		Now:                now,
 		resolverCache:      map[string]resolvedApp{},
 		ownerCache:         map[string]ownerEntry{},
-		ownerCacheTTL:      10 * time.Minute,
+		ownerCacheTTL:      checkEvery / 2,
+		checkinRest:        20 * time.Second,
 		resolverLease:      10 * time.Minute,
 	}
 }

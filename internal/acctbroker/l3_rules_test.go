@@ -379,24 +379,6 @@ func TestL3AnOpenCreateSkipsSealedOnlyProviders(t *testing.T) {
 	}
 }
 
-func TestL3AListingWithAPrivateAddressIsRefused(t *testing.T) {
-	f := newListingFixture(t, func(br *Broker) {
-		br.InfoClient = &fakeInfo{infos: map[string]*ProviderInfo{
-			"https://prov-1.example": {BrokerAppID: "broker-1",
-				Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 200, DiskGBKMinMicros: 300}},
-			"https://10.7.0.9/x": {BrokerAppID: "broker-1",
-				Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 200, DiskGBKMinMicros: 300}},
-		}}
-	})
-	resp := f.submit("prov-1", func(b map[string]any) { b["url"] = "https://10.7.0.9/x" }, nil)
-	if statusOf(resp) != http.StatusBadRequest {
-		t.Fatalf("a listing with a private address was accepted: status %d (%s)", statusOf(resp), resp)
-	}
-	if _, err := f.store.GetListing(context.Background(), "prov-1"); err == nil {
-		t.Fatal("a private-address listing reached the store")
-	}
-}
-
 func TestAnOrderThatIsClosedIsGoneForItsUser(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()

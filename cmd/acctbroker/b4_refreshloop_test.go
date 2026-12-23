@@ -12,6 +12,7 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 )
@@ -22,6 +23,26 @@ type b4LoopOwner struct {
 
 func (o *b4LoopOwner) AppOwner(ctx context.Context, appID string) (common.Address, error) {
 	return o.addr, nil
+}
+
+type loopCode struct{}
+
+func (loopCode) RunningCode(ctx context.Context, appID string) (appcode.Running, error) {
+	return appcode.Running{Nodes: []appcode.Node{{Signer: "node-1",
+		Starts: []appcode.Start{{At: 1, Result: "success", Proven: true,
+			ComposeHash: strings.Repeat("a", 96),
+			Images:      map[string]string{"sandbox": "sha256:" + strings.Repeat("b", 64)}}}}}}, nil
+}
+
+func approvedList(t *testing.T) *appcode.List {
+	t.Helper()
+	raw := "{\"releases\":[{\"name\":\"provider 0.6.0\",\"compose_hash\":\"" + strings.Repeat("a", 96) +
+		"\",\"images\":{\"sandbox\":\"sha256:" + strings.Repeat("b", 64) + "\"}}]}"
+	list, err := appcode.ParseList([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
 }
 
 func TestB4RefreshLoopRetriesAFailingListingEveryMinute(t *testing.T) {
@@ -67,6 +88,8 @@ func TestB4RefreshLoopRetriesAFailingListingEveryMinute(t *testing.T) {
 		OwnerReader: &b4LoopOwner{addr: owner},
 		Now:         func() time.Time { return time.Now() },
 	}
+	br.Approved = approvedList(t)
+	br.CodeReader = &loopCode{}
 	l := &acctbroker.Listing{AppID: "prov-1", URL: srv.URL, Registry: br.Registry, ChainID: br.ChainID,
 		Owner: strings.ToLower(owner.Hex()), Nonce: "prov-1", ExpiresAt: time.Now().Add(time.Hour).Unix(),
 		State: acctbroker.ListingListed, BrokerAppID: "broker-1",
@@ -74,6 +97,9 @@ func TestB4RefreshLoopRetriesAFailingListingEveryMinute(t *testing.T) {
 		FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
 	if err := store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
+	}
+	if applied, err := store.AdmitListing(context.Background(), l, "0xadmin", strings.ToLower(owner.Hex()), 1); err != nil || !applied {
+		t.Fatal(applied, err)
 	}
 
 	failInfo.Store(true)

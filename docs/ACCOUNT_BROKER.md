@@ -21,7 +21,7 @@ Everything the program reads.
 | `BACKEND_TAPP_SOCKET` | the tapp daemon's socket, `/run/tapp/tapp.sock`: the signing key, the TLS certificate and other apps' identities come from it | — | required |
 | `CHAIN_ID` | chain of the registry | `16602` | `16661` is mainnet |
 | `RPC_URL` | chain RPC, only read: who owns a provider's app (`TappRegistry.getAppInfo`) | — | required |
-| `TAPP_REGISTRY` | TappRegistry contract; a listing must name the same one | — | required |
+| `TAPP_REGISTRY` | TappRegistry contract, where the owner of a provider's app stands | — | required |
 | `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below) | — | required while there is no account service; refused on mainnet, so this version does not run there |
 | `DB_PATH` | the SQLite file | `./acctbroker.db`; `/data/acctbroker.db` in the image | on a volume |
 | `PORT` | the port the program listens on | `8080` | serves TLS |
@@ -31,6 +31,9 @@ Everything the program reads.
 | `MOCK_TEE` | development: the key from `MOCK_APP_PRIVATE_KEY`, identities from `APP_SIGNERS`, plain HTTP, no TLS pins. **Any** value switches it on, `false` too | empty | leave it empty; refused on mainnet |
 | `MOCK_APP_PRIVATE_KEY` | with `MOCK_TEE`: the signing key, hex | — | never |
 | `APP_SIGNERS` | with `MOCK_TEE`: `<app id>=<address>,…` | — | never |
+| `APPROVED_CODE_FILE` | the JSON list of approved releases (`docs/APPROVED_CODE.md`); part of the deployment, so its hash is measured too | — | required |
+| `ADMIN_ADDRESSES` | comma list of wallets that may administer providers, beside the owner of `BROKER_APP_ID` | empty | optional |
+| `AUTO_ADMIT` | admit a pending provider by itself at the end of a good check, recorded as `auto`; it never ends a stop | `false` | optional |
 
 A required setting that is missing stops the start with a message that names it. In production the signing key is the app's key from the KMS, not the node's, and the TLS certificate is the app's attested one: both stay the same after a restart and on another machine.
 
@@ -40,7 +43,9 @@ A required setting that is missing stops the start with a message that names it.
 |---|---|---|
 | `GET /healthz` | any | liveness |
 | `GET /api/info` | any | `app_id`, `signer`, and `provider_address`, the same address under the name that the clients of the wallet route sign for |
-| `POST /v1/listings`, `DELETE /v1/listings/:app_id`, `GET /v1/listings` | provider owner, public for GET | contract §4 listing management |
+| `POST /v1/checkin` | any app, app-signed per §1 | a provider reports itself; the broker checks it (contract §4) |
+| `GET /v1/listings` | public | the price list: admitted providers that are `listed` or `suspended`, with `owner`, `region`, `code`, `rate`, `sealed_only` and each snapshot's `image_hash` |
+| `GET /v1/admin/providers`, `POST /v1/admin/providers/:app_id/admit`, `POST /v1/admin/providers/:app_id/stop` | the admin wallets | the admin view, admitting a provider and stopping it |
 | `POST /v1/usage` | listed providers, app-signed per §1 | contract §5 usage reports |
 | `POST /api/sandbox`, `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`, `DELETE /api/sandbox/:id` | users (§6 wallet signature) | sandbox lifecycle, forwarded to the provider on the account route (§2) |
 | `GET /api/sandbox` | users (§6 wallet signature) | an array of the account's sandboxes, each as its provider describes it now, with the order's size, `provider_app_id`, `rate` and `hourly_micros`. The providers are asked side by side, 10 seconds in all; a sandbox whose provider does not answer or does not name it has the state `unknown`. A deleted one is no longer listed |
@@ -79,9 +84,9 @@ A usage item that names a sandbox of an order the broker abandoned, placed at th
    go run ./cmd/acctbroker
    ```
 
-   With `MOCK_TEE=true` no chain RPC is required; listing submissions fail until a real `RPC_URL`/`TAPP_REGISTRY` pair is configured, because the listing owner must be read from TappRegistry.
+   With `MOCK_TEE=true` no chain RPC is required and the code check is off (the provider's code reads `unchecked` and counts as approved); without `MOCK_TEE` a real `RPC_URL`/`TAPP_REGISTRY` pair is required, because a provider's owner is read from TappRegistry.
 
-3. A provider lists itself with `POST /v1/listings`, body per contract §4 and header `X-Owner-Signature` = EIP-191 signature of the body bytes by the app's current TappRegistry owner.
+3. A provider joins with `POST /v1/checkin`, app-signed per §1, body `{"url":"https://…"}`: it is sent when the provider starts, then every 10 minutes, and every minute after one that failed. The answer is `{"app_id","state","note","code"}`. With `MOCK_TEE=true` the url may be plain http; otherwise it must be `https://` with a public host, port 443 or 1024 to 65535. A new provider waits in `pending` until an admin admits it (or `AUTO_ADMIT=true` admits it at the end of a good check): send `POST /v1/admin/providers/<app id>/admit` with body `{"owner":"0x…"}` and the wallet headers of §6, signed by the owner of `BROKER_APP_ID` or a wallet in `ADMIN_ADDRESSES`.
 
 4. A user creates a sandbox with `POST /api/sandbox` and the wallet headers of §6 (`X-Wallet-Address`, `X-Signed-Message`, `X-Wallet-Signature`), the same as on a provider's wallet route; the signed message must carry `body_sha256` (with or without `0x`) and `provider` = the broker's address from `GET /api/info`. `cmd/user` signs like this: `USER_KEY=<the account's key> go run ./cmd/user create --api http://localhost:8080 --snapshot <name>`; `list`, `start`, `stop` and `delete` work the same way.
 
@@ -116,7 +121,7 @@ A provider creates sandboxes from snapshots only (`internal/proxy/createpolicy.g
 
 At every listing refresh the broker reads each listed provider's public `GET /api/snapshots` (same pinned, guarded client as `/api/info`, bodies limited to 64 KiB for `/api/info` and 8 MiB for the snapshot list), keeps the `cpu`, `mem` and `disk` (GiB counted as GB) of at most 500 snapshots in state `active` per provider, and stores them per provider and snapshot name. A candidate is a listed provider that advertises the named snapshot within 1–64 cpu, 1–256 GB memory and 1–1000 GB disk. Candidates are ordered by the hourly cost of the snapshot's own advertised size, and the candidate's advertised size is the order's size: routing, the pre-check and every usage check use it. The create forwarded to the provider holds the provider fields above and none of the broker's.
 
-A refresh that fails for a passing reason (lookup unavailable, timeout, connection error, 5xx) leaves the listing as it is and counts in memory; the third failure in a row suspends it, and a failing or suspended listing is retried every minute and returns with the first success. A definite answer acts at once: owner changed, another `broker_app_id`, a rate out of range, the app no longer verified. The pass runs at most 8 providers at a time, 20 s each, and writes only what it refreshed, while the row still holds the nonce it read and is not `removed`, so a resubmission or a delisting during a pass survives it.
+A refresh that fails for a passing reason (lookup or scan unavailable, timeout, connection error, 5xx) leaves the listing as it is and counts in memory; the third failure in a row suspends it, and a failing or suspended listing is retried every minute and returns with the first success. A definite answer acts at once: the code is not approved, the app has another owner now (the admission goes back to `pending` and waits for the admin), another `broker_app_id`, a rate out of range, the app no longer verified. A check takes at most 30 s; providers that were never admitted are checked in a lane of their own, four at a time, so a hundred strangers that hang delay nobody else's check, and a check stores its outcome only while the row still holds the version it began with. The broker keeps at most 200 providers that were never admitted: the one silent for longest without open orders gives way, and one silent for seven days is dropped. A url other than the stored one is taken over only when `/api/info` answered there, so a wrong one cannot cut off running sandboxes.
 
 A create and a start are allowed only while every scope of the verdict that names a remainder covers ten minutes of the new sandbox **and** of everything that scope already runs. The account scope counts every order of the account, a principal scope only the orders of that principal, a key scope only that key's orders, and a scope of any other kind counts every order of the account. An order counts as running when it is still `placing` or when it is `open` and not at rest; at rest means its newest stored usage window reports `run_secs` 0 and began after the order's last start (its create is the first one), and that the sandbox has run since that start, or that the start is more than 30 minutes ago. A create or a restore can take minutes, and the provider reports those minutes with `run_secs` 0: without the second condition an account with money for one sandbox could start one more in each of them. An order without a window counts as running. Every start records its moment before the provider is asked. A start that the provider refused (any 4xx, or 503) or that never left the broker is taken back: the order gets its former payer and moment again, unless a later start moved it. After any other 5xx, and without an answer, the sandbox may be starting, so whoever sent the start stays the payer. The check and the write that makes the order count — the order a create places, the moment of the new start — happen under one lock per account, so a hundred creates at once with money for three place exactly three. When a candidate answered 503 and its order was abandoned, the next candidate is checked again under the same lock, and an abandoned or closed order no longer counts. A sum that does not fit is treated as not covered.
 
@@ -130,7 +135,7 @@ Answers to know about:
 - `502 create_failed` also for a reused id: a create answer that names a sandbox id another order of this broker holds or held (`open`, `closed` or `abandoned`, at any provider). The order is abandoned and that provider's sandbox is deleted; when the id is held at the same provider nothing is deleted, since it is that order's sandbox. One alert of the kind `sandbox_id_reused` names both orders.
 - `409 rate_mismatch`, `"tried":[…]`: a provider changed its price after the broker last read it, and no other provider took the create. The broker has stored the new price: read `GET /v1/listings` again and repeat the create.
 - `503 create_failed`, `"tried":[…]`: when every candidate answered 503 or 401, or the create could not be sent to it, the answer names each provider tried with `"provider_app_id"`, `"status"` (0 when the provider could not be reached) and `"error"` — the provider's own `error` text, at most 200 characters, control characters removed. A create that was sent and not answered is not part of this list; it still ends `504 create_unanswered`.
-- `504 create_unanswered`: the create was sent and not answered. The sandbox may exist, so the broker does not try another provider; it finds it and deletes it. For the next 10 minutes automatic routing tries this provider after all others, until it answers a create again. A create that names it still goes there.
+- `504 create_unanswered`: the create was sent and not answered. The sandbox may exist, so the broker does not try another provider; it finds it and deletes it. For that it repeats the create, but only while the provider is `listed`, because the body holds the customer's `env`. For the next 10 minutes automatic routing tries this provider after all others, until it answers a create again. A create that names it still goes there.
 - A provider that refuses the broker's own signature (401) is passed over like one that answers 503. The user never sees a 401 for it: on the routes of one sandbox the answer is `502 provider_unreachable`, and the broker logs the provider's text.
 - The sealed create answer carries one variable of the provider's `env` and only for a create with `"sealed": true`: `SANDBOX_SEAL_ATTESTATION`, the provider-signed certificate of the container key, passed when it is a string and dropped otherwise. The attestor reads it from this answer and refuses to provision a container without it. No other variable of `env` reaches the user, a log or the store, and the get and list answers carry no `env` at all. A sealed create whose provider answer has no string certificate is still a success for the user; the broker logs one warning naming the provider and the order.
 
@@ -157,7 +162,7 @@ The outbox goes to the account service once a minute, in a pass of at most 50 s.
 
 A call that failed is tried again with half its items: at once when an error came back (after a second error in a row the other accounts go first), in the next pass when no answer came in time. The calls grow again with the answers, by a single minute at a time once they take more than three quarters of their time limit. An item without an answer keeps only its own minute waiting. Minutes older than `MaxItemAge` (an hour) are refused by the account service, so they are sent when nothing else waits. When charges wait for more than half of that time one alert an hour, `account_charges_waiting`, says how many minutes of how many accounts.
 
-A usage report that is refused is logged at most once a minute per listed provider. In the third minute in a row without an accepted report one alert `provider_reports_refused` names the app id and the error. A listing that is suspended raises one alert `listing_suspended` with the reason.
+A provider that has checked in may always send an empty report. One with usage is taken from every provider that an admin has let in once, whatever its state is now, so the last minutes of a closed sandbox still arrive; each item is held against its order. A refused report is logged at most once a minute per provider. In the third minute in a row without an accepted report one alert `provider_reports_refused` names the app id and the error. A listing that is suspended raises one alert `listing_suspended` with the reason.
 
 A provider's answer for a sandbox is passed on field by field: `id`, `name`, `state`, `snapshot`, `cpu`, `memory`, `disk`, `labels`, `preview_urls`, `createdAt`, `updatedAt`, each only when it has the type Daytona gives it, plus — on the create answer of a sealed create only — the `env` variable `SANDBOX_SEAL_ATTESTATION` above. Once a provider has answered a create with an id and the order's size, the user's answer is 200.
 
@@ -181,11 +186,14 @@ services:
       RPC_URL: <chain RPC>
       TAPP_REGISTRY: <TappRegistry address>
       ACCOUNT_FAKE_FILE: /etc/account/fake.json
+      APPROVED_CODE_FILE: /etc/broker/approved-code.json
+      ADMIN_ADDRESSES: <wallets beside the app's owner, or empty>
       ALERT_WEBHOOK_URL: <webhook, or empty>
       PORT: "8443"
     volumes:
       - /run/tapp/tapp.sock:/run/tapp/tapp.sock
       - ./account:/etc/account:ro
+      - ./approved-code.json:/etc/broker/approved-code.json:ro
       - broker_data:/data
 
 volumes:
@@ -201,39 +209,13 @@ volumes:
 
 1. Start it with `tapp-cli start-app --register-onchain`. That measures the files, registers the app in TappRegistry and then starts it. Registration comes first: the key and the certificate are handed out only to a registered app, and without them the program does not start.
 2. Wait until scan shows the app as verified. `GET /api/info` answers with the app id and the signer, which must be the app signer that scan shows.
-3. Point each provider at it with the provider's own settings (`docs/ACCOUNT_ROUTE.md`): `BROKER_APP_ID` = this broker's app id, `ACCOUNT_BROKER_URL` = `https://<host>:<public port>`, and its three prices `PRICE_USD_*`. Until the next step is done this broker refuses its reports, and the provider's log repeats `report cycle failed`, after ten minutes with an alert.
-4. The owner of each provider's app lists it (below), right after the provider's start. `report cycle failed` must stop within two minutes.
+3. Each provider's operator points the provider at it (`docs/ACCOUNT_ROUTE.md`): `BROKER_APP_ID` = this broker's app id, `ACCOUNT_BROKER_URL` = `https://<host>:<public port>`, `ACCOUNT_PUBLIC_URL` = the provider's own address, the three prices `PRICE_USD_*` and `PROVIDER_KEY_SOURCE=kms`. The provider's release has to be in `approved-code.json` before it starts.
+4. The provider checks in by itself, the broker checks its code and its owner, and it waits in `pending` until an admin admits it: `POST /v1/admin/providers/<app id>/admit`, body `{"owner":"0x…"}` with the owner the admin saw. That needs approved code and the same owner. `POST /v1/admin/providers/<app id>/stop` with `{"reason":"…"}` ends its new orders at once; a stopped provider is admitted again the same way.
 
-### Listing a provider
+To bring out a new version of the provider, put its release into `approved-code.json`, restart the broker, and only then deploy the provider; the version before it stays in the list as `retired`. The other way round the provider is suspended until the broker knows the release.
 
-The body is the JSON of the listing, the header `X-Owner-Signature` the EIP-191 signature of exactly those bytes by the current owner of the provider's app in TappRegistry. The file must not end with a newline (`jq -j`): the shell drops it before signing, `curl` sends it, and the signature no longer fits.
+### The states and the alerts
 
-```sh
-jq -ncj --arg app "$PROVIDER_APP_ID" --arg url "$PROVIDER_URL" --arg registry "$TAPP_REGISTRY" \
-  --argjson chain "$CHAIN_ID" --argjson expires "$(($(date +%s) + 3600))" --arg nonce "$(openssl rand -hex 16)" \
-  '{app_id:$app, chain_id:$chain, expires_at:$expires, nonce:$nonce, payout:"", registry:$registry, type:"0g-sandbox-listing-v1", url:$url}' > listing.json
-SIG=$(cast wallet sign --private-key "$OWNER_KEY" "$(cat listing.json)")
-curl -sk -o /dev/null -w '%{http_code}\n' -X POST "$BROKER_URL/v1/listings" -H "X-Owner-Signature: $SIG" --data-binary @listing.json
-```
+The first row that applies is the state: `stopped` (an admin stopped it; no new orders, its reason is the note), `suspended` (the last check failed for good, or three times for a passing reason), `pending` (not admitted yet), `listed` (admitted, last check good; the only state that gets new orders). Stop, delete and the usage of open orders go on whatever the state is. No sandbox starts on a provider whose code was read and is not approved, 403 `provider_code_not_approved`, whatever the state is.
 
-An empty `payout` means the owner's address. `--ledger` instead of `--private-key` signs with a hardware wallet.
-
-| Answer | Meaning |
-|---|---|
-| `200` | taken; `GET /v1/listings` shows the provider with its prices and snapshots. A provider with a price below 0 or above 10^9 is taken too, but gets no sandboxes until the price is in range |
-| `400` | another `type`, chain or registry than this broker's; a `url` that is not `https` with a public host; `expires_at` in the past or more than 24 hours away; a nonce that was used |
-| `401` | not signed by the app's current owner, or not over these bytes |
-| `403` | the provider's `/api/info` names another broker: its `BROKER_APP_ID` is not this one |
-| `502` | the chain, scan or the provider did not answer, or the provider's TLS key is not the one scan reports; try again |
-
-To take a provider off the list, its owner signs the same JSON with the type `0g-sandbox-delisting-v1` and a new nonce:
-
-```sh
-jq -ncj --arg app "$PROVIDER_APP_ID" --arg registry "$TAPP_REGISTRY" \
-  --argjson chain "$CHAIN_ID" --argjson expires "$(($(date +%s) + 3600))" --arg nonce "$(openssl rand -hex 16)" \
-  '{app_id:$app, chain_id:$chain, expires_at:$expires, nonce:$nonce, payout:"", registry:$registry, type:"0g-sandbox-delisting-v1", url:""}' > delisting.json
-SIG=$(cast wallet sign --private-key "$OWNER_KEY" "$(cat delisting.json)")
-curl -sk -o /dev/null -w '%{http_code}\n' -X DELETE "$BROKER_URL/v1/listings/$PROVIDER_APP_ID" -H "X-Owner-Signature: $SIG" --data-binary @delisting.json
-```
-
-It gets no new sandboxes from then on; those that run stay billed until they are closed.
+A check runs at every check-in (not when the same address was checked less than 20 seconds ago), 10 minutes after the last one, every minute while failing, and once for every provider at the broker's start, before the port opens: identity, code, owner, `/api/info`, `/api/snapshots`, in this order. The approved releases stand in `APPROVED_CODE_FILE`; what the list does not approve is suspended at once. That includes an app whose measured starts take more than 256 KiB together: a restart of the same code adds nothing, and a start of the sandbox provider takes about 4 KB. Alerts: `listing_suspended` when a provider is suspended, `provider_waits` when a provider begins to wait for the admin (it says whether that is because the app has another owner now), `provider_other_app` when a machine of a provider started another app that was not there at the last reading, `provider_reports_refused` in the third minute of refused usage reports.

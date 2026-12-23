@@ -148,11 +148,11 @@ func TestARefusalNobodyWaitedForLeavesAWarning(t *testing.T) {
 	}
 }
 
-func TestARemovedProviderWarnsOnlyWhileItHasOpenOrders(t *testing.T) {
+func TestAStoppedProviderWarnsOnlyWhileItHasOpenOrders(t *testing.T) {
 	logs := k3Logs(t)
 	f := newHTTPUsageFixture(t)
-	if err := f.store.SetListingState(context.Background(), "prov-1", ListingRemoved); err != nil {
-		t.Fatal(err)
+	if applied, err := f.store.StopListing(context.Background(), "prov-1", "0xadmin", "operator asked", 1); err != nil || !applied {
+		t.Fatal(applied, err)
 	}
 	refused := func() int {
 		f.br.reportRefusalLogged = nil
@@ -224,39 +224,5 @@ func TestTheRefusalWarningComesBackAfterTheWindow(t *testing.T) {
 	f.postBadSignature(body)
 	if warns := logs.FilterMessageSnippet("refused").All(); len(warns) != 2 {
 		t.Fatalf("%d warnings after the window, want 2", len(warns))
-	}
-}
-
-func TestASuspensionAlertsOnceWhileItStays(t *testing.T) {
-	f := newHTTPUsageFixture(t)
-	rec := &d10Alerter{}
-	f.br.SetAlerter(rec)
-	l, err := f.store.GetListing(context.Background(), "prov-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.br.suspendListing(context.Background(), *l, "owner moved")
-	got := rec.ofKind(alert.KindListingSuspended)
-	if len(got) != 1 {
-		t.Fatalf("%d suspension alerts, want 1", len(got))
-	}
-	if got[0].Details["app"] != "prov-1" || got[0].Details["note"] != "owner moved" {
-		t.Fatalf("the alert does not name the app and the note: %v", got[0].Details)
-	}
-	f.br.suspendListing(context.Background(), *l, "owner moved")
-	if got := rec.ofKind(alert.KindListingSuspended); len(got) != 1 {
-		t.Fatalf("a second alert while still suspended: %d", len(got))
-	}
-	current, err := f.store.GetListing(context.Background(), "prov-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	current.State = ListingListed
-	if err := f.store.UpsertListing(context.Background(), current); err != nil {
-		t.Fatal(err)
-	}
-	f.br.suspendListing(context.Background(), *current, "rate outside the range")
-	if got := rec.ofKind(alert.KindListingSuspended); len(got) != 2 {
-		t.Fatalf("a fresh suspension raised %d alerts, want a second one", len(got))
 	}
 }

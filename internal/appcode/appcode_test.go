@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -331,4 +332,50 @@ func TestScanGivesUpInTime(t *testing.T) {
 	if _, err := (&Scan{PerCall: 50 * time.Millisecond}).Running(context.Background(), st.URL, st.pin(), scanApp, []string{scanNode}); err == nil || time.Since(began) > 5*time.Second {
 		t.Fatalf("after %s: %v", time.Since(began), err)
 	}
+}
+
+func TestAReadingHasALimit(t *testing.T) {
+	st := newScanStub(t, "")
+	r, err := st.running()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := r.size(); n < 2000 || n > readingLimit/10 {
+		t.Fatalf("a real reading has %d bytes, the limit is %d", n, readingLimit)
+	}
+	real := st.answer
+	files := func(n, length int) {
+		st.answer = func(op string) (int, []byte) {
+			if op != "start_app" {
+				return real(op)
+			}
+			named := map[string]string{}
+			for i := range n {
+				named[fmt.Sprintf("%0*d", length, i)] = "sha384:"
+			}
+			return http.StatusOK, answerWith(t, map[string]any{"app_id": scanApp, "result": "success", "timestamp": 1, "volumes_hash": named})
+		}
+	}
+	files(150, 1500)
+	if _, err := st.running(); err != nil {
+		t.Fatalf("150 names of 1500 letters: %v", err)
+	}
+	for _, long := range [][2]int{{200, 1500}, {20000, 5}} {
+		files(long[0], long[1])
+		if _, err := st.running(); !errors.Is(err, ErrTooMuch) {
+			t.Fatalf("%d names of %d letters: %v", long[0], long[1], err)
+		}
+	}
+}
+
+func answerWith(t *testing.T, payload map[string]any) []byte {
+	now := time.Now().Unix()
+	raw, err := json.Marshal(map[string]any{"app_id": scanApp, "now": now, "nodes": []map[string]any{{
+		"signer": scanNode, "checked_at": now, "in_scope": 1, "returned": 1,
+		"events": []map[string]any{{"operation": "start_app", "digest_matches": true, "payload": payload}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

@@ -347,6 +347,7 @@ func (f *userFixture) addListings() {
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			f.t.Fatal(err)
 		}
+		letIn(f.t, f.store, appID, strings.ToLower(f.ownerAddr.Hex()), now.Unix()-1)
 	}
 	mk("prov-1", f.srv1.URL, appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, false)
 	mk("prov-2", f.srv2.URL, appauth.Rate{CPUKSecMicros: 500, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, false)
@@ -369,6 +370,12 @@ func (f *userFixture) refreshProviderViews() {
 	}}
 	if f.br.InfoClient == nil {
 		f.br.InfoClient = &HTTPInfoClient{Client: &http.Client{Timeout: 5 * time.Second}}
+	}
+	if f.br.Approved == nil {
+		f.br.Approved = e2ApprovedList(f.t)
+	}
+	if f.br.CodeReader == nil {
+		f.br.CodeReader = &e2Code{running: e2RunningGood()}
 	}
 	if err := f.br.RefreshListings(context.Background()); err != nil {
 		f.t.Fatal(err)

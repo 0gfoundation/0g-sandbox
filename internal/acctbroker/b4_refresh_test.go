@@ -19,13 +19,15 @@ import (
 )
 
 var b4FixedNoteTexts = map[string]bool{
-	"resolver failed":                  true,
-	"owner unreadable":                 true,
-	"provider unreachable":             true,
-	"owner changed":                    true,
-	"app no longer verified":           true,
-	"broker_app_id is not this broker": true,
-	"rate out of range":                true,
+	noteIdentityFailed:  true,
+	noteOwnerUnreadable: true,
+	noteUnreachable:     true,
+	noteOwnerChanged:    true,
+	noteUnverified:      true,
+	noteOtherBroker:     true,
+	notePriceRange:      true,
+	noteCodeUnreadable:  true,
+	noteCodeNotApproved: true,
 }
 
 type b4ServerBehavior struct {
@@ -139,15 +141,18 @@ func newB4Fixture(t *testing.T, apps ...string) *b4Fixture {
 		OwnerReader: reg,
 		Now:         func() time.Time { return time.Now() },
 	}
+	br.Approved = e2ApprovedList(t)
+	br.CodeReader = &e2Code{running: e2RunningGood()}
 	br.ownerCacheTTL = 0
 	for _, app := range apps {
 		l := &Listing{AppID: app, URL: urls[app], Registry: br.Registry, ChainID: br.ChainID,
 			Owner: strings.ToLower(owner.Hex()), Nonce: app, ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
+			State: ListingPending, Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
 			BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
+		letIn(t, store, app, strings.ToLower(owner.Hex()), 1)
 	}
 	return &b4Fixture{t: t, store: store, br: br, apps: apps, srvs: srvs, urls: urls, reg: reg, res: res, ownKey: ownKey}
 }
@@ -251,21 +256,14 @@ func TestB4ASuccessResetsTheFailureStreak(t *testing.T) {
 }
 
 func TestB4DefiniteAnswersSuspendAtOnce(t *testing.T) {
-	f := newB4Fixture(t, "prov-a", "prov-b", "prov-c")
+	f := newB4Fixture(t, "prov-a", "prov-b")
 	cases := []struct {
 		app  string
 		note string
 		set  func()
 	}{
-		{"prov-a", "rate out of range", func() { f.srvs["prov-a"].rate.Store(-5) }},
-		{"prov-b", "broker_app_id is not this broker", func() { f.srvs["prov-b"].brokerID.Store("broker-2") }},
-		{"prov-c", "owner changed", func() {
-			next, err := crypto.GenerateKey()
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.reg.owners["prov-c"] = crypto.PubkeyToAddress(next.PublicKey)
-		}},
+		{"prov-a", notePriceRange, func() { f.srvs["prov-a"].rate.Store(-5) }},
+		{"prov-b", noteOtherBroker, func() { f.srvs["prov-b"].brokerID.Store("broker-2") }},
 	}
 	for _, c := range cases {
 		c.set()
@@ -372,7 +370,7 @@ func TestB4AHangingProviderDoesNotDelayTheOthers(t *testing.T) {
 }
 
 func TestB4AHangingProviderDoesNotHoldThePassLongerThanItsCap(t *testing.T) {
-	setLimit(t, &listingWorkerTimeout, 300*time.Millisecond)
+	setLimit(t, &checkTotalLimit, 300*time.Millisecond)
 	f := newB4Fixture(t, "prov-a", "prov-b")
 	f.srvs["prov-a"].hangListed.Store(true)
 	start := time.Now()
@@ -390,100 +388,5 @@ func TestB4AHangingProviderDoesNotHoldThePassLongerThanItsCap(t *testing.T) {
 	f.refresh()
 	if state := f.listing("prov-a").State; state != ListingSuspended {
 		t.Fatalf("prov-a state after three hangs = %s, want suspended", state)
-	}
-}
-
-func TestB4ADelistingDuringThePassSurvives(t *testing.T) {
-	f := newB4Fixture(t, "prov-a", "prov-b")
-	s := f.srvs["prov-b"]
-	s.hangInfo = make(chan struct{})
-	s.infoEntered = make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := f.br.RefreshListings(context.Background()); err != nil {
-			f.t.Error(err)
-		}
-	}()
-	<-s.infoEntered
-	body := map[string]any{
-		"app_id":     "prov-b",
-		"chain_id":   16602,
-		"expires_at": f.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce":      "delist-prov-b",
-		"registry":   f.br.Registry,
-		"type":       DelistingTypeV1,
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := f.br.HandleDelisting(context.Background(), "prov-b", raw, signBytesByKey(t, f.ownKey, raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertCode(t, resp, http.StatusOK)
-	close(s.hangInfo)
-	<-done
-	l := f.listing("prov-b")
-	if l.State != ListingRemoved {
-		t.Fatalf("state after a delisting during the pass = %s", l.State)
-	}
-	if f.br.trustsApp("prov-b") {
-		t.Fatal("a delisted provider is trusted again after the pass")
-	}
-}
-
-func TestB4AResubmissionDuringThePassSurvives(t *testing.T) {
-	f := newB4Fixture(t, "prov-a", "prov-b")
-	f.br.insecureListings = true
-	mirror := httptest.NewServer(newB4Server().handler())
-	defer mirror.Close()
-	s := f.srvs["prov-b"]
-	s.hangInfo = make(chan struct{})
-	s.infoEntered = make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := f.br.RefreshListings(context.Background()); err != nil {
-			f.t.Error(err)
-		}
-	}()
-	<-s.infoEntered
-	body := map[string]any{
-		"app_id":     "prov-b",
-		"chain_id":   16602,
-		"expires_at": f.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce":      strings.Repeat("c", 32),
-		"payout":     "0x9999999999999999999999999999999999999999",
-		"registry":   f.br.Registry,
-		"type":       ListingTypeV1,
-		"url":        mirror.URL,
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertCode(t, f.br.HandleListingSubmit(context.Background(), raw, signBytesByKey(t, f.ownKey, raw)), http.StatusOK)
-	close(s.hangInfo)
-	<-done
-	l := f.listing("prov-b")
-	if l.URL != mirror.URL {
-		t.Fatalf("url after a resubmission during the pass = %s, want %s", l.URL, mirror.URL)
-	}
-	if l.Payout != "0x9999999999999999999999999999999999999999" {
-		t.Fatalf("payout after a resubmission during the pass = %q", l.Payout)
-	}
-	if l.Nonce != strings.Repeat("c", 32) {
-		t.Fatalf("nonce after a resubmission during the pass = %q", l.Nonce)
-	}
-	if l.State != ListingListed {
-		t.Fatalf("state after a resubmission during the pass = %s", l.State)
-	}
-	if l.Rate.CPUKSecMicros != 100 {
-		t.Fatalf("rate after a resubmission during the pass = %d, want the resubmitted one", l.Rate.CPUKSecMicros)
-	}
-	if !f.br.trustsApp("prov-b") {
-		t.Fatal("the resubmitted provider is not trusted")
 	}
 }

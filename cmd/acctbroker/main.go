@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -246,13 +248,15 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	}
 
 	var resolver appauth.Resolver
+	var codeReader acctbroker.CodeReader
 	if mockTee {
 		resolver, err = appauth.NewStaticResolver(envOrFunc(getenv, "APP_SIGNERS", ""))
 		if err != nil {
 			return nil, fmt.Errorf("bad APP_SIGNERS: %w", err)
 		}
 	} else {
-		resolver = acctbroker.NewTeeResolver(chainID, registry)
+		teeResolver := acctbroker.NewTeeResolver(chainID, registry)
+		resolver, codeReader = teeResolver, acctbroker.NewTeeCodeReader(teeResolver, time.Now)
 	}
 
 	var owners acctbroker.OwnerReader
@@ -291,6 +295,20 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		log.Info("alert webhook not configured — alerts go to logs only")
 	}
 
+	approvedPath := envOrFunc(getenv, "APPROVED_CODE_FILE", "")
+	approved, err := loadApprovedCode(approvedPath, mockTee)
+	if err != nil {
+		return nil, err
+	}
+	autoAdmit, err := strconv.ParseBool(envOrFunc(getenv, "AUTO_ADMIT", "false"))
+	if err != nil {
+		return nil, fmt.Errorf("bad AUTO_ADMIT: %w", err)
+	}
+	admins, err := parseAdminAddresses(envOrFunc(getenv, "ADMIN_ADDRESSES", ""))
+	if err != nil {
+		return nil, err
+	}
+
 	broker := acctbroker.NewBroker(
 		store, appID, chainID, registry,
 		resolver, owners,
@@ -299,6 +317,11 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		time.Now,
 	)
 	broker.UsageKeepDays = usageKeepDays
+	broker.Approved = approved
+	broker.CodeReader = codeReader
+	broker.CodeUnchecked = mockTee
+	broker.AutoAdmit = autoAdmit
+	broker.AdminAddresses = admins
 	broker.SetKeys(key, signerAddress)
 	broker.SetAlerter(alerter)
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
@@ -309,7 +332,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	gateway := acctbroker.NewGateway(key, appID, !mockTee)
 	gateway.SetPinSource(broker.PinsFor)
 	broker.SetGateway(gateway)
-	if err = broker.RebuildTrust(ctx); err != nil {
+	if err = broker.RejudgeStoredCode(ctx); err != nil {
 		return nil, err
 	}
 
@@ -387,27 +410,66 @@ var (
 )
 
 func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg *passTracker) {
-	go runListingPass(ctx, log, listingRefreshEvery, "listings", b.RefreshListings, wg)
-	go runListingPass(ctx, log, listingRetryEvery, "listing-retry", b.RefreshFailingListings, wg)
+	go runListingPass(ctx, log, listingRefreshEvery, "listings", b.RefreshListings, wg, true)
+	go runListingPass(ctx, log, listingRetryEvery, "listing-retry", b.RefreshFailingListings, wg, true)
+	go runListingPass(ctx, log, listingRetryEvery, "strangers", b.RefreshStrangers, wg, true)
 }
 
-func runListingPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker) {
+func loadApprovedCode(path string, mockTee bool) (*appcode.List, error) {
+	if mockTee {
+		return nil, nil
+	}
+	if path == "" {
+		return nil, errors.New("APPROVED_CODE_FILE is required in production")
+	}
+	list, err := appcode.LoadList(path)
+	if err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func parseAdminAddresses(raw string) ([]common.Address, error) {
+	out := []common.Address{}
+	if raw == "" {
+		return out, nil
+	}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if !common.IsHexAddress(part) {
+			return nil, fmt.Errorf("bad ADMIN_ADDRESSES entry %q", part)
+		}
+		out = append(out, common.HexToAddress(part))
+	}
+	return out, nil
+}
+
+func runListingPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker, atOnce bool) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	fire := func() {
+		if !wg.begin() {
+			return
+		}
+		recoverPass(log, name, func() {
+			if err := pass(ctx); err != nil {
+				log.Warn("listing pass failed", zap.String("pass", name), zap.Error(err))
+			}
+		})
+		wg.end()
+	}
+	if atOnce {
+		go fire()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if !wg.begin() {
-				return
-			}
-			recoverPass(log, name, func() {
-				if err := pass(ctx); err != nil {
-					log.Warn("listing pass failed", zap.String("pass", name), zap.Error(err))
-				}
-			})
-			wg.end()
+			fire()
 		}
 	}
 }
