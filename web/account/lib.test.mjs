@@ -8,6 +8,8 @@ import {
   timeWords, clockTime, fullLocal, shortAddr, sandboxState, sandboxSealed, providerState, decisionWord,
   offersOf, sortOffers, filterOffers, regionsOf, pausedListings, sizeLine, imagesOf, cheapestOf,
   errorSentence, notServed, parsePorts, parseEnv, dialogCheck, dialogBody,
+  clockSkew, brokerNow, walletByRdns, agoWords, adminAction, codeLine, stoppedLine, safeUrl,
+  cheapestThatTakes, sealedIsLocked,
 } from './lib.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -310,4 +312,71 @@ test('dialog body: only what is set', () => {
     dialogBody({ image: 'x', priceMicros: 1, name: '', sealed: false, providerAppId: '', ports: [], env: {} }),
     { snapshot: 'x', max_hourly_micros: 1 },
   );
+});
+
+test('P1.2 the kept wallet is found by its rdns, and only by it', () => {
+  const wallets = [
+    { info: { uuid: 'u1', rdns: 'com.alpha.wallet' } },
+    { info: { uuid: 'u2', rdns: 'io.beta.wallet' } },
+  ];
+  assert.equal(walletByRdns(wallets, 'io.beta.wallet'), wallets[1]);
+  assert.equal(walletByRdns(wallets, 'u2'), null);
+  assert.equal(walletByRdns(wallets, ''), null);
+  assert.equal(walletByRdns([], 'x'), null);
+});
+
+test('P1.3 the clock difference is kept at every answer and rides on Date.now()', () => {
+  const skew = clockSkew(1_740_000_000_000, 1_739_999_000_000);
+  assert.equal(skew, 1000);
+  const later = brokerNow(skew, 1_739_999_120_000);
+  assert.equal(later, 1_740_000_120);
+  const again = clockSkew(1_740_000_500_000, 1_739_999_100_000);
+  assert.equal(again, 1400);
+  assert.equal(brokerNow(again, 1_739_999_100_000), 1_740_000_500);
+});
+
+test('P3.1 sealed is fixed only when nobody who could take the order takes an unsealed one', () => {
+  const rows = [
+    { snapshot: 'img', hourly: 20000, sealedOnly: false },
+    { snapshot: 'img', hourly: 10000, sealedOnly: true },
+  ];
+  assert.equal(sealedIsLocked(null, rows), false);
+  assert.equal(sealedIsLocked({ sealedOnly: true }, rows), true);
+  assert.equal(sealedIsLocked({ sealedOnly: false }, rows), false);
+  assert.equal(sealedIsLocked(null, [{ snapshot: 'img', sealedOnly: true }]), true);
+  assert.equal(cheapestThatTakes(rows, 'img', false).hourly, 20000);
+  assert.equal(cheapestThatTakes(rows, 'img', true).hourly, 10000);
+  assert.equal(cheapestThatTakes(rows, 'other', true), null);
+});
+
+test('P3.3 a disk that costs nothing says so', () => {
+  assert.equal(stoppedLine(0), 'While it is stopped it costs nothing.');
+  assert.equal(stoppedLine(100000), 'While it is stopped only its disk is billed: $0.10 a month.');
+});
+
+test('P3.4 the admin button follows admission.state', () => {
+  assert.equal(adminAction('admitted'), 'Stop');
+  assert.equal(adminAction('pending'), 'Refuse');
+  assert.equal(adminAction('stopped'), 'Let in again');
+  assert.equal(adminAction(''), 'Let in again');
+});
+
+test('P3.5 code not empty reads approved', () => {
+  assert.equal(codeLine('provider 0.5.4, provider 0.6.0'), 'provider 0.5.4, provider 0.6.0, approved');
+  assert.equal(codeLine('provider 0.6.0'), 'provider 0.6.0, approved');
+  assert.equal(codeLine(''), 'not approved');
+});
+
+test('P3.6 a time of 0 is never', () => {
+  assert.equal(agoWords(0, 1740000000).text, 'never');
+  assert.equal(agoWords(0, 1740000000).title, '');
+  assert.equal(agoWords(1740000000 - 240, 1740000000).text, '4 min ago');
+});
+
+test('P3.7 safeUrl takes only a whole address', () => {
+  assert.equal(safeUrl('kiwi'), null);
+  assert.equal(safeUrl('javascript:alert(1)'), null);
+  assert.equal(safeUrl('http://example.com'), null);
+  assert.equal(safeUrl('https://p1.example.com/x?y=1'), 'https://p1.example.com/x?y=1');
+  assert.equal(safeUrl(null), null);
 });

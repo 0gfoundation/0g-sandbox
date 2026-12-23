@@ -1,7 +1,9 @@
 import {
-  requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, timeWords, clockTime, fullLocal, shortAddr,
+  requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, clockTime, fullLocal, shortAddr,
   sandboxState, sandboxSealed, providerState, decisionWord, offersOf, filterOffers, regionsOf, pausedListings, sizeLine,
-  imagesOf, cheapestOf, errorSentence, notServed, dialogCheck, dialogBody, clockSkew, brokerNow,
+  imagesOf, errorSentence, notServed, dialogCheck, dialogBody, clockSkew, brokerNow,
+  walletByRdns, agoWords as wordsAgo, adminAction, codeLine, stoppedLine,
+  safeUrl as safeHref, cheapestThatTakes, sealedIsLocked,
 } from './lib.js';
 
 const encoder = new TextEncoder();
@@ -129,25 +131,25 @@ function openMenu(anchor, build) {
   const place = () => {
     const r = anchor.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
-    menu.style.top = `${Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8)}px`;
+    menu.style.top = `${Math.max(8, Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`;
   };
   place();
   const onDoc = (event) => { if (!menu.contains(event.target)) close(); };
   const onKey = (event) => { if (event.key === 'Escape') close(); };
-  const onScroll = () => close();
+  const onMove = () => place();
   function close() {
     menu.remove();
     document.removeEventListener('mousedown', onDoc);
     document.removeEventListener('keydown', onKey, true);
-    window.removeEventListener('scroll', onScroll, true);
-    window.removeEventListener('resize', onScroll);
+    window.removeEventListener('scroll', onMove, true);
+    window.removeEventListener('resize', onMove);
     if (dismissMenu === close) dismissMenu = null;
     if (anchor instanceof HTMLElement && anchor.offsetParent) anchor.focus();
   }
   document.addEventListener('mousedown', onDoc);
   document.addEventListener('keydown', onKey, true);
-  window.addEventListener('scroll', onScroll, true);
-  window.addEventListener('resize', onScroll);
+  window.addEventListener('scroll', onMove, true);
+  window.addEventListener('resize', onMove);
   dismissMenu = close;
   const first = menu.querySelector('button');
   if (first) first.focus();
@@ -186,16 +188,8 @@ function openDialog(title, buildBody, foot) {
   return close;
 }
 
-function safeUrl(u) {
-  try {
-    const url = new URL(String(u ?? ''));
-    return url.protocol === 'https:' ? url.href : null;
-  } catch {
-    return null;
-  }
-}
 function linkOrText(u) {
-  const href = safeUrl(u);
+  const href = safeHref(u);
   const inner = el('bdi', { text: String(u ?? '') });
   if (href) return el('a', { class: 'safe-link mono', href, rel: 'noopener noreferrer', target: '_blank' }, inner);
   return el('span', { class: 'mono' }, inner);
@@ -221,10 +215,7 @@ function walletArea() {
 }
 
 function storedWallet() {
-  const rdns = localStorage.getItem('walletRdns');
-  if (!rdns) return null;
-  for (const p of S.providers.values()) if (p.info.rdns === rdns) return p;
-  return null;
+  return walletByRdns([...S.providers.values()], localStorage.getItem('walletRdns'));
 }
 
 const rememberWallet = (provider) => { try { localStorage.setItem('walletRdns', String(provider.info.rdns ?? '')); } catch {} };
@@ -361,8 +352,10 @@ async function loadData(view, waitBtn) {
     else answer = await signedFetch({ method: 'GET', target: '/v1/admin/providers' });
   } catch (err) {
     st.refreshing = false;
-    st.notice = isDeclined(err) ? 'Not signed. Nothing was changed.' : errorSentence({ status: 0, json: null, address: S.address });
-    announceLive(st.notice);
+    const sentence = isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.';
+    if (!st.data) { st.phase = 'declined'; st.message = sentence; }
+    else st.notice = sentence;
+    announceLive(sentence);
     render();
     return;
   }
@@ -495,7 +488,7 @@ function offersView() {
         el('button', { class: 'btn', type: 'button', text: 'Clear filters', onclick: () => { S.offers.q = ''; S.offers.region = ''; S.offers.sealedOnly = false; S.offers.shown = 100; render(); } })));
       return;
     }
-    const tbl = el('div', { class: 'tbl', role: 'table' },
+    const tbl = el('div', { class: 'tbl tbl-offers', role: 'table' },
       tableHead([{ text: 'Image' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: 'Actions', srOnly: true }]));
     for (const r of rows.slice(0, S.offers.shown)) tbl.append(...offerRow(r));
     body.append(tbl);
@@ -545,7 +538,7 @@ function offerRow(r) {
     el('bdi', {}, el('bdi', { text: r.appId })),
     r.region && !r.sealedOnly ? el('span', { class: 'line2', text: ` · ${r.region}` }) : null,
     r.sealedOnly ? el('div', { class: 'line2' }, el('bdi', { text: `${r.region ? `${r.region} · ` : ''}sealed only` })) : null);
-  const main = el('div', { class: 'row', role: 'row' },
+  const main = el('div', { class: 'row', role: 'row', 'data-row-key': key },
     el('span', { class: 'cell image-cell', role: 'cell' },
       el('button', {
         class: 'expand', type: 'button', 'aria-expanded': isOpen ? 'true' : 'false', 'aria-label': isOpen ? `Close ${r.snapshot} at ${r.appId}` : `Open ${r.snapshot} at ${r.appId}`,
@@ -560,6 +553,7 @@ function offerRow(r) {
   if (!isOpen) return [main];
   const diskMicros = stoppedDiskMonthMicros(r.disk, r.rate);
   const detail = el('div', { class: 'detail', role: 'row' },
+    el('div', { class: 'cell', role: 'cell' },
     el('dl', {},
       el('dt', { text: 'Image' }),
       el('dd', {},
@@ -567,10 +561,10 @@ function offerRow(r) {
         r.imageHash ? el('div', { class: 'row-hint', text: 'The certificate of a sealed sandbox names this hash.' }) : null),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(r.rate) }),
       el('dt', { text: 'While stopped' }),
-      el('dd', { text: diskMicros ? `While it is stopped only its disk is billed: ${sumMoney(diskMicros)} a month.` : 'While it is stopped it costs nothing.' }),
+      el('dd', { text: stoppedLine(diskMicros) }),
       el('dt', { text: 'Code' }), el('dd', {}, el('bdi', { text: r.code || 'not approved' })),
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(r.owner)),
-      el('dt', { text: 'Url' }), el('dd', {}, linkOrText(r.url))));
+      el('dt', { text: 'Url' }), el('dd', {}, linkOrText(r.url)))));
   return [main, detail];
 }
 
@@ -620,7 +614,7 @@ function sandboxesView() {
       el('button', { class: 'btn primary', type: 'button', text: 'New sandbox', onclick: () => openCreateDialog(null) })));
     return wrap;
   }
-  const tbl = el('div', { class: 'tbl', role: 'table' },
+  const tbl = el('div', { class: 'tbl tbl-mine', role: 'table' },
     tableHead([{ text: 'Name' }, { text: 'State' }, { text: 'Size' }, { text: 'Provider' }, { text: 'Per hour', right: true }, { text: 'Actions', srOnly: true }]));
   for (const pending of st.creating ?? []) tbl.append(creatingRow(pending));
   const providerRegion = {};
@@ -652,7 +646,7 @@ function creatingRow(pending) {
           onclick: () => { S.acct.creating = (S.acct.creating ?? []).filter((e) => e !== pending); render(); },
         }))
     : el('span', { class: 'state orange' }, el('span', { class: 'dot' }), el('bdi', { text: 'Creating…' }));
-  return el('div', { class: 'row', role: 'row' },
+  return el('div', { class: 'row', role: 'row', 'data-row-key': pending.id },
     el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: pending.name || 'New sandbox' })),
     el('span', { class: 'cell', role: 'cell' }, stateCell),
     el('span', { class: 'cell', role: 'cell', text: pending.size || '' }),
@@ -697,7 +691,7 @@ function sandboxRow(sb, providerRegion) {
     sb.__note ? el('div', { class: 'row-hint' }, el('bdi', { text: sb.__note })) : null,
     sb.__error ? el('div', { class: 'row-error' }, el('bdi', { text: sb.__error })) : null,
     busy ? el('div', { class: 'row-hint', text: busy }) : null);
-  const main = el('div', { class: 'row', role: 'row' },
+  const main = el('div', { class: 'row', role: 'row', 'data-row-key': sb.id },
     el('span', { class: 'cell image-cell', role: 'cell' },
       el('button', {
         class: 'expand', type: 'button', 'aria-expanded': isOpen ? 'true' : 'false',
@@ -720,6 +714,7 @@ function sandboxRow(sb, providerRegion) {
   const labels = sb.labels || {};
   const sealed = sandboxSealed(sb);
   const detail = el('div', { class: 'detail', role: 'row' },
+    el('div', { class: 'cell', role: 'cell' },
     el('dl', {},
       el('dt', { text: 'Id' }), el('dd', {}, copyLine(sb.id)),
       el('dt', { text: 'Image' }), el('dd', {}, el('bdi', { class: 'mono', text: sb.snapshot || '' })),
@@ -727,7 +722,7 @@ function sandboxRow(sb, providerRegion) {
       sealed && labels['0g-seal-id'] ? el('dt', { text: 'Seal id' }) : null,
       sealed && labels['0g-seal-id'] ? el('dd', {}, copyLine(labels['0g-seal-id'])) : null,
       el('dt', { text: 'Created' }), el('dd', { text: sb.createdAt ? fullLocal(sb.createdAt) : '' }),
-      el('dt', { text: 'Key' }), el('dd', {}, copyLine(S.acct.data?.key_id || ''))));
+      el('dt', { text: 'Key' }), el('dd', {}, copyLine(S.acct.data?.key_id || '')))));
   return [main, detail];
 }
 
@@ -783,8 +778,9 @@ async function sandboxAction(sb, method, target, body, busyText, btn) {
 }
 
 const DECLINED_TEXT = 'Not signed. Nothing was changed.';
-function dialogErr(btn, errLine, label, sentence) {
-  errLine.textContent = sentence;
+function dialogErr(btn, errLine, label, sentence, control) {
+  if (control) setErr(control, errLine, sentence);
+  else errLine.textContent = sentence;
   announceLive(sentence);
   btn.disabled = false;
   btn.textContent = label;
@@ -878,7 +874,7 @@ function adminView() {
   const tableProviders = (data.providers ?? []).filter((p) => p.state !== 'pending');
   if (tableProviders.length) {
     wrap.append(el('h2', { class: 'section-title', text: 'All providers' }));
-    const tbl = el('div', { class: 'tbl', role: 'table' },
+    const tbl = el('div', { class: 'tbl tbl-admin', role: 'table' },
       tableHead([
         { text: 'Provider' }, { text: 'State' }, { text: 'Code' },
         { text: 'Sandboxes', right: true }, { text: 'Checked in' }, { text: 'Reported' }, { text: 'Actions', srOnly: true },
@@ -889,22 +885,15 @@ function adminView() {
   return wrap;
 }
 
-const agoWords = (at, now) => {
-  const t = Number(at || 0);
-  if (!t) return { text: 'never', title: '' };
-  const s = Math.max(0, now - t);
-  return { text: timeWords(s), title: fullLocal(new Date(t * 1000)) };
-};
-
 function pendingCard(p, now, releases) {
   const code = String(p.code || '');
-  const firstSeen = agoWords(p.first_seen_at, now);
+  const firstSeen = wordsAgo(p.first_seen_at, now);
   const apps = p.other_apps ?? [];
   return el('div', { class: 'card' },
     el('h2', {}, el('bdi', { text: p.app_id }), firstSeen.text ? el('span', { class: 'sub' }, ` first seen ${firstSeen.text}`) : null),
     el('p', { class: 'sub' }, linkOrText(p.url), el('span', {}, p.region ? el('span', { class: 'sub' }, ` · ${p.region} (as they say)`) : null)),
     el('dl', {},
-      el('dt', { text: 'Code' }), el('dd', { text: code ? `${code}, approved` : 'not approved' }),
+      el('dt', { text: 'Code' }), el('dd', { text: codeLine(code) }),
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(p.owner)),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
       el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => s.name).join(' · ') || 'none' })),
@@ -919,15 +908,16 @@ function providerRow(p, now, releases) {
   const state = providerState(p);
   const isOpen = S.admin.expanded?.has(p.app_id);
   const code = String(p.code || '');
-  const checkin = agoWords(p.last_checkin_at, now);
-  const reported = agoWords(p.last_report_at, now);
+  const checkin = wordsAgo(p.last_checkin_at, now);
+  const reported = wordsAgo(p.last_report_at, now);
   const admission = String(p.admission?.state ?? '');
-  const action = admission === 'admitted'
+  const actionWord = adminAction(admission);
+  const action = actionWord === 'Stop'
     ? el('button', { class: 'btn small', type: 'button', text: 'Stop', onclick: () => reasonDialog('stop', p) })
-    : admission === 'pending'
+    : actionWord === 'Refuse'
       ? el('button', { class: 'btn small', type: 'button', text: 'Refuse', onclick: () => reasonDialog('refuse', p) })
       : el('button', { class: 'btn small', type: 'button', text: 'Let in again', onclick: () => admitDialog(p, true) });
-  const main = el('div', { class: 'row', role: 'row' },
+  const main = el('div', { class: 'row', role: 'row', 'data-row-key': p.app_id },
     el('span', { class: 'cell image-cell', role: 'cell' },
       el('button', {
         class: 'expand', type: 'button', 'aria-expanded': isOpen ? 'true' : 'false',
@@ -941,7 +931,7 @@ function providerRow(p, now, releases) {
       el('bdi', { text: p.app_id })),
     el('span', { class: 'cell', role: 'cell' },
       el('span', { class: `state ${state.tone}` }, el('span', { class: 'dot' }), el('bdi', { text: state.word }))),
-    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: code ? `${code}, approved` : 'not approved' })),
+    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: codeLine(code) })),
     el('span', { class: 'cell num', role: 'cell', text: String(p.open_orders ?? 0) }),
     el('span', { class: 'cell', role: 'cell', title: checkin.title }, el('bdi', { text: checkin.text })),
     el('span', { class: 'cell', role: 'cell', title: reported.title }, el('bdi', { text: reported.text })),
@@ -958,7 +948,7 @@ function providerDetail(p, now, releases) {
       ...Object.entries(m.files ?? {}).flatMap(([k, v]) => [el('dt', { text: `file ${k}` }), el('dd', {}, copyLine(v))]));
     return el('div', { class: 'fields' },
       el('div', {}, copyLine(m.node)),
-      el('div', { class: 'hint' }, `${agoWords(m.at, now).text} · ${m.release || 'not on the list'}${m.result && m.result !== 'success' ? ` · ${m.result}` : ''}`),
+      el('div', { class: 'hint' }, `${wordsAgo(m.at, now).text} · ${m.release || 'not on the list'}${m.result && m.result !== 'success' ? ` · ${m.result}` : ''}`),
       el('div', {}, copyLine(m.compose_hash)),
       el('details', { class: 'panel' },
         el('summary', { text: 'Images and files' }),
@@ -974,7 +964,7 @@ function providerDetail(p, now, releases) {
     el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
     el('dt', { text: 'Sealed only' }), el('dd', { text: p.sealed_only ? 'This provider takes only sealed sandboxes.' : 'It takes sandboxes that are not sealed too.' }),
     el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => `${s.name} · ${sizeLine(s)} · ${money(s.hourly_micros)} per hour`).join(' · ') || 'none' })),
-    el('dt', { text: 'First seen' }), el('dd', { text: agoWords(p.first_seen_at, now).text, title: agoWords(p.first_seen_at, now).title }),
+    el('dt', { text: 'First seen' }), el('dd', { text: wordsAgo(p.first_seen_at, now).text, title: wordsAgo(p.first_seen_at, now).title }),
     el('dt', { text: 'Decisions' }),
     el('dd', {}, (p.decisions ?? []).length
       ? (p.decisions ?? []).map((d) =>
@@ -991,7 +981,7 @@ function providerDetail(p, now, releases) {
       el('dt', { text: 'Code note' }), el('dd', {}, el('bdi', { text: p.code_note || '' })),
       el('dt', { text: 'Releases on the list' }), el('dd', { text: onList }));
   }
-  return el('div', { class: 'detail', role: 'row' }, dl);
+  return el('div', { class: 'detail', role: 'row' }, el('div', { class: 'cell', role: 'cell' }, dl));
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -1038,8 +1028,8 @@ function admitDialog(p, again = false) {
 
 function reasonDialog(kind, p) {
   const label = kind === 'stop' ? 'Stop' : 'Refuse';
-  const input = el('textarea', { id: 'reason', rows: '2', maxlength: '200' });
-  const errLine = el('div', { class: 'err' });
+  const input = el('textarea', { id: 'dlg-reason', rows: '2', maxlength: '200' });
+  const errLine = el('div', { class: 'err', role: 'alert', id: 'dlg-reason-err' });
   const count = (p.open_orders ?? 0);
   const sentence = kind === 'stop'
     ? `Stop ${p.app_id}? It gets no new orders from now on.${count ? ` The ${count} sandbox${count === 1 ? '' : 'es'} there go${count === 1 ? 'es' : ''} on and ${count === 1 ? 'is' : 'are'} billed. ` : ' '}The provider sees your reason.`
@@ -1054,10 +1044,10 @@ function reasonDialog(kind, p) {
       (() => {
         const btn = el('button', { class: `btn${kind === 'stop' ? ' danger solid' : ''}`, type: 'button', text: label });
         btn.addEventListener('click', async () => {
-          errLine.textContent = '';
+          setErr(input, errLine, '');
           const reason = input.value.trim();
           if (reason.length < 1 || reason.length > 200) {
-            errLine.textContent = 'The reason is needed, 1 to 200 characters.';
+            setErr(input, errLine, 'The reason is needed, 1 to 200 characters.');
             return;
           }
           btn.disabled = true;
@@ -1073,9 +1063,9 @@ function reasonDialog(kind, p) {
               takeProviderAnswer(answer, p);
               return;
             }
-            dialogErr(btn, errLine, label, answer.json ? errorSentence({ status: answer.status, json: answer.json, address: S.address }) : 'The broker cannot be reached. Check your connection and try again.');
+            dialogErr(btn, errLine, label, answer.json ? errorSentence({ status: answer.status, json: answer.json, address: S.address }) : 'The broker cannot be reached. Check your connection and try again.', input);
           } catch (err) {
-            dialogErr(btn, errLine, label, isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.');
+            dialogErr(btn, errLine, label, isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.', input);
           }
         });
         return btn;
@@ -1149,24 +1139,24 @@ async function openCreateDialog(offer) {
   const sizeLineEl = el('span', { class: 'hint' });
   const providerChoices = el('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Provider' });
   const nameInput = el('input', { type: 'text', id: 'dlg-name', placeholder: 'optional' });
-  const sealedCheck = el('input', { type: 'checkbox', id: 'dlg-sealed' });
-  const sealedHint = el('span', { class: 'hint', text: 'Nobody can open a shell in a sealed sandbox, neither you nor the provider.' });
+  const sealedCheck = el('input', { type: 'checkbox', id: 'dlg-sealed', 'aria-describedby': 'dlg-sealed-hint dlg-sealed-err' });
+  const sealedHint = el('span', { class: 'hint', id: 'dlg-sealed-hint', text: 'Nobody can open a shell in a sealed sandbox, neither you nor the provider.' });
   const priceInput = el('input', { type: 'text', id: 'dlg-price', 'aria-label': 'Pay at most, in dollars per hour' });
   const portsInput = el('input', { type: 'text', id: 'dlg-ports', placeholder: '8080, 3000' });
   const envInput = el('textarea', { id: 'dlg-env', rows: '3', placeholder: 'KEY=value, one a line' });
   const imageErr = el('div', { class: 'err' });
   const priceErr = el('div', { class: 'err' });
   const portsErr = el('div', { class: 'err' });
-  const sealedErr = el('div', { class: 'err' });
-  const envErr = el('div', { class: 'err' });
+  const sealedErr = el('div', { class: 'err', id: 'dlg-sealed-err' });
+  const envErr = el('div', { class: 'err', id: 'dlg-env-err' });
   const footArea = el('div', {});
+  sizeLineEl.id = 'dlg-image-hint';
+  imageErr.id = 'dlg-image-err';
+  imageSel.setAttribute('aria-describedby', 'dlg-image-hint dlg-image-err');
+  priceErr.id = 'dlg-price-err';
+  priceInput.setAttribute('aria-describedby', 'dlg-price-hint dlg-price-err');
 
-  const fitsSeal = (r) => D.sealed || !r.sealedOnly;
-  const cheapestFits = () => {
-    let best = null;
-    for (const r of rows) if (r.snapshot === D.image && fitsSeal(r) && (best === null || r.hourly < best.hourly)) best = r;
-    return best;
-  };
+  const cheapestFits = () => cheapestThatTakes(rows, D.image, D.sealed);
   const defaultPrice = () => {
     const p = D.mode === 'this' && chosenOffer() ? chosenOffer().hourly : cheapestFits()?.hourly;
     if (p === undefined || p === null) return '';
@@ -1193,7 +1183,7 @@ async function openCreateDialog(offer) {
     providerChoices.append(make('cheapest', D.image ? `the cheapest that has this image (${money(cheapestFits()?.hourly ?? 0)} per hour)` : 'the cheapest that has this image'));
     const named = D.mode === 'this' ? thisOne : null;
     const withImage = rows.filter((r) => r.snapshot === D.image);
-    const locked = named ? named.sealedOnly : withImage.length > 0 && withImage.every((r) => r.sealedOnly);
+    const locked = sealedIsLocked(named, withImage);
     sealedCheck.disabled = locked;
     sealedCheck.checked = locked || D.sealed;
     if (locked) { D.sealed = true; }
@@ -1235,7 +1225,7 @@ async function openCreateDialog(offer) {
     el('div', { class: 'field' },
       el('label', { class: 'check', for: 'dlg-sealed' }, sealedCheck, 'Sealed', el('br'), sealedHint),
       sealedErr),
-    fieldBlock('Pay at most', el('span', {}, priceInput, el('span', { class: 'hint', text: ' dollars per hour' })), priceErr),
+    fieldBlock('Pay at most', el('span', {}, priceInput, el('span', { class: 'hint', id: 'dlg-price-hint', text: ' dollars per hour' })), priceErr),
     el('details', { class: 'panel' },
       el('summary', { text: 'Ports and environment' }),
       el('div', { class: 'fields' },
@@ -1247,19 +1237,19 @@ async function openCreateDialog(offer) {
   const cancelButton = el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => close() });
   const createButton = el('button', { class: 'btn primary', type: 'button', text: 'Create' });
   createButton.addEventListener('click', async () => {
-    imageErr.textContent = '';
-    priceErr.textContent = '';
-    portsErr.textContent = '';
-    sealedErr.textContent = '';
-    envErr.textContent = '';
+    setErr(imageSel, imageErr, '');
+    setErr(priceInput, priceErr, '');
+    setErr(portsInput, portsErr, '');
+    setErr(sealedCheck, sealedErr, '');
+    setErr(envInput, envErr, '');
     errorLine.textContent = '';
     const check = dialogCheck({ image: D.image, priceText: D.price, sealed: D.sealed, portsText: D.ports, envText: D.env });
     if (Object.keys(check.errors).length) {
-      imageErr.textContent = check.errors.image || '';
-      priceErr.textContent = check.errors.price || '';
-      portsErr.textContent = check.errors.ports || '';
-      sealedErr.textContent = check.errors.sealed || '';
-      envErr.textContent = check.errors.env || '';
+      setErr(imageSel, imageErr, check.errors.image || '');
+      setErr(priceInput, priceErr, check.errors.price || '');
+      setErr(portsInput, portsErr, check.errors.ports || '');
+      setErr(sealedCheck, sealedErr, check.errors.sealed || '');
+      setErr(envInput, envErr, check.errors.env || '');
       return;
     }
     const providerAppId = D.mode === 'this' && chosenOffer() ? chosenOffer().appId : '';
@@ -1366,12 +1356,26 @@ async function openCreateDialog(offer) {
   close = () => { dialogClosed = true; baseClose(); };
 }
 
+let fieldSeq = 0;
+function setErr(control, err, text) {
+  err.textContent = text;
+  if (text) control.setAttribute('aria-invalid', 'true');
+  else control.removeAttribute('aria-invalid');
+}
+
 function fieldBlock(label, control, err, hint) {
-  return el('div', { class: 'field' },
-    el('label', { text: label }),
-    control,
-    hint ? el('div', { class: 'hint', text: hint }) : null,
-    err || null);
+  const field = el('div', { class: 'field' });
+  const hintEl = hint ? el('div', { class: 'hint', text: hint }) : null;
+  if (control instanceof HTMLElement && /^(INPUT|SELECT|TEXTAREA)$/.test(control.tagName)) {
+    if (!control.id) control.id = `fld-${++fieldSeq}`;
+    const descs = [hintEl, err].filter(Boolean);
+    for (const [k, d] of descs.entries()) if (!d.id) d.id = `${control.id}-d${k}`;
+    if (descs.length) control.setAttribute('aria-describedby', descs.map((d) => d.id).join(' '));
+    field.append(el('label', { for: control.id, text: label }), control, hintEl ?? null, err ?? null);
+  } else {
+    field.append(el('label', { text: label }), control, hintEl ?? null, err ?? null);
+  }
+  return field;
 }
 
 const VIEWS = { offers: offersView, sandboxes: sandboxesView, admin: adminView };
@@ -1379,6 +1383,36 @@ const VIEWS = { offers: offersView, sandboxes: sandboxesView, admin: adminView }
 function currentHash() {
   const name = (location.hash || '#offers').slice(1) || 'offers';
   return VIEWS[name] ? name : 'offers';
+}
+
+function focusFootprint(el) {
+  if (!el || el === document.body || !el.isConnected || !VIEW_ID.contains(el)) return null;
+  const row = el.closest('[data-row-key]');
+  const idx = row ? [...row.querySelectorAll('button, input, select, textarea')].indexOf(el) : -1;
+  return {
+    rowKey: row ? row.getAttribute('data-row-key') : null,
+    tag: el.tagName,
+    name: el.getAttribute('aria-label') || el.textContent.trim(),
+    idx,
+  };
+}
+
+function nameOf(n) { return n.getAttribute('aria-label') || n.textContent.trim(); }
+
+function restoreFocus(f) {
+  if (!f) return;
+  const row = f.rowKey ? VIEW_ID.querySelector(`[data-row-key="${CSS.escape(f.rowKey)}"]`) : null;
+  if (row) {
+    const list = [...row.querySelectorAll('button, input, select, textarea')];
+    const same = list.find((n) => n.tagName === f.tag && nameOf(n) === f.name && !n.disabled)
+      ?? (f.idx >= 0 && list[f.idx] && list[f.idx].tagName === f.tag && !list[f.idx].disabled ? list[f.idx] : null);
+    if (same) { same.focus(); return; }
+    row.setAttribute('tabindex', '-1');
+    row.focus();
+    return;
+  }
+  const loose = [...VIEW_ID.querySelectorAll('button, input, select, textarea')].find((n) => n.tagName === f.tag && nameOf(n) === f.name && !n.disabled);
+  if (loose) loose.focus();
 }
 
 function render() {
@@ -1391,9 +1425,11 @@ function render() {
       else link.removeAttribute('aria-current');
     }
   }
+  const footprint = focusFootprint(document.activeElement);
   walletArea();
   VIEW_ID.replaceChildren();
   VIEW_ID.append(VIEWS[name]());
+  restoreFocus(footprint);
   if (name === 'offers' && S.offers.phase === 'loaded' && !S.offers.pending && Date.now() - (S.offers.loadedAt ?? 0) > 60000) loadOffers(true);
 }
 
