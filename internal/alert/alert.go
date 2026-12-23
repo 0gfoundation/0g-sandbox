@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -24,22 +25,37 @@ import (
 type Kind string
 
 const (
-	KindSettlerTxFailure       Kind = "settler_tx_failure"
-	KindSettlerLowBalance      Kind = "settler_low_balance"
-	KindSettlerNoBalance       Kind = "settler_no_balance"
-	KindSettlerSignerMismatch  Kind = "settler_signer_mismatch"
-	KindVoucherRejected        Kind = "voucher_rejected"
-	KindVoucherInvalidNonce    Kind = "voucher_invalid_nonce"
-	KindQueueBacklog           Kind = "queue_backlog"
-	KindStopPersistFailure     Kind = "stop_persist_failure"
-	KindArchiveFailure         Kind = "archive_failure"
+	KindSettlerTxFailure      Kind = "settler_tx_failure"
+	KindSettlerLowBalance     Kind = "settler_low_balance"
+	KindSettlerNoBalance      Kind = "settler_no_balance"
+	KindSettlerSignerMismatch Kind = "settler_signer_mismatch"
+	KindVoucherRejected       Kind = "voucher_rejected"
+	KindVoucherInvalidNonce   Kind = "voucher_invalid_nonce"
+	KindQueueBacklog          Kind = "queue_backlog"
+	KindStopPersistFailure    Kind = "stop_persist_failure"
+	KindArchiveFailure        Kind = "archive_failure"
 	// Per-sandbox usage (internal/usage, #148).
-	KindDiskVolumeHigh         Kind = "disk_volume_high"
-	KindSandboxDiskOverSize    Kind = "sandbox_disk_over_size"
-	KindSandboxOOMKills        Kind = "sandbox_oom_kills"
-	KindSandboxCPUPinned       Kind = "sandbox_cpu_pinned"
-	KindUsageUnavailable       Kind = "usage_unavailable"
-	KindUsageIncomplete        Kind = "usage_incomplete"
+	KindDiskVolumeHigh            Kind = "disk_volume_high"
+	KindSandboxDiskOverSize       Kind = "sandbox_disk_over_size"
+	KindSandboxOOMKills           Kind = "sandbox_oom_kills"
+	KindSandboxCPUPinned          Kind = "sandbox_cpu_pinned"
+	KindUsageUnavailable          Kind = "usage_unavailable"
+	KindUsageIncomplete           Kind = "usage_incomplete"
+	KindAccountItemRejected       Kind = "acct_item_rejected"
+	KindAccountItemCollision      Kind = "acct_item_collision"
+	KindProviderIgnoresStop       Kind = "provider_ignores_stop"
+	KindProviderDeleteGaveUp      Kind = "provider_delete_gave_up"
+	KindStuckOrderGiveUp          Kind = "stuck_order_give_up"
+	KindFeedEventStuck            Kind = "feed_event_stuck"
+	KindAccountItemHeld           Kind = "acct_item_held"
+	KindIdempotencyConflict       Kind = "idempotency_conflict"
+	KindSandboxIdReused           Kind = "sandbox_id_reused"
+	KindInvalidSandboxID          Kind = "invalid_sandbox_id"
+	KindQueuedDeleteHitsOpenOrder Kind = "queued_delete_hits_open_order"
+	KindLeftoverDeleteCap         Kind = "leftover_delete_cap"
+	KindWorkerPanic               Kind = "worker_panic"
+	KindProviderReportsRefused    Kind = "provider_reports_refused"
+	KindListingSuspended          Kind = "listing_suspended"
 )
 
 // Severity is included in the webhook payload so receivers can route or
@@ -83,13 +99,18 @@ func (Nop) Notify(context.Context, Kind, Severity, string, map[string]any) {}
 // key with TTL = dedupWindow. Repeats for the same subject within the window
 // are suppressed; a different subject is a different alert.
 type Webhook struct {
-	webhookURL   string
-	provider     string // address surfaced in payload for multi-provider routing
-	rdb          *redis.Client
-	dedupWindow  time.Duration
-	httpClient   *http.Client
-	log          *zap.Logger
+	webhookURL  string
+	provider    string
+	rdb         *redis.Client
+	dedupWindow time.Duration
+	httpClient  *http.Client
+	log         *zap.Logger
+
+	memDedupMu   sync.Mutex
+	memDedupKeys map[string]time.Time
 }
+
+var memDedupMaxKeys = 10000
 
 // NewWebhook returns a Webhook alerter. dedupWindow is the per-(kind,
 // subject) suppression window; pass 0 to disable dedup.
@@ -167,6 +188,9 @@ func (w *Webhook) Notify(ctx context.Context, kind Kind, sev Severity, message s
 // persist appends to the Redis-backed alert history (LPUSH + LTRIM). Best-
 // effort: failures are logged but never propagate.
 func (w *Webhook) persist(ctx context.Context, e Entry) {
+	if w.rdb == nil {
+		return
+	}
 	raw, err := json.Marshal(e)
 	if err != nil {
 		w.log.Error("alert persist marshal", zap.Error(err))
@@ -276,6 +300,9 @@ func subject(details map[string]any) string {
 // backlog) carry no subject, so they keep the bare key and the
 // one-per-window behaviour the dedup was built for.
 func (w *Webhook) claimDedup(ctx context.Context, kind Kind, details map[string]any) bool {
+	if w.rdb == nil {
+		return w.claimMemoryDedup(kind, details)
+	}
 	key := "alert:dedup:" + string(kind) + subject(details)
 	ok, err := w.rdb.SetNX(ctx, key, "1", w.dedupWindow).Result()
 	if err != nil {
@@ -284,6 +311,36 @@ func (w *Webhook) claimDedup(ctx context.Context, kind Kind, details map[string]
 		return true
 	}
 	return ok
+}
+
+func (w *Webhook) claimMemoryDedup(kind Kind, details map[string]any) bool {
+	key := string(kind) + subject(details)
+	now := time.Now()
+	w.memDedupMu.Lock()
+	defer w.memDedupMu.Unlock()
+	for k, expires := range w.memDedupKeys {
+		if now.After(expires) {
+			delete(w.memDedupKeys, k)
+		}
+	}
+	if _, held := w.memDedupKeys[key]; held {
+		return false
+	}
+	if w.memDedupKeys == nil {
+		w.memDedupKeys = map[string]time.Time{}
+	}
+	if len(w.memDedupKeys) >= memDedupMaxKeys {
+		oldest := ""
+		var oldestAt time.Time
+		for k, expires := range w.memDedupKeys {
+			if oldest == "" || expires.Before(oldestAt) {
+				oldest, oldestAt = k, expires
+			}
+		}
+		delete(w.memDedupKeys, oldest)
+	}
+	w.memDedupKeys[key] = now.Add(w.dedupWindow)
+	return true
 }
 
 func (w *Webhook) dispatch(p payload) {

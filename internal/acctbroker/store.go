@@ -1,0 +1,282 @@
+package acctbroker
+
+import (
+	"context"
+
+	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
+)
+
+type ListingState string
+
+type SnapshotSize struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	CPU    int64  `json:"cpu"`
+	MemGB  int64  `json:"mem"`
+	DiskGB int64  `json:"disk"`
+}
+
+const (
+	ListingPending   ListingState = "pending"
+	ListingListed    ListingState = "listed"
+	ListingSuspended ListingState = "suspended"
+	ListingRemoved   ListingState = "removed"
+)
+
+type OrderState string
+
+const (
+	OrderPlacing   OrderState = "placing"
+	OrderOpen      OrderState = "open"
+	OrderClosed    OrderState = "closed"
+	OrderAbandoned OrderState = "abandoned"
+)
+
+type Listing struct {
+	AppID         string
+	URL           string
+	Registry      string
+	Payout        string
+	ChainID       int64
+	Owner         string
+	Nonce         string
+	ExpiresAt     int64
+	State         ListingState
+	Rate          appauth.Rate
+	SealedOnly    bool
+	BrokerAppID   string
+	FirstListedAt int64
+	CreatedAt     int64
+	UpdatedAt     int64
+	RefreshNote   string
+}
+
+type Order struct {
+	ID            string
+	ProviderAppID string
+	SandboxID     string
+	AccountID     string
+	PrincipalID   string
+	KeyID         string
+	CPU           int64
+	MemGB         int64
+	DiskGB        int64
+	Rate          appauth.Rate
+	State         OrderState
+	CreatedAt     int64
+	UpdatedAt     int64
+	OpenedAt      int64
+	ClosedAt      int64
+	StopCount     int64
+	StartedAt     int64
+}
+
+type OrderWindowKey struct {
+	ProviderAppID string
+	SandboxID     string
+}
+
+type OrderWindow struct {
+	ProviderAppID string
+	SandboxID     string
+	WindowStart   int64
+	RunSecs       int64
+	RanSince      bool
+}
+
+type UsageItem struct {
+	SandboxID string `json:"sandbox_id"`
+	OrderID   string `json:"order_id"`
+	AccountID string `json:"account_id"`
+	CPU       int64  `json:"cpu"`
+	MemGB     int64  `json:"mem_gb"`
+	DiskGB    int64  `json:"disk_gb"`
+	RunSecs   int64  `json:"run_secs"`
+	Present   bool   `json:"present"`
+	Closed    bool   `json:"closed"`
+}
+
+type UsageReport struct {
+	WindowStart int64       `json:"window_start"`
+	WindowEnd   int64       `json:"window_end"`
+	Items       []UsageItem `json:"items"`
+}
+
+type ItemAnswer struct {
+	Verdict string `json:"verdict"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type AccountItem struct {
+	EventID        string `json:"event_id"`
+	WindowStart    int64  `json:"window_start"`
+	WindowEnd      int64  `json:"window_end"`
+	AccountID      string `json:"account_id"`
+	PrincipalID    string `json:"principal_id"`
+	KeyID          string `json:"key_id"`
+	SKU            string `json:"sku"`
+	Unit           string `json:"unit"`
+	QuantityMicros int64  `json:"quantity_micros"`
+	RateMicros     int64  `json:"rate_micros"`
+	AmountMicros   int64  `json:"amount_micros"`
+	ProviderMicros int64  `json:"provider_micros"`
+	ProviderID     string `json:"provider_id"`
+	Resource       string `json:"resource"`
+}
+
+type ProviderDelete struct {
+	ID            int64
+	OrderID       string
+	ProviderAppID string
+	SandboxID     string
+	Attempts      int64
+	CreatedAt     int64
+	NextTryAt     int64
+	Done          bool
+}
+
+type PlacingForward struct {
+	OrderID       string
+	ProviderAppID string
+	ForwardBody   []byte
+	Payload       []byte
+	UpdatedAt     int64
+}
+
+type TripleVerdict struct {
+	AccountID   string
+	PrincipalID string
+	KeyID       string
+	Serve       bool
+	Reason      string
+	RefreshedAt int64
+}
+
+func (t TripleVerdict) sameTriple(o TripleVerdict) bool {
+	return t.AccountID == o.AccountID && t.PrincipalID == o.PrincipalID && t.KeyID == o.KeyID
+}
+
+func eventNamesTriple(ev AccountEvent, t TripleVerdict) bool {
+	if ev.AccountID != "" && ev.AccountID != t.AccountID {
+		return false
+	}
+	if ev.PrincipalID != "" && ev.PrincipalID != t.PrincipalID {
+		return false
+	}
+	if ev.KeyID != "" && ev.KeyID != t.KeyID {
+		return false
+	}
+	return true
+}
+
+type OutboxEntry struct {
+	Seq           int64
+	ProviderAppID string
+	SandboxID     string
+	WindowStart   int64
+	AccountID     string
+	Items         []AccountItem
+	Attempts      int64
+}
+
+// OutboxPlace is a place in the line of an account's waiting windows, which are sent by their minute.
+type OutboxPlace struct {
+	WindowStart int64
+	Seq         int64
+}
+
+type AccountBacklog struct {
+	AccountID string
+	Oldest    int64 // the oldest minute that is still taken; 0: none
+	TooOld    bool  // has minutes that are not taken any more
+}
+
+type SentOutbox struct {
+	Seq        int64
+	RefusedIDs []string
+}
+
+type WaitingCharges struct {
+	Accounts int64
+	Minutes  int64
+	Oldest   int64
+}
+
+var orderStateRank = map[OrderState]int{
+	OrderPlacing:   0,
+	OrderOpen:      1,
+	OrderAbandoned: 1,
+	OrderClosed:    2,
+}
+
+func StateMovesForward(from, to OrderState) bool {
+	return orderStateRank[to] > orderStateRank[from]
+}
+
+type Store interface {
+	Migrate() error
+	UpsertListing(ctx context.Context, l *Listing) error
+	SetListingState(ctx context.Context, appID string, state ListingState) error
+	SetListingRefreshNote(ctx context.Context, appID string, note string) error
+	UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error)
+	UpdateListingOutcome(ctx context.Context, appID, nonce string, state ListingState, note string, updatedAt int64) (bool, error)
+	UpdateListingNote(ctx context.Context, appID, nonce string, note string) error
+	GetListing(ctx context.Context, appID string) (*Listing, error)
+	ListListings(ctx context.Context) ([]Listing, error)
+	ConsumeListingNonce(ctx context.Context, nonce string, expiresAt int64) (bool, error)
+	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error)
+	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
+	CreateOrder(ctx context.Context, o *Order) error
+	PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error
+	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate) error
+	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
+	GetOrder(ctx context.Context, id string) (*Order, error)
+	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
+	StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict) (bool, error)
+	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
+	UndoStart(ctx context.Context, before *Order, startedAt, now int64) error
+	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
+	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
+	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error
+	ListPlacingForwards(ctx context.Context) ([]PlacingForward, error)
+	StuckPlacingOrders(ctx context.Context, olderThan, now int64, limit int) ([]Order, error)
+	DeletePlacingForward(ctx context.Context, orderID string) error
+	SweepStrayPlacingForwards(ctx context.Context) error
+	ClaimOrderWork(ctx context.Context, orderID string, heldUntil int64, now int64) (bool, error)
+	ReleaseOrderWork(ctx context.Context, orderID string) error
+	EnqueueProviderDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) error
+	OpenOrderHoldingSandbox(ctx context.Context, providerAppID, sandboxID, exceptOrderID string) (string, error)
+	ProviderDeletesQueuedForOrder(ctx context.Context, orderID string) (int64, error)
+	DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error)
+	SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error
+	FinishProviderDelete(ctx context.Context, id int64) error
+	NotifyProviderDeleteAlerted(ctx context.Context, id int64) error
+	ProviderDeletePayload(ctx context.Context, id int64) ([]byte, error)
+	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
+	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error)
+	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error)
+	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
+	PendingOutboxAccounts(ctx context.Context, taken int64) ([]AccountBacklog, error)
+	PendingOutboxForAccount(ctx context.Context, accountID string, after OutboxPlace, before int64, limit int) ([]OutboxEntry, error)
+	MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error
+	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
+	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
+	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
+	OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error)
+	OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error)
+	AbandonPlacing(ctx context.Context, orderID string, now int64) error
+	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
+	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error)
+	PendingDeleteForAccount(ctx context.Context, accountID, sandboxID string) (bool, error)
+	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
+	SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error
+	KeyUnusable(ctx context.Context, keyID string) (bool, error)
+	FeedCursor(ctx context.Context) (string, error)
+	SetFeedCursor(ctx context.Context, cursor string) error
+	CleanOldRows(ctx context.Context, usageKeepDays int, now int64) (int64, error)
+}
+
+type QueryCounter interface {
+	QueryCountReset()
+	QueryCount() int64
+}

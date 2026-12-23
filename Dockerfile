@@ -8,6 +8,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath ${BUILD_TAGS:+-tags $BUILD_TAGS} -o billing ./cmd/billing/
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o broker  ./cmd/broker/
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o acctbroker ./cmd/acctbroker/
 
 # ── sandbox ────────────────────────────────────────────────────────────────────
 FROM alpine:3.19 AS sandbox
@@ -22,3 +23,13 @@ RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /app/broker .
 ENTRYPOINT ["./broker"]
+
+# ── acctbroker ─────────────────────────────────────────────────────────────────
+FROM alpine:3.19 AS acctbroker
+RUN apk add --no-cache ca-certificates tzdata
+RUN mkdir -p /data && chown -R nobody:nogroup /data
+ENV DB_PATH=/data/acctbroker.db
+WORKDIR /app
+COPY --from=builder /app/acctbroker .
+USER nobody
+ENTRYPOINT ["./acctbroker"]
