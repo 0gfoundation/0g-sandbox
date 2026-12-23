@@ -133,6 +133,8 @@ func TestOnBehalfOfIsRefusedWhereItMeansNothing(t *testing.T) {
 		{http.MethodGet, "/api/sandbox/sbx-1" + q, ""},
 		{http.MethodDelete, "/api/sandbox/sbx-1" + q, ""},
 		{http.MethodPost, "/api/sandbox/sbx-1/ssh-access" + q, ""},
+		{http.MethodPost, "/api/sandbox/sbx-1/ssh-access" + q + ";", ""},
+		{http.MethodPost, "/api/sandbox/sbx-1/ssh-access?on_behalf_of=%zz", ""},
 		{http.MethodGet, "/api/sandbox?on_behalf_of=" + appAddr + ";x", ""},
 	} {
 		code, body := g2Call(t, f, ask.method, ask.path, nil, g2Sign(t, f, ask.method, ask.path, nil, f.key, ask.resource, nil))

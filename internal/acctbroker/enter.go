@@ -217,8 +217,7 @@ func (p sshParts) command() string {
 }
 
 func (b *Broker) serveSSHAccess(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Has("on_behalf_of") {
-		badField("on_behalf_of").write(w)
+	if !forItself(w, r) {
 		return
 	}
 	uc, msg, ok := b.authenticateMessage(w, r)
