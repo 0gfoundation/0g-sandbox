@@ -140,13 +140,13 @@ func TestToolboxForwardsAsTheUserWroteIt(t *testing.T) {
 	clientBody := `{"command":"echo hi"}`
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
 		t.Run(method, func(t *testing.T) {
-			path := "/api/toolbox/" + sbx + "/toolbox/process/execute?stream=1&x=a%20b"
+			path := "/api/toolbox/" + sbx + "/toolbox/process/a%7Eb/execute?stream=1&x=a%20b"
 			rec, _ := enterDo(t, f, method, path, []byte(clientBody), f.signUserReq(t, method, path, []byte(clientBody), f.key))
 			if rec.Code != 218 {
 				t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 			}
 			m := toolboxEcho(t, rec.Body.Bytes())
-			if m["method"] != method || m["path"] != "/api/toolbox/"+sbx+"/toolbox/process/execute" || m["query"] != "stream=1&x=a%20b" {
+			if m["method"] != method || m["path"] != "/api/toolbox/"+sbx+"/toolbox/process/a%7Eb/execute" || m["query"] != "stream=1&x=a%20b" {
 				t.Fatalf("forwarded %v", m)
 			}
 			if method != http.MethodGet && m["body"] != clientBody {
