@@ -93,6 +93,9 @@ type fakeProviderServer struct {
 	snapshots      atomic.Value
 	snapshotHits   atomic.Int64
 	answerEnv      atomic.Value
+	sshAnswers     atomic.Value
+	enterGate      atomic.Value
+	toolboxSeen    atomic.Value
 }
 
 const defaultProviderSnapshots = `[{"name":"agentdna-base","state":"active","cpu":2,"mem":4,"disk":10}]`
@@ -209,6 +212,27 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 	}
 	if r.URL.Path == "/api/sandbox/list-all" {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/ssh-access") && r.Method == http.MethodPost {
+		if gate, ok := p.enterGate.Load().(chan struct{}); ok {
+			<-gate
+		}
+		if raw, ok := p.sshAnswers.Load().([]byte); ok {
+			if len(raw) == 0 || raw[0] == '!' {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			if raw[0] == '?' {
+				w.Write([]byte("not-json"))
+				return
+			}
+			w.Write(raw)
+			return
+		}
+		w.Write([]byte(`{"token":"tok-default","expiresAt":"2030-01-01T00:00:00Z","sshCommand":"ssh tok-default@host-1.example.com"}`))
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodDelete {

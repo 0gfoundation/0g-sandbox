@@ -32,59 +32,72 @@ type walletMessage struct {
 }
 
 func (b *Broker) AuthenticateUser(req *http.Request, body []byte) (common.Address, []byte, error) {
+	addr, m, err := b.verifyWallet(req)
+	if err != nil {
+		return common.Address{}, nil, err
+	}
+	if !walletBodyMatches(m, body) {
+		return common.Address{}, nil, ErrUserAuth
+	}
+	return addr, m.Payload, nil
+}
+
+func walletBodyMatches(m walletMessage, body []byte) bool {
+	return strings.EqualFold(strings.TrimPrefix(m.BodySHA256, "0x"), appauth.BodySum(body))
+}
+
+func (b *Broker) verifyWallet(req *http.Request) (common.Address, walletMessage, error) {
+	var zero walletMessage
 	if req.Header.Get(appauth.AppIDHeader) != "" && req.Header.Get("X-Wallet-Address") != "" {
-		return common.Address{}, nil, appauth.ErrMixedAuth
+		return common.Address{}, zero, appauth.ErrMixedAuth
 	}
 	wallet := strings.ToLower(req.Header.Get("X-Wallet-Address"))
 	msgB64 := req.Header.Get("X-Signed-Message")
 	sigHex := req.Header.Get("X-Wallet-Signature")
 	if wallet == "" || msgB64 == "" || sigHex == "" {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	raw, err := base64.StdEncoding.DecodeString(msgB64)
 	if err != nil {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	var m walletMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(&m); err != nil {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	if m.BodySHA256 == "" {
-		return common.Address{}, nil, ErrBodyUnbound
+		return common.Address{}, zero, ErrBodyUnbound
 	}
 	if m.Action != req.Method+":"+req.URL.RequestURI() {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	if strings.ToLower(m.Provider) != strings.ToLower(b.SignerAddress.Hex()) {
-		return common.Address{}, nil, ErrWrongProvider
+		return common.Address{}, zero, ErrWrongProvider
 	}
 	now := b.Now().Unix()
 	if m.ExpiresAt <= now || m.ExpiresAt > now+300 {
-		return common.Address{}, nil, ErrUserAuth
-	}
-	if !strings.EqualFold(strings.TrimPrefix(m.BodySHA256, "0x"), appauth.BodySum(body)) {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	sig, err := hex.DecodeString(strings.TrimPrefix(sigHex, "0x"))
 	if err != nil {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	recovered, err := appauth.Recover(raw, sig)
 	if err != nil {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	if strings.ToLower(recovered.Hex()) != wallet {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	if b.userNonces == nil {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
 	fresh, err := b.userNonces.Use(req.Context(), m.Nonce, time.Unix(m.ExpiresAt, 0))
 	if err != nil || !fresh {
-		return common.Address{}, nil, ErrUserAuth
+		return common.Address{}, zero, ErrUserAuth
 	}
-	return common.HexToAddress(wallet), m.Payload, nil
+	return common.HexToAddress(wallet), m, nil
 }
 
 const (
