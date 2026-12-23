@@ -1119,7 +1119,7 @@ func (s *SQLiteStore) ReplaceProviderSnapshots(ctx context.Context, appID string
 }
 
 func (s *SQLiteStore) AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT provider_app_id,name,cpu,mem_gb,disk_gb,image_hash FROM provider_snapshots`)
+	rows, err := s.query(ctx, `SELECT provider_app_id,name,cpu,mem_gb,disk_gb,image_hash FROM provider_snapshots`)
 	if err != nil {
 		return nil, err
 	}

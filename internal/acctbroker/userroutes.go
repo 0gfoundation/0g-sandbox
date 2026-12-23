@@ -139,7 +139,7 @@ const createSizeError = "the create must name a snapshot; size comes from the pr
 
 var refusedCreateFields = map[string]bool{"cpu": true, "mem_gb": true, "disk_gb": true, "memory": true, "disk": true}
 
-var brokerCreateFields = map[string]bool{"provider_app_id": true, "providers": true, "max_rate": true, "size": true, "max_hourly_micros": true}
+var brokerCreateFields = map[string]bool{"provider_app_id": true, "providers": true, "max_rate": true, "size": true, "max_hourly_micros": true, "image_hash": true}
 
 var providerCreateFields = map[string]bool{
 	"snapshot": true, "name": true, "env": true, "labels": true, "sealed": true, "seal_id": true, "publicPorts": true,
@@ -156,13 +156,16 @@ func createFieldCheck(body []byte) (string, bool) {
 			return name, true
 		}
 	}
-	raw, ok := fields["snapshot"]
-	if !ok {
+	raw, hasSnapshot := fields["snapshot"]
+	_, hasImage := fields["image_hash"]
+	if !hasSnapshot && !hasImage {
 		return "snapshot", true
 	}
-	var snap string
-	if err := json.Unmarshal(raw, &snap); err != nil || snap == "" {
-		return "snapshot", true
+	if hasSnapshot {
+		var snap string
+		if err := json.Unmarshal(raw, &snap); err != nil || snap == "" {
+			return "snapshot", true
+		}
 	}
 	if nameRaw, has := fields["name"]; has {
 		var name string
@@ -173,11 +176,44 @@ func createFieldCheck(body []byte) (string, bool) {
 	return "", false
 }
 
-func splitCreateBody(body []byte) (createRequest, []byte, string, error) {
+type splitCreate struct {
+	req    createRequest
+	fields map[string]json.RawMessage
+	order  []string
+}
+
+func (s splitCreate) forwardFor(snapshotName string) []byte {
+	names := s.order
+	if _, ok := s.fields["snapshot"]; !ok {
+		names = append(append([]string{}, s.order...), "snapshot")
+		sort.Strings(names)
+	}
+	var forward bytes.Buffer
+	forward.WriteByte('{')
+	for i, name := range names {
+		if i > 0 {
+			forward.WriteByte(',')
+		}
+		key, _ := json.Marshal(name)
+		forward.Write(key)
+		forward.WriteByte(':')
+		if name == "snapshot" {
+			value, _ := json.Marshal(snapshotName)
+			forward.Write(value)
+			continue
+		}
+		forward.Write(bytes.TrimSpace(s.fields[name]))
+	}
+	forward.WriteByte('}')
+	return forward.Bytes()
+}
+
+func splitCreateBody(body []byte) (splitCreate, string, error) {
+	var split splitCreate
 	var req createRequest
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
-		return req, nil, "", err
+		return split, "", err
 	}
 	brokerPart := map[string]json.RawMessage{}
 	names := make([]string, 0, len(fields))
@@ -188,7 +224,7 @@ func splitCreateBody(body []byte) (createRequest, []byte, string, error) {
 		case providerCreateFields[name]:
 			names = append(names, name)
 		default:
-			return req, nil, name, nil
+			return split, name, nil
 		}
 	}
 	for _, name := range []string{"snapshot", "sealed"} {
@@ -198,10 +234,10 @@ func splitCreateBody(body []byte) (createRequest, []byte, string, error) {
 	}
 	brokerJSON, err := json.Marshal(brokerPart)
 	if err != nil {
-		return req, nil, "", err
+		return split, "", err
 	}
 	if err := strictDecode(brokerJSON, &req); err != nil {
-		return req, nil, "", err
+		return split, "", err
 	}
 	if raw, ok := fields["max_rate"]; ok {
 		var present map[string]json.RawMessage
@@ -213,19 +249,8 @@ func splitCreateBody(body []byte) (createRequest, []byte, string, error) {
 		}
 	}
 	sort.Strings(names)
-	var forward bytes.Buffer
-	forward.WriteByte('{')
-	for i, name := range names {
-		if i > 0 {
-			forward.WriteByte(',')
-		}
-		key, _ := json.Marshal(name)
-		forward.Write(key)
-		forward.WriteByte(':')
-		forward.Write(bytes.TrimSpace(fields[name]))
-	}
-	forward.WriteByte('}')
-	return req, forward.Bytes(), "", nil
+	split = splitCreate{req: req, fields: fields, order: names}
+	return split, "", nil
 }
 
 func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte) ([]byte, int) {
@@ -238,13 +263,14 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	if field, refused := refusedCreateLimit(body); refused {
 		return writeJSON(http.StatusBadRequest, map[string]any{"error": "bad_request", "field": field}), http.StatusBadRequest
 	}
-	req, forwardBody, unknown, err := splitCreateBody(body)
+	split, unknown, err := splitCreateBody(body)
 	if err != nil {
 		return userErrorBody(http.StatusBadRequest, "bad_request", nil), http.StatusBadRequest
 	}
 	if unknown != "" {
 		return writeJSON(http.StatusBadRequest, map[string]any{"error": "field is not accepted in a create", "field": unknown}), http.StatusBadRequest
 	}
+	req := split.req
 	verdict, err := b.Accounts.Verdict(ctx, uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
 	if err != nil {
 		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
@@ -290,6 +316,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			CreatedAt: now, UpdatedAt: now,
 		}
 		sentAt := b.Now().Unix()
+		forwardBody := split.forwardFor(cand.SnapshotName)
 		payload, _ := json.Marshal(map[string]any{
 			"account_id":   uc.key.AccountID,
 			"principal_id": uc.key.PrincipalID,

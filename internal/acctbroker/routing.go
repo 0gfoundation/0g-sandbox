@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"math/rand"
+	"regexp"
 	"sort"
 	"time"
 
@@ -79,9 +80,12 @@ type createRequest struct {
 	Providers       []string      `json:"providers"`
 	MaxRate         *appauth.Rate `json:"max_rate"`
 	MaxHourlyMicros int64         `json:"max_hourly_micros"`
+	ImageHash       string        `json:"image_hash"`
 
 	maxRateNames map[string]bool
 }
+
+var imageHashShape = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 var rateFieldNames = map[string]bool{"cpu_ksec_micros": true, "mem_gb_ksec_micros": true, "disk_gb_kmin_micros": true}
 
@@ -100,6 +104,12 @@ func refusedCreateLimit(body []byte) (string, bool) {
 		var size sizeRequest
 		if json.Unmarshal(raw, &size) != nil || size.CPU <= 0 || size.MemGB <= 0 || size.DiskGB <= 0 {
 			return "size", true
+		}
+	}
+	if raw, ok := fields["image_hash"]; ok {
+		var imageHash string
+		if json.Unmarshal(raw, &imageHash) != nil || !imageHashShape.MatchString(imageHash) {
+			return "image_hash", true
 		}
 	}
 	if raw, ok := fields["providers"]; ok {
@@ -182,9 +192,11 @@ func rawIsNumber(raw []byte) bool {
 
 type candidate struct {
 	Listing
-	CPU    int64
-	MemGB  int64
-	DiskGB int64
+	CPU          int64
+	MemGB        int64
+	DiskGB       int64
+	SnapshotName string
+	ImageHash    string
 }
 
 func (c *candidate) matchesSize() bool {
@@ -248,17 +260,14 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 				continue
 			}
 		}
-		sz, ok := snaps[l.AppID][r.Snapshot]
+		sz, ok := chooseSnapshot(snaps[l.AppID], r, l.Rate)
 		if !ok {
 			counts.Snapshot++
 			continue
 		}
-		cand := candidate{Listing: l, CPU: sz.CPU, MemGB: sz.MemGB, DiskGB: sz.DiskGB}
+		cand := candidate{Listing: l, CPU: sz.CPU, MemGB: sz.MemGB, DiskGB: sz.DiskGB,
+			SnapshotName: sz.Name, ImageHash: sz.ImageHash}
 		if !cand.matchesSize() {
-			counts.Snapshot++
-			continue
-		}
-		if r.Size != nil && (sz.CPU != r.Size.CPU || sz.MemGB != r.Size.MemGB || sz.DiskGB != r.Size.DiskGB) {
 			counts.Snapshot++
 			continue
 		}
@@ -286,6 +295,42 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 }
 
 const triedLastSpan = 10 * time.Minute
+
+func chooseSnapshot(snaps map[string]SnapshotSize, r createRequest, rate appauth.Rate) (SnapshotSize, bool) {
+	names := make([]string, 0, len(snaps))
+	for name := range snaps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var best *SnapshotSize
+	bestCost := int64(0)
+	for _, name := range names {
+		sn := snaps[name]
+		if r.Snapshot != "" && name != r.Snapshot {
+			continue
+		}
+		if r.ImageHash != "" && sn.ImageHash != r.ImageHash {
+			continue
+		}
+		if !validSize(sn.CPU, sn.MemGB, sn.DiskGB) {
+			continue
+		}
+		if r.Size != nil && (sn.CPU != r.Size.CPU || sn.MemGB != r.Size.MemGB || sn.DiskGB != r.Size.DiskGB) {
+			continue
+		}
+		cost := appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &rate)
+		if best != nil && cost >= bestCost {
+			continue
+		}
+		copy := sn
+		best = &copy
+		bestCost = cost
+	}
+	if best == nil {
+		return SnapshotSize{}, false
+	}
+	return *best, true
+}
 
 func (b *Broker) tryLast(appID string) {
 	b.unansweredMu.Lock()
