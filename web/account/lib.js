@@ -213,7 +213,7 @@ export function pausedListings(listings) {
 }
 
 export function sizeLine(s) {
-  return `${s.cpu} vCPU · ${s.mem} GB · ${s.disk} GB`;
+  return `${s.cpu}\u00a0vCPU · ${s.mem}\u00a0GB · ${s.disk}\u00a0GB`;
 }
 
 export function imagesOf(offers) {

@@ -142,8 +142,8 @@ test('offers: one row per image and provider, cheapest first, then image, then p
   const sealed = rows.find((r) => r.appId === '0g-sandbox-provider');
   assert.equal(sealed.sealedOnly, true);
   assert.equal(rows.find((r) => r.appId === 'north-node'), undefined);
-  assert.equal(sizeLine(rows[0]), '1 vCPU · 1 GB · 3 GB');
-  assert.equal(sizeLine(rows.find((r) => r.snapshot === 'agentdna-base-09cf0b57' && r.appId === 'acme-sandbox')), '2 vCPU · 4 GB · 10 GB');
+  assert.equal(sizeLine(rows[0]), '1\u00a0vCPU · 1\u00a0GB · 3\u00a0GB');
+  assert.equal(sizeLine(rows.find((r) => r.snapshot === 'agentdna-base-09cf0b57' && r.appId === 'acme-sandbox')), '2\u00a0vCPU · 4\u00a0GB · 10\u00a0GB');
 });
 
 test('offers: sort ties break by image then provider', () => {
