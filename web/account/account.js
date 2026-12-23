@@ -896,14 +896,13 @@ const agoWords = (at, now) => {
 
 function pendingCard(p, now, releases) {
   const code = String(p.code || '');
-  const approved = releases.some((r) => r.name === code && !r.retired);
   const firstSeen = agoWords(p.first_seen_at, now);
   const apps = p.other_apps ?? [];
   return el('div', { class: 'card' },
     el('h2', {}, el('bdi', { text: p.app_id }), firstSeen.text ? el('span', { class: 'sub' }, ` first seen ${firstSeen.text}`) : null),
     el('p', { class: 'sub' }, linkOrText(p.url), el('span', {}, p.region ? el('span', { class: 'sub' }, ` · ${p.region} (as they say)`) : null)),
     el('dl', {},
-      el('dt', { text: 'Code' }), el('dd', { text: approved ? `${code}, approved` : code || 'not approved' }),
+      el('dt', { text: 'Code' }), el('dd', { text: code ? `${code}, approved` : 'not approved' }),
       el('dt', { text: 'Owner' }), el('dd', {}, copyLine(p.owner)),
       el('dt', { text: 'Prices' }), el('dd', { text: rateLine(p.rate || {}) }),
       el('dt', { text: 'Offers' }), el('dd', {}, el('bdi', { text: (p.snapshots ?? []).map((s) => s.name).join(' · ') || 'none' })),
@@ -939,7 +938,7 @@ function providerRow(p, now, releases) {
       el('bdi', { text: p.app_id })),
     el('span', { class: 'cell', role: 'cell' },
       el('span', { class: `state ${state.tone}` }, el('span', { class: 'dot' }), el('bdi', { text: state.word }))),
-    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: code || 'not approved' })),
+    el('span', { class: 'cell', role: 'cell' }, el('bdi', { text: code ? `${code}, approved` : 'not approved' })),
     el('span', { class: 'cell num', role: 'cell', text: String(p.open_orders ?? 0) }),
     el('span', { class: 'cell', role: 'cell', title: checkin.title }, el('bdi', { text: checkin.text })),
     el('span', { class: 'cell', role: 'cell', title: reported.title }, el('bdi', { text: reported.text })),
