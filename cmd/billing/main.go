@@ -381,6 +381,7 @@ func main() {
 		return owner
 	}
 	var accountCheckin *acctusage.Checkin
+	snapshotDigests := registry.NewDigestCache()
 
 	rpcOrigin := cfg.Chain.RPCURL
 	if u, err := url.Parse(cfg.Chain.RPCURL); err == nil {
@@ -502,17 +503,7 @@ func main() {
 
 	// Public snapshots list — no signing required; snapshots are provider-managed
 	// base images visible to all users.
-	r.GET("/api/snapshots", func(c *gin.Context) {
-		snaps, err := dtona.ListSnapshots(c.Request.Context())
-		if err != nil {
-			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
-			return
-		}
-		if snaps == nil {
-			snaps = []daytona.Snapshot{}
-		}
-		c.JSON(http.StatusOK, snaps)
-	})
+	r.GET("/api/snapshots", snapshotListHandler(dtona, snapshotDigests))
 
 	// Registry images — lists Docker images in the internal registry.
 	// Used by the provider dashboard to populate the snapshot image dropdown.
@@ -1522,9 +1513,49 @@ func (d daytonaBillable) ConfirmGone(ctx context.Context, sandboxID string) bool
 	return classifySandbox(ctx, d.c, sandboxID) == dispositionGone
 }
 
+type snapshotListSource interface {
+	ListSnapshots(ctx context.Context) ([]daytona.Snapshot, error)
+}
+
+type snapshotWithImageHash struct {
+	daytona.Snapshot
+	ImageHash string `json:"image_hash"`
+}
+
+func snapshotListHandler(list snapshotListSource, digests *registry.DigestCache) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		snaps, err := list.ListSnapshots(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
+			return
+		}
+		if snaps == nil {
+			snaps = []daytona.Snapshot{}
+		}
+		refs := make([]string, 0, len(snaps))
+		for _, s := range snaps {
+			if s.State == "active" && s.BuildInfo == nil && s.ImageName != "" {
+				refs = append(refs, s.ImageName)
+			}
+		}
+		hashes := digests.Hashes(c.Request.Context(), refs)
+		out := make([]snapshotWithImageHash, len(snaps))
+		for i := range snaps {
+			s := snaps[i]
+			if s.State == "active" && s.BuildInfo == nil && s.ImageName != "" {
+				out[i] = snapshotWithImageHash{Snapshot: s, ImageHash: hashes[s.ImageName]}
+			} else {
+				out[i] = snapshotWithImageHash{Snapshot: s}
+			}
+		}
+		c.JSON(http.StatusOK, out)
+	}
+}
+
 type wallClock struct{}
 
 func (wallClock) Now() time.Time { return time.Now() }
+
 
 func accountCheckinState(c *acctusage.Checkin) acctusage.CheckinState {
 	if c == nil {

@@ -66,7 +66,7 @@ func serveSnapshots(t *testing.T, lister *fakeSnapshotLister) []map[string]any {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	cache := NewDigestCache()
+	cache := registry.NewDigestCache()
 	cache.PerReadTimeout = 200 * time.Millisecond
 	cache.MaxWait = 500 * time.Millisecond
 	r.GET("/api/snapshots", snapshotListHandler(lister, cache))
@@ -185,13 +185,13 @@ func TestSnapshotListCountsRegistryReads(t *testing.T) {
 	snaps := []daytona.Snapshot{}
 	for i := 1; i <= 40; i++ {
 		ref := fmt.Sprintf("%s/snap/img-%d:1", hangingHost, i)
-		pushImage(t, hangingHost, ref)
+		pushImage(t, ref)
 		snaps = append(snaps, daytona.Snapshot{ID: fmt.Sprintf("id-%d", i), Name: fmt.Sprintf("n-%d", i), ImageName: ref, State: "active"})
 	}
 	lister := &fakeSnapshotLister{snaps: snaps}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	cache := NewDigestCache()
+	cache := registry.NewDigestCache()
 	cache.PerReadTimeout = 2 * time.Second
 	cache.MaxWait = 4 * time.Second
 	r.GET("/api/snapshots", snapshotListHandler(lister, cache))
