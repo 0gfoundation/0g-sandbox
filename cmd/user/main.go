@@ -958,7 +958,7 @@ func runToolbox(args []string) {
 	if err != nil {
 		fatalf("--action: %v", err)
 	}
-	target.RawQuery = strings.ReplaceAll(target.RawQuery, " ", "%20")
+	target.RawQuery = strings.NewReplacer(" ", "%20", "#", "%23").Replace(target.RawQuery)
 	path := target.RequestURI() // as it is sent: what is signed must be the same
 	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), strings.ToUpper(*method), path, *id, []byte(*body))
 

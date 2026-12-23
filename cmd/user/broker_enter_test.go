@@ -46,14 +46,14 @@ func TestCLISignsThePathItSends(t *testing.T) {
 		func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
 	direct := httptest.NewServer(wallet)
 	defer direct.Close()
-	for _, action := range []string{"process/session/my session", "process/session/s1", "files?path=/a b", "files/find?path=/x&pattern=a%26b"} {
+	for _, action := range []string{"process/session/my session", "process/session/s1", "files?path=/a b", "files/find?path=/x&pattern=a%26b", "files?path=/a#b", "process/session/a#b"} {
 		for name, api := range map[string]string{"the broker": f.brokerURL, "a provider's wallet route": direct.URL} {
 			args := []string{"toolbox", "--action", action, "--api", api, "--key", f.keyHex, "--id", f.sandboxID}
 			if out, err := runCLI(t, f, args...); err != nil {
 				t.Errorf("%q at %s: %v %s", action, name, err, out)
 			}
 		}
-		if want := "/api/toolbox/" + f.sandboxID + "/toolbox/" + strings.ReplaceAll(action, " ", "%20"); atProvider != want {
+		if want := "/api/toolbox/" + f.sandboxID + "/toolbox/" + strings.NewReplacer(" ", "%20", "#", "%23").Replace(action); atProvider != want {
 			t.Errorf("the provider was asked for %q, want %q", atProvider, want)
 		}
 	}
