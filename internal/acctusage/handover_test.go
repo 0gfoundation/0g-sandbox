@@ -35,12 +35,18 @@ func newBlockingBroker(t *testing.T) *blockingBroker {
 		bb.bodies = append(bb.bodies, body)
 		bb.mu.Unlock()
 		bb.got <- struct{}{}
-		status := <-bb.release
+		status, open := <-bb.release
+		if !open {
+			return
+		}
 		w.WriteHeader(status)
 		io.WriteString(w, `{"sandboxes":{}}`)
 	})
 	bb.srv = httptest.NewServer(mux)
-	t.Cleanup(bb.srv.Close)
+	t.Cleanup(func() {
+		close(bb.release)
+		bb.srv.Close()
+	})
 	return bb
 }
 
@@ -89,9 +95,6 @@ func newCycleFixture(t *testing.T, brokerURL string) *cycleFixture {
 
 func TestATickThatClosesWhileTheWindowIsInFlightKeepsTheWindowFinal(t *testing.T) {
 	bb := newBlockingBroker(t)
-	for i := 0; i < 8; i++ {
-		bb.release <- http.StatusOK
-	}
 	cf := newCycleFixture(t, bb.srv.URL)
 	if err := cf.ledger.Create(context.Background(), seeded("sb-1")); err != nil {
 		t.Fatal(err)
@@ -117,11 +120,17 @@ func TestATickThatClosesWhileTheWindowIsInFlightKeepsTheWindowFinal(t *testing.T
 		t.Fatal(err)
 	}
 	cf.lister.frames = [][]daytona.Sandbox{{}}
-	cf.clock.t = anchor + 120
 	if err := cf.sampler.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	bb.release <- http.StatusOK
+	select {
+	case err := <-done:
+		t.Fatalf("the report must still wait for its answer while the tick closes the bill, it ended with %v", err)
+	default:
+	}
+	for i := 0; i < 8; i++ {
+		bb.release <- http.StatusOK
+	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -161,14 +170,10 @@ func TestATickThatClosesWhileTheWindowIsInFlightKeepsTheWindowFinal(t *testing.T
 
 func TestALostAnswerResendsTheSameNumbers(t *testing.T) {
 	bb := newBlockingBroker(t)
-	go func() {
-		bb.release <- http.StatusInternalServerError
+	bb.release <- http.StatusInternalServerError
+	for i := 0; i < 4; i++ {
 		bb.release <- http.StatusOK
-		bb.release <- http.StatusOK
-		bb.release <- http.StatusOK
-		bb.release <- http.StatusOK
-	}()
-
+	}
 	cf := newCycleFixture(t, bb.srv.URL)
 	if err := cf.ledger.Create(context.Background(), seeded("sb-1")); err != nil {
 		t.Fatal(err)
