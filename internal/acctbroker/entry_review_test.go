@@ -659,6 +659,25 @@ func TestTheLastAddressAProviderGivesCounts(t *testing.T) {
 	}
 }
 
+func TestStrangersAtTheSameTimeStayWithinTheLimit(t *testing.T) {
+	w := newCheckWorld(t)
+	w.provider(t, "admitted", AdmissionAdmitted)
+	var all sync.WaitGroup
+	for i := range 60 {
+		all.Go(func() {
+			l := &Listing{AppID: fmt.Sprintf("app-%02d", i), State: ListingPending, Admission: AdmissionPending, CreatedAt: int64(i)}
+			if err := w.store.AddStranger(context.Background(), l, 20); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	all.Wait()
+	listings, err := w.store.ListBriefListings(context.Background())
+	if err != nil || len(listings) != 21 {
+		t.Fatalf("%d providers are kept, %v, want the admitted one and 20 strangers", len(listings), err)
+	}
+}
+
 func TestAnAdmissionForTheOwnerOfTodayIsStored(t *testing.T) {
 	f := newAdminWorld(t)
 	f.e4wired(t, "prov-1", true)

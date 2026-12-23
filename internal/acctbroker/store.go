@@ -307,8 +307,7 @@ type Store interface {
 	StopListing(ctx context.Context, appID, by, reason string, at int64) (bool, error)
 	TouchCheckin(ctx context.Context, appID string, at int64) error
 	TouchReport(ctx context.Context, appID string, at int64) error
-	AddListing(ctx context.Context, l *Listing) error
-	MakeRoomForStranger(ctx context.Context, keepAppID string, max int) (string, error)
+	AddStranger(ctx context.Context, l *Listing, max int) error
 	NeverAdmittedAppIDs(ctx context.Context) (map[string]bool, error)
 	DropSilentStrangers(ctx context.Context, silentBefore int64) (int64, error)
 	InsertProviderDecision(ctx context.Context, d Decision) error
@@ -317,7 +316,7 @@ type Store interface {
 	OpenOrderCounts(ctx context.Context) (map[string]int64, error)
 	SetListingRefreshNote(ctx context.Context, appID string, note string) error
 	GetListing(ctx context.Context, appID string) (*Listing, error)
-	ListListings(ctx context.Context) ([]Listing, error)
+	EachListing(ctx context.Context, visit func(Listing)) error
 	GetBriefListing(ctx context.Context, appID string) (*Listing, error)
 	ListBriefListings(ctx context.Context) ([]Listing, error)
 	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error)

@@ -1,7 +1,6 @@
 package acctbroker
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -78,16 +77,7 @@ func (b *Broker) adminRoute(serve func(w http.ResponseWriter, r *http.Request, a
 
 func (b *Broker) serveAdminProviders(w http.ResponseWriter, r *http.Request, _ string, _ []byte) {
 	ctx := r.Context()
-	listings, err := b.Store.ListBriefListings(ctx)
-	if err == nil {
-		slices.SortStableFunc(listings, func(x, y Listing) int {
-			return cmp.Or(cmp.Compare(waitsLast(x), waitsLast(y)), strings.Compare(x.AppID, y.AppID))
-		})
-	}
-	var providers []map[string]any
-	if err == nil {
-		providers, err = b.adminEntries(ctx, listings)
-	}
+	providers, err := b.adminEntries(ctx, func(visit func(Listing)) error { return b.Store.EachListing(ctx, visit) })
 	if err != nil {
 		zap.L().Error("could not read the providers for an admin", zap.Error(err))
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
@@ -113,16 +103,9 @@ func (b *Broker) serveAdminProviders(w http.ResponseWriter, r *http.Request, _ s
 	}))
 }
 
-func waitsLast(l Listing) int {
-	if l.State == ListingPending {
-		return 0
-	}
-	return 1
-}
-
-// adminEntries is all the broker knows about these providers. What each has
-// started is read one after the other: it can be long.
-func (b *Broker) adminEntries(ctx context.Context, briefs []Listing) ([]map[string]any, error) {
+// adminEntries is all the broker knows about the providers that each hands over,
+// those that wait for the admin first.
+func (b *Broker) adminEntries(ctx context.Context, each func(visit func(Listing)) error) ([]map[string]any, error) {
 	snaps, err := b.Store.AllProviderSnapshots(ctx)
 	if err != nil {
 		return nil, err
@@ -135,30 +118,28 @@ func (b *Broker) adminEntries(ctx context.Context, briefs []Listing) ([]map[stri
 	if err != nil {
 		return nil, err
 	}
-	out := []map[string]any{}
-	for _, brief := range briefs {
-		l, err := b.Store.GetListing(ctx, brief.AppID)
-		if isNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
+	waiting, others := []map[string]any{}, []map[string]any{}
+	err = each(func(l Listing) {
 		decided := []map[string]any{}
 		for _, d := range decisions[l.AppID] {
 			decided = append(decided, map[string]any{"at": d.At, "by": d.By, "action": d.Action, "reason": d.Reason, "owner": d.Owner})
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"app_id": l.AppID, "url": l.URL, "state": string(l.State), "note": l.ShownNote(),
 			"owner": l.Owner, "payout": l.Payout, "region": l.Region, "rate": l.Rate, "sealed_only": l.SealedOnly,
 			"code": l.Code, "code_note": l.CodeNote, "running_code": b.runningCodeView(l.RunningCode), "other_apps": l.RunningCode.OtherApps(),
-			"snapshots":     adminSnapshots(*l, snaps[l.AppID]),
+			"snapshots":     adminSnapshots(l, snaps[l.AppID]),
 			"first_seen_at": l.CreatedAt, "last_checkin_at": l.LastCheckinAt, "last_report_at": l.LastReportAt, "checked_at": l.CheckedAt,
 			"open_orders": open[l.AppID], "decisions": decided,
 			"admission": map[string]any{"state": string(l.Admission), "by": l.AdmissionBy, "at": l.AdmissionAt, "reason": l.AdmissionReason},
-		})
-	}
-	return out, nil
+		}
+		if l.State == ListingPending {
+			waiting = append(waiting, entry)
+		} else {
+			others = append(others, entry)
+		}
+	})
+	return append(waiting, others...), err
 }
 
 // adminSnapshots: the admin sees the prices before anybody can order at them.
@@ -200,10 +181,13 @@ func (b *Broker) runningCodeView(running appcode.Running) []map[string]any {
 
 // answerAdminEntry answers with the provider as it is after the decision.
 func (b *Broker) answerAdminEntry(ctx context.Context, w http.ResponseWriter, appID string) {
-	entries, err := b.adminEntries(ctx, []Listing{{AppID: appID}})
-	if err == nil && len(entries) == 0 {
-		err = ErrNotFound
-	}
+	entries, err := b.adminEntries(ctx, func(visit func(Listing)) error {
+		l, err := b.Store.GetListing(ctx, appID)
+		if err == nil {
+			visit(*l)
+		}
+		return err
+	})
 	if err != nil {
 		zap.L().Error("could not read a provider for an admin", zap.String("app", appID), zap.Error(err))
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)

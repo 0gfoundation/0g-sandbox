@@ -843,14 +843,37 @@ func (s *SQLiteStore) StopListing(ctx context.Context, appID, by, reason string,
 	return true, nil
 }
 
-// AddListing stores a provider that checks in for the first time. A row that is
-// there already stays as it is.
-func (s *SQLiteStore) AddListing(ctx context.Context, l *Listing) error {
-	_, err := s.exec(ctx, `INSERT INTO listings
+// AddStranger stores a provider that checks in for the first time; a row that is
+// there already stays as it is. Of more than max that were never admitted, those
+// that have been silent for longest go, unless a sandbox runs there.
+func (s *SQLiteStore) AddStranger(ctx context.Context, l *Listing, max int) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO listings
 		(app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,created_at,updated_at,admission)
 		VALUES (?,?,'','',0,?,'',0,?,0,0,0,0,?,?,?,?) ON CONFLICT(app_id) DO NOTHING`,
-		l.AppID, l.URL, l.Owner, string(l.State), l.BrokerAppID, l.CreatedAt, l.UpdatedAt, string(l.Admission))
-	return err
+		l.AppID, l.URL, l.Owner, string(l.State), l.BrokerAppID, l.CreatedAt, l.UpdatedAt, string(l.Admission)); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM listings WHERE app_id IN (
+		SELECT l.app_id FROM listings l WHERE `+neverAdmittedCond+` AND l.app_id != ?
+		AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=l.app_id AND o.state IN ('placing','open'))
+		ORDER BY l.last_checkin_at, l.created_at, l.app_id
+		LIMIT MAX(0, (SELECT COUNT(*) FROM listings l WHERE `+neverAdmittedCond+`) - ?))`, l.AppID, max)
+	if err != nil {
+		return err
+	}
+	if gone, err := res.RowsAffected(); err != nil {
+		return err
+	} else if gone > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id NOT IN (SELECT app_id FROM listings)`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) TouchCheckin(ctx context.Context, appID string, at int64) error {
@@ -873,46 +896,6 @@ func (s *SQLiteStore) InsertProviderDecision(ctx context.Context, d Decision) er
 		return err
 	}
 	return tx.Commit()
-}
-
-func (s *SQLiteStore) MakeRoomForStranger(ctx context.Context, keepAppID string, max int) (string, error) {
-	var count int64
-	row := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM listings l WHERE l.admission='pending'
-		AND l.app_id != ?
-		AND NOT EXISTS (SELECT 1 FROM provider_decisions d WHERE d.app_id=l.app_id AND d.action='admit')`, keepAppID)
-	if err := row.Scan(&count); err != nil {
-		return "", err
-	}
-	if count < int64(max) {
-		return "", nil
-	}
-	var victim string
-	err := s.db.QueryRowContext(ctx, `SELECT l.app_id FROM listings l WHERE l.admission='pending'
-		AND l.app_id != ?
-		AND NOT EXISTS (SELECT 1 FROM provider_decisions d WHERE d.app_id=l.app_id AND d.action='admit')
-		AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=l.app_id AND o.state IN ('placing','open'))
-		ORDER BY l.last_checkin_at, l.created_at, l.app_id LIMIT 1`, keepAppID).Scan(&victim)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
-		}
-		return "", err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, victim); err != nil {
-		return "", err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM listings WHERE app_id=? AND admission='pending'`, victim); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return victim, nil
 }
 
 const neverAdmittedCond = `l.admission='pending'
@@ -1099,29 +1082,32 @@ func (s *SQLiteStore) getListing(ctx context.Context, cols, appID string) (*List
 	return s.scanListing(rows)
 }
 
-func (s *SQLiteStore) ListListings(ctx context.Context) ([]Listing, error) {
-	return s.listListings(ctx, listingCols)
-}
-
 func (s *SQLiteStore) ListBriefListings(ctx context.Context) ([]Listing, error) {
-	return s.listListings(ctx, briefCols)
+	var out []Listing
+	err := s.eachListing(ctx, briefCols, func(l Listing) { out = append(out, l) })
+	return out, err
 }
 
-func (s *SQLiteStore) listListings(ctx context.Context, cols string) ([]Listing, error) {
+// EachListing hands over one provider after the other, by app id, because what an
+// app has started can be long. visit must not use the store.
+func (s *SQLiteStore) EachListing(ctx context.Context, visit func(Listing)) error {
+	return s.eachListing(ctx, listingCols, visit)
+}
+
+func (s *SQLiteStore) eachListing(ctx context.Context, cols string, visit func(Listing)) error {
 	rows, err := s.query(ctx, `SELECT `+cols+` FROM listings ORDER BY app_id`)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var out []Listing
 	for rows.Next() {
 		l, err := s.scanListing(rows)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, *l)
+		visit(*l)
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at`

@@ -133,11 +133,8 @@ func (b *Broker) acceptCheckin(r *http.Request, appID string, body []byte) (stri
 	}
 	now := b.Now().Unix()
 	if newOwner != "" {
-		if _, err := b.Store.MakeRoomForStranger(ctx, appID, maxNeverAdmitted); err != nil {
-			zap.L().Warn("could not make room for a stranger", zap.String("app", appID), zap.Error(err))
-		}
-		if err := b.Store.AddListing(ctx, &Listing{AppID: appID, URL: sub.URL, Owner: newOwner,
-			State: ListingPending, Admission: AdmissionPending, BrokerAppID: b.AppID, CreatedAt: now, UpdatedAt: now}); err != nil {
+		if err := b.Store.AddStranger(ctx, &Listing{AppID: appID, URL: sub.URL, Owner: newOwner, State: ListingPending,
+			Admission: AdmissionPending, BrokerAppID: b.AppID, CreatedAt: now, UpdatedAt: now}, maxNeverAdmitted); err != nil {
 			zap.L().Error("could not store a new provider", zap.String("app", appID), zap.Error(err))
 			return "", http.StatusInternalServerError
 		}

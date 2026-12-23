@@ -156,7 +156,7 @@ func TestStrangersThatHangHoldUpNobodyElse(t *testing.T) {
 		w.app(t, app, common.HexToAddress("0x"+strings.Repeat("77", 20)))
 		url := "https://" + app + ".example"
 		w.web.infos[url] = goodInfo()
-		if err := w.store.AddListing(context.Background(), &Listing{AppID: app, URL: url, Owner: "0x1", State: ListingPending, Admission: AdmissionPending, CreatedAt: 1, UpdatedAt: 1}); err != nil {
+		if err := w.store.AddStranger(context.Background(), &Listing{AppID: app, URL: url, Owner: "0x1", State: ListingPending, Admission: AdmissionPending, CreatedAt: 1, UpdatedAt: 1}, maxNeverAdmitted); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.store.TouchCheckin(context.Background(), app, w.now.Load()); err != nil {
@@ -300,7 +300,7 @@ func (w *checkWorld) stranger(t *testing.T, app string, lastCheckin int64) {
 	url := "https://" + app + ".example"
 	w.web.infos[url] = goodInfo()
 	l := &Listing{AppID: app, URL: url, Owner: "0x1", State: ListingPending, Admission: AdmissionPending, CreatedAt: 1, UpdatedAt: 1}
-	if err := w.store.AddListing(context.Background(), l); err != nil {
+	if err := w.store.AddStranger(context.Background(), l, maxNeverAdmitted); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.store.TouchCheckin(context.Background(), app, lastCheckin); err != nil {
