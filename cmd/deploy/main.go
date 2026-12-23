@@ -1,15 +1,16 @@
 // cmd/deploy/main.go — deploys the SandboxServing beacon-proxy stack.
 //
 // Three-step deploy:
-//   1. Deploy SandboxServing implementation (no constructor args)
-//   2. Deploy UpgradeableBeacon(impl, deployer) — beacon owns the upgrade key
-//   3. Deploy BeaconProxy(beacon, initialize(tappRegistry)) — stable address
+//  1. Deploy SandboxServing implementation (no constructor args)
+//  2. Deploy UpgradeableBeacon(impl, deployer) — beacon owns the upgrade key
+//  3. Deploy BeaconProxy(beacon, initialize(tappRegistry)) — stable address
 //
 // Prerequisite: TappRegistry must already be deployed on the target chain.
 // Pass its address via --tapp.
 //
 // Usage:
-//   go run ./cmd/deploy/ --rpc <url> --key <hex> --chain-id <id> --tapp 0x<addr>
+//
+//	go run ./cmd/deploy/ --rpc <url> --key <hex> --chain-id <id> --tapp 0x<addr>
 package main
 
 import (
@@ -33,10 +34,10 @@ import (
 )
 
 func main() {
-	rpcURL  := flag.String("rpc",      "https://evmrpc-testnet.0g.ai", "EVM RPC endpoint")
-	keyHex  := flag.String("key",      "",    "deployer private key (hex, with or without 0x)")
-	chainID := flag.Int64("chain-id",  16602, "chain ID")
-	tappHex := flag.String("tapp",     "",    "TappRegistry contract address (required)")
+	rpcURL := flag.String("rpc", "https://evmrpc-testnet.0g.ai", "EVM RPC endpoint")
+	keyHex := flag.String("key", "", "deployer private key (hex, with or without 0x)")
+	chainID := flag.Int64("chain-id", 16602, "chain ID")
+	tappHex := flag.String("tapp", "", "TappRegistry contract address (required)")
 	flag.Parse()
 
 	if *keyHex == "" {

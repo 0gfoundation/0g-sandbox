@@ -104,24 +104,24 @@ type Decision struct {
 }
 
 type CheckWrite struct {
-	URL         string
-	Owner       string
-	Payout      string
-	Region      string
-	Rate        appauth.Rate
-	SealedOnly  bool
-	BrokerAppID string
-	Code        string
-	CodeNote    string
+	URL          string
+	Owner        string
+	Payout       string
+	Region       string
+	Rate         appauth.Rate
+	SealedOnly   bool
+	BrokerAppID  string
+	Code         string
+	CodeNote     string
 	CodeApproved bool
-	RunningCode appcode.Running
-	CodeReadAt  int64
-	Snaps       []SnapshotSize
-	Note        string
-	State       ListingState
-	Suspended   bool
-	Admission   ListingAdmission
-	CheckedAt   int64
+	RunningCode  appcode.Running
+	CodeReadAt   int64
+	Snaps        []SnapshotSize
+	Note         string
+	State        ListingState
+	Suspended    bool
+	Admission    ListingAdmission
+	CheckedAt    int64
 }
 
 type Order struct {

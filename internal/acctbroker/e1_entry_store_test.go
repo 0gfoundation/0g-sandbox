@@ -280,7 +280,7 @@ func TestAdmissionSurvivesRestart(t *testing.T) {
 	if applied {
 		t.Fatal("admitting an admitted provider must change nothing")
 	}
-	
+
 	ds, err := s2.ProviderDecisions(ctx, "prov-1", 20)
 	if err != nil {
 		t.Fatal(err)

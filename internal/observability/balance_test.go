@@ -43,8 +43,8 @@ type capturedAlert struct {
 }
 
 type recordingAlerter struct {
-	mu      sync.Mutex
-	alerts  []capturedAlert
+	mu     sync.Mutex
+	alerts []capturedAlert
 }
 
 func (r *recordingAlerter) Notify(_ context.Context, k alert.Kind, s alert.Severity, m string, d map[string]any) {

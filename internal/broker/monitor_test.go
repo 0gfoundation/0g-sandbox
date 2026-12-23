@@ -18,11 +18,11 @@ import (
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
 type mockBalanceChecker struct {
-	mu       sync.Mutex
-	calls    []balanceBatchCall // recorded calls
-	balances map[string][]*big.Int // provider hex → balances (ordered by users slice)
-	unregistered map[string]bool   // provider hex → service removed on-chain
-	err      error
+	mu           sync.Mutex
+	calls        []balanceBatchCall    // recorded calls
+	balances     map[string][]*big.Int // provider hex → balances (ordered by users slice)
+	unregistered map[string]bool       // provider hex → service removed on-chain
+	err          error
 }
 
 type balanceBatchCall struct {

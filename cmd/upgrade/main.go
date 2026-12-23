@@ -2,9 +2,9 @@
 // and pointing the UpgradeableBeacon at it.
 //
 // Because all state lives in the BeaconProxy, upgrading is:
-//   1. Deploy a new SandboxServing implementation (no constructor args)
-//   2. Call beacon.upgradeTo(newImpl)
-//   3. Verify beacon.implementation() == newImpl
+//  1. Deploy a new SandboxServing implementation (no constructor args)
+//  2. Call beacon.upgradeTo(newImpl)
+//  3. Verify beacon.implementation() == newImpl
 //
 // The proxy address is UNCHANGED — no .env update needed.
 // No user re-acknowledgement required. State is fully preserved.
@@ -43,11 +43,11 @@ import (
 var beaconSlot = common.HexToHash("0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50")
 
 func main() {
-	rpcURL   := flag.String("rpc",      "https://evmrpc-testnet.0g.ai", "EVM RPC endpoint")
-	keyHex   := flag.String("key",      "", "deployer/owner private key (hex)")
-	chainID  := flag.Int64("chain-id",  16602, "chain ID")
-	proxyHex := flag.String("proxy",    "", "BeaconProxy address (beacon derived automatically)")
-	beaconHex := flag.String("beacon",  "", "UpgradeableBeacon address (alternative to --proxy)")
+	rpcURL := flag.String("rpc", "https://evmrpc-testnet.0g.ai", "EVM RPC endpoint")
+	keyHex := flag.String("key", "", "deployer/owner private key (hex)")
+	chainID := flag.Int64("chain-id", 16602, "chain ID")
+	proxyHex := flag.String("proxy", "", "BeaconProxy address (beacon derived automatically)")
+	beaconHex := flag.String("beacon", "", "UpgradeableBeacon address (alternative to --proxy)")
 	flag.Parse()
 
 	if *keyHex == "" {
@@ -112,7 +112,9 @@ func main() {
 		os.Exit(1)
 	}
 	var artifact struct {
-		Bytecode struct{ Object string `json:"object"` } `json:"bytecode"`
+		Bytecode struct {
+			Object string `json:"object"`
+		} `json:"bytecode"`
 	}
 	if err := json.Unmarshal(raw, &artifact); err != nil {
 		fmt.Fprintf(os.Stderr, "parse artifact: %v\n", err)

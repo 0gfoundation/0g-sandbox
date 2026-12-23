@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	codeGrace       = 10 * time.Minute
+	codeGrace         = 10 * time.Minute
 	suspendAfterFails = 3
 )
 

@@ -83,7 +83,7 @@ func hashVoucher(v *SandboxVoucher, chainID *big.Int, contractAddr common.Addres
 	// structHash = keccak256(typeHash || abi.encode(fields))
 	encoded := make([]byte, 6*32)
 	copy(encoded[0:32], voucherTypeHash[:])
-	copy(encoded[44:64], v.User.Bytes())    // padded address
+	copy(encoded[44:64], v.User.Bytes()) // padded address
 	copy(encoded[76:96], v.Provider.Bytes())
 	copy(encoded[96:128], v.UsageHash[:])
 	v.Nonce.FillBytes(encoded[128:160])

@@ -69,7 +69,7 @@ func e3Insert(t *testing.T, f *e2Fixture, app string, mut ...func(*Listing)) Lis
 	url := "https://" + app + ".example"
 	owner := strings.ToLower(f.owners.owners[app].Hex())
 	l := &Listing{AppID: app, URL: url, Owner: owner, BrokerAppID: "broker-1",
-		Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+		Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
 		FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1, AdmissionOwner: owner,
 		RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1}
 	for _, m := range mut {
@@ -161,10 +161,10 @@ func TestRefreshSuspendsEachDefiniteFailureAtOnce(t *testing.T) {
 
 func TestRefreshPassingFailuresThreeStrikesThenRecovery(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		fail  func(f *e2Fixture)
-		fix   func(f *e2Fixture)
-		note  string
+		name string
+		fail func(f *e2Fixture)
+		fix  func(f *e2Fixture)
+		note string
 	}{
 		{"identity", func(f *e2Fixture) { f.res.fail = true },
 			func(f *e2Fixture) { f.res.fail = false }, noteIdentityFailed},
@@ -360,7 +360,7 @@ func TestRefreshChecksAdmittedDespiteHangingStrangers(t *testing.T) {
 		f.res.signers[app] = common.HexToAddress("0x" + strings.Repeat("77", 20))
 		f.owners.owners[app] = common.HexToAddress("0x" + strings.Repeat("77", 20))
 		l := &Listing{AppID: app, URL: url, Owner: "0x" + strings.Repeat("77", 20), BrokerAppID: "broker-1",
-			Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+			Rate:        appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
 			RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1,
 			CreatedAt: 1, UpdatedAt: 1, LastCheckinAt: time.Now().Unix()}
 		if err := f.store.UpsertListing(ctx, l); err != nil {
@@ -400,7 +400,12 @@ func TestRefreshDropsSilentStrangers(t *testing.T) {
 	ctx := context.Background()
 	week := time.Now().Add(-8 * 24 * time.Hour).Unix()
 	fresh := time.Now().Unix()
-	rows := []struct{ app string; checkin int64; admitted bool; orders bool }{
+	rows := []struct {
+		app      string
+		checkin  int64
+		admitted bool
+		orders   bool
+	}{
 		{"silent", week, false, false},
 		{"silent-kept", week, false, true},
 		{"silent-admitted", week, true, false},

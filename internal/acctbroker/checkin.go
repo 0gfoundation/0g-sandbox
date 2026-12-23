@@ -27,8 +27,8 @@ const (
 )
 
 var (
-	checkTotalLimit   = 30 * time.Second
-	strangerLaneLimit = 4
+	checkTotalLimit          = 30 * time.Second
+	strangerLaneLimit        = 4
 	strangerRefusalMaxMemory = 1000
 	strangerRefusalTTL       = time.Minute
 	maxNeverAdmitted         = 200
