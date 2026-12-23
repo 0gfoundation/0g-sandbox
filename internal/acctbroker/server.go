@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
@@ -28,6 +29,8 @@ type ProviderInfo struct {
 	BrokerAppID string
 	Rate        appauth.Rate
 	SealedOnly  bool
+	Payout      string
+	Region      string
 }
 
 type InfoClient interface {
@@ -255,6 +258,11 @@ type Broker struct {
 	ProviderGateway     ProviderGateway
 	ReportItemsPerCall  int
 	ReportCallsAtOnce   int
+	CodeReader          CodeReader
+	Approved            *appcode.List
+	CodeUnchecked       bool
+	AutoAdmit           bool
+	AdminAddresses      []common.Address
 	userNonces          appauth.NonceStore
 	appNonces           appauth.NonceStore
 	orderIDs            func() string
