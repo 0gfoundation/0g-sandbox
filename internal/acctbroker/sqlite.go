@@ -664,7 +664,7 @@ func (s *SQLiteStore) SetListingRefreshNote(ctx context.Context, appID string, n
 }
 
 func (s *SQLiteStore) SetListingState(ctx context.Context, appID string, state ListingState) error {
-	_, err := s.exec(ctx, `UPDATE listings SET state=?, updated_at=strftime('%s','now') WHERE app_id=?`, string(state), appID)
+	_, err := s.exec(ctx, `UPDATE listings SET state=?, updated_at=strftime('%s','now'), version=version+1 WHERE app_id=?`, string(state), appID)
 	return err
 }
 
@@ -780,7 +780,7 @@ func (s *SQLiteStore) WriteCheck(ctx context.Context, appID string, fromVersion 
 		first_listed_at=CASE WHEN ?='listed' AND first_listed_at=0 THEN ? ELSE first_listed_at END,
 		version=version+1,
 		admission=CASE WHEN ?='' THEN admission ELSE ? END
-		WHERE app_id=? AND version=?`,
+		WHERE app_id=? AND version=? AND state!='removed'`,
 		w.URL, w.Owner, w.Payout, w.Region, w.Rate.CPUKSecMicros, w.Rate.MemGBKSecMicros, w.Rate.DiskGBKMinMicros,
 		boolInt(w.SealedOnly), w.BrokerAppID, w.Code, w.CodeNote, boolInt(w.CodeApproved), string(running), w.CodeReadAt,
 		w.Note, string(w.State), boolInt(w.Suspended), w.CheckedAt, w.CheckedAt,
@@ -934,6 +934,69 @@ func (s *SQLiteStore) MakeRoomForStranger(ctx context.Context, keepAppID string,
 		return "", err
 	}
 	return victim, nil
+}
+
+const neverAdmittedCond = `l.admission='pending'
+	AND NOT EXISTS (SELECT 1 FROM provider_decisions d WHERE d.app_id=l.app_id AND d.action='admit')`
+
+func (s *SQLiteStore) NeverAdmittedAppIDs(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.query(ctx, `SELECT l.app_id FROM listings l WHERE `+neverAdmittedCond)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var appID string
+		if err := rows.Scan(&appID); err != nil {
+			return nil, err
+		}
+		out[appID] = true
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) DropSilentStrangers(ctx context.Context, silentBefore int64) (int64, error) {
+	victims := []string{}
+	rows, err := s.query(ctx, `SELECT l.app_id FROM listings l WHERE `+neverAdmittedCond+`
+		AND l.last_checkin_at > 0 AND l.last_checkin_at < ?
+		AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.provider_app_id=l.app_id AND o.state IN ('placing','open'))`,
+		silentBefore)
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		var appID string
+		if err := rows.Scan(&appID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		victims = append(victims, appID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(victims) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, appID := range victims {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM provider_snapshots WHERE provider_app_id=?`, appID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM listings WHERE app_id=? AND admission='pending'`, appID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(len(victims)), nil
 }
 
 func (s *SQLiteStore) ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error) {

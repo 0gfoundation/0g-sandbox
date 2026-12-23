@@ -295,6 +295,8 @@ type Store interface {
 	TouchCheckin(ctx context.Context, appID string, at int64) error
 	TouchReport(ctx context.Context, appID string, at int64) error
 	MakeRoomForStranger(ctx context.Context, keepAppID string, max int) (string, error)
+	NeverAdmittedAppIDs(ctx context.Context) (map[string]bool, error)
+	DropSilentStrangers(ctx context.Context, silentBefore int64) (int64, error)
 	InsertProviderDecision(ctx context.Context, d Decision) error
 	ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error)
 	SetListingState(ctx context.Context, appID string, state ListingState) error

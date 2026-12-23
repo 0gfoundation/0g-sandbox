@@ -107,6 +107,8 @@ func newR7bListingsFixture(t *testing.T) *r7bListingsFixture {
 		}},
 	}
 	br.ownerCacheTTL = 0
+	br.Approved = e2ApprovedList(t)
+	br.CodeReader = &e2Code{running: e2RunningGood()}
 	for _, s := range servers {
 		l := &Listing{AppID: s.appID, URL: s.url, Registry: br.Registry, ChainID: br.ChainID,
 			Owner: strings.ToLower(owner.Hex()), Nonce: s.appID, ExpiresAt: time.Now().Add(time.Hour).Unix(),
@@ -114,6 +116,9 @@ func newR7bListingsFixture(t *testing.T) *r7bListingsFixture {
 			BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
+		}
+		if applied, err := store.AdmitListing(context.Background(), s.appID, "0xadmin", strings.ToLower(owner.Hex()), 1); err != nil || !applied {
+			t.Fatal(applied, err)
 		}
 	}
 	return &r7bListingsFixture{t: t, store: store, br: br, srvA: srvA, srvB: srvB, srvC: srvC}
@@ -263,8 +268,10 @@ func TestR7bRefreshNoteCountsDuplicatesAndTruncation(t *testing.T) {
 	}
 	var parsed struct {
 		Listings []struct {
-			AppID       string `json:"app_id"`
-			RefreshNote string `json:"refresh_note"`
+			AppID     string `json:"app_id"`
+			Snapshots []struct {
+				Name string `json:"name"`
+			} `json:"snapshots"`
 		} `json:"listings"`
 	}
 	if err := json.Unmarshal(resp, &parsed); err != nil {
@@ -274,8 +281,17 @@ func TestR7bRefreshNoteCountsDuplicatesAndTruncation(t *testing.T) {
 		if l.AppID != "prov-b" {
 			continue
 		}
-		if !strings.Contains(l.RefreshNote, "duplicates=1") || !strings.Contains(l.RefreshNote, "truncated=61") {
-			t.Fatalf("refresh note = %q, want duplicates=1 and the names past 500 truncated", l.RefreshNote)
+		if len(l.Snapshots) != 500 {
+			t.Fatalf("prov-b shows %d snapshots, want the list capped at 500", len(l.Snapshots))
+		}
+		dups := 0
+		for _, sn := range l.Snapshots {
+			if sn.Name == "dup" {
+				dups++
+			}
+		}
+		if dups != 1 {
+			t.Fatalf("the duplicate was kept %d times, want once", dups)
 		}
 		return
 	}

@@ -235,6 +235,12 @@ func (b *Broker) HandleListingSubmit(ctx context.Context, body []byte, ownerSig 
 		SealedOnly: info.SealedOnly, BrokerAppID: info.BrokerAppID,
 		FirstListedAt: firstListed, CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
 	}
+	if state == ListingListed {
+		l.Admission = AdmissionAdmitted
+		l.AdmissionBy = "signed_listing"
+		l.AdmissionAt = now.Unix()
+		l.AdmissionOwner = strings.ToLower(owner.Hex())
+	}
 	if _, err := b.storeListing(sub.AppID, state == ListingListed, func() (bool, error) {
 		return true, b.Store.UpsertListing(ctx, l)
 	}); err != nil {
@@ -397,62 +403,35 @@ func (b *Broker) checkListing(ctx context.Context, l Listing) listingCheck {
 	return listingCheck{state: ListingListed, info: info, snaps: snaps}
 }
 
-func (b *Broker) recordListingAnswer(ctx context.Context, l Listing, c listingCheck) {
-	b.forgetListingFailures(l.AppID)
-	if c.state != ListingListed {
-		b.suspendListing(ctx, l, c.note)
-		return
-	}
-	applied, err := b.storeListing(l.AppID, true, func() (bool, error) {
-		applied, _, err := b.Store.UpdateListingRefreshed(ctx, l.AppID, l.Nonce, c.info.Rate, c.info.SealedOnly, c.info.BrokerAppID, ListingListed, c.snaps, b.Now().Unix())
-		return applied, err
-	})
-	if err != nil {
-		zap.L().Error("could not store a listing refresh update", zap.String("app", l.AppID), zap.Error(err))
-	} else if !applied {
-		zap.L().Info("a listing changed while it was being refreshed; the newer data stays", zap.String("app", l.AppID))
-	}
-}
-
-func (b *Broker) refreshOneListing(ctx context.Context, l Listing) {
-	c := b.checkListing(ctx, l)
-	if ctx.Err() != nil {
-		return
-	}
-	saveCtx := context.WithoutCancel(ctx)
-	if c.state == "" {
-		b.recordListingFailure(saveCtx, l, c.note)
-		return
-	}
-	b.recordListingAnswer(saveCtx, l, c)
-}
-
-func (b *Broker) refreshChangedPrice(ctx context.Context, l Listing) {
-	if !b.claimListingRefresh(l.AppID) {
-		return
-	}
-	defer b.releaseListingRefresh(l.AppID)
-	if c := b.checkListing(ctx, l); c.state != "" {
-		b.recordListingAnswer(context.WithoutCancel(ctx), l, c)
-	}
-}
-
-func (b *Broker) claimListingRefresh(appID string) bool {
-	_, loaded := b.listingInFlight.LoadOrStore(appID, struct{}{})
+func (b *Broker) claimCheck(appID string) bool {
+	_, loaded := b.checkInFlight.LoadOrStore(appID, struct{}{})
 	return !loaded
 }
 
-func (b *Broker) releaseListingRefresh(appID string) {
-	b.listingInFlight.Delete(appID)
+func (b *Broker) releaseCheck(appID string) {
+	b.checkInFlight.Delete(appID)
 }
 
+var strangerSilence = 7 * 24 * time.Hour
+
 func (b *Broker) refreshPass(ctx context.Context, only map[string]bool) error {
+	full := only == nil
+	if full {
+		if _, err := b.Store.DropSilentStrangers(ctx, b.Now().Add(-strangerSilence).Unix()); err != nil {
+			zap.L().Warn("could not drop silent strangers", zap.Error(err))
+		}
+	}
 	listings, err := b.Store.ListListings(ctx)
 	if err != nil {
 		return err
 	}
+	neverAdmitted, err := b.Store.NeverAdmittedAppIDs(ctx)
+	if err != nil {
+		return err
+	}
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, refreshMaxConcurrency)
+	live := make(chan struct{}, refreshMaxConcurrency)
+	strangers := make(chan struct{}, strangerLaneLimit)
 	for _, l := range listings {
 		if l.State == ListingRemoved {
 			continue
@@ -460,23 +439,28 @@ func (b *Broker) refreshPass(ctx context.Context, only map[string]bool) error {
 		if only != nil && !only[l.AppID] {
 			continue
 		}
-		if !b.claimListingRefresh(l.AppID) {
+		if !b.claimCheck(l.AppID) {
 			continue
 		}
 		l := l
 		wg.Add(1)
-		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
-			defer func() { <-sem }()
-			defer b.releaseListingRefresh(l.AppID)
+			defer b.releaseCheck(l.AppID)
 			defer func() {
 				if r := recover(); r != nil {
 					zap.L().Error("a listing refresh worker panicked",
 						zap.String("app", l.AppID), zap.Any("panic", r))
 				}
 			}()
-			b.refreshOneListing(ctx, l)
+			if neverAdmitted[l.AppID] {
+				strangers <- struct{}{}
+				defer func() { <-strangers }()
+			} else {
+				live <- struct{}{}
+				defer func() { <-live }()
+			}
+			b.runCheckWithRetry(ctx, l, l.URL)
 		}()
 	}
 	wg.Wait()
@@ -499,11 +483,19 @@ func (b *Broker) RefreshFailingListings(ctx context.Context) error {
 		return err
 	}
 	for _, l := range listings {
-		if l.State == ListingSuspended {
+		if l.State == ListingSuspended || l.Suspended {
 			failing[l.AppID] = true
 		}
 	}
 	return b.refreshPass(ctx, failing)
+}
+
+func (b *Broker) refreshChangedPrice(ctx context.Context, l Listing) {
+	if !b.claimCheck(l.AppID) {
+		return
+	}
+	defer b.releaseCheck(l.AppID)
+	b.runCheckWithRetry(ctx, l, l.URL)
 }
 
 func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {

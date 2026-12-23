@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,9 +149,20 @@ func prodEnv(sock, dbPath, accounts string) map[string]string {
 	}
 }
 
+func approvedCodeFile(t *testing.T) string {
+	t.Helper()
+	raw := "{\"releases\":[{\"name\":\"provider 0.6.0\",\"compose_hash\":\"" + strings.Repeat("a", 96) +
+		"\",\"images\":{\"sandbox\":\"sha256:" + strings.Repeat("b", 64) + "\"}}]}"
+	path := filepath.Join(t.TempDir(), "approved.json")
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func withEnv(t *testing.T, env map[string]string) func(string) string {
 	t.Helper()
-	for _, k := range []string{"BROKER_APP_ID", "BACKEND_APP_NAME", "BACKEND_TAPP_SOCKET", "RPC_URL", "TAPP_REGISTRY", "CHAIN_ID", "DB_PATH", "ACCOUNT_FAKE_FILE", "PORT", "MOCK_TEE", "MOCK_APP_PRIVATE_KEY", "MOCK_PROVIDER_PRIVATE_KEY", "APP_SIGNERS", "USAGE_KEEP_DAYS"} {
+	for _, k := range []string{"BROKER_APP_ID", "BACKEND_APP_NAME", "BACKEND_TAPP_SOCKET", "RPC_URL", "TAPP_REGISTRY", "CHAIN_ID", "DB_PATH", "ACCOUNT_FAKE_FILE", "PORT", "MOCK_TEE", "MOCK_APP_PRIVATE_KEY", "MOCK_PROVIDER_PRIVATE_KEY", "APP_SIGNERS", "USAGE_KEEP_DAYS", "APPROVED_CODE_FILE", "AUTO_ADMIT", "ADMIN_ADDRESSES"} {
 		t.Setenv(k, "")
 	}
 	for k, v := range env {
@@ -172,7 +184,9 @@ func serveApp(t *testing.T, app *brokerApp) {
 
 func TestStartupProductionServesTLSWithAppSigner(t *testing.T) {
 	fake, sock := startFakeTapp(t)
-	getenv := withEnv(t, prodEnv(sock, filepath.Join(t.TempDir(), "db.sqlite"), accountFakeFile(t)))
+	env := prodEnv(sock, filepath.Join(t.TempDir(), "db.sqlite"), accountFakeFile(t))
+	env["APPROVED_CODE_FILE"] = approvedCodeFile(t)
+	getenv := withEnv(t, env)
 	core, _ := observer.New(zap.InfoLevel)
 	app, err := startupBroker(context.Background(), zap.New(core), getenv)
 	if err != nil {

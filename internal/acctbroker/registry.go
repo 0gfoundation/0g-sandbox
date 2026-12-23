@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -117,8 +118,12 @@ type providerInfoBody struct {
 	Account    struct {
 		BrokerAppID string       `json:"broker_app_id"`
 		Rate        appauth.Rate `json:"rate"`
+		Payout      string       `json:"payout"`
+		Region      string       `json:"region"`
 	} `json:"account"`
 }
+
+var providerImageHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error) {
 	var client *http.Client
@@ -160,10 +165,16 @@ func (h *HTTPInfoClient) FetchInfo(ctx context.Context, url string, pins []strin
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
 	}
+	region := body.Account.Region
+	if !appauth.KnownRegion(region) {
+		region = ""
+	}
 	return &ProviderInfo{
 		BrokerAppID: body.Account.BrokerAppID,
 		Rate:        body.Account.Rate,
 		SealedOnly:  body.SealedOnly,
+		Payout:      body.Account.Payout,
+		Region:      region,
 	}, nil
 }
 
@@ -217,6 +228,9 @@ func (h *HTTPInfoClient) FetchSnapshots(ctx context.Context, url string, pins []
 	for _, sn := range list {
 		if sn.State != "active" {
 			continue
+		}
+		if !providerImageHash.MatchString(sn.ImageHash) {
+			sn.ImageHash = ""
 		}
 		active = append(active, sn)
 	}

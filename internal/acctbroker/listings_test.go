@@ -134,6 +134,8 @@ func newListingFixture(t *testing.T, opts ...func(*Broker)) *listingFixture {
 			}}},
 		Now: func() time.Time { return time.Unix(1800000000, 0) },
 	}
+	br.Approved = e2ApprovedList(t)
+	br.CodeReader = &e2Code{running: e2RunningGood()}
 	for _, opt := range opts {
 		opt(br)
 	}
@@ -300,7 +302,7 @@ func TestRefreshKeepsAResolverFailureListedThenSuspendsAndRelists(t *testing.T) 
 	if l.State != ListingSuspended {
 		t.Fatalf("state after the third resolver failure = %s", l.State)
 	}
-	if l.RefreshNote != "resolver failed" {
+	if l.RefreshNote != noteIdentityFailed {
 		t.Fatalf("suspend note = %q", l.RefreshNote)
 	}
 	res.fail = false
@@ -347,8 +349,11 @@ func TestRefreshSuspendsOnOwnerChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := f.store.GetListing(context.Background(), "prov-1")
-	if l.State != ListingSuspended {
-		t.Fatalf("state after owner change = %s", l.State)
+	if l.State != ListingPending || l.Admission != AdmissionPending {
+		t.Fatalf("state after owner change = %s/%s, want pending", l.State, l.Admission)
+	}
+	if l.RefreshNote != noteOwnerChanged {
+		t.Fatalf("note after owner change = %q", l.RefreshNote)
 	}
 }
 

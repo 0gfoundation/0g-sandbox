@@ -123,7 +123,7 @@ func (b *Broker) checkWrite(l Listing, url string, res checkResult) CheckWrite {
 		RunningCode: l.RunningCode, CodeReadAt: l.CodeReadAt,
 		Note: l.RefreshNote, CheckedAt: b.Now().Unix(),
 	}
-	if res.info != nil {
+	if res.good && res.info != nil {
 		w.Rate = res.info.Rate
 		w.SealedOnly = res.info.SealedOnly
 		w.BrokerAppID = res.info.BrokerAppID
@@ -161,11 +161,9 @@ func (b *Broker) checkWrite(l Listing, url string, res checkResult) CheckWrite {
 	}
 	if res.definite {
 		suspended = true
-	}
-	if res.good {
+	} else if res.good {
 		suspended = false
-	}
-	if res.passing {
+	} else if res.passing {
 		suspended = l.Suspended
 	}
 	w.Suspended = suspended
@@ -182,23 +180,45 @@ func (b *Broker) checkWrite(l Listing, url string, res checkResult) CheckWrite {
 	return w
 }
 
-func (b *Broker) runCheckWithRetry(ctx context.Context, l Listing, url string) {
+var checkSaveLimit = 5 * time.Second
+
+func (b *Broker) runCheckWithRetry(parent context.Context, l Listing, url string) {
+	ctx, cancel := context.WithTimeout(parent, checkTotalLimit)
+	defer cancel()
+	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(parent), checkSaveLimit)
+	defer saveCancel()
+	override := url != l.URL
 	for attempt := 0; attempt < 3; attempt++ {
 		res := b.checkProvider(ctx, l, url)
-		applied, err := b.Store.WriteCheck(ctx, l.AppID, l.Version, b.checkWrite(l, url, res))
+		if res.passing && parent.Err() != nil {
+			return
+		}
+		applied, err := b.Store.WriteCheck(saveCtx, l.AppID, l.Version, b.checkWrite(l, url, res))
 		if err != nil {
 			zap.L().Warn("could not store a check outcome", zap.String("app", l.AppID), zap.Error(err))
 			return
 		}
 		if !applied {
-			fresh, err := b.Store.GetListing(ctx, l.AppID)
+			fresh, err := b.Store.GetListing(saveCtx, l.AppID)
 			if err != nil {
 				return
 			}
 			l = *fresh
+			if l.State == ListingRemoved {
+				return
+			}
+			if !override {
+				url = fresh.URL
+			}
 			continue
 		}
-		b.afterCheck(context.WithoutCancel(ctx), l, res)
+		b.afterCheck(saveCtx, l, res)
+		fresh, err := b.Store.GetListing(saveCtx, l.AppID)
+		if err == nil && fresh.State == ListingListed {
+			b.SetTrustedApp(l.AppID)
+		} else if err == nil {
+			b.UnsetTrustedApp(l.AppID)
+		}
 		return
 	}
 	zap.L().Warn("a check could not store its outcome; the row kept changing", zap.String("app", l.AppID))

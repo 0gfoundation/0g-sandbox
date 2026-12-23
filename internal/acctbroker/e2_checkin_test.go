@@ -25,11 +25,15 @@ const e2ComposeHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 type e2Code struct {
 	err     error
 	running appcode.Running
+	per     map[string]appcode.Running
 }
 
 func (c *e2Code) RunningCode(ctx context.Context, appID string) (appcode.Running, error) {
 	if c.err != nil {
 		return appcode.Running{}, c.err
+	}
+	if r, ok := c.per[appID]; ok {
+		return r, nil
 	}
 	return c.running, nil
 }

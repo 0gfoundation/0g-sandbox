@@ -18,7 +18,7 @@ import (
 )
 
 func TestARefreshThatUsesUpItsTimeCountsAsAFailure(t *testing.T) {
-	setLimit(t, &listingWorkerTimeout, 100*time.Millisecond)
+	setLimit(t, &checkTotalLimit, 100*time.Millisecond)
 	f := newB4Fixture(t, "prov-a")
 	f.srvs["prov-a"].hangListed.Store(true)
 	for i := 0; i < 3; i++ {
@@ -102,10 +102,12 @@ type delistsAfterRefresh struct {
 	after func()
 }
 
-func (s delistsAfterRefresh) UpdateListingRefreshed(ctx context.Context, appID, nonce string, rate appauth.Rate, sealedOnly bool, brokerAppID string, state ListingState, snaps []SnapshotSize, updatedAt int64) (bool, string, error) {
-	applied, note, err := s.Store.UpdateListingRefreshed(ctx, appID, nonce, rate, sealedOnly, brokerAppID, state, snaps, updatedAt)
-	s.after()
-	return applied, note, err
+func (s delistsAfterRefresh) WriteCheck(ctx context.Context, appID string, fromVersion int64, w CheckWrite) (bool, error) {
+	applied, err := s.Store.WriteCheck(ctx, appID, fromVersion, w)
+	if applied {
+		s.after()
+	}
+	return applied, err
 }
 
 func TestADelistingRightAfterARefreshWasStoredLeavesTheProviderUntrusted(t *testing.T) {

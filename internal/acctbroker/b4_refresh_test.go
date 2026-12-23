@@ -19,13 +19,15 @@ import (
 )
 
 var b4FixedNoteTexts = map[string]bool{
-	"resolver failed":                  true,
-	"owner unreadable":                 true,
-	"provider unreachable":             true,
-	"owner changed":                    true,
-	"app no longer verified":           true,
-	"broker_app_id is not this broker": true,
-	"rate out of range":                true,
+	noteIdentityFailed:  true,
+	noteOwnerUnreadable: true,
+	noteUnreachable:     true,
+	noteOwnerChanged:    true,
+	noteUnverified:      true,
+	noteOtherBroker:     true,
+	notePriceRange:      true,
+	noteCodeUnreadable:  true,
+	noteCodeNotApproved: true,
 }
 
 type b4ServerBehavior struct {
@@ -139,14 +141,19 @@ func newB4Fixture(t *testing.T, apps ...string) *b4Fixture {
 		OwnerReader: reg,
 		Now:         func() time.Time { return time.Now() },
 	}
+	br.Approved = e2ApprovedList(t)
+	br.CodeReader = &e2Code{running: e2RunningGood()}
 	br.ownerCacheTTL = 0
 	for _, app := range apps {
 		l := &Listing{AppID: app, URL: urls[app], Registry: br.Registry, ChainID: br.ChainID,
 			Owner: strings.ToLower(owner.Hex()), Nonce: app, ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
+			State: ListingPending, Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
 			BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
+		}
+		if applied, err := store.AdmitListing(context.Background(), app, "0xadmin", strings.ToLower(owner.Hex()), 1); err != nil || !applied {
+			t.Fatal(applied, err)
 		}
 	}
 	return &b4Fixture{t: t, store: store, br: br, apps: apps, srvs: srvs, urls: urls, reg: reg, res: res, ownKey: ownKey}
@@ -257,15 +264,8 @@ func TestB4DefiniteAnswersSuspendAtOnce(t *testing.T) {
 		note string
 		set  func()
 	}{
-		{"prov-a", "rate out of range", func() { f.srvs["prov-a"].rate.Store(-5) }},
-		{"prov-b", "broker_app_id is not this broker", func() { f.srvs["prov-b"].brokerID.Store("broker-2") }},
-		{"prov-c", "owner changed", func() {
-			next, err := crypto.GenerateKey()
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.reg.owners["prov-c"] = crypto.PubkeyToAddress(next.PublicKey)
-		}},
+		{"prov-a", notePriceRange, func() { f.srvs["prov-a"].rate.Store(-5) }},
+		{"prov-b", noteOtherBroker, func() { f.srvs["prov-b"].brokerID.Store("broker-2") }},
 	}
 	for _, c := range cases {
 		c.set()
@@ -273,6 +273,15 @@ func TestB4DefiniteAnswersSuspendAtOnce(t *testing.T) {
 	f.refresh()
 	for _, c := range cases {
 		l := f.listing(c.app)
+		if c.app == "prov-c" {
+			if l.State != ListingPending || l.RefreshNote != noteOwnerChanged {
+				t.Fatalf("prov-c after owner change = %s/%q, want pending/%q", l.State, l.RefreshNote, noteOwnerChanged)
+			}
+			if f.br.trustsApp("prov-c") {
+				t.Fatal("prov-c is still trusted after another owner took it")
+			}
+			continue
+		}
 		if l.State != ListingSuspended {
 			t.Fatalf("%s state = %s after a definite answer, want suspended", c.app, l.State)
 		}
@@ -372,7 +381,7 @@ func TestB4AHangingProviderDoesNotDelayTheOthers(t *testing.T) {
 }
 
 func TestB4AHangingProviderDoesNotHoldThePassLongerThanItsCap(t *testing.T) {
-	setLimit(t, &listingWorkerTimeout, 300*time.Millisecond)
+	setLimit(t, &checkTotalLimit, 300*time.Millisecond)
 	f := newB4Fixture(t, "prov-a", "prov-b")
 	f.srvs["prov-a"].hangListed.Store(true)
 	start := time.Now()
@@ -471,8 +480,8 @@ func TestB4AResubmissionDuringThePassSurvives(t *testing.T) {
 	if l.URL != mirror.URL {
 		t.Fatalf("url after a resubmission during the pass = %s, want %s", l.URL, mirror.URL)
 	}
-	if l.Payout != "0x9999999999999999999999999999999999999999" {
-		t.Fatalf("payout after a resubmission during the pass = %q", l.Payout)
+	if l.Payout != "" {
+		t.Fatalf("payout after a resubmission during the pass = %q, want the check's answer", l.Payout)
 	}
 	if l.Nonce != strings.Repeat("c", 32) {
 		t.Fatalf("nonce after a resubmission during the pass = %q", l.Nonce)

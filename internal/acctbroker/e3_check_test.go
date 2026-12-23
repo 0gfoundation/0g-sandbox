@@ -75,23 +75,24 @@ func e3Insert(t *testing.T, f *e2Fixture, app string, mut ...func(*Listing)) Lis
 	for _, m := range mut {
 		m(l)
 	}
-	if l.Admission == "" {
-		l.Admission = AdmissionPending
+	want := l.Admission
+	if want == "" {
+		want = AdmissionPending
 	}
-	if l.State == "" {
-		l.State = StateOf(l.Admission, l.Suspended)
-	}
+	l.Admission = AdmissionPending
+	l.State = ListingPending
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
-	if l.Admission == AdmissionAdmitted || l.Admission == AdmissionStopped {
+	switch want {
+	case AdmissionAdmitted:
 		if applied, err := f.store.AdmitListing(context.Background(), app, "0xadmin", owner, 1); err != nil || !applied {
-			if l.Admission == AdmissionAdmitted {
-				t.Fatal(applied, err)
-			}
+			t.Fatal(applied, err)
 		}
-	}
-	if l.Admission == AdmissionStopped {
+	case AdmissionStopped:
+		if applied, err := f.store.AdmitListing(context.Background(), app, "0xadmin", owner, 1); err != nil || !applied {
+			t.Fatal(applied, err)
+		}
 		if applied, err := f.store.StopListing(context.Background(), app, "0xadmin", "operator asked", 2); err != nil || !applied {
 			t.Fatal(applied, err)
 		}
@@ -489,13 +490,13 @@ func TestCheckAlertsWaitsAndOtherApps(t *testing.T) {
 
 	f.wired(t, "prov-other", false)
 	e3Insert(t, f, "prov-other", func(l *Listing) { l.Admission = AdmissionAdmitted })
-	f.code.running = appcode.Running{Nodes: []appcode.Node{{
+	f.code.per = map[string]appcode.Running{"prov-other": {Nodes: []appcode.Node{{
 		Signer: "node-1", Others: []string{"side-app"},
 		Starts: []appcode.Start{{
 			At: 2, Result: "success", Proven: true, ComposeHash: e2ComposeHash,
 			Images: map[string]string{"sandbox": "sha256:" + strings.Repeat("b", 64)},
 		}},
-	}}}
+	}}}}
 	if err := f.br.RefreshListings(context.Background()); err != nil {
 		t.Fatal(err)
 	}
