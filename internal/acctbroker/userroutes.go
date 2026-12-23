@@ -514,6 +514,7 @@ var sandboxFieldTypes = map[string]func(json.RawMessage) (any, bool){
 	"id":           decodeAs[string],
 	"name":         decodeAs[string],
 	"state":        decodeAs[string],
+	"desiredState": decodeAs[string],
 	"snapshot":     decodeAs[string],
 	"createdAt":    decodeAs[string],
 	"updatedAt":    decodeAs[string],

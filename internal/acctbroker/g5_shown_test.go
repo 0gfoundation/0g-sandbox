@@ -14,6 +14,9 @@ func TestG5DesiredStateIsPassedOnEverywhere(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	f.br.ProviderGateway = forwardFunc(func(ctx context.Context, l *Listing, method, path string, _, payload []byte) (int, []byte, error) {
+		if method == http.MethodGet && path == "/api/sandbox" {
+			return http.StatusOK, []byte(`[{"id":"sbx-g5","state":"stopped","desiredState":"running","cpu":2,"memory":4,"disk":10}]`), nil
+		}
 		return http.StatusOK, []byte(`{"id":"sbx-g5","state":"stopped","desiredState":"running","cpu":2,"memory":4,"disk":10}`), nil
 	})
 	if err := f.store.CreateOrder(context.Background(), &Order{ID: "ord-g5", ProviderAppID: "prov-1", SandboxID: "sbx-g5", AccountID: "acc-1", PrincipalID: "pr-1", KeyID: f.addr, State: OrderOpen, CreatedAt: 1, UpdatedAt: 1}); err != nil {

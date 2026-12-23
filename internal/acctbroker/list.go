@@ -143,6 +143,9 @@ func (b *Broker) accountSandboxList(ctx context.Context, key Key, orders []Order
 		sb["id"], sb["provider_app_id"] = o.SandboxID, o.ProviderAppID
 		sb["cpu"], sb["memory"], sb["disk"] = o.CPU, o.MemGB, o.DiskGB
 		sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
+		if o.OrderedByApp != "" {
+			sb["ordered_by"] = o.OrderedByApp
+		}
 		out = append(out, sb)
 	}
 	return out, nil
