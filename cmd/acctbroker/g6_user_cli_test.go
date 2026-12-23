@@ -37,7 +37,11 @@ func (r *g6Recording) record(rw http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if req.URL.Path == "/api/info" {
-		rw.Write([]byte(`{"provider_address":"0x47a8C0Ca5cCEC440b17fd859Dee6a72438aCc31e"}`))
+		grantees := ""
+		if r.broker {
+			grantees = `,"grantee_apps":["attestor"]`
+		}
+		rw.Write([]byte(`{"provider_address":"0x47a8C0Ca5cCEC440b17fd859Dee6a72438aCc31e"` + grantees + `}`))
 		return
 	}
 	r.paths = append(r.paths, req.Method+" "+req.URL.RequestURI())
@@ -117,7 +121,7 @@ func itoa(v int64) string {
 
 func TestG6CreateListAndAccountTakeOnBehalfOf(t *testing.T) {
 	key := g6UserKey(t)
-	srv, rec := g6Server(t, false)
+	srv, rec := g6Server(t, true)
 	onBehalf := "0x" + strings.Repeat("22", 20)
 	base := []string{"--api", srv.URL, "--key", key}
 	out, err := runUser(t, append(append([]string{"create"}, base...), "--snapshot", "agentdna-base", "--on-behalf-of", onBehalf)...)

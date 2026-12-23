@@ -535,9 +535,6 @@ func runCreate(args []string) {
 	onBehalf := fs.String("on-behalf-of", "", "Order for this key, through a grant an app holds (an address)")
 	_ = fs.Parse(args)
 
-	if *onBehalf != "" && !common.IsHexAddress(*onBehalf) {
-		fatalf("--on-behalf-of must be an address")
-	}
 	if *snapshot == "" && *imageHash == "" {
 		fatalf("--snapshot or --image-hash is required (custom cpu/memory is not supported; pick a snapshot from `list-snapshots`)")
 	}
@@ -638,9 +635,7 @@ func runCreate(args []string) {
 	payloadBytes, _ := json.Marshal(body)
 
 	createPath := "/api/sandbox"
-	if *onBehalf != "" {
-		createPath += "?on_behalf_of=" + *onBehalf
-	}
+	createPath += onBehalfOfQuery(client, *apiURL, *onBehalf)
 	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, createPath, "", payloadBytes)
 
 	req, err := http.NewRequest(http.MethodPost, *apiURL+createPath, bytes.NewReader(payloadBytes))
@@ -672,16 +667,11 @@ func runAccount(args []string) {
 	onBehalf := fs.String("on-behalf-of", "", "Read the account of this key, through a grant an app holds (an address)")
 	_ = fs.Parse(args)
 
-	if *onBehalf != "" && !common.IsHexAddress(*onBehalf) {
-		fatalf("--on-behalf-of must be an address")
-	}
 	privKey := mustLoadKey(*keyHex)
 	client := userHTTPClient(*tlsPin, otherWait)
 
 	accountPath := "/v1/account"
-	if *onBehalf != "" {
-		accountPath += "?on_behalf_of=" + *onBehalf
-	}
+	accountPath += onBehalfOfQuery(client, *apiURL, *onBehalf)
 	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, accountPath, "", nil)
 	req, err := http.NewRequest(http.MethodGet, *apiURL+accountPath, nil)
 	if err != nil {
@@ -715,12 +705,22 @@ func runAccount(args []string) {
 	if err := json.Unmarshal(respBody, &answer); err != nil {
 		fatalf("the broker's answer cannot be read: %v", err)
 	}
-	fmt.Printf("Account %s, principal %s\n", answer.AccountID, answer.PrincipalID)
-	if answer.Left == nil {
-		fmt.Println("Left: unknown")
-	} else {
-		fmt.Printf("Left: $%s\n", microsToDollars(*answer.Left))
+	left := "unknown"
+	if answer.Left != nil {
+		left = "$" + microsToDollars(*answer.Left)
 	}
+	if *onBehalf != "" {
+		// All that an app learns about the key it orders for.
+		if answer.Serve {
+			fmt.Println("May run sandboxes: yes")
+		} else {
+			fmt.Printf("May run sandboxes: no (%s)\n", answer.Reason)
+		}
+		fmt.Printf("Left: %s\n", left)
+		return
+	}
+	fmt.Printf("Account %s, principal %s\n", answer.AccountID, answer.PrincipalID)
+	fmt.Printf("Left: %s\n", left)
 	fmt.Printf("Running: $%s per hour\n", microsToDollars(answer.Running))
 	fmt.Printf("Spent today: $%s\n", microsToDollars(answer.Spent.TodayMicros))
 	fmt.Printf("Spent this month: $%s\n", microsToDollars(answer.Spent.MonthMicros))
@@ -739,15 +739,10 @@ func runList(args []string) {
 	onBehalf := fs.String("on-behalf-of", "", "List what this app ordered for this key (an address)")
 	_ = fs.Parse(args)
 
-	if *onBehalf != "" && !common.IsHexAddress(*onBehalf) {
-		fatalf("--on-behalf-of must be an address")
-	}
 	privKey := mustLoadKey(*keyHex)
 	client := userHTTPClient(*tlsPin, otherWait)
 	listPath := "/api/sandbox"
-	if *onBehalf != "" {
-		listPath += "?on_behalf_of=" + *onBehalf
-	}
+	listPath += onBehalfOfQuery(client, *apiURL, *onBehalf)
 	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, listPath, "", nil)
 
 	req, err := http.NewRequest(http.MethodGet, *apiURL+listPath, nil)
@@ -1148,7 +1143,7 @@ func runGrant(args []string) {
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	grantee := fs.String("grantee", "", "Grantee wallet address (required)")
 	actions := fs.String("actions", "start,stop", "Comma-separated actions to allow (create, start, stop, delete)")
-	validUntil := fs.Int64("valid-until", 0, "Grant end as unix seconds; 0 means no end")
+	validUntil := fs.Int64("valid-until", 0, "Grant end as unix seconds; 0 means no end, which a broker does not take")
 	_ = fs.Parse(args)
 
 	if *grantee == "" {
@@ -1165,6 +1160,9 @@ func runGrant(args []string) {
 
 	privKey := mustLoadKey(*keyHex)
 	client := userHTTPClient(*tlsPin, otherWait)
+	if *validUntil == 0 && serverInfoFor(client, *apiURL).isBroker() {
+		fatalf("a broker takes only a grant with an end: give --valid-until, unix seconds, at most 366 days ahead")
+	}
 	msg, sig, walletAddr := signRequestPayload(privKey, providerAddressFor(client, *apiURL), http.MethodPost, "/api/grants", *grantee, payload, payload)
 
 	req, err := http.NewRequest(http.MethodPost, *apiURL+"/api/grants", bytes.NewReader(payload))

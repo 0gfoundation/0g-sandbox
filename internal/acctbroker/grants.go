@@ -1,6 +1,7 @@
 package acctbroker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
@@ -32,8 +34,42 @@ type grantBody struct {
 	ValidUntil int64    `json:"valid_until"`
 }
 
+// spelledOnce refuses an object in which one of the names stands twice or in other
+// letters: Go would take the last of them, a wallet shows them all.
+func spelledOnce(raw []byte, names ...string) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if open, err := dec.Token(); err != nil || open != json.Delim('{') {
+		return BadRequestJSON{}
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		name, _ := token.(string)
+		for _, known := range names {
+			if strings.EqualFold(name, known) && (name != known || seen[known]) {
+				return fmt.Errorf("the field %q must stand there once, written like this", known)
+			}
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func parseGrantBody(raw []byte, now int64) (grantBody, error) {
 	var p grantBody
+	if err := spelledOnce(raw, "actions", "valid_until"); err != nil {
+		return p, fmt.Errorf("the grant body is not a grant: %v", err)
+	}
+	if bytes.ContainsRune(raw, '\\') {
+		return p, errors.New("a grant is written without escapes")
+	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
@@ -87,6 +123,10 @@ func noGrant(action string) *userRefusal {
 	return &userRefusal{http.StatusForbidden, "no_grant", map[string]any{"action": action}}
 }
 
+func granteeNotAllowed() *userRefusal {
+	return &userRefusal{status: http.StatusForbidden, code: "grantee_not_allowed"}
+}
+
 func internalError() *userRefusal {
 	return &userRefusal{status: http.StatusInternalServerError, code: "internal_error"}
 }
@@ -96,6 +136,10 @@ func (b *Broker) whoSigned(w http.ResponseWriter, r *http.Request) (caller strin
 	addr, msg, err := b.verifyWallet(r)
 	if errors.Is(err, appauth.ErrMixedAuth) {
 		writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+		return "", nil, false
+	}
+	if errors.Is(err, errNonceStore) {
+		internalError().write(w)
 		return "", nil, false
 	}
 	if err != nil {
@@ -204,6 +248,9 @@ func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, b
 		refused.write(w)
 		return nil, nil, false
 	}
+	if named && r.Method == http.MethodGet {
+		return uc, nil, noBodyPromised(w, m)
+	}
 	body, ok := b.holdUserBody(w, r, m, bodyLimit)
 	if !ok {
 		return nil, nil, false
@@ -213,7 +260,8 @@ func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, b
 
 // payerAndOrder finds the order of a request about one sandbox and who pays
 // for it. What an app created for a key it may see, stop and delete without a
-// grant and without the account service: that only ends spending.
+// grant and without the account service: that only ends spending. An app that the
+// broker does not name any more may do nothing.
 func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start bool) (*userContext, *Order, []byte, bool) {
 	caller, m, ok := b.whoSignedForItself(w, r)
 	if !ok {
@@ -238,6 +286,8 @@ func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start boo
 	case order.State != OrderOpen:
 		b.answerGone(w, r, order.AccountID, id)
 		return nil, nil, nil, false
+	case !slices.Contains(b.granteeApps, order.OrderedByApp):
+		refused = granteeNotAllowed()
 	case start:
 		uc, refused = b.payerByGrant(ctx, caller, order.ForKey, "start")
 		if refused == nil && uc.key.AccountID != order.AccountID {
@@ -304,11 +354,79 @@ func badGrant(w http.ResponseWriter, why string) {
 	writeGrantJSON(w, http.StatusBadRequest, map[string]any{"error": why})
 }
 
+// grantRequests are the grants on their way into the store. One waits for the
+// account service and the registry; a revocation and the next grant of the same
+// key do not, and what came later is what the key wants.
+type grantRequests struct {
+	mu   sync.Mutex
+	open []*grantRequest // as they came in
+}
+
+type grantRequest struct {
+	owner, grantee string
+	overtaken      bool
+}
+
+var errOvertaken = errors.New("acctbroker: the key has taken back or replaced this grant since it came in")
+
+func (g *grantRequests) enter(owner, grantee string) *grantRequest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	request := &grantRequest{owner: owner, grantee: grantee}
+	g.open = append(g.open, request)
+	return request
+}
+
+func (g *grantRequests) leave(request *grantRequest) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.open = slices.DeleteFunc(g.open, func(r *grantRequest) bool { return r == request })
+}
+
+// store writes the grant of a request unless something later has been decided for
+// its key and app. The older requests for the two are overtaken by it.
+func (g *grantRequests) store(request *grantRequest, write func() error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if request.overtaken {
+		return errOvertaken
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	g.overtake(request.owner, request.grantee, request)
+	return nil
+}
+
+// revoke takes a grant back, and every request for it that is on its way.
+func (g *grantRequests) revoke(owner, grantee string, write func() error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := write(); err != nil {
+		return err
+	}
+	g.overtake(owner, grantee, nil)
+	return nil
+}
+
+func (g *grantRequests) overtake(owner, grantee string, until *grantRequest) {
+	for _, r := range g.open {
+		if r == until {
+			return
+		}
+		if r.owner == owner && r.grantee == grantee {
+			r.overtaken = true
+		}
+	}
+}
+
 func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
 	owner, m, ok := b.whoSignedForItself(w, r)
 	if !ok {
 		return
 	}
+	request := b.grantRequests.enter(owner, lowerAddress(m.ResourceID))
+	defer b.grantRequests.leave(request)
 	if _, refused := b.payingKey(r.Context(), owner); refused != nil {
 		refused.write(w)
 		return
@@ -323,8 +441,7 @@ func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
 		badGrant(w, err.Error())
 		return
 	}
-	var shown grantBody
-	if err := strictDecode(m.Payload, &shown); err != nil || !slices.Equal(shown.Actions, wanted.Actions) || shown.ValidUntil != wanted.ValidUntil {
+	if shown, err := parseGrantBody(m.Payload, now); err != nil || !slices.Equal(shown.Actions, wanted.Actions) || shown.ValidUntil != wanted.ValidUntil {
 		badField("payload").write(w)
 		return
 	}
@@ -347,7 +464,12 @@ func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant := Grant{Owner: owner, Grantee: grantee, AppID: appID, Actions: wanted.Actions, ValidUntil: wanted.ValidUntil, CreatedAt: now}
-	if err := b.Store.PutGrant(r.Context(), grant); err != nil {
+	err = b.grantRequests.store(request, func() error { return b.Store.PutGrant(r.Context(), grant) })
+	if errors.Is(err, errOvertaken) {
+		writeUserError(w, http.StatusConflict, "superseded", nil)
+		return
+	}
+	if err != nil {
 		zap.L().Error("could not store a grant", zap.String("owner", owner), zap.String("app", appID), zap.Error(err))
 		internalError().write(w)
 		return
@@ -383,7 +505,7 @@ func (b *Broker) appThatMayBeAllowed(ctx context.Context, grantee string) (strin
 	if unanswered {
 		return "", &userRefusal{status: http.StatusServiceUnavailable, code: "registry_unavailable"}
 	}
-	return "", &userRefusal{status: http.StatusForbidden, code: "grantee_not_allowed"}
+	return "", granteeNotAllowed()
 }
 
 // signedWithoutBody is for the routes that need the signature only: neither a
@@ -394,11 +516,20 @@ func (b *Broker) signedWithoutBody(w http.ResponseWriter, r *http.Request) (stri
 	if !ok {
 		return "", nil, false
 	}
-	if !walletBodyMatches(*m, nil) {
-		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+	if !noBodyPromised(w, m) {
 		return "", nil, false
 	}
 	return caller, m, true
+}
+
+// noBodyPromised: a request without a body signs the hash of nothing. Whoever signs
+// another one is refused before a byte is read.
+func noBodyPromised(w http.ResponseWriter, m *walletMessage) bool {
+	if walletBodyMatches(*m, nil) {
+		return true
+	}
+	writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+	return false
 }
 
 func (b *Broker) serveGrantList(w http.ResponseWriter, r *http.Request) {
@@ -435,7 +566,11 @@ func (b *Broker) serveGrantRevoke(w http.ResponseWriter, r *http.Request) {
 		badGrant(w, "grantee must be an address")
 		return
 	}
-	revoked, err := b.Store.DeleteGrant(r.Context(), owner, lowerAddress(grantee))
+	revoked := false
+	err := b.grantRequests.revoke(owner, lowerAddress(grantee), func() (err error) {
+		revoked, err = b.Store.DeleteGrant(r.Context(), owner, lowerAddress(grantee))
+		return err
+	})
 	if err != nil {
 		internalError().write(w)
 		return

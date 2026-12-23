@@ -50,7 +50,7 @@ func tlsServer(t *testing.T, serve tls.Certificate, handler http.HandlerFunc) *h
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{serve}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	t.Cleanup(func() { providerAddrCache = map[string]string{} })
+	t.Cleanup(func() { serverInfoCache = map[string]serverInfo{} })
 	return srv
 }
 
@@ -113,7 +113,7 @@ func TestProviderAddressForGoesThroughTheSharedClient(t *testing.T) {
 	if addr := providerAddressFor(client, srv.URL); addr != "0x47a8C0Ca5cCEC440b17fd859Dee6a72438aCc31e" {
 		t.Fatalf("provider_address = %q through the pinned client", addr)
 	}
-	delete(providerAddrCache, srv.URL)
+	delete(serverInfoCache, srv.URL)
 	bare := userHTTPClient("", otherWait)
 	defer bare.CloseIdleConnections()
 	if addr := providerAddressFor(bare, srv.URL); addr != "" {

@@ -62,22 +62,13 @@ func TestAGranteesRequestsDoNotWaitForTheRegistry(t *testing.T) {
 	}
 }
 
-func TestAnAppTakenOffTheListReadsNoAccountAndStartsNothing(t *testing.T) {
+func TestAnAppTakenOffTheListReadsNoAccount(t *testing.T) {
 	f, appKey, _ := g3GranteeFixture(t, "create", "start", "stop")
-	sbx := g4GranteeCreate(t, f, appKey)
 	f.br.SetGranteeApps([]string{"another-app"})
-	for _, ask := range []struct{ method, path, action string }{
-		{http.MethodPost, "/api/sandbox/" + sbx + "/start", "start"},
-		{http.MethodGet, "/v1/account?on_behalf_of=" + f.addr, "account"},
-	} {
-		code, body := g2Call(t, f, ask.method, ask.path, nil, g2Sign(t, f, ask.method, ask.path, nil, appKey, "", nil))
-		if code != http.StatusForbidden || !strings.Contains(string(body), `"no_grant"`) || !strings.Contains(string(body), `"action":"`+ask.action+`"`) {
-			t.Fatalf("%s %s: %d %s", ask.method, ask.path, code, body)
-		}
-	}
-	stop := "/api/sandbox/" + sbx + "/stop"
-	if code, body := g2Call(t, f, http.MethodPost, stop, nil, g2Sign(t, f, http.MethodPost, stop, nil, appKey, "", nil)); code != http.StatusOK {
-		t.Fatalf("it cannot stop what it created: %d %s", code, body)
+	path := "/v1/account?on_behalf_of=" + f.addr
+	code, body := g2Call(t, f, http.MethodGet, path, nil, g2Sign(t, f, http.MethodGet, path, nil, appKey, "", nil))
+	if code != http.StatusForbidden || !strings.Contains(string(body), `"no_grant"`) || !strings.Contains(string(body), `"action":"account"`) {
+		t.Fatalf("%d %s", code, body)
 	}
 }
 

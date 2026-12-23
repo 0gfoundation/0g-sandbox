@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 var (
@@ -85,13 +86,39 @@ func readBody(action string, resp *http.Response) []byte {
 // without the binding a captured signature replays at any other provider.
 // Returns "" if the lookup fails; the server accepts unbound messages while
 // AUTH_STRICT is off, so a flaky info endpoint degrades rather than bricks.
-var providerAddrCache = map[string]string{}
-
 func providerAddressFor(client *http.Client, apiBase string) string {
-	if v, ok := providerAddrCache[apiBase]; ok {
+	return serverInfoFor(client, apiBase).ProviderAddress
+}
+
+type serverInfo struct {
+	ProviderAddress string    `json:"provider_address"`
+	GranteeApps     *[]string `json:"grantee_apps"` // only a broker has them, also when there are none
+}
+
+func (s serverInfo) isBroker() bool { return s.GranteeApps != nil }
+
+var serverInfoCache = map[string]serverInfo{}
+
+// onBehalfOfQuery names the key that an app orders for. At a provider the app
+// itself would be billed, so only a broker is asked.
+func onBehalfOfQuery(client *http.Client, apiBase, key string) string {
+	if key == "" {
+		return ""
+	}
+	if !common.IsHexAddress(key) {
+		fatalf("--on-behalf-of must be an address")
+	}
+	if !serverInfoFor(client, apiBase).isBroker() {
+		fatalf("--on-behalf-of is for a broker, and --api is none")
+	}
+	return "?on_behalf_of=" + key
+}
+
+func serverInfoFor(client *http.Client, apiBase string) serverInfo {
+	if v, ok := serverInfoCache[apiBase]; ok {
 		return v
 	}
-	addr := ""
+	var info serverInfo
 	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(apiBase, "/")+"/api/info", nil)
 	if err != nil {
 		fatalf("build request: %v", err)
@@ -99,18 +126,15 @@ func providerAddressFor(client *http.Client, apiBase string) string {
 	resp, err := client.Do(req)
 	if err == nil {
 		defer resp.Body.Close()
-		var info struct {
-			ProviderAddress string `json:"provider_address"`
-		}
-		if json.NewDecoder(resp.Body).Decode(&info) == nil {
-			addr = info.ProviderAddress
+		if json.NewDecoder(resp.Body).Decode(&info) != nil {
+			info = serverInfo{}
 		}
 	}
-	if addr == "" {
+	if info.ProviderAddress == "" {
 		fmt.Fprintln(os.Stderr, "warn: could not resolve provider_address from /api/info; signing without provider binding")
 	}
-	providerAddrCache[apiBase] = addr
-	return addr
+	serverInfoCache[apiBase] = info
+	return info
 }
 
 func execWait(timeoutSecs int) time.Duration {

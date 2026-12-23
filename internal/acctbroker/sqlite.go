@@ -23,6 +23,7 @@ var (
 	ErrUniqueViolation = errors.New("acctbroker: unique constraint violation")
 	ErrBackwardState   = errors.New("acctbroker: order state moves only forward")
 	ErrNotFound        = errors.New("acctbroker: not found")
+	ErrNoGrant         = errors.New("acctbroker: no live grant allows this")
 )
 
 type SandboxTakenError struct{ OrderID string }
@@ -1347,6 +1348,11 @@ func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now i
 		return err
 	}
 	defer tx.Rollback()
+	if o.OrderedBy != "" {
+		if err := s.grantAllowsTx(ctx, tx, o.ForKey, o.OrderedBy, "create", now); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
 		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,ordered_by,ordered_by_app,for_key)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -1436,12 +1442,24 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 	return nil
 }
 
-func (s *SQLiteStore) StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict) (bool, error) {
+// StartOrder writes a start. byItsApp: the app that placed the order starts it,
+// through the grant of the key it ordered for.
+func (s *SQLiteStore) StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict, byItsApp bool) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
+	if byItsApp {
+		var app, forKey string
+		s.queries.Add(1)
+		if err := tx.QueryRowContext(ctx, `SELECT ordered_by,for_key FROM orders WHERE id=?`, orderID).Scan(&app, &forKey); err != nil {
+			return false, err
+		}
+		if err := s.grantAllowsTx(ctx, tx, forKey, app, "start", tv.RefreshedAt); err != nil {
+			return false, err
+		}
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, started_at=?, updated_at=? WHERE id=? AND state=?`,
 		principalID, keyID, startedAt, tv.RefreshedAt, orderID, string(OrderOpen))
 	if err != nil {
@@ -1592,6 +1610,29 @@ func (s *SQLiteStore) GrantsOfOwner(ctx context.Context, owner string) ([]Grant,
 	return s.grants(ctx, `owner=? ORDER BY created_at`, strings.ToLower(owner))
 }
 
+// grantAllowsTx looks at the grant once more in the transaction that writes what
+// it is needed for: a request can take minutes, and once a revocation is answered
+// nothing is ordered through the grant any more. No grant for it is ErrNoGrant.
+func (s *SQLiteStore) grantAllowsTx(ctx context.Context, tx *sql.Tx, owner, grantee, action string, now int64) error {
+	s.queries.Add(1)
+	var raw []byte
+	grant := Grant{Owner: strings.ToLower(owner), Grantee: strings.ToLower(grantee)}
+	err := tx.QueryRowContext(ctx, `SELECT actions,valid_until FROM grants WHERE owner=? AND grantee=?`, grant.Owner, grant.Grantee).Scan(&raw, &grant.ValidUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNoGrant
+	}
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, &grant.Actions); err != nil {
+		return err
+	}
+	if grant.Ended(now) || !slices.Contains(grant.Actions, action) {
+		return ErrNoGrant
+	}
+	return nil
+}
+
 func (s *SQLiteStore) DeleteGrant(ctx context.Context, owner, grantee string) (bool, error) {
 	res, err := s.exec(ctx, `DELETE FROM grants WHERE owner=? AND grantee=?`, strings.ToLower(owner), strings.ToLower(grantee))
 	if err != nil {
@@ -1606,8 +1647,9 @@ func (s *SQLiteStore) DeleteGrant(ctx context.Context, owner, grantee string) (b
 const (
 	granteeKnownSQL = `SELECT EXISTS(SELECT 1 FROM grants WHERE grantee=?)
 		OR EXISTS(SELECT 1 FROM orders WHERE ordered_by != '' AND ordered_by=?)`
-	findOrderByOrdererSQL = `SELECT ` + orderCols + ` FROM orders WHERE ordered_by != '' AND ordered_by=? AND sandbox_id=?`
-	orderedForCond        = `ordered_by != '' AND ordered_by=? AND for_key=?`
+	findOrderByOrdererSQL = `SELECT ` + orderCols + ` FROM orders WHERE ordered_by != '' AND ordered_by=? AND sandbox_id=?
+		ORDER BY state='` + string(OrderOpen) + `' DESC, state='` + string(OrderAbandoned) + `', created_at DESC LIMIT 1`
+	orderedForCond = `ordered_by != '' AND ordered_by=? AND for_key=?`
 )
 
 // GranteeKnown: somebody allowed this address to order, or it has ordered.
@@ -1628,7 +1670,8 @@ func (s *SQLiteStore) GranteeKnown(ctx context.Context, grantee string) (bool, e
 }
 
 // FindOrderByOrderer finds the order of a sandbox an app created for a key,
-// also when it is closed by now.
+// also when it is closed by now. A provider chooses its ids itself and can name
+// one that runs elsewhere, which an abandoned order keeps: that one comes last.
 func (s *SQLiteStore) FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error) {
 	rows, err := s.query(ctx, findOrderByOrdererSQL, strings.ToLower(orderer), sandboxID)
 	if err != nil {

@@ -13,6 +13,7 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		Error        string                 `json:"error"`
 		Reason       string                 `json:"reason"`
 		Field        string                 `json:"field"`
+		Action       string                 `json:"action"`
 		NeededMicros int64                  `json:"needed_micros"`
 		LeftMicros   int64                  `json:"left_micros"`
 		Excluded     map[string]json.Number `json:"excluded"`
@@ -48,6 +49,14 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		return "the server does not accept " + answer.Field, answer.Error, true
 	case "not_found":
 		return "this account has no such sandbox", answer.Error, true
+	case "no_grant":
+		return "the key has not allowed this app to do that (" + answer.Action + "), or its grant has ended", answer.Error, true
+	case "grantee_not_allowed":
+		return "the broker lets only the apps it names order for a key: grantee_apps in its /api/info", answer.Error, true
+	case "superseded":
+		return "the key took this grant back or replaced it while it was being stored: grant again if it is still wanted", answer.Error, true
+	case "registry_unavailable":
+		return "the broker cannot read the registry of the apps now, try again in a minute", answer.Error, true
 	case "not_offered":
 		return "the broker does not offer this route: into a sandbox it takes ssh-access, exec and toolbox requests, no websocket", answer.Error, true
 	case "busy":

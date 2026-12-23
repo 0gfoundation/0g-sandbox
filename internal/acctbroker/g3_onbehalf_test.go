@@ -190,7 +190,7 @@ func TestG3GranteeCreateRefusedWhenThePayingKeyFails(t *testing.T) {
 	}
 }
 
-func TestG3AppTakenOffTheListCreatesNothingButListsAndStops(t *testing.T) {
+func TestG3AppTakenOffTheListCreatesNothing(t *testing.T) {
 	f, appKey, _ := g3GranteeFixture(t, "create")
 	f.br.SetGranteeApps(nil)
 	code, resp, _ := g3GranteeCreate(t, f, appKey, nil)
@@ -201,7 +201,7 @@ func TestG3AppTakenOffTheListCreatesNothingButListsAndStops(t *testing.T) {
 	hdrList := g2Sign(t, f, http.MethodGet, path, nil, appKey, "", nil)
 	code2, resp2 := g2Call(t, f, http.MethodGet, path, nil, hdrList)
 	if code2 != http.StatusOK || strings.Contains(string(resp2), "error") {
-		t.Fatalf("an app off the list must still list: %d %s", code2, resp2)
+		t.Fatalf("an app off the list that has ordered nothing has an empty list: %d %s", code2, resp2)
 	}
 }
 

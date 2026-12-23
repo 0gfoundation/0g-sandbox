@@ -344,7 +344,7 @@ type Store interface {
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
-	StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict) (bool, error)
+	StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict, byItsApp bool) (bool, error)
 	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
 	UndoStart(ctx context.Context, before *Order, startedAt, now int64) error
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)

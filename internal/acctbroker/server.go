@@ -353,6 +353,7 @@ type Broker struct {
 	enterPlaces           map[string]int
 	enterTotal            int
 	granteeApps           []string
+	grantRequests         grantRequests
 
 	resolverMu    sync.Mutex
 	resolverCache map[string]resolvedApp

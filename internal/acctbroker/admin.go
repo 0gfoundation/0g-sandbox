@@ -49,6 +49,10 @@ func (b *Broker) adminRoute(serve func(w http.ResponseWriter, r *http.Request, a
 			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
 			return
 		}
+		if errors.Is(err, errNonceStore) {
+			internalError().write(w)
+			return
+		}
 		if err != nil {
 			writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
 			return

@@ -3,8 +3,10 @@ package acctbroker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -29,6 +31,10 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 	} else {
 		out, err = b.accountSandboxList(r.Context(), uc.key, nil)
 	}
+	if errors.Is(err, errGranteeOffTheList) {
+		granteeNotAllowed().write(w)
+		return
+	}
 	if err != nil {
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
@@ -37,14 +43,20 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 	w.Write(writeJSON(http.StatusOK, out))
 }
 
+var errGranteeOffTheList = errors.New("acctbroker: the app is not among those a key may allow")
+
 func orderGroup(o Order) string {
 	return o.ProviderAppID + "/" + o.AccountID + "/" + o.PrincipalID + "/" + o.KeyID
 }
 
 func (b *Broker) granteeSandboxList(ctx context.Context, caller, forKey string) ([]map[string]any, error) {
 	orders, err := b.Store.OpenOrdersFor(ctx, caller, forKey)
-	if err != nil {
-		return nil, err
+	if err != nil || len(orders) == 0 {
+		return []map[string]any{}, err
+	}
+	// To an app an empty list would mean that everything is gone.
+	if slices.ContainsFunc(orders, func(o Order) bool { return !slices.Contains(b.granteeApps, o.OrderedByApp) }) {
+		return nil, errGranteeOffTheList
 	}
 	listings, err := b.Store.ListBriefListings(ctx)
 	if err != nil {

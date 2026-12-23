@@ -387,6 +387,16 @@ func (h *Handler) RegisterPublic(rg *gin.RouterGroup) {
 	rg.GET("/grants/:owner/:grantee", h.handleGrantLookup)
 }
 
+// refuseOnBehalfOf answers an app that orders for another key. A broker takes such
+// a request; here the caller itself would be billed for it.
+func refuseOnBehalfOf(c *gin.Context) bool {
+	if !c.Request.URL.Query().Has("on_behalf_of") {
+		return false
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"error": "bad_request", "field": "on_behalf_of"})
+	return true
+}
+
 // ── Create ─────────────────────────────────────────────────────────────────
 
 func (h *Handler) handleCreate(c *gin.Context) {
@@ -396,6 +406,9 @@ func (h *Handler) handleCreate(c *gin.Context) {
 			return
 		}
 		h.accountCreate(c)
+		return
+	}
+	if refuseOnBehalfOf(c) {
 		return
 	}
 	wallet := c.GetString("wallet_address")
@@ -1347,6 +1360,9 @@ func (h *Handler) handleList(c *gin.Context) {
 			return
 		}
 		h.accountList(c)
+		return
+	}
+	if refuseOnBehalfOf(c) {
 		return
 	}
 	wallet := c.GetString("wallet_address")

@@ -154,9 +154,9 @@ func TestGMatrixRouteStatusesForEveryCallerKind(t *testing.T) {
 		t.Run(column, func(t *testing.T) {
 			for _, kind := range gMatrixKinds {
 				path := map[string]string{"create": createPath, "list": "/api/sandbox" + onBehalf, "account": "/v1/account" + onBehalf}[column]
-				method := http.MethodPost
+				method, body := http.MethodPost, body
 				if column != "create" {
-					method = http.MethodGet
+					method, body = http.MethodGet, nil
 				}
 				callsBefore := m.calls.Load()
 				verdictsBefore := m.verdictCalls()

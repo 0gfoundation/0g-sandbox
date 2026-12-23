@@ -784,6 +784,8 @@ off ends with an error and never as a short file.
 #### `grant`
 
 Grant another wallet address the right to start and stop your sandboxes. The grant replaces any existing grant for the same grantee.
+At a broker the grantee is one of the apps it names (`grantee_apps` in its `/api/info`), it may also create and delete, and the grant
+needs an end. The app then orders with `create`, `list` and `account`, each with `--on-behalf-of <your address>`; only a broker takes that flag.
 
 ```bash
 go run ./cmd/user/ grant \
@@ -797,8 +799,8 @@ go run ./cmd/user/ grant \
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--grantee` | — (required) | The wallet address being granted rights |
-| `--actions` | `start,stop` | Comma-separated subset of `start`, `stop` |
-| `--valid-until` | `0` | Grant end as unix seconds; `0` means no end |
+| `--actions` | `start,stop` | Comma-separated subset of `start`, `stop`; at a broker also `create`, `delete` |
+| `--valid-until` | `0` | Grant end as unix seconds; `0` means no end, which a broker does not take: there at most 366 days ahead |
 
 ---
 

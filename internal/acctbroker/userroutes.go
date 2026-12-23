@@ -344,6 +344,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			}
 			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload)
 		}()
+		if errors.Is(err, ErrNoGrant) {
+			gone := noGrant("create")
+			return userErrorBody(gone.status, gone.code, gone.extra), gone.status
+		}
 		if err != nil {
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
@@ -749,9 +753,13 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			}
 			before, startedAt = fresh, max(b.Now().Unix(), fresh.StartedAt+1)
 			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
-			started, err = b.Store.StartOrder(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, startedAt, tv)
+			started, err = b.Store.StartOrder(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, startedAt, tv, uc.orderer != "")
 			return cover, err
 		}()
+		if errors.Is(err, ErrNoGrant) {
+			noGrant("start").write(w)
+			return
+		}
 		if err != nil {
 			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
@@ -828,7 +836,12 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 
 func (b *Broker) answerPendingDelete(w http.ResponseWriter, ctx context.Context, accountID, id string) {
 	pending, err := b.Store.PendingDeleteForAccount(ctx, accountID, id)
-	if err == nil && pending {
+	if err != nil {
+		internalError().write(w)
+		return
+	}
+	if pending {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
 		return

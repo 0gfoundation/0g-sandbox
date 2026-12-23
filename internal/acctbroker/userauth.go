@@ -13,12 +13,14 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
+	"go.uber.org/zap"
 )
 
 var (
 	ErrUserAuth      = errors.New("acctbroker: user auth failed")
 	ErrBodyUnbound   = errors.New("acctbroker: message lacks body_sha256")
 	ErrWrongProvider = errors.New("acctbroker: message names another provider")
+	errNonceStore    = errors.New("acctbroker: the nonce could not be stored")
 )
 
 type walletMessage struct {
@@ -62,6 +64,9 @@ func (b *Broker) verifyWallet(req *http.Request) (common.Address, walletMessage,
 		return common.Address{}, zero, ErrUserAuth
 	}
 	var m walletMessage
+	if err := spelledOnce(raw, "action", "body_sha256", "expires_at", "nonce", "payload", "provider", "resource_id"); err != nil {
+		return common.Address{}, zero, ErrUserAuth
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(&m); err != nil {
 		return common.Address{}, zero, ErrUserAuth
@@ -94,7 +99,11 @@ func (b *Broker) verifyWallet(req *http.Request) (common.Address, walletMessage,
 		return common.Address{}, zero, ErrUserAuth
 	}
 	fresh, err := b.userNonces.Use(req.Context(), m.Nonce, time.Unix(m.ExpiresAt, 0))
-	if err != nil || !fresh {
+	if err != nil {
+		zap.L().Error("could not store the nonce of a signed request", zap.Error(err))
+		return common.Address{}, zero, errNonceStore
+	}
+	if !fresh {
 		return common.Address{}, zero, ErrUserAuth
 	}
 	return common.HexToAddress(wallet), m, nil
