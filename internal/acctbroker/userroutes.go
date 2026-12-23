@@ -33,6 +33,7 @@ func (b *Broker) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/sandbox", b.serveCreate)
 	mux.HandleFunc("GET /api/sandbox", b.serveListSandboxes)
+	mux.HandleFunc("GET /v1/account", b.serveAccount)
 	mux.HandleFunc("GET /api/sandbox/{id}", b.serveSandboxAction)
 	mux.HandleFunc("POST /api/sandbox/{id}/start", b.serveSandboxAction)
 	mux.HandleFunc("POST /api/sandbox/{id}/stop", b.serveSandboxAction)

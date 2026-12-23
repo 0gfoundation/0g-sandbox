@@ -1682,6 +1682,24 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox,
 	return tx.Commit()
 }
 
+func (s *SQLiteStore) AccountSpendSince(ctx context.Context, accountID, sinceDay string) (map[string]int64, error) {
+	rows, err := s.query(ctx, `SELECT day, micros FROM account_spend WHERE account_id=? AND day>=?`, accountID, sinceDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var day string
+		var micros int64
+		if err := rows.Scan(&day, &micros); err != nil {
+			return nil, err
+		}
+		out[day] = micros
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) error {
 	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
 		VALUES (?,?,?,?,?,?)

@@ -22,15 +22,38 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	orders, err := b.Store.ListOrdersByAccount(r.Context(), uc.key.AccountID, OrderOpen)
+	out, err := b.accountSandboxList(r.Context(), uc.key, nil)
 	if err != nil {
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(writeJSON(http.StatusOK, out))
+}
+
+// accountSandboxList builds what both GET /api/sandbox and GET /v1/account
+// show: one entry per open order, as its provider describes it now. Orders
+// may come from a caller that already read them.
+func (b *Broker) accountSandboxList(ctx context.Context, key Key, orders []Order) ([]map[string]any, error) {
+	var err error
+	if orders == nil {
+		orders, err = b.Store.ListOrdersByAccount(ctx, key.AccountID, OrderOpen)
+		if err != nil {
+			return nil, err
+		}
+	}
+	listings, err := b.Store.ListListings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byApp := make(map[string]*Listing, len(listings))
+	for i := range listings {
+		byApp[listings[i].AppID] = &listings[i]
+	}
 	payload, _ := json.Marshal(map[string]any{
-		"account_id": uc.key.AccountID, "principal_id": uc.key.PrincipalID, "key_id": uc.key.KeyID,
+		"account_id": key.AccountID, "principal_id": key.PrincipalID, "key_id": key.KeyID,
 	})
-	seen := b.sandboxesAtProviders(r.Context(), orders, payload)
+	seen := b.sandboxesAtProviders(ctx, orders, byApp, payload)
 	out := make([]map[string]any, 0, len(orders))
 	for _, o := range orders {
 		sb := seen[o.ProviderAppID][o.SandboxID]
@@ -42,11 +65,10 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 		sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
 		out = append(out, sb)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(writeJSON(http.StatusOK, out))
+	return out, nil
 }
 
-func (b *Broker) sandboxesAtProviders(ctx context.Context, orders []Order, payload []byte) map[string]map[string]map[string]any {
+func (b *Broker) sandboxesAtProviders(ctx context.Context, orders []Order, byApp map[string]*Listing, payload []byte) map[string]map[string]map[string]any {
 	ctx, cancel := context.WithTimeout(ctx, listCallLimit)
 	defer cancel()
 	providers := map[string]bool{}
@@ -67,7 +89,12 @@ func (b *Broker) sandboxesAtProviders(ctx context.Context, orders []Order, paylo
 			case <-ctx.Done():
 				return
 			}
-			found, err := b.sandboxesAt(ctx, appID, payload)
+			listing, ok := byApp[appID]
+			if !ok {
+				zap.L().Warn("a provider of an open order has no listing", zap.String("app", appID))
+				return
+			}
+			found, err := b.sandboxesAt(ctx, listing, payload)
 			if err != nil {
 				zap.L().Warn("a provider did not list an account's sandboxes", zap.String("app", appID), zap.Error(err))
 				return
@@ -81,11 +108,7 @@ func (b *Broker) sandboxesAtProviders(ctx context.Context, orders []Order, paylo
 	return seen
 }
 
-func (b *Broker) sandboxesAt(ctx context.Context, appID string, payload []byte) (map[string]map[string]any, error) {
-	listing, err := b.Store.GetListing(ctx, appID)
-	if err != nil {
-		return nil, err
-	}
+func (b *Broker) sandboxesAt(ctx context.Context, listing *Listing, payload []byte) (map[string]map[string]any, error) {
 	status, body, err := b.ProviderGateway.Forward(ctx, listing, http.MethodGet, "/api/sandbox", nil, payload)
 	if err != nil {
 		return nil, err
