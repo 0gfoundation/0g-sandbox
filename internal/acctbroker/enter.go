@@ -334,7 +334,8 @@ func toolboxForwardPath(u *url.URL, id string) (string, bool) {
 }
 
 // userSide is the user's end of a transfer, which may take long as long as it
-// moves: whoever stands still for enterStallLimit gives the place back.
+// moves: a user who leaves something lying for enterStallLimit gives the place
+// back. While the provider has nothing to say, the user owes nothing.
 type userSide struct {
 	w     http.ResponseWriter
 	conn  *http.ResponseController
@@ -344,9 +345,13 @@ type userSide struct {
 func newUserSide(w http.ResponseWriter) *userSide {
 	u := &userSide{w: w, conn: http.NewResponseController(w), until: time.Now().Add(enterStreamSpan)}
 	// The server's own WriteTimeout counts from the request's head, upload included.
-	_ = u.conn.SetWriteDeadline(u.until.Add(enterStallLimit))
+	u.owesNothing()
 	return u
 }
+
+func (u *userSide) owesNothing() { _ = u.conn.SetWriteDeadline(u.until.Add(enterStallLimit)) }
+
+func (u *userSide) mustTake() { _ = u.conn.SetWriteDeadline(u.deadline()) }
 
 func (u *userSide) deadline() time.Time {
 	if next := time.Now().Add(enterStallLimit); next.Before(u.until) {
@@ -356,7 +361,8 @@ func (u *userSide) deadline() time.Time {
 }
 
 func (u *userSide) send(piece []byte) error {
-	_ = u.conn.SetWriteDeadline(u.deadline())
+	u.mustTake()
+	defer u.owesNothing()
 	if _, err := u.w.Write(piece); err != nil {
 		return err
 	}
@@ -498,6 +504,7 @@ func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
 	if user.send(nil) == nil {
 		n, cut = writeStreamed(user, resp.Body, enterAnswerLimit)
 	}
+	user.mustTake() // the end of the answer, which the server writes
 	enterLog(order.ID, order.ProviderAppID, "toolbox", resp.StatusCode, n, time.Since(started))
 	if cut {
 		panic(http.ErrAbortHandler)

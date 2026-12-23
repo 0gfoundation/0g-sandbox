@@ -324,6 +324,72 @@ func TestSlowTransfersArriveWhole(t *testing.T) {
 	}
 }
 
+// Whoever follows a log has taken all there is. That the sandbox says nothing
+// more for longer than enterStallLimit is no reason to hang up on them.
+func TestAQuietSandboxCostsTheUserNothing(t *testing.T) {
+	setLimit(t, &enterStallLimit, 300*time.Millisecond)
+	for _, tc := range []struct{ name, first, last string }{
+		{"after the head", "", "done\n"}, {"after a line", "compiling\n", "done\n"}, {"after the last line", "compiling\n", ""},
+	} {
+		for _, h2 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, HTTP/2 %v", tc.name, h2), func(t *testing.T) {
+				t.Parallel()
+				prov := httptest.NewServer(toolboxOnly(func(w http.ResponseWriter, r *http.Request) {
+					io.Copy(io.Discard, r.Body) //nolint:errcheck
+					io.WriteString(w, tc.first) //nolint:errcheck
+					w.(http.Flusher).Flush()
+					time.Sleep(900 * time.Millisecond)
+					io.WriteString(w, tc.last) //nolint:errcheck
+				}))
+				t.Cleanup(prov.Close)
+				f, srv := brokerFor(t, prov.URL, func(s *httptest.Server) { s.EnableHTTP2 = h2 })
+				resp, err := srv.Client().Do(liveSignedRequest(t, f, http.MethodPost, srv.URL, toolboxPath, []byte(`{}`), f.key))
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil || string(answer) != tc.first+tc.last {
+					t.Fatalf("%s %d %q %v", resp.Proto, resp.StatusCode, answer, err)
+				}
+			})
+		}
+	}
+}
+
+// deadlines notes the time limits that the server is given for the user's side.
+type deadlines struct {
+	*httptest.ResponseRecorder
+	write []time.Duration
+}
+
+func (d *deadlines) SetReadDeadline(time.Time) error { return nil }
+
+func (d *deadlines) SetWriteDeadline(at time.Time) error {
+	d.write = append(d.write, time.Until(at))
+	return nil
+}
+
+// The server itself writes the end of an answer, after the last piece.
+func TestTheEndOfAnAnswerHasTheUsersLimit(t *testing.T) {
+	prov := httptest.NewServer(toolboxOnly(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })) //nolint:errcheck
+	t.Cleanup(prov.Close)
+	f, srv := brokerFor(t, prov.URL, nil)
+	rec := &deadlines{ResponseRecorder: httptest.NewRecorder()}
+	req := liveSignedRequest(t, f, http.MethodPost, srv.URL, toolboxPath, []byte(`{}`), f.key)
+	req.RequestURI = req.URL.RequestURI()
+	f.br.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok" || len(rec.write) < 3 {
+		t.Fatalf("%d %q, limits %v", rec.Code, rec.Body, rec.write)
+	}
+	if last := rec.write[len(rec.write)-1]; last > enterStallLimit {
+		t.Errorf("the end of the answer may take %s", last)
+	}
+	if between := rec.write[len(rec.write)-2]; between <= enterStallLimit {
+		t.Errorf("the user is cut off after %s although nothing lies there", between)
+	}
+}
+
 // An upload that stands still is given up after enterStallLimit, one that only
 // trickles after enterStreamSpan.
 func TestAnUploadThatDoesNotArriveIsGivenUp(t *testing.T) {
