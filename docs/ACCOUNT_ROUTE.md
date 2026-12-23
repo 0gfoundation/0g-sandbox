@@ -24,6 +24,7 @@ provider answers every app-signed request with 401 and behaves as before.
 | `PRICE_USD_MEM_GB_KSEC_MICROS` | (none) | Micro-USD per 1000 GB-seconds of memory. Integer ≥ 0, required likewise. |
 | `PRICE_USD_DISK_GB_KMIN_MICROS` | (none) | Micro-USD per 1000 GB-minutes of disk. Integer ≥ 0, required likewise. |
 | `ACCOUNT_MAX_STALE_SECS` | 600 | Seconds without a successful usage report after which every started account sandbox is stopped (reason `broker_unreachable`) and account-route create and start answer 503, until a report succeeds. Integer ≥ 0. |
+| `SCAN_PUBLIC_KEY` | empty | The sha256 of the TLS key of the tapp scan that may name the broker's identity: 64 hex characters, with or without `0x`. Any other value refuses to start the process. |
 | `APP_SIGNERS` | empty | Dev/test only (`MOCK_TEE=true`): `<app id>=<address>,…` used as the app-signer resolver instead of the tapp app-identity discovery. |
 
 Non-integer or negative price values, and a negative `ACCOUNT_MAX_STALE_SECS`,
@@ -43,6 +44,17 @@ missing price, an `ACCOUNT_REGION` outside the names above and an
 
 The three prices also appear in `GET /api/info` as
 `account.rate` (with `account.broker_app_id`) when `BROKER_APP_ID` is set.
+
+With `SCAN_PUBLIC_KEY` set, the provider takes the broker's identity and the
+attestor's identity only from that scan. An identity read through another
+scan is a failed lookup: nothing is cached, the stored registration instance
+in Redis is not touched, requests get what a failed lookup gives today (503
+`{"error":"identity lookup failed"}`), the error is logged once a minute and
+the `broker_scan` alert goes out once. A cached right identity keeps serving
+until its lease ends, so a scan that changes under a running provider counts
+only after that. With the setting unset the provider behaves as today and
+writes one line at startup saying so. An operator chooses his node's scan
+himself, and his own scan could call anybody the broker.
 
 ## Joining the broker
 
@@ -131,11 +143,33 @@ create, `rate` on start). The routes served:
 - `GET /api/sandbox` — this account's sandboxes only.
 - `GET /api/sandbox/:id`, `POST /api/sandbox/:id/start|stop|archive`,
   `DELETE /api/sandbox/:id` — only for the caller's own account sandboxes;
-  every other route on the account plane answers 403 (labels, toolbox,
-  ssh-access, exec, passthrough, ensure-billing). A sandbox the runtime no
+  every other route on the account plane answers 403 (labels, passthrough,
+  ensure-billing). A sandbox the runtime no
   longer has answers 404: the broker takes it as a confirmed delete. When the
   lookup fails, or the labels do not decide and the ledger record cannot be
   read, the answer is 503, not 403.
+- `POST /api/sandbox/:id/ssh-access` — enters the sandbox, as the wallet
+  route does. The answer is the runtime's own token answer; any other method
+  answers 405.
+- any method on `/api/toolbox/:id/<rest>` with its query — the sandbox's own
+  answer, streamed to the caller as it arrives, with the runtime's status,
+  headers and body kept as they are.
+
+Only `sealed` decides who can be entered, as on the wallet route. A plain
+sandbox can be entered through both routes. A sealed sandbox never can: SSH
+answers 403 `{"error":"sealed sandbox: SSH access not allowed"}` and the
+toolbox answers 403 `{"error":"sealed sandbox: external access not allowed"}`.
+A request with an `Upgrade` header answers 403 on the account route:
+interactive work is what SSH is for, and there is no WebSocket.
+
+The wallet route does not change for its users: same statuses, same bodies,
+and its two lookups on SSH access are unchanged.
+
+The broker's signature binds the method, the path and the query, and its
+`X-App-Id`, `X-App-Signed-Message` and `X-App-Signature` headers are consumed
+by the provider and never forwarded into the runtime. The body of an
+app-signed request is at most 8 MiB on a toolbox path and 1 MiB on every
+other app route; a bigger body is refused before the signature is checked.
 
 An app-signed request whose identity lookup fails answers 503
 `{"error":"identity lookup failed"}` (a failed nonce store 503
