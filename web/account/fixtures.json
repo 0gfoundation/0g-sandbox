@@ -27,7 +27,7 @@
      "cpu": 2,
      "mem_gb": 4,
      "disk_gb": 10,
-     "hourly_micros": 82836
+     "hourly_micros": 82860
     },
     {
      "name": "agentdna-base-09cf0b57",
@@ -35,7 +35,7 @@
      "cpu": 2,
      "mem_gb": 4,
      "disk_gb": 10,
-     "hourly_micros": 82836
+     "hourly_micros": 82860
     },
     {
      "name": "daytonaio/sandbox:0.5.0-slim",
@@ -43,7 +43,7 @@
      "cpu": 1,
      "mem_gb": 1,
      "disk_gb": 3,
-     "hourly_micros": 36911
+     "hourly_micros": 36900
     }
    ]
   },
@@ -68,7 +68,7 @@
      "cpu": 2,
      "mem_gb": 4,
      "disk_gb": 10,
-     "hourly_micros": 76347
+     "hourly_micros": 76320
     },
     {
      "name": "python-3.13",
@@ -76,7 +76,7 @@
      "cpu": 1,
      "mem_gb": 2,
      "disk_gb": 10,
-     "hourly_micros": 38187
+     "hourly_micros": 38160
     },
     {
      "name": "node-24",
@@ -84,7 +84,7 @@
      "cpu": 1,
      "mem_gb": 2,
      "disk_gb": 10,
-     "hourly_micros": 38187
+     "hourly_micros": 38160
     },
     {
      "name": "ubuntu-26.04-large",
@@ -117,7 +117,7 @@
      "cpu": 1,
      "mem_gb": 2,
      "disk_gb": 10,
-     "hourly_micros": 52968
+     "hourly_micros": 52980
     }
    ]
   },
@@ -147,7 +147,7 @@
   "reason": "",
   "left_micros": 4982350,
   "open_orders": 5,
-  "running_hourly_micros": 82836,
+  "running_hourly_micros": 82860,
   "spent": {
    "today_micros": 421870,
    "month_micros": 12406310
@@ -172,7 +172,7 @@
     "mem_gb_ksec_micros": 1250,
     "disk_gb_kmin_micros": 60
    },
-   "hourly_micros": 82836,
+   "hourly_micros": 82860,
    "createdAt": "2026-12-22T16:59:31Z"
   },
   {
@@ -190,7 +190,7 @@
     "mem_gb_ksec_micros": 1400,
     "disk_gb_kmin_micros": 45
    },
-   "hourly_micros": 38187,
+   "hourly_micros": 38160,
    "createdAt": "2026-12-20T08:12:05Z"
   },
   {
@@ -208,7 +208,7 @@
     "mem_gb_ksec_micros": 1400,
     "disk_gb_kmin_micros": 45
    },
-   "hourly_micros": 38187,
+   "hourly_micros": 38160,
    "createdAt": "2026-12-11T10:44:00Z"
   },
   {
@@ -226,7 +226,7 @@
     "mem_gb_ksec_micros": 1400,
     "disk_gb_kmin_micros": 45
    },
-   "hourly_micros": 38187,
+   "hourly_micros": 38160,
    "createdAt": "2026-12-19T22:00:00Z"
   },
   {
@@ -244,7 +244,7 @@
     "mem_gb_ksec_micros": 1100,
     "disk_gb_kmin_micros": 80
    },
-   "hourly_micros": 52968,
+   "hourly_micros": 52980,
    "createdAt": "2026-12-23T07:31:10Z",
    "errorReason": "Sandbox exited with code 1 during start"
   }
@@ -312,7 +312,7 @@
       "cpu": 1,
       "mem_gb": 2,
       "disk_gb": 10,
-      "hourly_micros": 38187
+      "hourly_micros": 38160
      },
      {
       "name": "agentdna-base-09cf0b57",
@@ -320,7 +320,7 @@
       "cpu": 2,
       "mem_gb": 4,
       "disk_gb": 10,
-      "hourly_micros": 76347
+      "hourly_micros": 76320
      }
     ],
     "first_seen_at": 1797986400,
@@ -432,7 +432,7 @@
       "cpu": 2,
       "mem_gb": 4,
       "disk_gb": 10,
-      "hourly_micros": 82836
+      "hourly_micros": 82860
      },
      {
       "name": "agentdna-base-09cf0b57",
@@ -440,7 +440,7 @@
       "cpu": 2,
       "mem_gb": 4,
       "disk_gb": 10,
-      "hourly_micros": 82836
+      "hourly_micros": 82860
      },
      {
       "name": "daytonaio/sandbox:0.5.0-slim",
@@ -448,7 +448,7 @@
       "cpu": 1,
       "mem_gb": 1,
       "disk_gb": 3,
-      "hourly_micros": 36911
+      "hourly_micros": 36900
      }
     ],
     "first_seen_at": 1794534000,
@@ -515,7 +515,7 @@
       "cpu": 2,
       "mem_gb": 4,
       "disk_gb": 10,
-      "hourly_micros": 76347
+      "hourly_micros": 76320
      },
      {
       "name": "python-3.13",
@@ -523,7 +523,7 @@
       "cpu": 1,
       "mem_gb": 2,
       "disk_gb": 10,
-      "hourly_micros": 38187
+      "hourly_micros": 38160
      },
      {
       "name": "node-24",
@@ -531,7 +531,7 @@
       "cpu": 1,
       "mem_gb": 2,
       "disk_gb": 10,
-      "hourly_micros": 38187
+      "hourly_micros": 38160
      },
      {
       "name": "ubuntu-26.04-large",
@@ -623,7 +623,7 @@
       "cpu": 1,
       "mem_gb": 2,
       "disk_gb": 10,
-      "hourly_micros": 52968
+      "hourly_micros": 52980
      }
     ],
     "first_seen_at": 1794534000,
