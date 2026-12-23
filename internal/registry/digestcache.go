@@ -6,14 +6,7 @@ import (
 	"time"
 )
 
-// DigestCache answers the digest of many image references with one registry
-// read per reference, bounded in flight and in time: a public route may ask
-// for every snapshot at once while the registry hangs. Good digests stand for
-// the TTL, failures for their own shorter TTL, and a digest whose reference is
-// not asked for again is dropped, so the cache holds no more than the
-// snapshots that exist.
-type DigestCache struct {
-	Fetch          func(ctx context.Context, imageRef string) (string, error)
+type DigestCache struct {	Fetch          func(ctx context.Context, imageRef string) (string, error)
 	TTL            time.Duration
 	FailTTL        time.Duration
 	PerReadTimeout time.Duration
