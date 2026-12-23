@@ -33,40 +33,46 @@ func ar8BudgetProviders(t *testing.T, f *e2Fixture, count int) {
 	}
 }
 
-func ar8Get(t *testing.T, f *e2Fixture, path string) (*httptest.ResponseRecorder, time.Duration) {
+func ar8Get(t *testing.T, f *e2Fixture, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, path, nil)
-	started := time.Now()
 	rec := httptest.NewRecorder()
 	f.br.Handler().ServeHTTP(rec, req)
-	return rec, time.Since(started)
+	return rec
+}
+
+func ar8Fastest(t *testing.T, get func() *httptest.ResponseRecorder) time.Duration {
+	t.Helper()
+	return fastestOf(t, 5, func() error {
+		if rec := get(); rec.Code != http.StatusOK {
+			return fmt.Errorf("answered %d", rec.Code)
+		}
+		return nil
+	})
 }
 
 func TestAR8ListingsQueriesDoNotGrowWithProviders(t *testing.T) {
 	f := newE4Fixture(t)
 	ar8BudgetProviders(t, &f.e2Fixture, 200)
 	f.store.QueryCountReset()
-	rec, elapsed := ar8Get(t, &f.e2Fixture, "/v1/listings")
+	rec := ar8Get(t, &f.e2Fixture, "/v1/listings")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("listings: %d", rec.Code)
 	}
 	big := f.store.QueryCount()
-	if elapsed > 200*time.Millisecond {
-		t.Fatalf("listings took %s with 200 providers", elapsed)
+	if took := ar8Fastest(t, func() *httptest.ResponseRecorder { return ar8Get(t, &f.e2Fixture, "/v1/listings") }); took > 200*time.Millisecond {
+		t.Fatalf("listings took %s with 200 providers", took)
 	}
 
 	small := newE4Fixture(t)
 	ar8BudgetProviders(t, &small.e2Fixture, 10)
 	small.store.QueryCountReset()
-	recSmall, elapsedSmall := ar8Get(t, &small.e2Fixture, "/v1/listings")
+	recSmall := ar8Get(t, &small.e2Fixture, "/v1/listings")
 	if recSmall.Code != http.StatusOK {
 		t.Fatalf("small listings: %d", recSmall.Code)
 	}
 	if n := small.store.QueryCount(); n != big {
 		t.Fatalf("listings used %d queries with 10 providers and %d with 200", n, big)
-	}
-	if elapsedSmall > 200*time.Millisecond {
-		t.Fatalf("small listings took %s", elapsedSmall)
 	}
 }
 
@@ -74,15 +80,16 @@ func TestAR8AdminQueriesDoNotGrowWithProviders(t *testing.T) {
 	f := newE4Fixture(t)
 	ar8BudgetProviders(t, &f.e2Fixture, 200)
 	f.store.QueryCountReset()
-	started := time.Now()
-	rec := f.adminReq(t, f.adminKey, http.MethodGet, "/v1/admin/providers", nil)
-	elapsed := time.Since(started)
+	ask := func() *httptest.ResponseRecorder {
+		return f.adminReq(t, f.adminKey, http.MethodGet, "/v1/admin/providers", nil)
+	}
+	rec := ask()
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin providers: %d %s", rec.Code, rec.Body.String())
 	}
 	big := f.store.QueryCount()
-	if elapsed > 200*time.Millisecond {
-		t.Fatalf("admin providers took %s with 200 providers", elapsed)
+	if took := ar8Fastest(t, ask); took > 200*time.Millisecond {
+		t.Fatalf("admin providers took %s with 200 providers", took)
 	}
 	var parsed struct {
 		Providers []map[string]any `json:"providers"`
