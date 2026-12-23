@@ -8,10 +8,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -60,6 +62,59 @@ func newAppIdentity(role string, chainID uint64, registry, appID, authorized str
 	return &attestorIdentity{
 		chainID: chainID, registry: registry, appID: appID, authorized: authorized, rdb: rdb, chain: chain, resolve: resolve,
 		key: fmt.Sprintf("identity:%s:%d:%s:%s:instance", role, chainID, strings.ToLower(registry), appID),
+	}
+}
+
+// pinnedCheck reuses appauth's one-minute log rate limit shape: the same
+// refusal must not flood the log on every request.
+type scanMismatchLog struct {
+	mu       sync.Mutex
+	last     time.Time
+	interval time.Duration
+	log      *zap.Logger
+}
+
+func (l *scanMismatchLog) fire(appID, scanURL, pin string) {
+	l.mu.Lock()
+	now := time.Now()
+	if !l.last.IsZero() && now.Sub(l.last) < l.interval {
+		l.mu.Unlock()
+		return
+	}
+	l.last = now
+	l.mu.Unlock()
+	l.log.Error("an app identity was read through a scan the operator did not pin",
+		zap.String("app_id", appID), zap.String("scan", scanURL),
+		zap.String("scan_public_key", pin))
+}
+
+// scanCheckedResolve answers only with identities read through the pinned
+// scan (SCAN_PUBLIC_KEY, the sha256 of that scan's TLS key); another scan is
+// a failed lookup, so nothing is cached, the stored registration instance is
+// never touched upstream of it, and requests get what a failed lookup gives
+// today. An empty pin passes every scan through, as before the setting.
+func scanCheckedResolve(pin string, resolve func(context.Context, uint64, string, string) (*tee.AppIdentity, error),
+	log *zap.Logger, alerter alert.Alerter, logInterval time.Duration) func(context.Context, uint64, string, string) (*tee.AppIdentity, error) {
+	if pin == "" {
+		return resolve
+	}
+	mismatch := &scanMismatchLog{interval: logInterval, log: log}
+	var once sync.Once
+	return func(ctx context.Context, chainID uint64, registry, appID string) (*tee.AppIdentity, error) {
+		identity, err := resolve(ctx, chainID, registry, appID)
+		if err != nil {
+			return nil, err
+		}
+		if identity.ScanPin != pin {
+			mismatch.fire(appID, identity.ScanURL, pin)
+			once.Do(func() {
+				alerter.Notify(ctx, alert.KindBrokerScan, alert.SeverityCritical,
+					"an app identity of "+appID+" was read through a scan the operator did not pin",
+					map[string]any{"app_id": appID, "scan": identity.ScanURL, "scan_public_key": pin})
+			})
+			return nil, fmt.Errorf("identity of %q was read through another scan (%q); SCAN_PUBLIC_KEY pins %q", appID, identity.ScanURL, pin)
+		}
+		return identity, nil
 	}
 }
 

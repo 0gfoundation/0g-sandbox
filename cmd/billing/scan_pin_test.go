@@ -53,7 +53,7 @@ func TestScanPin_RightScanResolves(t *testing.T) {
 	}
 	wrapped := scanCheckedResolve(testScanPin, resolve, zap.NewNop(), alert.Nop{}, time.Minute)
 	identity := newAppIdentity("broker", 16602, "0x3333333333333333333333333333333333333333", "broker", "", rdb, chain, wrapped)
-	if _, err := newAppAuthResolver(identity).Resolve(ctx, "broker"); err != nil {
+	if _, _, _, err := newAppAuthResolver(identity).Resolve(ctx, "broker"); err != nil {
 		t.Fatalf("the pinned scan must resolve: %v", err)
 	}
 }
@@ -126,7 +126,7 @@ func TestScanPin_CachedRightIdentityCountsUntilLeaseEnds(t *testing.T) {
 	}
 	wrapped := scanCheckedResolve(testScanPin, resolve, zap.NewNop(), alert.Nop{}, time.Minute)
 	identity := newAppIdentity("broker", 16602, "0x3333333333333333333333333333333333333333", "broker", "", rdb, chain, wrapped)
-	if _, err := newAppAuthResolver(identity).Resolve(ctx, "broker"); err != nil {
+	if _, _, _, err := newAppAuthResolver(identity).Resolve(ctx, "broker"); err != nil {
 		t.Fatalf("first lookup with the right scan: %v", err)
 	}
 	if _, _, _, err := newAppAuthResolver(identity).Resolve(ctx, "broker"); err != nil {
@@ -151,7 +151,7 @@ func TestScanPin_UnsetTakesAnyScan(t *testing.T) {
 	alerter := &countingAlerter{}
 	wrapped := scanCheckedResolve("", resolve, core, alerter, time.Minute)
 	identity := newAppIdentity("broker", 16602, "0x3333333333333333333333333333333333333333", "broker", "", rdb, chain, wrapped)
-	if _, err := newAppAuthResolver(identity).Resolve(ctx, "broker"); err != nil {
+	if _, _, _, err := newAppAuthResolver(identity).Resolve(ctx, "broker"); err != nil {
 		t.Fatalf("without the setting any scan resolves, as today: %v", err)
 	}
 	if n, _ := alerter.snapshot(); n != 0 {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -66,7 +67,7 @@ func TestScanPublicKeyComposed(t *testing.T) {
 	}
 	compose := read("../../docker/sandbox/docker-compose.yml")
 	example := read("../../docker/sandbox/.env.example")
-	if !strings.Contains(compose, "SCAN_PUBLIC_KEY: ${SCAN_PUBLIC_KEY:-}") {
+	if !regexp.MustCompile(`(?m)^      SCAN_PUBLIC_KEY: +\$\{SCAN_PUBLIC_KEY:-\}$`).MatchString(compose) {
 		t.Error("the compose never hands SCAN_PUBLIC_KEY to the container")
 	}
 	if !containsLine(example, "SCAN_PUBLIC_KEY=") {

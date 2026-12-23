@@ -292,6 +292,10 @@ func main() {
 	go observability.RunSignerMismatchMonitor(ctx, onchain, providerAddr, alerter, log)
 
 	// ── HTTP server ───────────────────────────────────────────────────────────
+	if cfg.Chain.ScanPublicKey == "" {
+		log.Info("SCAN_PUBLIC_KEY is not set: the provider takes the broker's identity from whichever scan its node's tapp names")
+	}
+
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	// Reject non-canonical paths (dot-segments, duplicate slashes) before any
@@ -482,10 +486,11 @@ func main() {
 
 	// The attestor's discovered identity: its app signer is an application
 	// admin, and its TLS pins are what sealed containers authenticate it by.
+	appIdentityResolve := scanCheckedResolve(cfg.Chain.ScanPublicKey, tee.ResolveAppIdentity, log, alerter, time.Minute)
 	var attestor *attestorIdentity
 	if cfg.Chain.AttestorAppID != "" {
 		attestor = newAttestorIdentity(uint64(cfg.Chain.ChainID), cfg.Chain.TappRegistry,
-			cfg.Chain.AttestorAppID, cfg.Chain.AttestorInstance, rdb, onchain, tee.ResolveAppIdentity)
+			cfg.Chain.AttestorAppID, cfg.Chain.AttestorInstance, rdb, onchain, appIdentityResolve)
 		if err := attestor.storeAuthorized(ctx); err != nil {
 			log.Fatal("failed to store ATTESTOR_INSTANCE", zap.Error(err))
 		}
@@ -570,7 +575,7 @@ func main() {
 			brokerAuth = static
 		} else {
 			brokerIdentity := newAppIdentity("broker", uint64(cfg.Chain.ChainID), cfg.Chain.TappRegistry,
-				cfg.Account.BrokerAppID, cfg.Account.BrokerInstance, rdb, onchain, tee.ResolveAppIdentity)
+				cfg.Account.BrokerAppID, cfg.Account.BrokerInstance, rdb, onchain, appIdentityResolve)
 			if err := brokerIdentity.storeAuthorized(ctx); err != nil {
 				log.Fatal("failed to store BROKER_INSTANCE", zap.Error(err))
 			}
