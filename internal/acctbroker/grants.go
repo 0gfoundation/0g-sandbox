@@ -356,16 +356,28 @@ func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 // appThatMayBeAllowed is which of the named apps signs with this address now.
+// All are asked at once, so that one that hangs holds up nobody else's grant.
 func (b *Broker) appThatMayBeAllowed(ctx context.Context, grantee string) (string, *userRefusal) {
-	unanswered := false
+	type answer struct {
+		appID string
+		app   *resolvedApp
+		err   error
+	}
+	answers := make(chan answer, len(b.granteeApps))
 	for _, appID := range b.granteeApps {
-		resolved, err := b.resolveApp(ctx, appID)
-		if err != nil {
-			unanswered = unanswered || !errors.Is(err, ErrAppNotVerified)
-			continue
-		}
-		if strings.EqualFold(resolved.signer.Hex(), grantee) {
-			return appID, nil
+		go func() {
+			app, err := b.resolveApp(ctx, appID)
+			answers <- answer{appID, app, err}
+		}()
+	}
+	unanswered := false
+	for range b.granteeApps {
+		a := <-answers
+		switch {
+		case a.err != nil:
+			unanswered = unanswered || !errors.Is(a.err, ErrAppNotVerified)
+		case strings.EqualFold(a.app.signer.Hex(), grantee):
+			return a.appID, nil
 		}
 	}
 	if unanswered {

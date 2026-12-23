@@ -190,12 +190,25 @@ func TestWhatAnAppDeletedIsGoneAlsoWhileTheAccountServiceIsDown(t *testing.T) {
 func TestAGrantToAnAppThatAnswersDoesNotWaitForAnother(t *testing.T) {
 	f, _, appAddr := g2GranteeFixture(t)
 	f.br.Resolver = hangingResolver{Resolver: f.br.Resolver, app: "a-hanging-app"}
-	f.br.SetGranteeApps([]string{"attestor", "a-hanging-app"})
 	body := g2GrantBody([]string{"create"}, g2Future())
-	began := time.Now()
-	code, resp := g2Call(t, f, http.MethodPost, "/api/grants", body, g2Sign(t, f, http.MethodPost, "/api/grants", body, f.key, appAddr, json.RawMessage(body)))
-	if code != http.StatusOK || time.Since(began) > time.Second {
-		t.Fatalf("after %s: %d %s", time.Since(began), code, resp)
+	for _, apps := range [][]string{{"attestor", "a-hanging-app"}, {"a-hanging-app", "attestor"}} {
+		f.br.SetGranteeApps(apps)
+		began := time.Now()
+		code, resp := g2Call(t, f, http.MethodPost, "/api/grants", body, g2Sign(t, f, http.MethodPost, "/api/grants", body, f.key, appAddr, json.RawMessage(body)))
+		if code != http.StatusOK || time.Since(began) > time.Second {
+			t.Fatalf("%v, after %s: %d %s", apps, time.Since(began), code, resp)
+		}
+	}
+}
+
+func TestOnBehalfOfTwoKeysIsRefusedAlsoWhenTheFirstAllowedIt(t *testing.T) {
+	f, appKey, appAddr := g2GranteeFixture(t)
+	g3GrantSetup(t, f, appAddr, "create")
+	path := "/api/sandbox?on_behalf_of=" + f.addr + "&on_behalf_of=0x" + strings.Repeat("11", 20)
+	body := createBody(f, nil)
+	code, resp := g2Call(t, f, http.MethodPost, path, body, g2Sign(t, f, http.MethodPost, path, body, appKey, "", nil))
+	if code != http.StatusBadRequest || !strings.Contains(string(resp), `"field":"on_behalf_of"`) {
+		t.Fatalf("%d %s", code, resp)
 	}
 }
 
