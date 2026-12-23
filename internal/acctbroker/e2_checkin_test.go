@@ -281,6 +281,12 @@ func TestCheckinTableOfRefusals(t *testing.T) {
 	owner := common.HexToAddress("0x" + strings.Repeat("44", 20))
 	f := newE2Fixture(t)
 	f.app(t, "prov-1", owner)
+	key, _ := crypto.GenerateKey()
+	badIDs := []string{"app/" + strings.Repeat("x", 120), strings.Repeat("x", 129), "", "a b"}
+	for _, bad := range badIDs {
+		f.res.signers[bad] = crypto.PubkeyToAddress(key.PublicKey)
+		f.keys[bad] = key
+	}
 
 	if code, _ := f.post(t, "prov-1", "https://prov-1.example", func(r *http.Request) {
 		r.Header.Set("X-Wallet-Address", "0x"+strings.Repeat("55", 20))
@@ -306,10 +312,7 @@ func TestCheckinTableOfRefusals(t *testing.T) {
 		t.Fatalf("one byte more: %d", code)
 	}
 
-	key, _ := crypto.GenerateKey()
-	for _, bad := range []string{"app/" + strings.Repeat("x", 120), strings.Repeat("x", 129), "", "a b"} {
-		f.res.signers[bad] = crypto.PubkeyToAddress(key.PublicKey)
-		f.keys[bad] = key
+	for _, bad := range badIDs {
 		if code, _ := f.post(t, bad, "https://x.example"); code != http.StatusBadRequest {
 			t.Fatalf("app id %q: %d", bad, code)
 		}
@@ -377,27 +380,21 @@ func TestCheckinBusyWhenFourStrangerLookupsHang(t *testing.T) {
 
 func TestCheckinTenStrangersAtOnce(t *testing.T) {
 	f := newE2Fixture(t)
-	var wg sync.WaitGroup
-	ok := make(chan bool, 10)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
+		f.wired(t, "many-"+strconv.Itoa(i), false)
+	}
+	codes := make(chan int, 10)
+	for i := range 10 {
 		app := "many-" + strconv.Itoa(i)
-		f.wired(t, app, false)
-		wg.Add(1)
-		go func(app string) {
-			defer wg.Done()
+		go func() {
 			code, _ := f.post(t, app, "https://"+app+".example")
-			ok <- code == http.StatusOK
-		}(app)
+			codes <- code
+		}()
 	}
-	wg.Wait()
-	n := 0
-	for i := 0; i < 10; i++ {
-		if <-ok {
-			n++
+	for range 10 {
+		if code := <-codes; code != http.StatusOK {
+			t.Errorf("a stranger was answered with %d", code)
 		}
-	}
-	if n != 10 {
-		t.Fatalf("%d of ten strangers were answered", n)
 	}
 	rows, err := f.store.query(context.Background(), `SELECT COUNT(*) FROM listings`)
 	if err != nil {
