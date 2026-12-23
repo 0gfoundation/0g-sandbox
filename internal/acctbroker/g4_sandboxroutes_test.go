@@ -41,9 +41,10 @@ func TestG4GranteeStopsDeletesAndGetsWithoutTheAccountService(t *testing.T) {
 	if code2 != http.StatusOK {
 		t.Fatalf("the grantee's stop while the account service is down: %d %s", code2, body2)
 	}
+	f.prov1.failMode = "delete_503"
 	hdrDel := g2Sign(t, f, http.MethodDelete, get, nil, appKey, "", nil)
 	code3, body3 := g2Call(t, f, http.MethodDelete, get, nil, hdrDel)
-	if code3 != http.StatusOK && code3 != http.StatusAccepted {
+	if code3 != http.StatusAccepted || !strings.Contains(string(body3), "deleting") {
 		t.Fatalf("the grantee's delete while the account service is down: %d %s", code3, body3)
 	}
 	hdrDel2 := g2Sign(t, f, http.MethodDelete, get, nil, appKey, "", nil)
@@ -111,5 +112,39 @@ func TestG4GranteeStartNeedsItsGrantAndTheSameAccount(t *testing.T) {
 	code3, body3 := g2Call(t, f, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, g2Sign(t, f, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, appKey, "", nil))
 	if code3 != http.StatusForbidden || !strings.Contains(string(body3), "no_grant") {
 		t.Fatalf("a start of a key that left the order's account: %d %s", code3, body3)
+	}
+}
+
+func TestG4GranteeStartAndStopPayloadNameTheOrdersOwnTriple(t *testing.T) {
+	f, appKey, _ := g3GranteeFixture(t, "create", "start")
+	sbx := g4GranteeCreate(t, f, appKey)
+	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
+	o := orders[len(orders)-1]
+	o.State = OrderOpen
+	var payloads []string
+	f.br.ProviderGateway = forwardFunc(func(ctx context.Context, l *Listing, method, path string, _, payload []byte) (int, []byte, error) {
+		payloads = append(payloads, method+" "+path+" "+string(payload))
+		if method == http.MethodDelete {
+			return http.StatusOK, []byte(`{}`), nil
+		}
+		return http.StatusOK, []byte(`{"id":"` + sbx + `","state":"started"}`), nil
+	})
+	startPath := "/api/sandbox/" + sbx + "/start"
+	hdrStart := g2Sign(t, f, http.MethodPost, startPath, nil, appKey, "", nil)
+	code, body := g2Call(t, f, http.MethodPost, startPath, nil, hdrStart)
+	if code != http.StatusOK {
+		t.Fatalf("grantee start: %d %s", code, body)
+	}
+	if len(payloads) != 1 || !strings.Contains(payloads[0], `"account_id":"acc-1"`) || !strings.Contains(payloads[0], `"key_id":"`+f.addr+`"`) {
+		t.Fatalf("the start payload = %s", payloads)
+	}
+	delPath := "/api/sandbox/" + sbx
+	hdrDel := g2Sign(t, f, http.MethodDelete, delPath, nil, appKey, "", nil)
+	code2, body2 := g2Call(t, f, http.MethodDelete, delPath, nil, hdrDel)
+	if code2 != http.StatusOK {
+		t.Fatalf("grantee delete: %d %s", code2, body2)
+	}
+	if len(payloads) != 2 || !strings.Contains(payloads[1], "DELETE /api/sandbox/"+sbx) || !strings.Contains(payloads[1], `"key_id":"`+f.addr+`"`) {
+		t.Fatalf("the delete payload = %s", payloads)
 	}
 }

@@ -700,24 +700,25 @@ func startRefused(status int, err error) bool {
 }
 
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
-	uc, body, ok := b.authenticateUserRoute(w, r, userBodyLimit, "")
+	addr, m, err := b.verifyWallet(r)
+	if err != nil {
+		if errors.Is(err, appauth.ErrMixedAuth) {
+			writeUserError(w, http.StatusBadRequest, "bad_request", nil)
+			return
+		}
+		writeUserError(w, http.StatusUnauthorized, "unauthorized", nil)
+		return
+	}
+	if _, present, malformed := onBehalfParam(r); malformed || present {
+		refusedOnBehalf(w)
+		return
+	}
+	caller := strings.ToLower(addr.Hex())
+	uc, order, body, ok := b.userAndOrderFor(w, r, caller, m)
 	if !ok {
 		return
 	}
 	id := r.PathValue("id")
-	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			if r.Method == http.MethodDelete {
-				b.answerPendingDelete(w, r.Context(), uc.key.AccountID, id)
-				return
-			}
-			writeUserError(w, http.StatusNotFound, "not_found", nil)
-			return
-		}
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-		return
-	}
 	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)
 	if err != nil {
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
