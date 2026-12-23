@@ -277,7 +277,7 @@ func TestAR1CandidatesStayWithinTwoQueriesAndTwentyMillis(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := createRequest{ImageHash: ar1Image}
-	cands, _ := f.br.candidates(context.Background(), req, snaps)
+	cands, _, _ := f.br.candidates(context.Background(), req, snaps)
 	if len(cands) != 200 {
 		t.Fatalf("candidates = %d", len(cands))
 	}

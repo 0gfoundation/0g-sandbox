@@ -55,23 +55,83 @@ func (b *Broker) takesReportsFrom(ctx context.Context, appID string, empty bool)
 	return err == nil && open
 }
 
+// namesItems is set by a list that is not empty. It looks at the text only: a
+// list of two million zeros costs nothing.
+type namesItems bool
+
+func (n *namesItems) UnmarshalJSON(raw []byte) error {
+	list := bytes.TrimSpace(raw)
+	if string(list) == "null" {
+		return nil
+	}
+	if list[0] != '[' || len(bytes.TrimSpace(list[1:len(list)-1])) > 0 {
+		*n = true
+	}
+	return nil
+}
+
+// maxReportItems is more than a report of usageBodyLimit can name, an item has
+// some 300 bytes. It bounds what the reading of a report costs.
+const maxReportItems = 20000
+
+type reportItems []UsageItem
+
+func (l *reportItems) UnmarshalJSON(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	first, err := dec.Token()
+	if err != nil || first == nil {
+		return err
+	}
+	if first != json.Delim('[') {
+		return BadRequestJSON{}
+	}
+	items := reportItems{}
+	for dec.More() {
+		if len(items) == maxReportItems {
+			return BadRequestJSON{}
+		}
+		var item UsageItem
+		if err := dec.Decode(&item); err != nil {
+			return err
+		}
+		items = append(items, item)
+	}
+	*l = items
+	return nil
+}
+
 func isEmptyReport(body []byte) bool {
 	var report struct {
-		Items []json.RawMessage `json:"items"`
+		Items namesItems `json:"items"`
 	}
-	return json.Unmarshal(body, &report) == nil && len(report.Items) == 0
+	return json.Unmarshal(body, &report) == nil && !bool(report.Items)
+}
+
+// verifyApp proves who sends a request before a byte of its body is read, and
+// returns the body.
+func (b *Broker) verifyApp(w http.ResponseWriter, r *http.Request, limit int64, trust func(appID string) bool, view *brokerAppView) (string, []byte, error) {
+	if r.Body == nil {
+		r.Body = http.NoBody
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	appID, _, err := appauth.Verify(r, b.AppID, trust, view, b.appNonces, b.Now())
+	if err != nil {
+		return appID, nil, err
+	}
+	body, err := io.ReadAll(r.Body)
+	return appID, body, err
+}
+
+func refusedBy(view *brokerAppView, err error) int {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge
+	}
+	return view.refusal()
 }
 
 func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
-	body, err := readAllLimit(r, usageBodyLimit)
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
 	if r.Header.Get(appauth.AppIDHeader) != "" && r.Header.Get("X-Wallet-Address") != "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -80,12 +140,14 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	empty := isEmptyReport(body)
-	trust := func(appID string) bool { return b.takesReportsFrom(r.Context(), appID, empty) }
+	known := func(appID string) bool { return b.takesReportsFrom(r.Context(), appID, true) }
 	view := &brokerAppView{b: b}
-	providerAppID, _, err := appauth.Verify(cloneRequest(r, body), b.AppID, trust, view, b.appNonces, b.Now())
+	providerAppID, body, err := b.verifyApp(w, r, usageBodyLimit, known, view)
+	if err == nil && !isEmptyReport(body) && !b.takesReportsFrom(r.Context(), providerAppID, false) {
+		err = appauth.ErrUntrustedApp
+	}
 	if err != nil {
-		status := view.refusal()
+		status := refusedBy(view, err)
 		if providerAppID == "" {
 			providerAppID = r.Header.Get(appauth.AppIDHeader)
 		}
@@ -169,12 +231,6 @@ func (b *Broker) noteReportAccepted(ctx context.Context, appID string) {
 	}
 }
 
-func cloneRequest(r *http.Request, body []byte) *http.Request {
-	cr := r.Clone(r.Context())
-	cr.Body = io.NopCloser(bytes.NewReader(body))
-	return cr
-}
-
 type resolvedApp struct {
 	signer    common.Address
 	tlsPins   []string
@@ -198,8 +254,9 @@ var (
 // brokerAppView resolves the sender of one request and keeps whether it could
 // not: that is no answer about the sender, so the request is refused with 503.
 type brokerAppView struct {
-	b        *Broker
-	noLookup bool
+	b           *Broker
+	noLookup    bool
+	notVerified bool
 }
 
 func (v *brokerAppView) refusal() int {
@@ -212,7 +269,8 @@ func (v *brokerAppView) refusal() int {
 func (v *brokerAppView) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
 	resolved, err := v.b.resolveApp(ctx, appID)
 	if err != nil {
-		v.noLookup = !errors.Is(err, ErrAppNotVerified)
+		v.notVerified = errors.Is(err, ErrAppNotVerified)
+		v.noLookup = !v.notVerified
 		return common.Address{}, nil, time.Time{}, err
 	}
 	return resolved.signer, resolved.tlsPins, resolved.expiresAt, nil

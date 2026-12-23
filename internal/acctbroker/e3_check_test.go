@@ -338,7 +338,7 @@ func TestStartupRejudgeAndCreateFindsNoProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cands, _ := f.br.candidates(ctx, createRequest{Snapshot: "small"}, snaps)
+	cands, _, _ := f.br.candidates(ctx, createRequest{Snapshot: "small"}, snaps)
 	if len(cands) != 1 || cands[0].AppID != "prov-1" {
 		t.Fatalf("candidates %v", cands)
 	}

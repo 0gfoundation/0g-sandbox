@@ -267,3 +267,19 @@ func TestAR6TheProgramServesTheChainIssuedForItsTLSKey(t *testing.T) {
 		t.Fatalf("served %q", got)
 	}
 }
+
+func TestAR6ACertificateNobodyCanReadBehindTheFirstServesTheAppCert(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	now := time.Now()
+	good := ar6ChainPEM(t, key, "browser", now.Add(-time.Hour), now.Add(time.Hour))
+	core, logs := observer.New(zap.InfoLevel)
+	choice := ar6ChainChoice(t, key, append(good, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("cut off")})...),
+		zap.New(core), time.Now)
+	conn := ar6PinnedClient(t, key, ar6Serve(t, choice))
+	if got := ar6PeerCN(conn); got != "appcert" {
+		t.Fatalf("served %q", got)
+	}
+	if warns := ar6WarnLines(logs); len(warns) != 1 || !strings.Contains(warns[0], "certificate 2") {
+		t.Fatalf("the log does not say which certificate cannot be read: %v", warns)
+	}
+}

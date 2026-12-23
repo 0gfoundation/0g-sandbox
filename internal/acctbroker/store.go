@@ -184,7 +184,7 @@ type UsageItem struct {
 type UsageReport struct {
 	WindowStart int64       `json:"window_start"`
 	WindowEnd   int64       `json:"window_end"`
-	Items       []UsageItem `json:"items"`
+	Items       reportItems `json:"items"`
 }
 
 type ItemAnswer struct {

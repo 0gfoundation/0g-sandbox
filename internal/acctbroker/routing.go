@@ -115,8 +115,8 @@ func refusedCreateLimit(body []byte) (string, bool) {
 		}
 	}
 	if raw, ok := fields["sealed_only"]; ok {
-		var sealedOnly bool
-		if json.Unmarshal(raw, &sealedOnly) != nil {
+		var sealedOnly *bool
+		if json.Unmarshal(raw, &sealedOnly) != nil || sealedOnly == nil {
 			return "sealed_only", true
 		}
 	}
@@ -233,11 +233,11 @@ type exclusionCounts struct {
 	MaxHourly  int64 `json:"max_hourly"`
 }
 
-func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[string]map[string]SnapshotSize) ([]candidate, exclusionCounts) {
+func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[string]map[string]SnapshotSize) ([]candidate, exclusionCounts, error) {
 	listings, err := b.Store.ListBriefListings(ctx)
 	counts := exclusionCounts{}
 	if err != nil {
-		return nil, counts
+		return nil, counts, err
 	}
 	provSet := map[string]bool{}
 	for _, p := range r.Providers {
@@ -310,21 +310,14 @@ func (b *Broker) candidates(ctx context.Context, r createRequest, snaps map[stri
 		}
 		out = append(out, cand)
 	}
+	rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
 	sort.SliceStable(out, func(i, j int) bool {
 		return hourlyScore(out[i].CPU, out[i].MemGB, out[i].DiskGB, out[i].Rate) <
 			hourlyScore(out[j].CPU, out[j].MemGB, out[j].DiskGB, out[j].Rate)
 	})
-	for i := 1; i < len(out); i++ {
-		if hourlyScore(out[i-1].CPU, out[i-1].MemGB, out[i-1].DiskGB, out[i-1].Rate) ==
-			hourlyScore(out[i].CPU, out[i].MemGB, out[i].DiskGB, out[i].Rate) {
-			if rand.Intn(2) == 0 {
-				out[i-1], out[i] = out[i], out[i-1]
-			}
-		}
-	}
 	last := b.providersTriedLast()
 	sort.SliceStable(out, func(i, j int) bool { return !last[out[i].AppID] && last[out[j].AppID] })
-	return out, counts
+	return out, counts, nil
 }
 
 const triedLastSpan = 10 * time.Minute

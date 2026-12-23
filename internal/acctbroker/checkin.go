@@ -53,17 +53,12 @@ func validAppIDForm(appID string) bool {
 }
 
 func (b *Broker) serveCheckin(w http.ResponseWriter, r *http.Request) {
-	body, err := readAllLimit(r, checkinBodyLimit)
-	if errors.Is(err, errBodyTooLarge) {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		return
-	}
 	appID := r.Header.Get(appauth.AppIDHeader)
-	if err != nil || r.Header.Get("X-Wallet-Address") != "" || !validAppIDForm(appID) {
+	if r.Header.Get("X-Wallet-Address") != "" || !validAppIDForm(appID) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	url, status := b.acceptCheckin(r, appID, body)
+	url, status := b.acceptCheckin(w, r, appID)
 	switch status {
 	case http.StatusOK:
 	case http.StatusTooManyRequests:
@@ -100,7 +95,7 @@ func (b *Broker) checkedJustNow(l *Listing, url string) bool {
 // acceptCheckin proves who sends a check-in and keeps its time. Anybody can send
 // one in any app's name, so an app that is not known yet passes the registry
 // first, and only a few of those are looked up at once.
-func (b *Broker) acceptCheckin(r *http.Request, appID string, body []byte) (string, int) {
+func (b *Broker) acceptCheckin(w http.ResponseWriter, r *http.Request, appID string) (string, int) {
 	ctx := r.Context()
 	newOwner := ""
 	if _, err := b.Store.GetBriefListing(ctx, appID); isNotFound(err) {
@@ -121,8 +116,12 @@ func (b *Broker) acceptCheckin(r *http.Request, appID string, body []byte) (stri
 	}
 	view := &brokerAppView{b: b}
 	anyApp := func(string) bool { return true }
-	if _, _, err := appauth.Verify(cloneRequest(r, body), b.AppID, anyApp, view, b.appNonces, b.Now()); err != nil {
-		return "", view.refusal()
+	_, body, err := b.verifyApp(w, r, checkinBodyLimit, anyApp, view)
+	if err != nil {
+		if newOwner != "" && view.notVerified {
+			b.rememberRefusal(appID)
+		}
+		return "", refusedBy(view, err)
 	}
 	var sub checkinBody
 	if strictDecode(body, &sub) != nil || sub.URL == "" {

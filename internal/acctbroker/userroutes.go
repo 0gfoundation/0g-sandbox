@@ -151,9 +151,7 @@ func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, status := b.handleCreate(r.Context(), uc, body)
-	if status >= 400 {
-		w.Header().Set("Content-Type", "application/json")
-	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(resp)
 }
@@ -307,7 +305,10 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	if err != nil {
 		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 	}
-	cands, counts := b.candidates(ctx, req, snaps)
+	cands, counts, err := b.candidates(ctx, req, snaps)
+	if err != nil {
+		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
+	}
 	if len(cands) == 0 {
 		return writeJSON(http.StatusConflict, map[string]any{"error": "no_provider", "excluded": counts}), http.StatusConflict
 	}
@@ -699,6 +700,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	id := r.PathValue("id")
 	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
 	if err != nil {
@@ -734,7 +736,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		"principal_id": uc.key.PrincipalID,
 		"key_id":       uc.key.KeyID,
 	}
-	start := strings.HasSuffix(forwardPath, "/start")
+	start := r.Method == http.MethodPost && strings.HasSuffix(forwardPath, "/start")
 	if start && listing.CodeReadAt > 0 && !listing.CodeApproved {
 		writeUserError(w, http.StatusForbidden, "provider_code_not_approved", nil)
 		return

@@ -174,7 +174,7 @@ func TestStoppedProviderGetsNoNewOrder(t *testing.T) {
 	f := newTrustFixture(t)
 	f.restart()
 	f.stopProvider()
-	cands, counts := f.br.candidates(context.Background(), createRequest{Snapshot: "agentdna-base"}, nil)
+	cands, counts, _ := f.br.candidates(context.Background(), createRequest{Snapshot: "agentdna-base"}, nil)
 	if len(cands) != 0 {
 		t.Fatalf("stopped provider still a candidate: %+v", cands)
 	}

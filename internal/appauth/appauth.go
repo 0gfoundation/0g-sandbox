@@ -224,7 +224,7 @@ func Verify(req *http.Request, ownAppID string, trust func(appID string) bool, r
 	if req.Body != nil {
 		body, err = io.ReadAll(io.LimitReader(req.Body, maxBodyBytes))
 		if err != nil {
-			return "", nil, fmt.Errorf("%w: read body", ErrBodyMismatch)
+			return "", nil, fmt.Errorf("%w: %w", ErrBodyMismatch, err)
 		}
 		req.Body = io.NopCloser(bytes.NewReader(body))
 	}

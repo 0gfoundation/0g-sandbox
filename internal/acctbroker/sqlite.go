@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -653,7 +654,9 @@ func (s *SQLiteStore) addAccountSpend() error {
 		lastMonth.Format("2006-01-02")); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT window_start, account_items, refused_items FROM usage_windows WHERE window_start >= ?`,
+	rows, err := tx.Query(`SELECT window_start, account_items, refused_items FROM usage_windows w WHERE window_start >= ?
+		AND NOT (refused_items='[]' AND EXISTS (SELECT 1 FROM account_outbox o WHERE o.provider_app_id=w.provider_app_id
+			AND o.sandbox_id=w.sandbox_id AND o.window_start=w.window_start AND o.never_resend=1))`,
 		lastMonth.Unix())
 	if err != nil {
 		return err
@@ -703,6 +706,9 @@ func (s *SQLiteStore) addAccountSpend() error {
 	return tx.Commit()
 }
 
+// SQLite takes at most 32,766 values in one statement; a row here has three.
+const spendRowsAtOnce = 2000
+
 func (s *SQLiteStore) upsertSpendTx(tx *sql.Tx, spend map[[2]string]int64) error {
 	if len(spend) == 0 {
 		return nil
@@ -717,16 +723,20 @@ func (s *SQLiteStore) upsertSpendTx(tx *sql.Tx, spend map[[2]string]int64) error
 		}
 		return keys[i][1] < keys[j][1]
 	})
-	values := make([]string, 0, len(keys))
-	args := make([]any, 0, len(keys)*3)
-	for _, k := range keys {
-		values = append(values, "(?,?,?)")
-		args = append(args, k[0], k[1], spend[k])
+	for part := range slices.Chunk(keys, spendRowsAtOnce) {
+		values := make([]string, 0, len(part))
+		args := make([]any, 0, len(part)*3)
+		for _, k := range part {
+			values = append(values, "(?,?,?)")
+			args = append(args, k[0], k[1], spend[k])
+		}
+		s.queries.Add(1)
+		if _, err := tx.Exec(`INSERT INTO account_spend (account_id,day,micros) VALUES `+strings.Join(values, ",")+
+			` ON CONFLICT(account_id,day) DO UPDATE SET micros=micros+excluded.micros`, args...); err != nil {
+			return err
+		}
 	}
-	s.queries.Add(1)
-	_, err := tx.Exec(`INSERT INTO account_spend (account_id,day,micros) VALUES `+strings.Join(values, ",")+
-		` ON CONFLICT(account_id,day) DO UPDATE SET micros=micros+excluded.micros`, args...)
-	return err
+	return nil
 }
 
 func (s *SQLiteStore) Migrate() error {

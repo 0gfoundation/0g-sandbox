@@ -777,7 +777,7 @@ func TestALongReadingIsNotReadBeforeASignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if all, _ := w.br.candidates(context.Background(), createRequest{Snapshot: "node-24"}, snaps); len(all) != 1 {
+	if all, _, _ := w.br.candidates(context.Background(), createRequest{Snapshot: "node-24"}, snaps); len(all) != 1 {
 		t.Errorf("%d providers for a create", len(all))
 	}
 }

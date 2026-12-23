@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -87,8 +88,14 @@ func readTLSChain(path string, key crypto.PrivateKey) (*tls.Certificate, string)
 	if len(chain.Certificate) == 0 {
 		return nil, "the file is not a PEM chain"
 	}
-	if chain.Leaf, err = x509.ParseCertificate(chain.Certificate[0]); err != nil {
-		return nil, "its first certificate cannot be read: " + err.Error()
+	for i, der := range chain.Certificate {
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, fmt.Sprintf("its certificate %d cannot be read: %v", i+1, err)
+		}
+		if i == 0 {
+			chain.Leaf = cert
+		}
 	}
 	signer, ok := key.(crypto.Signer)
 	if !ok {
