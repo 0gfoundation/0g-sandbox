@@ -321,7 +321,7 @@ func TestAR5ReportOfAThousandItemsStaysWithinItsLimit(t *testing.T) {
 	if queries := store.QueryCount(); queries > 4 {
 		t.Fatalf("report used %d queries, budget 4", queries)
 	}
-	if elapsed > 2*time.Second {
+	if elapsed > 2*time.Second*raceSlowdown {
 		t.Fatalf("report took %s, budget 2s", elapsed)
 	}
 	t.Logf("report: %d queries, %s, items billed: %d", store.QueryCount(), elapsed, len(billed))

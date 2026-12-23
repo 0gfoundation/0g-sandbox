@@ -60,7 +60,7 @@ func TestAR8ListingsQueriesDoNotGrowWithProviders(t *testing.T) {
 		t.Fatalf("listings: %d", rec.Code)
 	}
 	big := f.store.QueryCount()
-	if took := ar8Fastest(t, func() *httptest.ResponseRecorder { return ar8Get(t, &f.e2Fixture, "/v1/listings") }); took > 200*time.Millisecond {
+	if took := ar8Fastest(t, func() *httptest.ResponseRecorder { return ar8Get(t, &f.e2Fixture, "/v1/listings") }); took > 200*time.Millisecond*raceSlowdown {
 		t.Fatalf("listings took %s with 200 providers", took)
 	}
 
@@ -88,7 +88,7 @@ func TestAR8AdminQueriesDoNotGrowWithProviders(t *testing.T) {
 		t.Fatalf("admin providers: %d %s", rec.Code, rec.Body.String())
 	}
 	big := f.store.QueryCount()
-	if took := ar8Fastest(t, ask); took > 200*time.Millisecond {
+	if took := ar8Fastest(t, ask); took > 200*time.Millisecond*raceSlowdown {
 		t.Fatalf("admin providers took %s with 200 providers", took)
 	}
 	var parsed struct {
@@ -149,7 +149,7 @@ func TestAR8RefreshListingsEndsWithFiveHangingChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	elapsed := time.Since(started)
-	if elapsed > 5*checkTotalLimit {
+	if elapsed > 5*checkTotalLimit*raceSlowdown {
 		t.Fatalf("the refresh pass took %s with five hanging checks (one check's limit is %s)", elapsed, checkTotalLimit)
 	}
 	checked, err := f.store.query(context.Background(), `SELECT COUNT(*) FROM listings WHERE checked_at > 0`)

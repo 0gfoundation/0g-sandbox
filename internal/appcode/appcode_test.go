@@ -366,6 +366,16 @@ func TestAReadingHasALimit(t *testing.T) {
 			t.Fatalf("%d names of %d letters: %v", long[0], long[1], err)
 		}
 	}
+	st.answer = real
+	defer func(was int) { readingLimit = was }(readingLimit)
+	readingLimit = r.size()
+	if _, err := st.running(); err != nil {
+		t.Fatalf("just the limit: %v", err)
+	}
+	readingLimit--
+	if _, err := st.running(); !errors.Is(err, ErrTooMuch) {
+		t.Fatalf("one byte more than the limit: %v", err)
+	}
 }
 
 func answerWith(t *testing.T, payload map[string]any) []byte {

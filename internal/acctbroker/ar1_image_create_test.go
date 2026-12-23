@@ -288,7 +288,7 @@ func TestAR1CandidatesStayWithinTwoQueriesAndTwentyMillis(t *testing.T) {
 		f.br.candidates(context.Background(), req, snaps)
 		return nil
 	}
-	if took := fastestOf(t, 10, choose); took > 20*time.Millisecond {
+	if took := fastestOf(t, 10, choose); took > 20*time.Millisecond*raceSlowdown {
 		t.Fatalf("choosing took %s", took)
 	}
 }

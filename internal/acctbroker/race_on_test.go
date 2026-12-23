@@ -2,4 +2,7 @@
 
 package acctbroker
 
-const raceDetector = true
+const (
+	raceDetector = true
+	raceSlowdown = 10
+)
