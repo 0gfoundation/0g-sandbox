@@ -356,6 +356,28 @@ func TestM1AnAccountThatAnswersLosesNothing(t *testing.T) {
 				return 5 * time.Second, m1Fails
 			}})
 		}, map[string]bool{"hangs": true}},
+		{"80 ms an item for 60 sandboxes beside 50 that hang", 180, []int{0}, func() []*m1Account {
+			return append(m1Many(50, "hangs", m1HangsFrom(10, 300*time.Millisecond)), &m1Account{id: "acc", sandboxes: 60, call: func(_, items int) (time.Duration, m1End) {
+				return time.Duration(items) * 80 * time.Millisecond, m1Answers
+			}})
+		}, map[string]bool{"hangs": true}},
+		{"a gateway that gives up after 4 s on a slow one with 100 sandboxes, beside 50 that hang", 180, []int{0}, func() []*m1Account {
+			return append(m1Many(50, "hangs", m1HangsFrom(10, 300*time.Millisecond)), &m1Account{id: "acc", sandboxes: 100, call: func(_, items int) (time.Duration, m1End) {
+				if takes := 840*time.Millisecond + time.Duration(items)*26*time.Millisecond; takes < 4*time.Second {
+					return takes, m1Answers
+				}
+				return 4 * time.Second, m1Fails
+			}})
+		}, map[string]bool{"hangs": true}},
+		{"12 s a call whatever its size, after 3 minutes of errors", 180, []int{0}, func() []*m1Account {
+			slow := func(minute, _ int) (time.Duration, m1End) {
+				if minute >= 10 && minute < 13 {
+					return 100 * time.Millisecond, m1Fails
+				}
+				return 12 * time.Second, m1Answers
+			}
+			return []*m1Account{{id: "large", sandboxes: 100, call: slow}, {id: "small", sandboxes: 10, call: slow}}
+		}, nil},
 		{"20 hang for good and new ones come", 80, []int{2}, func() []*m1Account {
 			accounts := append(m1Many(20, "hangs", m1HangsFrom(5, 300*time.Millisecond)), m1Many(3, "good", m1Always(300*time.Millisecond))...)
 			for i := 0; i < 3; i++ {
@@ -485,10 +507,11 @@ func TestM3TheSizeOfTheNextCall(t *testing.T) {
 		{"a full call that is answered", 0, 200, 14 * time.Second, callAnswered, 0},
 		{"as many as fit into 7.5 s", 3, 3, 240 * time.Millisecond, callAnswered, 93},
 		{"all fit into 7.5 s", 3, 3, 100 * time.Millisecond, callAnswered, 0},
-		{"a quarter more", 40, 40, 14 * time.Second, callAnswered, 51},
-		{"small ones grow too", 4, 4, 14 * time.Second, callAnswered, 6},
+		{"a quarter more", 40, 40, 11 * time.Second, callAnswered, 50},
+		{"small ones grow too", 4, 4, 11 * time.Second, callAnswered, 7},
+		{"a quarter more would take too long", 120, 120, 12 * time.Second, callAnswered, 123},
 		{"an account with little to send keeps its size", 100, 3, 3 * time.Second, callAnswered, 100},
-		{"an answer in part is an answer", 40, 40, 14 * time.Second, callAnsweredInPart, 51},
+		{"an answer in part is an answer", 40, 40, 11 * time.Second, callAnsweredInPart, 50},
 	} {
 		br := &Broker{reportTurns: map[string]reportTurn{"acc": {maxItems: c.before}}}
 		br.noteCall(&waitingAccount{id: "acc"}, c.items, c.took, c.end)
@@ -702,9 +725,9 @@ func TestM12WhereACallPutsItsAccount(t *testing.T) {
 		{"an answer", failing, []callEnd{callAnswered}, answering, false, 1},
 		{"an answer in part", answering, []callEnd{callAnsweredInPart}, answering, true, 1},
 		{"a full answer after one in part", answering, []callEnd{callAnsweredInPart, callAnswered}, answering, true, 2},
-		{"an error", answering, []callEnd{callFailed}, answering, true, 1},
+		{"an error", answering, []callEnd{callFailed}, answering, false, 1},
 		{"a second error in a row", answering, []callEnd{callFailed, callFailed}, failing, true, 2},
-		{"errors with an answer between them", answering, []callEnd{callFailed, callAnswered, callFailed}, answering, true, 3},
+		{"errors with an answer between them", answering, []callEnd{callFailed, callAnswered, callFailed}, answering, false, 3},
 		{"an error of one that failed before", failing, []callEnd{callFailed}, failing, true, 1},
 		{"no answer", answering, []callEnd{callHung}, failing, true, 1},
 		{"an answer after a failure", answering, []callEnd{callFailed, callAnswered}, answering, false, 2},

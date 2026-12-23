@@ -25,7 +25,7 @@ var drainWriteTimeout = 5 * time.Second
 // What the broker remembers of an account's calls. It is lost with the process and costs nobody a charge.
 type reportTurn struct {
 	lastCall int64 // the latest call that came to an end, counted over all accounts
-	failing  bool  // it brought no full answer
+	failing  bool  // the next pass takes it for one that does not answer
 	failures int   // calls in a row that failed
 	maxItems int   // of the next call; 0 is the full size
 	lastPass int64 // the latest pass that found charges waiting
@@ -208,8 +208,8 @@ func (b *Broker) itemsOfNextCall(account string) int {
 }
 
 // noteCall counts a call that came to an end. After one that failed the next has half its items. Answers let the calls grow again: to
-// what fits into half of the time limit at the pace of the latest, and at least by a quarter. items is what the call could have
-// carried when more was waiting than fitted.
+// what fits into half of the time limit at the pace of the latest, and in any case by a quarter, or by a single minute when the latest
+// took so long that a quarter more could go past the limit.
 func (b *Broker) noteCall(account *waitingAccount, items int, took time.Duration, end callEnd) {
 	if end == callCut { // the account keeps its place
 		return
@@ -226,18 +226,22 @@ func (b *Broker) noteCall(account *waitingAccount, items int, took time.Duration
 		turn.failures = 0
 	}
 	if account.standing != onlyTooOld {
-		turn.failing = failed || account.inPart
 		if !failed {
 			account.standing = answering
 		} else if end == callHung || turn.failures > 1 { // a first error may be due to the size: the smaller call keeps the place
 			account.standing = failing
 		}
+		turn.failing = account.standing == failing || account.inPart
 	}
 	switch {
 	case failed:
 		turn.maxItems = max(items/2, 1)
 	case turn.maxItems > 0:
-		turn.maxItems = max(turn.maxItems, items+items/4+1, int(int64(items)*int64(reportCallTimeout/2)/max(int64(took), 1)))
+		more := 3 // a running minute
+		if took < reportCallTimeout*3/4 {
+			more = max(more, items/4)
+		}
+		turn.maxItems = max(turn.maxItems, items+more, int(int64(items)*int64(reportCallTimeout/2)/max(int64(took), 1)))
 		if turn.maxItems >= b.itemsPerCall() {
 			turn.maxItems = 0
 		}
@@ -258,7 +262,7 @@ func (b *Broker) takeTurn(ctx context.Context, q *outboxQueue, account waitingAc
 	defer func() {
 		if r := recover(); r != nil {
 			zap.L().Error("the report of an account's charges panicked", zap.String("account", account.id), zap.Any("panic", r))
-			b.noteCall(&account, 0, 0, callFailed)
+			b.noteCall(&account, 0, 0, callHung)
 			end = turnEnd{panicked: r}
 		}
 		q.finish(was, account, end)
@@ -296,9 +300,6 @@ func (b *Broker) reportNext(ctx context.Context, account *waitingAccount, limit 
 		}
 		batch = append(batch, entry)
 		items += len(entry.Items)
-	}
-	if n < len(pending) {
-		items = max(items, maxItems)
 	}
 	var call reportCall
 	if len(batch) > 0 {
