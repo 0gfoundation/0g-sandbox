@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -246,10 +247,12 @@ func TestCheckinAnswerTable(t *testing.T) {
 		}
 	})
 	t.Run("answer cannot be read", func(t *testing.T) {
+		long, _ := json.Marshal(map[string]any{"app_id": "the-broker", "state": "listed", "note": strings.Repeat("n", 17*1024), "code": ""})
 		for _, body := range []string{
 			"not json",
 			`{"app_id":"the-broker","state":"weird","note":"","code":""}`,
 			`{"app_id":"the-broker","state":"listed"` + string(make([]byte, 17*1024)) + `}`,
+			string(long),
 		} {
 			cb := newCheckinBroker(t, []checkinAnswer{{Status: 200, Body: body}})
 			c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
@@ -305,11 +308,22 @@ func TestCheckinAnswerTable(t *testing.T) {
 }
 
 func TestCheckinHangingBrokerDoesNotDelayUsageReport(t *testing.T) {
-	cb := newCheckinBroker(t, []checkinAnswer{{Status: 200, Hang: true}})
+	cb := newCheckinBroker(t, []checkinAnswer{{Status: 200, Hang: true}, {Status: 200, Hang: true}})
 	c, _, _ := newCheckinFixture(t, cb.srv.URL, cb.key)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
+	callDone := make(chan struct{})
+	callStart := time.Now()
+	go func() { c.call(context.Background()); close(callDone) }()
+	select {
+	case <-callDone:
+		if time.Since(callStart) > time.Second {
+			t.Errorf("one check-in must give up after its own timeout, took %v", time.Since(callStart))
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the check-in call did not give up while the broker hangs")
+	}
 	f := newReporterFixture(t, cb.srv.URL)
 	if err := f.ledger.AddWindow(context.Background(), seededWindow("sb-1", f.clock.t, 60, false)); err != nil {
 		t.Fatal(err)

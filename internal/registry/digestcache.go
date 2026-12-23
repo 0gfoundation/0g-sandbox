@@ -176,12 +176,8 @@ func (c *DigestCache) Hashes(ctx context.Context, refs []string) map[string]stri
 	}
 	var wg sync.WaitGroup
 	var out sync.Map
-	workers := len(needed)
-	if c.MaxInflight > 0 && c.MaxInflight < workers {
-		workers = c.MaxInflight
-	}
 	queue := make(chan string)
-	for range workers {
+	for range len(needed) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

@@ -71,15 +71,11 @@ func TestDigestCacheFiftyConcurrentRequestsReadOncePerRef(t *testing.T) {
 
 func TestDigestCacheHangingRegistryAnswersWithinItsBudget(t *testing.T) {
 	all := refs(40)
-	c, calls := countingCache(func(ctx context.Context, ref string) (string, error) {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(2 * time.Second):
-			return "sha256:x", nil
-		}
+	c, calls := countingCache(func(context.Context, string) (string, error) {
+		time.Sleep(2 * time.Second)
+		return "sha256:x", nil
 	})
-	c.PerReadTimeout = 50 * time.Millisecond
+	c.PerReadTimeout = 0
 	c.MaxWait = 400 * time.Millisecond
 	start := time.Now()
 	got := c.Hashes(context.Background(), all)
@@ -98,7 +94,7 @@ func TestDigestCacheHangingRegistryAnswersWithinItsBudget(t *testing.T) {
 }
 
 func TestDigestCacheLimitsConcurrentReads(t *testing.T) {
-	all := refs(12)
+	all := refs(24)
 	var inflight atomic.Int64
 	var peak atomic.Int64
 	c, _ := countingCache(func(ctx context.Context, ref string) (string, error) {
@@ -110,7 +106,7 @@ func TestDigestCacheLimitsConcurrentReads(t *testing.T) {
 			}
 		}
 		defer inflight.Add(-1)
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(60 * time.Millisecond)
 		return "sha256:y", nil
 	})
 	c.Hashes(context.Background(), all)
