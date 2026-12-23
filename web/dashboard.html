@@ -100,6 +100,11 @@ body{font-family:var(--sans);font-size:14px;line-height:1.6;color:var(--text);ba
 .iv.purple{color:var(--pd);font-weight:600}
 .iv.green{color:var(--green);font-weight:500}
 .iv.big{font-size:22px;font-weight:700;font-family:var(--sans);color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+#acctStatus{text-align:right}
+#acctPrices{white-space:pre-line;word-break:normal;line-height:1.8}
+.acct-note,.acct-error{font-size:12px;margin-top:6px;overflow-wrap:anywhere}
+.acct-note{color:var(--text2)}
+.acct-error{color:var(--red)}
 
 /* ─ Badges ─ */
 .badge{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;padding:2px 8px;border-radius:9999px;border:1px solid transparent;letter-spacing:.06em;text-transform:uppercase;font-family:var(--sans)}
@@ -474,7 +479,7 @@ function accountPriceLines(rate) {
   const cpu = usd((rate.cpu_ksec_micros || 0) * 3.6);
   const mem = usd((rate.mem_gb_ksec_micros || 0) * 3.6);
   const disk = usd((rate.disk_gb_kmin_micros || 0) * 0.06 * 730);
-  return cpu + ' per vCPU hour · ' + mem + ' per GB of memory and hour · ' + disk + ' per GB of disk and month';
+  return [cpu + ' per vCPU and hour', mem + ' per GB memory and hour', disk + ' per GB disk and month'].join('\n');
 }
 function accountBadge(state) {
   switch (state) {
@@ -532,7 +537,9 @@ function renderAccountCard(card, fresh, now) {
   }
   card.querySelector('#acctPrices').textContent = accountPriceLines(acct.rate);
   card.querySelector('#acctRegion').textContent = acct.region || 'not named';
-  card.querySelector('#acctPayout').textContent = acct.payout || "the app's owner";
+  const payout = card.querySelector('#acctPayout');
+  payout.textContent = acct.payout ? shortAddr(acct.payout) : "the app's owner";
+  payout.title = acct.payout || '';
 }
 async function refreshAccountCard(card, now) {
   let fresh = null;

@@ -26,6 +26,7 @@ function makeCard() {
   };
 }
 const src = require('fs').readFileSync(process.argv[2], 'utf8');
+eval(src.match(/^function shortAddr.*$/m)[0]);
 const start = src.indexOf('/*ACCOUNT-CARD-START*/');
 const end = src.indexOf('/*ACCOUNT-CARD-END*/');
 if (start < 0 || end < 0) { console.error('account card script not found'); process.exit(2); }
@@ -42,7 +43,7 @@ function snapshot(card) {
     note: asOf.textContent, error: status.children.slice(2).map((c) => c.textContent).join(' | '),
     prices: card.cells.acctPrices.textContent,
     region: card.cells.acctRegion.textContent,
-    payout: card.cells.acctPayout.textContent,
+    payout: card.cells.acctPayout.textContent, payoutFull: card.cells.acctPayout.title,
   };
 }
 const answers = require('./' + process.argv[3]);
@@ -76,6 +77,7 @@ type cardSnapshot struct {
 	Prices     string `json:"prices"`
 	Region     string `json:"region"`
 	Payout     string `json:"payout"`
+	PayoutFull string `json:"payoutFull"`
 }
 
 type cardCase struct {
@@ -120,7 +122,7 @@ func TestDashboardAccountCardStatuses(t *testing.T) {
   "infos": [
     null,
     {"chain_id": 16602},
-    {"account": {"broker_app_id": "the-broker", "rate": {"cpu_ksec_micros": 9000, "mem_gb_ksec_micros": 1250, "disk_gb_kmin_micros": 1000}, "region": "eu-west", "payout": "0xabc", "checkin": {"state": "", "note": "", "at": 0, "error": ""}}},
+    {"account": {"broker_app_id": "the-broker", "rate": {"cpu_ksec_micros": 9000, "mem_gb_ksec_micros": 1250, "disk_gb_kmin_micros": 1000}, "region": "eu-west", "payout": "0xabcdef0000000000000000000000000000000001", "checkin": {"state": "", "note": "", "at": 0, "error": ""}}},
     {"account": {"broker_app_id": "the-broker", "checkin": {"state": "pending", "note": "", "at": 0, "error": ""}}},
     {"account": {"broker_app_id": "the-broker", "checkin": {"state": "listed", "note": "admitted by the admin", "at": 1699999760, "error": ""}}},
     {"account": {"broker_app_id": "the-broker", "checkin": {"state": "suspended", "note": "<b>paused</b>", "at": 1699999760, "error": ""}}},
@@ -146,15 +148,15 @@ func TestDashboardAccountCardStatuses(t *testing.T) {
 	if noAnswer.Badge != "Not checked in yet" || !strings.Contains(noAnswer.BadgeClass, "gray") {
 		t.Errorf("no answer yet: got %q %q", noAnswer.Badge, noAnswer.BadgeClass)
 	}
-	want := "$0.0324 per vCPU hour · $0.0045 per GB of memory and hour · $0.0438 per GB of disk and month"
+	want := "$0.0324 per vCPU and hour\n$0.0045 per GB memory and hour\n$0.0438 per GB disk and month"
 	if noAnswer.Prices != want {
 		t.Errorf("prices: got %q want %q", noAnswer.Prices, want)
 	}
 	if noAnswer.Region != "eu-west" {
 		t.Errorf("region: got %q", noAnswer.Region)
 	}
-	if noAnswer.Payout != "0xabc" {
-		t.Errorf("payout: got %q", noAnswer.Payout)
+	if noAnswer.Payout != "0xabcdef…000001" || noAnswer.PayoutFull != "0xabcdef0000000000000000000000000000000001" {
+		t.Errorf("payout: got %q with the title %q", noAnswer.Payout, noAnswer.PayoutFull)
 	}
 	states := []struct {
 		badge, cls, note string
@@ -187,7 +189,7 @@ func TestDashboardAccountCardDefaults(t *testing.T) {
     {"account": {"broker_app_id": "b", "rate": {"cpu_ksec_micros": 0, "mem_gb_ksec_micros": 0, "disk_gb_kmin_micros": 0}, "checkin": {"state": "listed", "note": "", "at": 1699999760, "error": ""}}}
   ]}`)[0].Snapshot
 	if card.Region != "not named" || card.Payout != "the app's owner" ||
-		card.Prices != "$0.0000 per vCPU hour · $0.0000 per GB of memory and hour · $0.0000 per GB of disk and month" {
+		card.Prices != "$0.0000 per vCPU and hour\n$0.0000 per GB memory and hour\n$0.0000 per GB disk and month" {
 		t.Errorf("%+v", card)
 	}
 }
