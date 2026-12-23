@@ -32,13 +32,18 @@ const files = {
 const walletScript = (who) => `(() => {
   const who = ${JSON.stringify(who)};
   if (who === 'none') return;
-  const wallet = new ethers.Wallet(${JSON.stringify(keyOf(who === 'admin' ? 'admin' : 'user'))});
+  const wallets = ${JSON.stringify({ user: keyOf('user'), admin: keyOf('admin') })};
+  let wallet = new ethers.Wallet(wallets[who === 'admin' ? 'admin' : 'user']);
+  const heard = {};
   let open = sessionStorage.getItem('standin-connected') === '1';
   const refuse = () => Object.assign(new Error('User rejected the request.'), { code: 4001 });
   const human = () => new Promise((done) => setTimeout(done, 600));
   const provider = {
     signatures: 0,
-    on() {}, removeListener() {},
+    on(name, call) { (heard[name] ??= new Set()).add(call); return provider; },
+    removeListener(name, call) { heard[name]?.delete(call); return provider; },
+    // What a person does in the wallet itself: ethereum.switchTo('admin') or ethereum.switchTo('user') in the console.
+    switchTo(to) { wallet = new ethers.Wallet(wallets[to]); if (open) for (const call of heard.accountsChanged ?? []) call([wallet.address]); },
     async request({ method, params = [] }) {
       if (method === 'eth_accounts') return open ? [wallet.address] : [];
       if (method === 'eth_chainId') return '0x40da';
