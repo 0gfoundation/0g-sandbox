@@ -18,7 +18,7 @@ function el(tag, attrs = {}, ...children) {
     else if (k === 'checked') node.checked = v;
     else if (k === 'value') node.value = v;
     else if (k === 'disabled') node.disabled = v;
-    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2).toLowerCase(), v);
     else node.setAttribute(k, v === true ? '' : String(v));
   }
   for (const c of children.flat(9)) {
