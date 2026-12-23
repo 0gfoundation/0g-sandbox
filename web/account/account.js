@@ -1,7 +1,7 @@
 import {
   requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, timeWords, clockTime, fullLocal, shortAddr,
   sandboxState, sandboxSealed, providerState, decisionWord, offersOf, filterOffers, regionsOf, pausedListings, sizeLine,
-  imagesOf, cheapestOf, errorSentence, dialogCheck, dialogBody,
+  imagesOf, cheapestOf, errorSentence, dialogCheck, dialogBody, clockSkew, brokerNow,
 } from './lib.js';
 
 const encoder = new TextEncoder();
@@ -39,12 +39,14 @@ const S = {
   wallet: null,
   address: null,
   signer: '',
-  brokerNow: Math.floor(Date.now() / 1000),
+  skew: 0,
   brokerAt: null,
+  afterConnect: null,
   offers: { phase: 'loading', rows: [], regions: [], paused: [], q: '', region: '', sealedOnly: false, shown: 100, expanded: new Set() },
   acct: { phase: 'gate', data: null, message: '', creating: null },
   admin: { phase: 'gate', data: null, message: '' },
 };
+const nowBroker = () => brokerNow(S.skew);
 
 async function jfetch(url, options = {}) {
   let res;
@@ -55,8 +57,11 @@ async function jfetch(url, options = {}) {
   }
   const date = res.headers.get('date');
   if (date) {
-    S.brokerNow = Math.floor(new Date(date).getTime() / 1000);
-    S.brokerAt = new Date(date);
+    const at = new Date(date).getTime();
+    if (Number.isFinite(at)) {
+      S.skew = clockSkew(at, Date.now());
+      S.brokerAt = new Date(at);
+    }
   }
   let json = null;
   try {
@@ -67,11 +72,29 @@ async function jfetch(url, options = {}) {
   return { status: res.status, json, ok: res.ok && json !== null };
 }
 
+let infoPromise = null;
+function ensureInfo() {
+  if (S.signer) return Promise.resolve();
+  if (!infoPromise) {
+    infoPromise = jfetch('/api/info').then((answer) => {
+      infoPromise = null;
+      if (answer.json && answer.json.signer) {
+        S.signer = String(answer.json.signer);
+        return;
+      }
+      throw Object.assign(new Error('the broker did not say who signs'), { code: 'info' });
+    });
+  }
+  return infoPromise;
+}
+
 async function signedFetch({ method, target, body, onSigned }) {
   if (!S.wallet || !S.address) throw Object.assign(new Error('no wallet'), { code: 4001 });
+  await ensureInfo();
+  const who = S.address;
   const bodyText = body === undefined ? '' : JSON.stringify(body);
   const sha = bodyText.length ? hex(await crypto.subtle.digest('SHA-256', encoder.encode(bodyText))) : EMPTY_SHA;
-  const message = requestMessage({ method, target, bodySha256: sha, signer: S.signer, nonce: randNonce(), now: S.brokerNow });
+  const message = requestMessage({ method, target, bodySha256: sha, signer: S.signer, nonce: randNonce(), now: nowBroker() });
   const signature = await S.wallet.provider.request({ method: 'personal_sign', params: ['0x' + hex(encoder.encode(message)), S.address] });
   if (onSigned) onSigned();
   const headers = {
@@ -80,7 +103,8 @@ async function signedFetch({ method, target, body, onSigned }) {
     'X-Wallet-Signature': signature,
   };
   if (bodyText.length) headers['Content-Type'] = 'application/json';
-  return jfetch(target, { method, headers, body: bodyText.length ? bodyText : undefined });
+  const answer = await jfetch(target, { method, headers, body: bodyText.length ? bodyText : undefined });
+  return String(S.address ?? '') === String(who ?? '') ? answer : { ...answer, stale: true };
 }
 
 const isDeclined = (e) => !!(e && (e.code === 4001 || /reject|denied/i.test(String((e && e.message) ?? ''))));
@@ -192,46 +216,88 @@ function walletArea() {
   const btn = S.address
     ? el('button', { class: 'btn small', type: 'button', 'aria-haspopup': 'menu' }, el('span', { class: 'mono', text: shortAddr(S.address) }))
     : el('button', { class: 'btn primary', type: 'button', text: 'Connect wallet' });
-  btn.addEventListener('click', () => onTopbarConnect(btn));
+  btn.addEventListener('click', () => chooseWallet(btn));
   WALLET_AREA.append(btn);
 }
 
-function onTopbarConnect(anchor) {
+function storedWallet() {
+  const rdns = localStorage.getItem('walletRdns');
+  if (!rdns) return null;
+  for (const p of S.providers.values()) if (p.info.rdns === rdns) return p;
+  return null;
+}
+
+const rememberWallet = (provider) => { try { localStorage.setItem('walletRdns', String(provider.info.rdns ?? '')); } catch {} };
+
+let watchedWallet = null;
+function onAccountsChanged(accounts) {
+  const next = String((accounts && accounts[0]) || '').toLowerCase();
+  if (next === String(S.address ?? '')) return;
+  if (!next) { S.wallet = null; S.address = null; }
+  else S.address = next;
+  resetUserData();
+  render();
+  if (!S.wallet) startPoll();
+}
+function watchWallet(provider) {
+  if (watchedWallet === provider) return;
+  if (watchedWallet && watchedWallet.provider.removeListener) watchedWallet.provider.removeListener('accountsChanged', onAccountsChanged);
+  watchedWallet = provider;
+  if (provider.provider.on) provider.provider.on('accountsChanged', onAccountsChanged);
+}
+
+function chooseWallet(anchor) {
   if (S.address) {
     openMenu(anchor, (menu) => {
       menu.append(el('div', { class: 'mutedline mono' }, el('bdi', { text: S.address })));
       menu.append(el('button', { type: 'button', text: 'Copy the address', onClick: () => copyText(S.address) }));
       menu.append(el('div', { class: 'sep' }));
-      menu.append(el('button', { type: 'button', text: 'Disconnect', onClick: () => { S.wallet = null; S.address = null; resetUserData(); closeMenus(); render(); if (S.wallet === null && S.address === null) startPoll(); } }));
+      menu.append(el('button', { type: 'button', text: 'Disconnect', onClick: () => { S.wallet = null; S.address = null; watchedWallet = null; resetUserData(); closeMenus(); render(); if (S.wallet === null && S.address === null) startPoll(); } }));
     });
     return;
   }
+  const stored = storedWallet();
+  if (stored) return connectWallet(stored);
   const providers = [...S.providers.values()];
-  const stored = localStorage.getItem('walletId');
-  if (S.providers.has(stored)) return finishConnect(anchor, S.providers.get(stored));
-  if (providers.length === 1) return finishConnect(anchor, providers[0]);
   if (!providers.length) {
     openMenu(anchor, (menu) => menu.append(el('div', { class: 'mutedline', text: 'No wallet was found in this browser. Install one, then reload this page.' })));
     return;
   }
+  if (providers.length === 1) return connectWallet(providers[0]);
   openMenu(anchor, (menu) => {
     for (const p of providers) {
-      menu.append(el('button', { type: 'button', text: p.info.name, onClick: () => { closeMenus(); finishConnect(anchor, p); } }));
+      menu.append(el('button', { type: 'button', text: p.info.name, onClick: () => { closeMenus(); connectWallet(p); } }));
     }
   });
 }
 
-async function finishConnect(anchor, provider) {
+async function connectWallet(provider) {
   S.wallet = provider;
+  watchWallet(provider);
+  const ask = S.connectBtn;
+  S.connectBtn = null;
+  if (ask) { ask.disabled = true; ask.textContent = 'Confirm in your wallet…'; }
   try {
     const accounts = await provider.provider.request({ method: 'eth_requestAccounts' });
     S.address = String(accounts[0] ?? '').toLowerCase();
-    try { localStorage.setItem('walletId', provider.info.uuid); } catch {}
+    rememberWallet(provider);
     resetUserData();
     render();
-    startPoll();
+    const hook = S.afterConnect;
+    S.afterConnect = null;
+    if (hook) await hook();
+    else startPoll();
+    if ('pendingOffer' in S) {
+      const offer = S.pendingOffer;
+      delete S.pendingOffer;
+      openCreateDialog(offer);
+    }
   } catch (err) {
-    if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
+    if (isDeclined(err)) {
+      announceLive('Not signed. Nothing was changed.');
+      const st = S[S.current];
+      if (st && !st.data) st.phase = 'declined';
+    }
     render();
   }
 }
@@ -285,6 +351,7 @@ function loadBtn(text, fn) {
 
 async function loadData(view, waitBtn) {
   const st = S[view];
+  delete st.notice;
   st.refreshing = true;
   if (!st.data) st.phase = 'loading';
   render();
@@ -292,9 +359,15 @@ async function loadData(view, waitBtn) {
   try {
     if (view === 'acct') answer = await signedFetch({ method: 'GET', target: '/v1/account' });
     else answer = await signedFetch({ method: 'GET', target: '/v1/admin/providers' });
-  } finally {
+  } catch (err) {
     st.refreshing = false;
+    st.notice = isDeclined(err) ? 'Not signed. Nothing was changed.' : errorSentence({ status: 0, json: null, address: S.address });
+    announceLive(st.notice);
+    render();
+    return;
   }
+  st.refreshing = false;
+  if (answer.stale) return;
   if (!answer.json || answer.json.error) {
     st.phase = 'failed';
     st.message = errorSentence({ status: answer.status, json: answer.json, address: S.address });
@@ -323,11 +396,16 @@ function viewGate(view, note) {
     }
     parts.push(el('div', { class: 'msg' },
       el('span', {}, el('bdi', { text: 'Connect a wallet whose address is a key of your 0G Account. Each action asks your wallet for a signature. A signature costs nothing and moves no money.' })),
-      loadBtn('Connect wallet', async (btn) => {
-        S.current = view;
-        const provider = firstProvider();
-        await connectThen(btn, provider, view);
-      })));
+      (() => {
+        const gateBtn = el('button', { class: 'btn primary', type: 'button', text: 'Connect wallet' });
+        gateBtn.addEventListener('click', async () => {
+          S.current = view;
+          S.connectBtn = gateBtn;
+          S.afterConnect = async () => { S.connectBtn = null; await loadData(view); };
+          await chooseWallet(gateBtn);
+        });
+        return gateBtn;
+      })()));
     return parts;
   }
   if (st.phase === 'loading' && !st.data) {
@@ -350,22 +428,6 @@ function viewGate(view, note) {
     el('span', { text: 'Asks your wallet for one signature.' }),
     loadBtn(showLabel, async (btn) => { S.current = view; await loadData(view, btn); })));
   return parts;
-}
-
-function firstProvider() {
-  const stored = localStorage.getItem('walletId');
-  return S.providers.get(stored) ?? [...S.providers.values()][0];
-}
-
-async function connectThen(btn, provider, view) {
-  S.wallet = provider;
-  const accounts = await provider.provider.request({ method: 'eth_requestAccounts' });
-  S.address = String(accounts[0] ?? '').toLowerCase();
-  try { localStorage.setItem('walletId', provider.info.uuid); } catch {}
-  resetUserData();
-  startPoll();
-  S.current = view;
-  await loadData(view, btn);
 }
 
 async function loadOffers() {
@@ -398,7 +460,10 @@ function offersView() {
   if (S.offers.phase === 'failed') {
     return el('div', {}, head, el('div', { class: 'msg' },
       el('span', { text: 'The offers could not be loaded.' }),
-      loadBtn('Try again', async () => { S.offers.phase = 'loading'; render(); await loadOffers(); })));
+      el('button', {
+        class: 'btn', type: 'button', text: 'Try again',
+        onclick: async () => { S.offers.phase = 'loading'; render(); await loadOffers(); },
+      })));
   }
   if (S.offers.phase === 'empty') {
     return el('div', {}, head, el('div', { class: 'msg' }, el('span', { text: 'No provider takes orders right now.' })));
@@ -510,15 +575,16 @@ function sandboxesView() {
   }
   const account = st.data;
   const sandboxes = st.data.sandboxes ?? [];
-  const asOf = S.brokerAt ? clockTime(S.brokerAt) : '';
+  const asOf = clockTime(new Date(nowBroker() * 1000));
   const head = el('div', { class: 'view-head' },
     el('div', { class: 'headline' },
       el('h1', { class: 'view-title', text: 'My sandboxes' }),
-      asOf ? el('span', { class: 'asof', title: S.brokerAt ? fullLocal(S.brokerAt) : '' }, `as of ${asOf}`) : null,
+      el('span', { class: 'asof', title: fullLocal(new Date(nowBroker() * 1000)) }, `as of ${asOf}`),
       el('button', {
         class: 'btn small', type: 'button', text: st.refreshing ? 'Refreshing…' : 'Refresh', disabled: st.refreshing,
-        onclick: () => { st.shown = 100; loadData('acct'); },
+        onclick: () => { st.shown = 100; loadData('acct').catch(() => {}); },
       }),
+      st.notice ? el('span', { class: 'notice' }, el('bdi', { text: st.notice })) : null,
       el('button', { class: 'btn primary small', type: 'button', text: 'New sandbox', onclick: () => openCreateDialog(null) })));
   const stats = el('div', { class: 'stats' },
     statBlock('Left to spend', account.left_micros === null || account.left_micros === undefined ? 'No limit set' : sumMoney(account.left_micros)),
@@ -658,7 +724,8 @@ async function sandboxAction(sb, method, target, body, busyText, btn) {
   S.acct.busy = S.acct.busy || {};
   try {
     const answer = await signedFetch({ method, target, body, onSigned: () => { if (btn) btn.textContent = busyText; S.acct.busy[sb.id] = busyText; render(); } });
-    delete S.acct.busy[sb.id];
+    if (S.acct.busy) delete S.acct.busy[sb.id];
+    if (answer.stale) return;
     if (answer.json && answer.json.error) {
       if (answer.json.error === 'not_found') {
         S.acct.data.sandboxes = (S.acct.data.sandboxes ?? []).filter((x) => x.id !== sb.id);
@@ -686,8 +753,8 @@ async function sandboxAction(sb, method, target, body, busyText, btn) {
     }
     render();
   } catch (err) {
-    delete S.acct.busy[sb.id];
-    if (isDeclined(err)) announceLive('Not signed. Nothing was changed.');
+    if (S.acct.busy) delete S.acct.busy[sb.id];
+    if (isDeclined(err)) { sb.__error = 'Not signed. Nothing was changed.'; announceLive(sb.__error); }
     else { sb.__error = 'The broker cannot be reached. Check your connection and try again.'; announceLive(sb.__error); }
     render();
   }
@@ -751,11 +818,12 @@ function adminView() {
   const head = el('div', { class: 'view-head' },
     el('div', { class: 'headline' },
       el('h1', { class: 'view-title', text: 'Admin' }),
-      S.brokerAt ? el('span', { class: 'asof', title: fullLocal(S.brokerAt) }, `as of ${clockTime(S.brokerAt)}`) : null,
+      el('span', { class: 'asof', title: fullLocal(new Date(nowBroker() * 1000)) }, `as of ${clockTime(new Date(nowBroker() * 1000))}`),
       el('button', {
         class: 'btn small', type: 'button', text: st.refreshing ? 'Refreshing…' : 'Refresh', disabled: st.refreshing,
-        onclick: () => loadData('admin'),
-      })));
+        onclick: () => loadData('admin').catch(() => {}),
+      }),
+      st.notice ? el('span', { class: 'notice' }, el('bdi', { text: st.notice })) : null));
   wrap.replaceChildren(head);
   if (st.phase === 'failed' && st.data) {
     wrap.append(el('div', { class: 'msg bad' }, el('span', {}, el('bdi', { text: st.message }))));
@@ -763,7 +831,7 @@ function adminView() {
   if (data.auto_admit) {
     wrap.append(el('p', { class: 'view-note', text: 'New providers with approved code are let in automatically.' }));
   }
-  const now = S.brokerNow;
+  const now = nowBroker();
   const pending = (data.providers ?? []).filter((p) => p.state === 'pending');
   if (pending.length) {
     wrap.append(el('p', { class: 'view-note', text: pending.length === 1 ? '1 provider waits for you' : `${pending.length} providers wait for you` }));
@@ -983,6 +1051,7 @@ function takeProviderAnswer(answer, p) {
 
 async function openCreateDialog(offer) {
   if (!S.address) {
+    S.pendingOffer = offer ?? null;
     location.hash = '#sandboxes';
     render();
     return;
@@ -1254,16 +1323,15 @@ window.addEventListener('beforeunload', (event) => {
 async function init() {
   window.dispatchEvent(new Event('eip6963:requestProvider'));
   setTimeout(() => { S.providersHadAnnounced = true; walletArea(); render(); }, 120);
-  const info = await jfetch('/api/info');
-  if (info.json && info.json.signer) S.signer = String(info.json.signer);
+  await ensureInfo().catch(() => {});
   render();
-  const storedId = localStorage.getItem('walletId');
-  if (storedId && S.providers.has(storedId)) {
-    const provider = S.providers.get(storedId);
+  const stored = storedWallet();
+  if (stored) {
     try {
-      const accounts = await provider.provider.request({ method: 'eth_accounts' });
+      const accounts = await stored.provider.request({ method: 'eth_accounts' });
       if (accounts && accounts[0]) {
-        S.wallet = provider;
+        S.wallet = stored;
+        watchWallet(stored);
         S.address = String(accounts[0]).toLowerCase();
         resetUserData();
         render();

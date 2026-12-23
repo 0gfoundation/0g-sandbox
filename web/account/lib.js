@@ -1,3 +1,11 @@
+export function clockSkew(serverMs, localMs) {
+  return Math.floor(serverMs / 1000) - Math.floor(localMs / 1000);
+}
+
+export function brokerNow(skew, localMs) {
+  return Math.floor(localMs / 1000) + Math.round(skew);
+}
+
 export function requestMessage({ method, target, bodySha256, signer, nonce, now }) {
   return JSON.stringify({ action: `${method}:${target}`, body_sha256: bodySha256, expires_at: now + 240, nonce, payload: {}, provider: signer, resource_id: '' });
 }

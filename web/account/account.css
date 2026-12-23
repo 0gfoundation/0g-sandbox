@@ -138,6 +138,7 @@ input[type="checkbox"]{width:18px;height:18px;accent-color:var(--pd)}
 
 .headline{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:8px}
 .headline .asof{color:var(--muted);font-size:13px;margin-left:auto}
+.headline .notice{color:var(--red);font-size:13px}
 .headline .btn{min-height:32px}
 
 .menu{position:absolute;background:var(--surf);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--sh-lg);
