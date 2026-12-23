@@ -48,6 +48,7 @@ services:
       # Account route (docs/ACCOUNT_ROUTE.md): off without BROKER_APP_ID.
       BROKER_APP_ID:           ${BROKER_APP_ID:-}
       BROKER_INSTANCE:         ${BROKER_INSTANCE:-}
+      SCAN_PUBLIC_KEY:         ${SCAN_PUBLIC_KEY:-}
       ACCOUNT_BROKER_URL:      ${ACCOUNT_BROKER_URL:-}
       ACCOUNT_PUBLIC_URL:      ${ACCOUNT_PUBLIC_URL:-}
       ACCOUNT_REGION:          ${ACCOUNT_REGION:-}

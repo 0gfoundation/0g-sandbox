@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,15 @@ import (
 const AppNonceKeyPrefix = "auth:appnonce:"
 
 const maxAppBodyBytes = 1 << 20
+
+const maxAppToolboxBodyBytes = 8 << 20
+
+func maxAppBodyBytesFor(path string) int64 {
+	if strings.HasPrefix(path, "/api/toolbox/") {
+		return maxAppToolboxBodyBytes
+	}
+	return maxAppBodyBytes
+}
 
 type appNonceStore struct {
 	rdb    *redis.Client
@@ -94,7 +104,7 @@ func AppMiddleware(rdb *redis.Client, ownAppID string, resolver appauth.Resolver
 			return
 		}
 		if c.Request.Body != nil {
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAppBodyBytes)
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAppBodyBytesFor(c.Request.URL.Path))
 		}
 		nonces := &appNonceStore{rdb: rdb}
 		appID, payload, err := appauth.Verify(c.Request, ownAppID, trust, resolver, nonces, now())

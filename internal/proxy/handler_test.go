@@ -128,6 +128,11 @@ func mockDaytona(t *testing.T, sandboxes []daytona.Sandbox) (*httptest.Server, *
 		mu.Lock()
 		*captured = append(*captured, buf.Bytes())
 		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/ssh-access") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, sshAccessBody)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 

@@ -529,20 +529,20 @@ func (h *Handler) accountList(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, bool) {
+func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, *daytona.Sandbox, bool) {
 	p, err := appPayload(c)
 	if err != nil || p.AccountID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid app payload"})
-		return p, false
+		return p, nil, false
 	}
 	sb, err := h.dtona.GetSandbox(c.Request.Context(), id)
 	if errors.Is(err, daytona.ErrNotFound) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "sandbox not found"})
-		return p, false
+		return p, nil, false
 	}
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: sandbox lookup failed"})
-		return p, false
+		return p, nil, false
 	}
 	recordOwns := false
 	rec, rerr := h.Account.Ledger.Get(c.Request.Context(), id)
@@ -550,13 +550,47 @@ func (h *Handler) accountSandboxFor(c *gin.Context, id string) (accountPayload, 
 		recordOwns = rec.AccountID == p.AccountID
 	} else if !acctusage.Absent(rerr) && !billingmode.IsAccount(sb.Labels) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
-		return p, false
+		return p, nil, false
 	}
 	if !billingmode.IsAccountSandbox(sb.Labels, recordOwns) || sb.Labels[ownerLabel] != "acct:"+p.AccountID && !recordOwns {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return p, false
+		return p, nil, false
 	}
-	return p, true
+	return p, sb, true
+}
+
+func (h *Handler) accountSSHAccess(c *gin.Context) {
+	if c.Request.Method != http.MethodPost {
+		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "ssh-access requires POST"})
+		return
+	}
+	id := c.Param("id")
+	_, sb, ok := h.accountSandboxFor(c, id)
+	if !ok {
+		return
+	}
+	if sealBlocksAccess(sb) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "sealed sandbox: SSH access not allowed"})
+		return
+	}
+	h.grantSSHAccess(c, id)
+}
+
+func (h *Handler) accountToolbox(c *gin.Context) {
+	id := c.Param("id")
+	_, sb, ok := h.accountSandboxFor(c, id)
+	if !ok {
+		return
+	}
+	if sealBlocksAccess(sb) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "sealed sandbox: external access not allowed"})
+		return
+	}
+	if c.Request.Header.Get("Upgrade") != "" || strings.Contains(strings.ToLower(c.Request.Header.Get("Connection")), "upgrade") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "upgrades are not available on the account route"})
+		return
+	}
+	h.forward(c)
 }
 
 func (h *Handler) forwardAccount(c *gin.Context) gin.ResponseWriter {
@@ -590,6 +624,8 @@ func (h *Handler) dispatchAccountAction(c *gin.Context) bool {
 		h.accountStop(c)
 	case "/archive":
 		h.accountArchive(c)
+	case "/ssh-access":
+		h.accountSSHAccess(c)
 	default:
 		c.JSON(http.StatusForbidden, gin.H{"error": "account route does not serve this action"})
 	}
@@ -598,13 +634,8 @@ func (h *Handler) dispatchAccountAction(c *gin.Context) bool {
 
 func (h *Handler) accountStart(c *gin.Context) {
 	id := c.Param("id")
-	p, ok := h.accountSandboxFor(c, id)
+	p, sb, ok := h.accountSandboxFor(c, id)
 	if !ok {
-		return
-	}
-	sb, err := h.dtona.GetSandbox(c.Request.Context(), id)
-	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream error"})
 		return
 	}
 	storedRate := sb.Labels[rateLabel]
@@ -638,7 +669,7 @@ func (h *Handler) accountStart(c *gin.Context) {
 
 func (h *Handler) accountStop(c *gin.Context) {
 	id := c.Param("id")
-	if _, ok := h.accountSandboxFor(c, id); !ok {
+	if _, _, ok := h.accountSandboxFor(c, id); !ok {
 		return
 	}
 	h.forwardAccount(c)
@@ -646,7 +677,7 @@ func (h *Handler) accountStop(c *gin.Context) {
 
 func (h *Handler) accountArchive(c *gin.Context) {
 	id := c.Param("id")
-	if _, ok := h.accountSandboxFor(c, id); !ok {
+	if _, _, ok := h.accountSandboxFor(c, id); !ok {
 		return
 	}
 	h.forwardAccount(c)
@@ -654,7 +685,7 @@ func (h *Handler) accountArchive(c *gin.Context) {
 
 func (h *Handler) accountGet(c *gin.Context) {
 	id := c.Param("id")
-	if _, ok := h.accountSandboxFor(c, id); !ok {
+	if _, _, ok := h.accountSandboxFor(c, id); !ok {
 		return
 	}
 	h.forwardAccount(c)
@@ -662,7 +693,7 @@ func (h *Handler) accountGet(c *gin.Context) {
 
 func (h *Handler) accountDelete(c *gin.Context) {
 	id := c.Param("id")
-	if _, ok := h.accountSandboxFor(c, id); !ok {
+	if _, _, ok := h.accountSandboxFor(c, id); !ok {
 		return
 	}
 	h.forwardAccount(c)

@@ -67,6 +67,12 @@ var overrideHeaders = []string{
 	"X-Wallet-Address",
 	"X-Signed-Message",
 	"X-Wallet-Signature",
+	// The app caller's own signature triple: consumed by the gate, and a
+	// broker-signed request replayed inside the runtime would widen the
+	// capture surface exactly as the wallet triple above does.
+	"X-App-Id",
+	"X-App-Signed-Message",
+	"X-App-Signature",
 }
 
 // BillingHooks is satisfied by billing.EventHandler.
@@ -209,8 +215,10 @@ func NewHandler(dtona *daytona.Client, bh BillingHooks, balCheck BalanceChecker,
 		// read its signing key with one authenticated GET. The strip in
 		// handleCreate only covers the create response; scrubbing here covers
 		// every forwarded response, present and future. JSON only: streaming
-		// bodies (SSE toolbox logs) must not be buffered.
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.Contains(resp.Header.Get("Content-Type"), "json") {
+		// bodies (SSE toolbox logs) must not be buffered, and no answer of the
+		// toolbox is: a sealed sandbox, the only one with a key, has none.
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && strings.Contains(resp.Header.Get("Content-Type"), "json") &&
+			!strings.HasPrefix(resp.Request.URL.Path, "/api/toolbox/") {
 			body, err := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			if err != nil {
@@ -349,7 +357,7 @@ func (h *Handler) Register(rg *gin.RouterGroup) {
 	rg.GET("/sandbox/:id", h.withAppFallback(h.withOwnerOrAdmin(h.forward), h.accountGet))
 
 	// ── Toolbox API (/api/toolbox/:id/*) — owner check + sealed check + transparent forward
-	rg.Any("/toolbox/:id/*action", h.withOwnerNotSealed(h.forward))
+	rg.Any("/toolbox/:id/*action", h.withAppFallback(h.withOwnerNotSealed(h.forward), h.accountToolbox))
 
 	// ── Admin-only: archive all running sandboxes (pre-deploy) ─────────────
 	rg.POST("/archive-all", h.handleArchiveAll)
@@ -998,6 +1006,10 @@ func (h *Handler) handleSSHAccess(c *gin.Context) {
 		return
 	}
 
+	h.grantSSHAccess(c, id)
+}
+
+func (h *Handler) grantSSHAccess(c *gin.Context, id string) {
 	access, err := h.dtona.CreateSSHAccess(c.Request.Context(), id)
 	if err != nil {
 		h.log.Warn("ssh-access failed", zap.String("id", id), zap.Error(err))
@@ -1594,11 +1606,17 @@ func AppRouteGate() gin.HandlerFunc {
 			allowed = c.Request.Method == http.MethodPost
 			if allowed {
 				switch c.Param("action") {
-				case "/start", "/stop", "/archive":
+				case "/start", "/stop", "/archive", "/ssh-access":
 				default:
 					allowed = false
 				}
 			}
+			if !allowed && c.Param("action") == "/ssh-access" {
+				c.AbortWithStatusJSON(http.StatusMethodNotAllowed, gin.H{"error": "ssh-access requires POST"})
+				return
+			}
+		case "/toolbox/:id/*action", "/api/toolbox/:id/*action":
+			allowed = true
 		}
 		if !allowed {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "the account route does not serve this path"})

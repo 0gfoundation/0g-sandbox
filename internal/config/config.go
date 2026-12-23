@@ -107,6 +107,7 @@ type ChainConfig struct {
 	// verified lookup; Load normalizes it to the stored form. Empty keeps the
 	// stored instance.
 	AttestorInstance string `mapstructure:"attestor_instance"`
+	ScanPublicKey    string `mapstructure:"scan_public_key"`
 	ChainID          int64  `mapstructure:"chain_id"`
 }
 
@@ -241,6 +242,7 @@ func Load() (*Config, error) {
 		"chain.admin_addresses":            "ADMIN_ADDRESSES",
 		"chain.attestor_app_id":            "ATTESTOR_APP_ID",
 		"chain.attestor_instance":          "ATTESTOR_INSTANCE",
+		"chain.scan_public_key":            "SCAN_PUBLIC_KEY",
 		"chain.chain_id":                   "CHAIN_ID",
 		"chain.provider_key_source":        "PROVIDER_KEY_SOURCE",
 		"server.port":                      "PORT",
@@ -471,6 +473,13 @@ func (c *Config) validate() error {
 	if c.Chain.ProviderKeySource != "local" && c.Chain.ProviderKeySource != "kms" {
 		return fmt.Errorf("PROVIDER_KEY_SOURCE must be \"local\" or \"kms\", got %q", c.Chain.ProviderKeySource)
 	}
+	if c.Chain.ScanPublicKey != "" {
+		pin := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(c.Chain.ScanPublicKey), "0x"))
+		if len(pin) != 64 || !isHex64(pin) {
+			return fmt.Errorf("SCAN_PUBLIC_KEY must be the 64 hex characters of the scan's TLS key sha256, with or without 0x, got %q", c.Chain.ScanPublicKey)
+		}
+		c.Chain.ScanPublicKey = pin
+	}
 	if c.Chain.AttestorInstance != "" {
 		instance, err := NormalizeAttestorInstance(c.Chain.AttestorInstance)
 		if err != nil {
@@ -479,6 +488,15 @@ func (c *Config) validate() error {
 		c.Chain.AttestorInstance = instance
 	}
 	return nil
+}
+
+func isHex64(s string) bool {
+	for _, c := range s {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return false
+		}
+	}
+	return true
 }
 
 // checkPublicURL lets a local broker and provider meet over http in mock mode.
