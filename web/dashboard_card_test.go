@@ -65,15 +65,15 @@ if (answers.refresh) {
 `
 
 type cardSnapshot struct {
-	Display    string `json:"display"`
-	Broker     string `json:"broker"`
-	Badge      string `json:"badge"`
-	BadgeClass string `json:"badgeClass"`
-	Note       string `json:"note"`
-	Error      string `json:"error"`
-	Prices     string `json:"prices"`
-	Region     string `json:"region"`
-	Payout     string `json:"payout"`
+	Display    string        `json:"display"`
+	Broker     string        `json:"broker"`
+	Badge      string        `json:"badge"`
+	BadgeClass string        `json:"badgeClass"`
+	Note       string        `json:"note"`
+	Error      string        `json:"error"`
+	Prices     string        `json:"prices"`
+	Region     string        `json:"region"`
+	Payout     string        `json:"payout"`
 	After      *cardSnapshot `json:"after,omitempty"`
 }
 
