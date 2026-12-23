@@ -783,8 +783,9 @@ async function sandboxAction(sb, method, target, body, busyText, btn) {
 }
 
 const DECLINED_TEXT = 'Not signed. Nothing was changed.';
-function dialogErr(btn, errLine, label, sentence) {
-  errLine.textContent = sentence;
+function dialogErr(btn, errLine, label, sentence, control) {
+  if (control) setErr(control, errLine, sentence);
+  else errLine.textContent = sentence;
   announceLive(sentence);
   btn.disabled = false;
   btn.textContent = label;
@@ -1038,8 +1039,8 @@ function admitDialog(p, again = false) {
 
 function reasonDialog(kind, p) {
   const label = kind === 'stop' ? 'Stop' : 'Refuse';
-  const input = el('textarea', { id: 'reason', rows: '2', maxlength: '200' });
-  const errLine = el('div', { class: 'err' });
+  const input = el('textarea', { id: 'dlg-reason', rows: '2', maxlength: '200' });
+  const errLine = el('div', { class: 'err', role: 'alert', id: 'dlg-reason-err' });
   const count = (p.open_orders ?? 0);
   const sentence = kind === 'stop'
     ? `Stop ${p.app_id}? It gets no new orders from now on.${count ? ` The ${count} sandbox${count === 1 ? '' : 'es'} there go${count === 1 ? 'es' : ''} on and ${count === 1 ? 'is' : 'are'} billed. ` : ' '}The provider sees your reason.`
@@ -1054,10 +1055,10 @@ function reasonDialog(kind, p) {
       (() => {
         const btn = el('button', { class: `btn${kind === 'stop' ? ' danger solid' : ''}`, type: 'button', text: label });
         btn.addEventListener('click', async () => {
-          errLine.textContent = '';
+          setErr(input, errLine, '');
           const reason = input.value.trim();
           if (reason.length < 1 || reason.length > 200) {
-            errLine.textContent = 'The reason is needed, 1 to 200 characters.';
+            setErr(input, errLine, 'The reason is needed, 1 to 200 characters.');
             return;
           }
           btn.disabled = true;
@@ -1073,9 +1074,9 @@ function reasonDialog(kind, p) {
               takeProviderAnswer(answer, p);
               return;
             }
-            dialogErr(btn, errLine, label, answer.json ? errorSentence({ status: answer.status, json: answer.json, address: S.address }) : 'The broker cannot be reached. Check your connection and try again.');
+            dialogErr(btn, errLine, label, answer.json ? errorSentence({ status: answer.status, json: answer.json, address: S.address }) : 'The broker cannot be reached. Check your connection and try again.', input);
           } catch (err) {
-            dialogErr(btn, errLine, label, isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.');
+            dialogErr(btn, errLine, label, isDeclined(err) ? DECLINED_TEXT : 'The broker cannot be reached. Check your connection and try again.', input);
           }
         });
         return btn;
@@ -1149,17 +1150,22 @@ async function openCreateDialog(offer) {
   const sizeLineEl = el('span', { class: 'hint' });
   const providerChoices = el('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Provider' });
   const nameInput = el('input', { type: 'text', id: 'dlg-name', placeholder: 'optional' });
-  const sealedCheck = el('input', { type: 'checkbox', id: 'dlg-sealed' });
-  const sealedHint = el('span', { class: 'hint', text: 'Nobody can open a shell in a sealed sandbox, neither you nor the provider.' });
+  const sealedCheck = el('input', { type: 'checkbox', id: 'dlg-sealed', 'aria-describedby': 'dlg-sealed-hint dlg-sealed-err' });
+  const sealedHint = el('span', { class: 'hint', id: 'dlg-sealed-hint', text: 'Nobody can open a shell in a sealed sandbox, neither you nor the provider.' });
   const priceInput = el('input', { type: 'text', id: 'dlg-price', 'aria-label': 'Pay at most, in dollars per hour' });
   const portsInput = el('input', { type: 'text', id: 'dlg-ports', placeholder: '8080, 3000' });
   const envInput = el('textarea', { id: 'dlg-env', rows: '3', placeholder: 'KEY=value, one a line' });
   const imageErr = el('div', { class: 'err' });
   const priceErr = el('div', { class: 'err' });
   const portsErr = el('div', { class: 'err' });
-  const sealedErr = el('div', { class: 'err' });
-  const envErr = el('div', { class: 'err' });
+  const sealedErr = el('div', { class: 'err', id: 'dlg-sealed-err' });
+  const envErr = el('div', { class: 'err', id: 'dlg-env-err' });
   const footArea = el('div', {});
+  sizeLineEl.id = 'dlg-image-hint';
+  imageErr.id = 'dlg-image-err';
+  imageSel.setAttribute('aria-describedby', 'dlg-image-hint dlg-image-err');
+  priceErr.id = 'dlg-price-err';
+  priceInput.setAttribute('aria-describedby', 'dlg-price-hint dlg-price-err');
 
   const fitsSeal = (r) => D.sealed || !r.sealedOnly;
   const cheapestFits = () => {
@@ -1235,7 +1241,7 @@ async function openCreateDialog(offer) {
     el('div', { class: 'field' },
       el('label', { class: 'check', for: 'dlg-sealed' }, sealedCheck, 'Sealed', el('br'), sealedHint),
       sealedErr),
-    fieldBlock('Pay at most', el('span', {}, priceInput, el('span', { class: 'hint', text: ' dollars per hour' })), priceErr),
+    fieldBlock('Pay at most', el('span', {}, priceInput, el('span', { class: 'hint', id: 'dlg-price-hint', text: ' dollars per hour' })), priceErr),
     el('details', { class: 'panel' },
       el('summary', { text: 'Ports and environment' }),
       el('div', { class: 'fields' },
@@ -1247,19 +1253,19 @@ async function openCreateDialog(offer) {
   const cancelButton = el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => close() });
   const createButton = el('button', { class: 'btn primary', type: 'button', text: 'Create' });
   createButton.addEventListener('click', async () => {
-    imageErr.textContent = '';
-    priceErr.textContent = '';
-    portsErr.textContent = '';
-    sealedErr.textContent = '';
-    envErr.textContent = '';
+    setErr(imageSel, imageErr, '');
+    setErr(priceInput, priceErr, '');
+    setErr(portsInput, portsErr, '');
+    setErr(sealedCheck, sealedErr, '');
+    setErr(envInput, envErr, '');
     errorLine.textContent = '';
     const check = dialogCheck({ image: D.image, priceText: D.price, sealed: D.sealed, portsText: D.ports, envText: D.env });
     if (Object.keys(check.errors).length) {
-      imageErr.textContent = check.errors.image || '';
-      priceErr.textContent = check.errors.price || '';
-      portsErr.textContent = check.errors.ports || '';
-      sealedErr.textContent = check.errors.sealed || '';
-      envErr.textContent = check.errors.env || '';
+      setErr(imageSel, imageErr, check.errors.image || '');
+      setErr(priceInput, priceErr, check.errors.price || '');
+      setErr(portsInput, portsErr, check.errors.ports || '');
+      setErr(sealedCheck, sealedErr, check.errors.sealed || '');
+      setErr(envInput, envErr, check.errors.env || '');
       return;
     }
     const providerAppId = D.mode === 'this' && chosenOffer() ? chosenOffer().appId : '';
@@ -1366,12 +1372,26 @@ async function openCreateDialog(offer) {
   close = () => { dialogClosed = true; baseClose(); };
 }
 
+let fieldSeq = 0;
+function setErr(control, err, text) {
+  err.textContent = text;
+  if (text) control.setAttribute('aria-invalid', 'true');
+  else control.removeAttribute('aria-invalid');
+}
+
 function fieldBlock(label, control, err, hint) {
-  return el('div', { class: 'field' },
-    el('label', { text: label }),
-    control,
-    hint ? el('div', { class: 'hint', text: hint }) : null,
-    err || null);
+  const field = el('div', { class: 'field' });
+  const hintEl = hint ? el('div', { class: 'hint', text: hint }) : null;
+  if (control instanceof HTMLElement && /^(INPUT|SELECT|TEXTAREA)$/.test(control.tagName)) {
+    if (!control.id) control.id = `fld-${++fieldSeq}`;
+    const descs = [hintEl, err].filter(Boolean);
+    for (const [k, d] of descs.entries()) if (!d.id) d.id = `${control.id}-d${k}`;
+    if (descs.length) control.setAttribute('aria-describedby', descs.map((d) => d.id).join(' '));
+    field.append(el('label', { for: control.id, text: label }), control, hintEl ?? null, err ?? null);
+  } else {
+    field.append(el('label', { text: label }), control, hintEl ?? null, err ?? null);
+  }
+  return field;
 }
 
 const VIEWS = { offers: offersView, sandboxes: sandboxesView, admin: adminView };
