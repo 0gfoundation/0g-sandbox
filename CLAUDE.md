@@ -268,10 +268,11 @@ clients can pre-check.
 
 **Account-route env** — `BROKER_APP_ID` (empty: the account route is off), with it
 `ACCOUNT_BROKER_URL` (where the check-in and usage reports go), `ACCOUNT_PUBLIC_URL`
-(the public address users and the broker reach this provider by — https, a host, no
-user/query/fragment, http only under `MOCK_TEE`), `ACCOUNT_REGION` (one of the names
+(the public address users and the broker reach this provider by — the rule is
+`appauth.CheckPublicURL`, shared with the broker), `ACCOUNT_REGION` (one of the names
 in docs/ACCOUNT_ROUTE.md, empty = not named), `ACCOUNT_PAYOUT` (an address, empty =
-the app's owner is paid) and the three `PRICE_USD_*` micro-USD prices. Nobody signs
+the app's owner is paid) and the three `PRICE_USD_*` micro-USD prices, which have to be
+set, 0 included. Nobody signs
 a listing: the provider checks in with the broker when it starts
 (`docs/ACCOUNT_ROUTE.md`, "Joining the broker").
 
@@ -474,13 +475,13 @@ The server starts on port 8080 (`PORT` env var) and exposes:
 **Public / unauthenticated:**
 - `GET /healthz` — liveness probe
 - `GET /dashboard` — operator dashboard (embedded HTML)
-- `GET /api/info` — provider info (address, contract, pricing, `sealed_only`; with `BROKER_APP_ID` set also `account` — broker app id, `rate` (the three `PRICE_USD_*` micro-USD prices), `payout` (`ACCOUNT_PAYOUT`, empty = the app's owner), `region` (`ACCOUNT_REGION`, one of the names in docs/ACCOUNT_ROUTE.md, empty = not named) and `checkin` — the account broker's last answer to this provider's check-in: state, note, time, error)
+- `GET /api/info` — provider info (address, contract, pricing, `sealed_only`; with `BROKER_APP_ID` set also `account` — broker app id, `rate` (the three `PRICE_USD_*` micro-USD prices), `payout` (`ACCOUNT_PAYOUT`, empty = the app's owner), `region` (`ACCOUNT_REGION`, one of the names in docs/ACCOUNT_ROUTE.md, empty = not named) and `checkin` — the account broker's last answer to this provider's check-in (`state`, `note`, `at`) and, after a failure, `error` and `failed_at`)
 - `GET /api/attestor-tls` — the attestor's TLS SPKI pins, EIP-712-signed by the provider key
   (`Cache-Control: no-store`; a cached statement costs no rate-limit token; requests that
   wait for a refresh share 20 req/s, burst 50, and beyond it get 429 when no statement is
   servable; 503 without `ATTESTOR_APP_ID` + KMS provider)
 - `GET /api/providers` — list registered providers
-- `GET /api/snapshots` — list available snapshots, each with an `image_hash` (the digest a sealed create's certificate names, read through a 10-minute digest cache; empty for a snapshot that is not active, is built from a Dockerfile, or whose image the registry does not give)
+- `GET /api/snapshots` — list available snapshots, each with an `image_hash`: the digest in a sealed sandbox's certificate, found by the sealed create's own check (`proxy.SnapshotImage`) and kept for 10 minutes; empty when a sealed create of the snapshot would be refused (docs/ACCOUNT_ROUTE.md)
 - `GET /api/sandbox_list` — list all sandboxes (admin view, no auth)
 - `GET /api/registry/images` — list images in internal registry
 

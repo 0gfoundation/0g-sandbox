@@ -44,13 +44,21 @@ func TestAccountCheckinSettings(t *testing.T) {
 		{"public url no query", "ACCOUNT_PUBLIC_URL", "https://provider.example?x=1", "ACCOUNT_PUBLIC_URL", ""},
 		{"public url no fragment", "ACCOUNT_PUBLIC_URL", "https://provider.example#f", "ACCOUNT_PUBLIC_URL", ""},
 		{"public url no user", "ACCOUNT_PUBLIC_URL", "https://user@provider.example", "ACCOUNT_PUBLIC_URL", ""},
+		{"public url with a port but no host", "ACCOUNT_PUBLIC_URL", "https://:443", "ACCOUNT_PUBLIC_URL", ""},
+		{"public url with an empty query", "ACCOUNT_PUBLIC_URL", "https://provider.example?", "ACCOUNT_PUBLIC_URL", ""},
+		{"public url on this machine in mock mode", "ACCOUNT_PUBLIC_URL", "https://127.0.0.1:8443", "", "https://127.0.0.1:8443"},
 		{"region known", "ACCOUNT_REGION", "eu-west", "", "eu-west"},
 		{"region unknown", "ACCOUNT_REGION", "mars", "ACCOUNT_REGION", ""},
-		{"payout address lowercased", "ACCOUNT_PAYOUT", "0xAbCDef0000000000000000000000000000000001", "", "0xabcdef0000000000000000000000000000000001"},
+		{"payout address lowercased", "ACCOUNT_PAYOUT", "0xaBCdEf0000000000000000000000000000000001", "", "0xabcdef0000000000000000000000000000000001"},
+		{"payout with a mistyped character", "ACCOUNT_PAYOUT", "0xaBCdEf0000000000000000000000000000000002", "ACCOUNT_PAYOUT", ""},
+		{"payout in upper case", "ACCOUNT_PAYOUT", "0xABCDEF0000000000000000000000000000000001", "", "0xabcdef0000000000000000000000000000000001"},
+		{"cpu price missing", "PRICE_USD_CPU_KSEC_MICROS", "", "PRICE_USD_CPU_KSEC_MICROS", ""},
+		{"memory price missing", "PRICE_USD_MEM_GB_KSEC_MICROS", " ", "PRICE_USD_MEM_GB_KSEC_MICROS", ""},
+		{"disk price missing", "PRICE_USD_DISK_GB_KMIN_MICROS", "", "PRICE_USD_DISK_GB_KMIN_MICROS", ""},
 		{"payout not an address", "ACCOUNT_PAYOUT", "not-an-address", "ACCOUNT_PAYOUT", ""},
 		{"payout without 0x", "ACCOUNT_PAYOUT", "abcdef0000000000000000000000000000000001", "ACCOUNT_PAYOUT", ""},
 		{"payout to nobody", "ACCOUNT_PAYOUT", "0x0000000000000000000000000000000000000000", "ACCOUNT_PAYOUT", ""},
-		{"payout with 0X and spaces", "ACCOUNT_PAYOUT", " 0XAbCDef0000000000000000000000000000000001 ", "", "0xabcdef0000000000000000000000000000000001"},
+		{"payout with 0X and spaces", "ACCOUNT_PAYOUT", " 0XaBCdEf0000000000000000000000000000000001 ", "", "0xabcdef0000000000000000000000000000000001"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,12 +104,17 @@ func TestAccountCheckinSettings(t *testing.T) {
 				t.Errorf("ACCOUNT_PUBLIC_URL: got %q", cfg.Account.PublicURL)
 			}
 		})
-		t.Run("production refuses http", func(t *testing.T) {
+		t.Run("production refuses http and what only this machine reaches", func(t *testing.T) {
 			prodAccountEnv(t)
-			t.Setenv("ACCOUNT_PUBLIC_URL", "http://provider.local")
-			_, err := Load()
-			if err == nil || !strings.Contains(err.Error(), "ACCOUNT_PUBLIC_URL") {
-				t.Fatalf("http url must be refused in production naming ACCOUNT_PUBLIC_URL, got %v", err)
+			for _, bad := range []string{"http://provider.local", "https://localhost", "https://LOCALHOST.:8443", "https://10.0.0.5:8080", "https://provider.example:99999"} {
+				t.Setenv("ACCOUNT_PUBLIC_URL", bad)
+				if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ACCOUNT_PUBLIC_URL") {
+					t.Errorf("%s must be refused in production naming ACCOUNT_PUBLIC_URL, got %v", bad, err)
+				}
+			}
+			t.Setenv("ACCOUNT_PUBLIC_URL", "https://provider.example:8443")
+			if _, err := Load(); err != nil {
+				t.Error(err)
 			}
 		})
 	})

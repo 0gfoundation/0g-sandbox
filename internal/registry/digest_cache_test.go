@@ -9,13 +9,12 @@ import (
 	"time"
 )
 
-func countingCache(fetch func(ctx context.Context, ref string) (string, error)) (*DigestCache, *atomic.Int64) {
+func countingCache(fetch func(ctx context.Context, ref string) (string, error)) (*DigestCache[string], *atomic.Int64) {
 	var calls atomic.Int64
-	c := NewDigestCache()
-	c.Fetch = func(ctx context.Context, ref string) (string, error) {
+	c := NewDigestCache(func(ctx context.Context, ref string) (string, error) {
 		calls.Add(1)
 		return fetch(ctx, ref)
-	}
+	})
 	return c, &calls
 }
 

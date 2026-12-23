@@ -9,6 +9,7 @@ func prodAccountEnv(t *testing.T) {
 	t.Helper()
 	setRequiredEnv(t)
 	t.Setenv("BROKER_APP_ID", "the-broker")
+	setPrices(t)
 	t.Setenv("ACCOUNT_BROKER_URL", "https://broker.example")
 	t.Setenv("ACCOUNT_PUBLIC_URL", "https://provider.example")
 	t.Setenv("PROVIDER_KEY_SOURCE", "kms")

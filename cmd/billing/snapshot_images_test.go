@@ -13,12 +13,15 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
+	"github.com/0gfoundation/0g-sandbox/internal/proxy"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
 	"github.com/gin-gonic/gin"
 	"github.com/google/go-containerregistry/pkg/crane"
 	ggcrggistry "github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
+	"go.uber.org/zap"
 )
 
 type fakeSnapshotLister struct {
@@ -40,9 +43,20 @@ func snapshotRegistry(t *testing.T, wrap func(http.Handler) http.Handler) string
 	return strings.Replace(strings.TrimPrefix(srv.URL, "http://"), "127.0.0.1", "localhost", 1)
 }
 
-func pushImage(t *testing.T, ref string) string {
+func imageThatStarts(t *testing.T, entrypoint ...string) v1.Image {
 	t.Helper()
-	img := randomImage(t)
+	img, err := random.Image(64, 1)
+	if err == nil {
+		img, err = mutate.Config(img, v1.Config{Entrypoint: entrypoint})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return img
+}
+
+func push(t *testing.T, img v1.Image, ref string) string {
+	t.Helper()
 	if err := crane.Push(img, ref, crane.Insecure); err != nil {
 		t.Fatal(err)
 	}
@@ -53,165 +67,163 @@ func pushImage(t *testing.T, ref string) string {
 	return d.String()
 }
 
-func randomImage(t *testing.T) v1.Image {
+// snapshotOf is a snapshot as Daytona keeps it: the image, the copy of it that
+// the runner starts, and the entrypoint of the image.
+func snapshotOf(t *testing.T, host, name string) (daytona.Snapshot, string) {
 	t.Helper()
-	img, err := random.Image(64, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return img
+	img := imageThatStarts(t, "/start", name)
+	s := daytona.Snapshot{ID: "id-" + name, Name: name, ImageName: host + "/images/" + name + ":1", Ref: host + "/daytona/" + name + ":copy",
+		State: "active", CPU: 2, Mem: 4, Disk: 8, Entrypoint: []string{"/start", name}}
+	push(t, img, s.Ref)
+	return s, push(t, img, s.ImageName)
 }
 
-func serveSnapshots(t *testing.T, lister *fakeSnapshotLister) []map[string]any {
-	t.Helper()
+func snapshotRoute(lister *fakeSnapshotLister, set func(*registry.DigestCache[proxy.SnapshotImage])) func(*testing.T) map[string]map[string]any {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	cache := registry.NewDigestCache()
-	cache.PerReadTimeout = 8 * time.Second
-	cache.MaxWait = 500 * time.Millisecond
+	cache := registry.NewDigestCache(func(ctx context.Context, img proxy.SnapshotImage) (string, error) {
+		return img.CertifiedHash(ctx, zap.NewNop())
+	})
+	if set != nil {
+		set(cache)
+	}
 	r.GET("/api/snapshots", snapshotListHandler(lister, cache))
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/snapshots", nil)
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", w.Code, w.Body.String())
-	}
-	var out []map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
-func TestSnapshotListGivesTheCertificateDigest(t *testing.T) {
-	host := snapshotRegistry(t, nil)
-	digest := pushImage(t, host+"/snap/base:1")
-	lister := &fakeSnapshotLister{snaps: []daytona.Snapshot{
-		{ID: "id-1", Name: "base", ImageName: host + "/snap/base:1", Ref: host + "/daytona/d-x:1", State: "active", CPU: 2, Mem: 4, Disk: 8, Entrypoint: []string{"sh"}},
-	}}
-	out := serveSnapshots(t, lister)
-	if len(out) != 1 {
-		t.Fatalf("one snapshot, got %d", len(out))
-	}
-	if got := out[0]["image_hash"]; got != digest {
-		t.Errorf("image_hash must be the digest a sealed create's certificate names, got %v want %s", got, digest)
-	}
-	certDigest, err := registry.GetDigest(context.Background(), host+"/snap/base:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if certDigest != digest {
-		t.Errorf("the certificate digest of the same snapshot is %s", certDigest)
-	}
-	if out[0]["id"] != "id-1" || out[0]["name"] != "base" || out[0]["imageName"] != host+"/snap/base:1" ||
-		out[0]["state"] != "active" || out[0]["cpu"] != float64(2) || out[0]["mem"] != float64(4) || out[0]["disk"] != float64(8) {
-		t.Errorf("the other fields must stay as they are, got %v", out[0])
-	}
-}
-
-func TestSnapshotListImageHashEmptyWhenNotAllowed(t *testing.T) {
-	host := snapshotRegistry(t, nil)
-	pushImage(t, host+"/snap/ok:1")
-	pushImage(t, host+"/snap/built:1")
-	lister := &fakeSnapshotLister{snaps: []daytona.Snapshot{
-		{ID: "id-1", Name: "ok", ImageName: host + "/snap/ok:1", State: "active"},
-		{ID: "id-2", Name: "busy", ImageName: host + "/snap/ok:1", State: "building"},
-		{ID: "id-3", Name: "docker", ImageName: host + "/snap/built:1", State: "active", BuildInfo: &daytona.SnapshotBuildInfo{SnapshotRef: "x"}},
-		{ID: "id-4", Name: "unknown", ImageName: host + "/snap/absent:1", State: "active"},
-	}}
-	out := serveSnapshots(t, lister)
-	byID := map[string]map[string]any{}
-	for _, m := range out {
-		byID[m["id"].(string)] = m
-	}
-	if byID["id-1"]["image_hash"] == "" {
-		t.Error("an active snapshot's image_hash must be there")
-	}
-	for _, id := range []string{"id-2", "id-3", "id-4"} {
-		if byID[id]["image_hash"] != "" {
-			t.Errorf("%s must have an empty image_hash, got %v", id, byID[id]["image_hash"])
+	return func(t *testing.T) map[string]map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/snapshots", nil))
+		var list []map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
 		}
+		byName := map[string]map[string]any{}
+		for _, s := range list {
+			byName[s["name"].(string)] = s
+		}
+		return byName
+	}
+}
+
+func TestTheSnapshotListNamesTheImageThatACertificateNames(t *testing.T) {
+	host := snapshotRegistry(t, nil)
+	good, digest := snapshotOf(t, host, "good")
+	again, againDigest := snapshotOf(t, host, "again")
+
+	moved, _ := snapshotOf(t, host, "moved")
+	push(t, imageThatStarts(t, "/start", "moved"), moved.ImageName)
+	own, _ := snapshotOf(t, host, "own-entrypoint")
+	own.Entrypoint = []string{"/other"}
+	busy, _ := snapshotOf(t, host, "busy")
+	busy.State = "building"
+	built, _ := snapshotOf(t, host, "built")
+	built.BuildInfo = &daytona.SnapshotBuildInfo{SnapshotRef: "x"}
+	waiting, _ := snapshotOf(t, host, "not-pulled-yet")
+	waiting.Ref = ""
+	unknown, _ := snapshotOf(t, host, "unknown")
+	unknown.ImageName = host + "/images/absent:1"
+	uncopied, _ := snapshotOf(t, host, "uncopied")
+	uncopied.Ref = host + "/daytona/absent:copy"
+
+	got := snapshotRoute(&fakeSnapshotLister{snaps: []daytona.Snapshot{good, moved, own, busy, built, waiting, unknown, uncopied, again}}, nil)(t)
+	if len(got) != 9 {
+		t.Fatalf("%d snapshots, want 9", len(got))
+	}
+	for name, want := range map[string]string{"good": digest, "again": againDigest,
+		"moved": "", "own-entrypoint": "", "busy": "", "built": "", "not-pulled-yet": "", "unknown": "", "uncopied": ""} {
+		if got[name]["image_hash"] != want {
+			t.Errorf("%s: image hash %v, want %q", name, got[name]["image_hash"], want)
+		}
+	}
+	if s := got["good"]; s["id"] != "id-good" || s["imageName"] != good.ImageName || s["state"] != "active" ||
+		s["cpu"] != 2.0 || s["mem"] != 4.0 || s["disk"] != 8.0 {
+		t.Errorf("the other fields must stay as they are, got %v", s)
+	}
+}
+
+func TestTheSnapshotListDropsAHashWhenTheTagMoves(t *testing.T) {
+	host := snapshotRegistry(t, nil)
+	snap, digest := snapshotOf(t, host, "base")
+	var now atomic.Int64
+	now.Store(1_700_000_000)
+	list := snapshotRoute(&fakeSnapshotLister{snaps: []daytona.Snapshot{snap}}, func(c *registry.DigestCache[proxy.SnapshotImage]) {
+		c.Now = func() time.Time { return time.Unix(now.Load(), 0) }
+	})
+	if got := list(t)["base"]["image_hash"]; got != digest {
+		t.Fatalf("image hash %v, want %s", got, digest)
+	}
+	push(t, imageThatStarts(t, "/start", "base"), snap.ImageName)
+	now.Add(599)
+	if got := list(t)["base"]["image_hash"]; got != digest {
+		t.Fatalf("read again before ten minutes were over: %v", got)
+	}
+	now.Add(1)
+	if got := list(t)["base"]["image_hash"]; got != "" {
+		t.Fatalf("the list still names %v, but a sealed create is refused now", got)
 	}
 }
 
 func TestSnapshotListAnswersWithinBudgetWhenTheRegistryHangs(t *testing.T) {
-	host := snapshotRegistry(t, func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.Contains(r.URL.Path, "/manifests/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-				select {
-				case <-time.After(30 * time.Second):
-				case <-r.Context().Done():
-					return
-				}
+	host := snapshotRegistry(t, func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(30 * time.Second):
+			case <-r.Context().Done():
 			}
-			next.ServeHTTP(w, r)
 		})
 	})
 	snaps := []daytona.Snapshot{}
-	for i := 1; i <= 40; i++ {
+	for i := range 40 {
 		snaps = append(snaps, daytona.Snapshot{ID: fmt.Sprintf("id-%d", i), Name: fmt.Sprintf("img-%d", i), ImageName: fmt.Sprintf("%s/snap/img-%d:1", host, i), State: "active"})
 	}
-	lister := &fakeSnapshotLister{snaps: snaps}
 	start := time.Now()
-	out := serveSnapshots(t, lister)
-	elapsed := time.Since(start)
-	if elapsed > 5*time.Second {
-		t.Fatalf("40 snapshots must answer within 5 s when the registry hangs, took %v", elapsed)
+	got := snapshotRoute(&fakeSnapshotLister{snaps: snaps}, func(c *registry.DigestCache[proxy.SnapshotImage]) { c.MaxWait = 500 * time.Millisecond })(t)
+	if took := time.Since(start); took > 2*time.Second || len(got) != 40 {
+		t.Fatalf("%d of 40 snapshots after %v", len(got), took)
 	}
-	for _, m := range out {
-		if m["image_hash"] != "" {
-			t.Errorf("a hanging registry must leave the image hash empty, got %v", m["image_hash"])
+	for name, s := range got {
+		if s["image_hash"] != "" {
+			t.Errorf("%s: image hash %v from a registry that says nothing", name, s["image_hash"])
 		}
 	}
 }
 
-func TestSnapshotListCountsRegistryReads(t *testing.T) {
+func TestManyReadersOfTheSnapshotListReadTheRegistryOnce(t *testing.T) {
 	var reads atomic.Int64
-	hangingHost := snapshotRegistry(t, func(next http.Handler) http.Handler {
+	host := snapshotRegistry(t, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reads.Add(1)
 			next.ServeHTTP(w, r)
 		})
 	})
 	snaps := []daytona.Snapshot{}
-	for i := 1; i <= 40; i++ {
-		ref := fmt.Sprintf("%s/snap/img-%d:1", hangingHost, i)
-		pushImage(t, ref)
-		snaps = append(snaps, daytona.Snapshot{ID: fmt.Sprintf("id-%d", i), Name: fmt.Sprintf("n-%d", i), ImageName: ref, State: "active"})
+	for i := range 40 {
+		s, _ := snapshotOf(t, host, fmt.Sprintf("img-%d", i))
+		snaps = append(snaps, s)
 	}
-	lister := &fakeSnapshotLister{snaps: snaps}
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	cache := registry.NewDigestCache()
-	cache.PerReadTimeout = 2 * time.Second
-	cache.MaxWait = 4 * time.Second
-	r.GET("/api/snapshots", snapshotListHandler(lister, cache))
-	get := func() []map[string]any {
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/snapshots", nil))
-		var out []map[string]any
-		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	cold := reads.Load()
-	get()
-	if reads.Load()-cold < 40 {
-		t.Errorf("a cold answer reads the registry, got %d reads", reads.Load()-cold)
-	}
-	warmStart := reads.Load()
-	get()
-	if reads.Load() != warmStart {
-		t.Errorf("a warm answer reads nothing, got %d reads", reads.Load()-warmStart)
-	}
+	alone := func() int64 {
+		before := reads.Load()
+		snapshotRoute(&fakeSnapshotLister{snaps: snaps}, nil)(t)
+		return reads.Load() - before
+	}()
+	list := snapshotRoute(&fakeSnapshotLister{snaps: snaps}, nil)
+	before := reads.Load()
 	var wg sync.WaitGroup
 	for range 50 {
 		wg.Add(1)
-		go func() { defer wg.Done(); get() }()
+		go func() {
+			defer wg.Done()
+			for name, s := range list(t) {
+				if s["image_hash"] == "" {
+					t.Errorf("%s has no hash", name)
+				}
+			}
+		}()
 	}
 	wg.Wait()
-	if reads.Load()-warmStart > 40 {
-		t.Errorf("50 requests at once read the registry once per image, got %d extra reads", reads.Load()-warmStart)
+	if n := reads.Load() - before; n != alone {
+		t.Errorf("50 readers at once: %d reads, one alone: %d", n, alone)
+	}
+	if list(t); reads.Load()-before != alone {
+		t.Error("a list that has just been read is read again")
 	}
 }

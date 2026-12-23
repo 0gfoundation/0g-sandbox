@@ -246,7 +246,11 @@ func History(ctx context.Context, rdb *redis.Client, n int) ([]Entry, error) {
 // reports it once per value; see the invalid-nonce site in
 // internal/settler/handler.go, where the counter is per (user, provider) and
 // the sandbox is deliberately left off the details.
-var subjectKeys = []string{"user", "provider", "sandbox", "order", "app", "account", "worker", "pass"}
+//
+// "event" is for a kind that is raised only when something has just changed, as
+// opposed to on every look at a condition that lasts: its call sites pass what
+// makes this change another one, so a second pause within the window is reported.
+var subjectKeys = []string{"user", "provider", "sandbox", "order", "app", "account", "worker", "pass", "event"}
 
 // subject builds the identity half of the dedup key from an alert's details.
 // Returns "" for kinds that carry no subject — those are about the node

@@ -16,7 +16,10 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 )
 
-var reportSilence = 15 * time.Second
+var (
+	reportSilence = 15 * time.Second
+	connectLimit  = 10 * time.Second
+)
 
 var errNoPin = errors.New("no certificate matching the broker's pinned TLS keys")
 
@@ -27,12 +30,15 @@ type clientCache struct {
 	mockClient *http.Client
 }
 
+// A redirect leads to a machine that nobody has pinned.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 func pinnedClient(ctx context.Context, limit time.Duration, mock bool, pins func(context.Context) ([]string, error), cache *clientCache) (*http.Client, error) {
 	if mock {
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 		if cache.mockClient == nil {
-			cache.mockClient = &http.Client{Timeout: limit}
+			cache.mockClient = &http.Client{Timeout: limit, CheckRedirect: noRedirect}
 		}
 		return cache.mockClient, nil
 	}
@@ -60,12 +66,14 @@ func pinnedClient(ctx context.Context, limit time.Duration, mock bool, pins func
 		cache.client.CloseIdleConnections()
 	}
 	transport := &http.Transport{
-		DialContext:       (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
-		TLSClientConfig:   tlsCfg,
-		ForceAttemptHTTP2: true,
-		HTTP2:             &http.HTTP2Config{SendPingTimeout: reportSilence, PingTimeout: reportSilence},
+		DialContext:         (&net.Dialer{Timeout: connectLimit}).DialContext,
+		TLSHandshakeTimeout: connectLimit,
+		IdleConnTimeout:     90 * time.Second,
+		TLSClientConfig:     tlsCfg,
+		ForceAttemptHTTP2:   true,
+		HTTP2:               &http.HTTP2Config{SendPingTimeout: reportSilence, PingTimeout: reportSilence},
 	}
-	cache.client = &http.Client{Transport: transport, Timeout: limit}
+	cache.client = &http.Client{Transport: transport, Timeout: limit, CheckRedirect: noRedirect}
 	cache.clientPins = key
 	return cache.client, nil
 }

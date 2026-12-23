@@ -382,7 +382,9 @@ func main() {
 		return owner
 	}
 	var accountCheckin *acctusage.Checkin
-	snapshotDigests := registry.NewDigestCache()
+	snapshotDigests := registry.NewDigestCache(func(ctx context.Context, img proxy.SnapshotImage) (string, error) {
+		return img.CertifiedHash(ctx, log)
+	})
 
 	rpcOrigin := cfg.Chain.RPCURL
 	if u, err := url.Parse(cfg.Chain.RPCURL); err == nil {
@@ -1539,7 +1541,7 @@ type snapshotWithImageHash struct {
 	ImageHash string `json:"image_hash"`
 }
 
-func snapshotListHandler(list snapshotListSource, digests *registry.DigestCache) gin.HandlerFunc {
+func snapshotListHandler(list snapshotListSource, digests *registry.DigestCache[proxy.SnapshotImage]) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		snaps, err := list.ListSnapshots(c.Request.Context())
 		if err != nil {
@@ -1549,20 +1551,18 @@ func snapshotListHandler(list snapshotListSource, digests *registry.DigestCache)
 		if snaps == nil {
 			snaps = []daytona.Snapshot{}
 		}
-		refs := make([]string, 0, len(snaps))
+		images := make([]proxy.SnapshotImage, 0, len(snaps))
 		for _, s := range snaps {
-			if s.State == "active" && s.BuildInfo == nil && s.ImageName != "" {
-				refs = append(refs, s.ImageName)
+			if img, ok := proxy.ImageOf(s); ok {
+				images = append(images, img)
 			}
 		}
-		hashes := digests.Hashes(c.Request.Context(), refs)
+		hashes := digests.Hashes(c.Request.Context(), images)
 		out := make([]snapshotWithImageHash, len(snaps))
-		for i := range snaps {
-			s := snaps[i]
-			if s.State == "active" && s.BuildInfo == nil && s.ImageName != "" {
-				out[i] = snapshotWithImageHash{Snapshot: s, ImageHash: hashes[s.ImageName]}
-			} else {
-				out[i] = snapshotWithImageHash{Snapshot: s}
+		for i, s := range snaps {
+			out[i].Snapshot = s
+			if img, ok := proxy.ImageOf(s); ok {
+				out[i].ImageHash = hashes[img]
 			}
 		}
 		c.JSON(http.StatusOK, out)
@@ -1589,10 +1589,11 @@ func accountInfoObject(a config.AccountConfig, checkin acctusage.CheckinState) g
 		"payout":        a.Payout,
 		"region":        a.Region,
 		"checkin": gin.H{
-			"state": checkin.State,
-			"note":  checkin.Note,
-			"at":    checkin.At,
-			"error": checkin.Error,
+			"state":     checkin.State,
+			"note":      checkin.Note,
+			"at":        checkin.At,
+			"error":     checkin.Error,
+			"failed_at": checkin.FailedAt,
 		},
 		"rate": map[string]int64{
 			"cpu_ksec_micros":     a.PriceCPUKSecMicros,

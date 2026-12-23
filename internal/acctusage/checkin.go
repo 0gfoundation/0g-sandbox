@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"go.uber.org/zap"
 )
 
@@ -34,25 +36,30 @@ type CheckinDeps struct {
 	SilenceAfter   time.Duration
 }
 
+// CheckinState is the last answer of the broker, and what has gone wrong since.
 type CheckinState struct {
-	State string `json:"state"`
-	Note  string `json:"note"`
-	At    int64  `json:"at"`
-	Error string `json:"error,omitempty"`
+	State    string `json:"state"`
+	Note     string `json:"note"`
+	At       int64  `json:"at"`
+	Error    string `json:"error,omitempty"`
+	FailedAt int64  `json:"failed_at,omitempty"`
 }
 
 type Checkin struct {
 	deps           CheckinDeps
 	cache          clientCache
 	mu             sync.Mutex
-	state          string
-	note           string
-	at             int64
-	errText        string
+	seen           CheckinState
 	lastLogged     string
 	started        time.Time
 	lastSuccess    time.Time
 	silenceAlerted bool
+}
+
+// checkinFailure: the dashboard and the alert say one thing, the log has the cause too.
+type checkinFailure struct {
+	says  string
+	cause error
 }
 
 func NewCheckin(d CheckinDeps) *Checkin {
@@ -68,13 +75,13 @@ func NewCheckin(d CheckinDeps) *Checkin {
 	if d.SilenceAfter == 0 {
 		d.SilenceAfter = time.Hour
 	}
-	return &Checkin{deps: d, lastLogged: "\x00none"}
+	return &Checkin{deps: d}
 }
 
 func (c *Checkin) State() CheckinState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return CheckinState{State: c.state, Note: c.note, At: c.at, Error: c.errText}
+	return c.seen
 }
 
 type checkinBody struct {
@@ -114,7 +121,7 @@ func (c *Checkin) call(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if failure != "" {
+	if failure != nil {
 		c.recordFailure(failure)
 		return false
 	}
@@ -122,43 +129,46 @@ func (c *Checkin) call(ctx context.Context) bool {
 	return true
 }
 
-func (c *Checkin) ask(ctx context.Context) (state, note, failure string) {
+func (c *Checkin) ask(ctx context.Context) (state, note string, failure *checkinFailure) {
 	ctx, cancel := context.WithTimeout(ctx, c.deps.Timeout)
 	defer cancel()
 	raw, err := json.Marshal(checkinBody{URL: c.deps.PublicURL})
 	if err != nil {
-		return "", "", "the check-in cannot be written"
+		return "", "", &checkinFailure{"the check-in cannot be written", err}
 	}
 	client, err := pinnedClient(ctx, c.deps.Timeout, c.deps.Mock, c.deps.TLSPins, &c.cache)
 	if err != nil {
-		return "", "", "the broker's identity cannot be read"
+		return "", "", &checkinFailure{"the broker's identity cannot be read", err}
 	}
 	req, err := appSignedRequest(ctx, c.deps.SignKey, c.deps.OwnAppID, c.deps.BrokerAppID, c.deps.BrokerURL,
 		http.MethodPost, "/v1/checkin", raw, []byte("{}"), c.deps.Now())
 	if err != nil {
-		return "", "", "the check-in cannot be written"
+		return "", "", &checkinFailure{"the check-in cannot be written", err}
 	}
 	resp, err := client.Do(req)
-	if err != nil {
-		return "", "", "the broker does not answer"
+	switch {
+	case errors.Is(err, appauth.ErrTLSPinMismatch):
+		return "", "", &checkinFailure{"another machine answers in the broker's place: it has another TLS key", err}
+	case err != nil:
+		return "", "", &checkinFailure{"the broker does not answer", err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", "the broker refused it: " + strconv.Itoa(resp.StatusCode)
+		return "", "", &checkinFailure{says: "the broker refused it: " + strconv.Itoa(resp.StatusCode)}
 	}
 	answerBytes, err := io.ReadAll(io.LimitReader(resp.Body, checkinAnswerLimit+1))
 	var answer checkinAnswerBody
 	if err != nil || len(answerBytes) > checkinAnswerLimit || json.Unmarshal(answerBytes, &answer) != nil || !validCheckinState(answer.State) {
-		return "", "", "the answer cannot be read"
+		return "", "", &checkinFailure{"the answer cannot be read", err}
 	}
-	return answer.State, sanitizeNote(answer.Note), ""
+	return answer.State, sanitizeNote(answer.Note), nil
 }
 
-func (c *Checkin) recordFailure(errText string) {
+func (c *Checkin) recordFailure(failure *checkinFailure) {
 	c.mu.Lock()
-	c.errText = errText
+	c.seen.Error, c.seen.FailedAt = failure.says, c.deps.Now().Unix()
 	c.mu.Unlock()
-	c.noteChange()
+	c.logChange("failed: "+failure.says, failure.cause)
 }
 
 var pauseAlerts = map[string]struct {
@@ -170,39 +180,30 @@ var pauseAlerts = map[string]struct {
 }
 
 func (c *Checkin) recordAnswer(ctx context.Context, state, note string) {
-	c.mu.Lock()
 	now := c.deps.Now()
-	changed := c.state != state
-	c.errText = ""
-	c.state = state
-	c.note = note
-	c.at = now.Unix()
+	c.mu.Lock()
+	changed := c.seen.State != state || c.seen.Note != note
+	c.seen = CheckinState{State: state, Note: note, At: now.Unix()}
 	c.lastSuccess = now
 	c.silenceAlerted = false
 	c.mu.Unlock()
-	c.noteChange()
+	c.logChange(state+": "+note, nil)
 	if pause, ok := pauseAlerts[state]; ok && changed {
-		c.deps.Alerter.Notify(ctx, pause.kind, alert.SeverityCritical, pause.message, map[string]any{"state": state, "note": note})
+		c.deps.Alerter.Notify(ctx, pause.kind, alert.SeverityCritical, pause.message,
+			map[string]any{"state": state, "note": note, "event": strconv.FormatInt(now.Unix(), 10)})
 	}
 }
 
-func (c *Checkin) noteChange() {
+func (c *Checkin) logChange(what string, cause error) {
 	c.mu.Lock()
-	mark := ""
-	if c.errText != "" {
-		mark = "err:" + c.errText
-	} else {
-		mark = "ok:" + c.state
-	}
-	same := c.lastLogged == mark
-	state, note, errText := c.state, c.note, c.errText
-	c.lastLogged = mark
+	same := c.lastLogged == what
+	c.lastLogged = what
+	seen := c.seen
 	c.mu.Unlock()
-	if same {
-		return
+	if !same {
+		c.deps.Log.Info("acctusage: check-in changed",
+			zap.String("state", seen.State), zap.String("note", seen.Note), zap.String("error", seen.Error), zap.NamedError("cause", cause))
 	}
-	c.deps.Log.Info("acctusage: check-in changed",
-		zap.String("state", state), zap.String("note", note), zap.String("error", errText))
 }
 
 func (c *Checkin) Run(ctx context.Context) {
@@ -236,7 +237,7 @@ func (c *Checkin) silenceCheck(ctx context.Context) {
 	if due {
 		c.silenceAlerted = true
 	}
-	failure := c.errText
+	failure := c.seen.Error
 	c.mu.Unlock()
 	if due && ctx.Err() == nil {
 		c.deps.Alerter.Notify(ctx, alert.KindCheckinSilent, alert.SeverityCritical,

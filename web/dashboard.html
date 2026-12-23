@@ -485,14 +485,19 @@ function accountBadge(state) {
     default: return { text: 'Not checked in yet', cls: 'badge gray' };
   }
 }
-function accountAsOf(at, now) {
-  if (!at) return '';
+function accountAgo(at, now) {
   const s = Math.max(0, Math.floor(now / 1000) - at);
-  if (s < 60) return 'as of just now';
-  if (s < 3600) return 'as of ' + Math.floor(s / 60) + ' min ago';
-  return 'as of ' + Math.floor(s / 3600) + ' h ago';
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  return Math.floor(s / 3600) + ' h ago';
 }
-function renderAccountCard(card, info, now) {
+function accountAsOf(at, now) {
+  return at ? 'as of ' + accountAgo(at, now) : '';
+}
+// Without a new info the card keeps the last one, lets it grow old and says so.
+function renderAccountCard(card, fresh, now) {
+  if (fresh) card.accountInfo = fresh;
+  const info = card.accountInfo;
   const acct = info && info.account;
   if (!acct) { if (card.style.display !== 'none') card.style.display = 'none'; return; }
   card.style.display = '';
@@ -513,10 +518,16 @@ function renderAccountCard(card, info, now) {
   if (asOf) behind.push(asOf);
   noteAndTime.textContent = behind.join(' · ');
   statusCell.appendChild(noteAndTime);
+  const problems = [];
   if (acct.checkin && acct.checkin.error) {
+    const when = acct.checkin.failed_at ? ' ' + accountAgo(acct.checkin.failed_at, now) : '';
+    problems.push('The last check-in failed' + when + ': ' + acct.checkin.error);
+  }
+  if (!fresh) problems.push('This provider does not answer the page now. This is what it said last.');
+  for (const text of problems) {
     const err = document.createElement('div');
     err.className = 'acct-error';
-    err.textContent = 'The last check-in failed: ' + acct.checkin.error;
+    err.textContent = text;
     statusCell.appendChild(err);
   }
   card.querySelector('#acctPrices').textContent = accountPriceLines(acct.rate);
@@ -524,12 +535,12 @@ function renderAccountCard(card, info, now) {
   card.querySelector('#acctPayout').textContent = acct.payout || "the app's owner";
 }
 async function refreshAccountCard(card, now) {
+  let fresh = null;
   try {
     const resp = await fetch('/api/info');
-    if (!resp.ok) throw new Error('http ' + resp.status);
-    const fresh = await resp.json();
-    renderAccountCard(card, fresh, now);
+    if (resp.ok) fresh = await resp.json();
   } catch (_) {}
+  renderAccountCard(card, fresh, now);
 }
 /*ACCOUNT-CARD-END*/
 

@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,12 +35,11 @@ function snapshot(card) {
   const status = card.cells.acctStatus;
   const badge = status.children[0] || {};
   const asOf = status.children[1] || {};
-  const err = status.children[2] || {};
   return {
     display: card.style.display,
     broker: card.cells.acctBroker.textContent,
     badge: badge.textContent, badgeClass: badge.className,
-    note: asOf.textContent, error: err.textContent,
+    note: asOf.textContent, error: status.children.slice(2).map((c) => c.textContent).join(' | '),
     prices: card.cells.acctPrices.textContent,
     region: card.cells.acctRegion.textContent,
     payout: card.cells.acctPayout.textContent,
@@ -52,31 +52,30 @@ for (const info of answers.infos) {
   renderAccountCard(card, info, now);
   out.push({ name: answers.name, snapshot: snapshot(card) });
 }
-if (answers.refresh) {
+(async () => {
   const card = makeCard();
-  renderAccountCard(card, answers.refresh.info, now);
-  const before = snapshot(card);
-  globalThis.fetch = () => Promise.reject(new Error('down'));
-  refreshAccountCard(card, now).then(() => {
-    out.push({ name: 'refresh-fail', snapshot: { ...before, after: snapshot(card) } });
-    console.log(JSON.stringify({ cases: out }));
-  });
-} else {
+  for (const step of answers.reloads || []) {
+    globalThis.fetch = async () => {
+      if (step.down) throw new Error('down');
+      return { ok: !step.status, status: step.status || 200, json: async () => step.info };
+    };
+    await refreshAccountCard(card, now + step.after * 1000);
+    out.push({ name: 'reload', snapshot: snapshot(card) });
+  }
   console.log(JSON.stringify({ cases: out }));
-}
+})();
 `
 
 type cardSnapshot struct {
-	Display    string        `json:"display"`
-	Broker     string        `json:"broker"`
-	Badge      string        `json:"badge"`
-	BadgeClass string        `json:"badgeClass"`
-	Note       string        `json:"note"`
-	Error      string        `json:"error"`
-	Prices     string        `json:"prices"`
-	Region     string        `json:"region"`
-	Payout     string        `json:"payout"`
-	After      *cardSnapshot `json:"after,omitempty"`
+	Display    string `json:"display"`
+	Broker     string `json:"broker"`
+	Badge      string `json:"badge"`
+	BadgeClass string `json:"badgeClass"`
+	Note       string `json:"note"`
+	Error      string `json:"error"`
+	Prices     string `json:"prices"`
+	Region     string `json:"region"`
+	Payout     string `json:"payout"`
 }
 
 type cardCase struct {
@@ -126,7 +125,7 @@ func TestDashboardAccountCardStatuses(t *testing.T) {
     {"account": {"broker_app_id": "the-broker", "checkin": {"state": "listed", "note": "admitted by the admin", "at": 1699999760, "error": ""}}},
     {"account": {"broker_app_id": "the-broker", "checkin": {"state": "suspended", "note": "<b>paused</b>", "at": 1699999760, "error": ""}}},
     {"account": {"broker_app_id": "the-broker", "checkin": {"state": "stopped", "note": "", "at": 1699999760, "error": ""}}},
-    {"account": {"broker_app_id": "the-broker", "checkin": {"state": "pending", "note": "", "at": 1699999760, "error": "the broker does not answer"}}}
+    {"account": {"broker_app_id": "the-broker", "checkin": {"state": "pending", "note": "", "at": 1699999760, "error": "the broker does not answer", "failed_at": 1699999880}}}
   ]
 }`
 	cases := runCardDriver(t, fixture)
@@ -178,37 +177,44 @@ func TestDashboardAccountCardStatuses(t *testing.T) {
 		}
 	}
 	failing := byName(7)
-	if failing.Error != "The last check-in failed: the broker does not answer" {
+	if failing.Error != "The last check-in failed 2 min ago: the broker does not answer" {
 		t.Errorf("error line: got %q", failing.Error)
 	}
 }
 
-func TestDashboardAccountCardDefaultsAndRefresh(t *testing.T) {
-	fixture := `{
-  "infos": [
+func TestDashboardAccountCardDefaults(t *testing.T) {
+	card := runCardDriver(t, `{"infos": [
     {"account": {"broker_app_id": "b", "rate": {"cpu_ksec_micros": 0, "mem_gb_ksec_micros": 0, "disk_gb_kmin_micros": 0}, "checkin": {"state": "listed", "note": "", "at": 1699999760, "error": ""}}}
-  ],
-  "refresh": {"info": {"account": {"broker_app_id": "b", "checkin": {"state": "listed", "note": "", "at": 1699999760, "error": ""}}}}
-}`
-	cases := runCardDriver(t, fixture)
-	if len(cases) != 2 {
-		t.Fatalf("two cases, got %d", len(cases))
+  ]}`)[0].Snapshot
+	if card.Region != "not named" || card.Payout != "the app's owner" ||
+		card.Prices != "$0.0000 per vCPU hour · $0.0000 per GB of memory and hour · $0.0000 per GB of disk and month" {
+		t.Errorf("%+v", card)
 	}
-	base := cases[0].Snapshot
-	if base.Region != "not named" {
-		t.Errorf("region default: got %q", base.Region)
+}
+
+func TestTheCardGrowsOldWhileTheProviderDoesNotAnswer(t *testing.T) {
+	const silent = "This provider does not answer the page now. This is what it said last."
+	info := func(state string, at int) string {
+		return fmt.Sprintf(`{"account": {"broker_app_id": "b", "checkin": {"state": %q, "note": "", "at": %d, "error": ""}}}`, state, at)
 	}
-	if base.Payout != "the app's owner" {
-		t.Errorf("payout default: got %q", base.Payout)
+	cases := runCardDriver(t, `{"infos": [], "reloads": [
+    {"after": 0, "down": true},
+    {"after": 0, "info": `+info("listed", 1699999760)+`},
+    {"after": 600, "down": true},
+    {"after": 660, "status": 502},
+    {"after": 720, "info": `+info("suspended", 1700000700)+`}
+  ]}`)
+	want := []cardSnapshot{
+		{Display: "none"},
+		{Badge: "Listed", Note: "as of 4 min ago"},
+		{Badge: "Listed", Note: "as of 14 min ago", Error: silent},
+		{Badge: "Listed", Note: "as of 15 min ago", Error: silent},
+		{Badge: "Paused", Note: "as of just now"},
 	}
-	if base.Prices != "$0.0000 per vCPU hour · $0.0000 per GB of memory and hour · $0.0000 per GB of disk and month" {
-		t.Errorf("zero prices: got %q", base.Prices)
-	}
-	after := cases[1].Snapshot.After
-	if after == nil {
-		t.Fatal("the failed refresh case is missing")
-	}
-	if after.Note != base.Note || after.Badge != base.Badge || after.Display != base.Display {
-		t.Errorf("a failed reload must keep the card: %+v then %+v", base, after)
+	for i, w := range want {
+		got := cases[i].Snapshot
+		if got.Badge != w.Badge || got.Note != w.Note || got.Error != w.Error || (got.Display == "none") != (w.Display == "none") {
+			t.Errorf("reload %d: %+v, want %+v", i, got, w)
+		}
 	}
 }

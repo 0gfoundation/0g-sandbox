@@ -44,6 +44,7 @@ services:
       SEALED_ONLY:             ${SEALED_ONLY:-false}
       SSH_GATEWAY_HOST:        ${SSH_GATEWAY_HOST:-}
       BROKER_URL:              ${BROKER_URL:-}
+      ALERT_WEBHOOK_URL:       ${ALERT_WEBHOOK_URL:-}
       # Account route (docs/ACCOUNT_ROUTE.md): off without BROKER_APP_ID.
       BROKER_APP_ID:           ${BROKER_APP_ID:-}
       BROKER_INSTANCE:         ${BROKER_INSTANCE:-}
