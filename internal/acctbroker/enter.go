@@ -381,7 +381,7 @@ func writeStreamed(to *userSide, src io.Reader, limit int64) (int64, bool) {
 	buf := make([]byte, 32<<10)
 	total := int64(0)
 	for total < limit {
-		n, err := src.Read(buf)
+		n, err := src.Read(buf[:min(int64(len(buf)), limit-total)])
 		if n > 0 {
 			if to.send(buf[:n]) != nil {
 				return total, false

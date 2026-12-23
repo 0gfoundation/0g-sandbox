@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -578,5 +579,34 @@ func TestAProvidersErrorTextHasNoControlCharacters(t *testing.T) {
 	_, body := f.call(t, http.MethodPost, path, nil, f.signUserReq(t, http.MethodPost, path, nil, f.key))
 	if got := enterCode(t, body); got != "no [31mred 31m left é 你好 ok" {
 		t.Errorf("%q", got)
+	}
+}
+
+// An answer that says how long it is would look whole if the last piece went over the limit.
+func TestNoAnswerOverTheLimitArrivesWhole(t *testing.T) {
+	old := enterAnswerLimit
+	enterAnswerLimit = 100_000
+	t.Cleanup(func() { enterAnswerLimit = old })
+	size := 0
+	provider := httptest.NewServer(toolboxOnly(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(size))
+		w.Write(bytes.Repeat([]byte("x"), size)) //nolint:errcheck
+	}))
+	t.Cleanup(provider.Close)
+	f, srv := brokerFor(t, provider.URL, nil)
+	for _, tc := range []struct {
+		size  int
+		whole bool
+	}{{100_000, true}, {100_001, false}, {120_000, false}} {
+		size = tc.size
+		resp, err := srv.Client().Do(liveSignedRequest(t, f, http.MethodPost, srv.URL, "/api/toolbox/sbx-own/x", []byte("{}"), f.key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if (err == nil) != tc.whole || n > enterAnswerLimit {
+			t.Errorf("%d bytes: %d arrive, %v", tc.size, n, err)
+		}
 	}
 }
