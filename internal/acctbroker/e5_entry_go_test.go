@@ -32,8 +32,8 @@ func e5SeedProvider(t *testing.T, f *userFixture, app, url string, state Listing
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.AdmitListing(context.Background(), app, "0xadmin", owner, 1); err != nil {
-		t.Fatal(err)
+	if seen, err := f.store.GetListing(context.Background(), app); err != nil || seen.Admission != AdmissionAdmitted {
+		letIn(t, f.store, app, owner, 1)
 	}
 	switch state {
 	case ListingStopped:

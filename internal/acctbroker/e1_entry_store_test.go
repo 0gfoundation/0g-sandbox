@@ -242,10 +242,7 @@ func TestAdmissionSurvivesRestart(t *testing.T) {
 	}
 	e1Upsert(t, s, "prov-1")
 	ctx := context.Background()
-	applied, err := s.AdmitListing(ctx, "prov-1", "0xadmin", "0xowner", 100)
-	if err != nil || !applied {
-		t.Fatalf("admit failed: applied=%v err=%v", applied, err)
-	}
+	letIn(t, s, "prov-1", "0xowner", 100)
 	for i := 0; i < 25; i++ {
 		if err := s.InsertProviderDecision(ctx, Decision{AppID: "prov-1", At: int64(i), By: "0xadmin",
 			Action: "note", Reason: "d", Owner: "0xowner"}); err != nil {
@@ -273,7 +270,7 @@ func TestAdmissionSurvivesRestart(t *testing.T) {
 	if l.FirstListedAt != 100 {
 		t.Fatalf("first_listed_at %d, want 100 (the first moment it was listed)", l.FirstListedAt)
 	}
-	applied, err = s2.AdmitListing(ctx, "prov-1", "0xadmin", "0xowner", 200)
+	applied, err := s2.AdmitListing(ctx, l, "0xadmin", "0xowner", 200)
 	if err != nil {
 		t.Fatal(err)
 	}

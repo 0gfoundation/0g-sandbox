@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -77,8 +78,9 @@ func (b *Broker) readCode(ctx context.Context, l Listing) (*codeReading, error) 
 	return b.judgeCode(l.RunningCode, l.CodeReadAt), nil
 }
 
-// inspect asks the scan, the registry and the provider, in this order, and stops
-// at the first thing that is wrong.
+// inspect asks the scan, the registry and the provider, and stops at the first
+// thing that is wrong. One that says it has moved is asked there before all else:
+// customers stop and delete their sandboxes where it is now, whatever is wrong.
 func (b *Broker) inspect(ctx context.Context, l Listing, url string) finding {
 	var f finding
 	stop := func(note string, definite bool) finding {
@@ -92,39 +94,43 @@ func (b *Broker) inspect(ctx context.Context, l Listing, url string) finding {
 	case err != nil:
 		return stop(noteIdentityFailed, false)
 	}
-	// Customers stop and delete their sandboxes where the provider is now, so one
-	// that has moved is asked there also when the check ends early.
-	stopAfterAsking := func(note string, definite bool) finding {
-		if url != l.URL {
-			_, err := b.InfoClient.FetchInfo(ctx, url, id.tlsPins)
-			f.answered = err == nil
+	ask := func() {
+		f.info, err = b.InfoClient.FetchInfo(ctx, url, id.tlsPins)
+		if err != nil {
+			// Another machine may have another TLS key than the one that was looked up.
+			if renewed, lookupErr := b.resolveAnew(l.AppID); lookupErr == nil && !slices.Equal(renewed.tlsPins, id.tlsPins) {
+				id = renewed
+				f.info, err = b.InfoClient.FetchInfo(ctx, url, id.tlsPins)
+			}
 		}
-		return stop(note, definite)
+		f.answered = err == nil
+	}
+	moved := url != l.URL
+	if moved {
+		ask()
 	}
 	f.code, err = b.readCode(ctx, l)
 	switch {
 	case errors.Is(err, ErrAppNotVerified):
 		return stop(noteUnverified, true)
 	case err != nil:
-		return stopAfterAsking(noteCodeUnreadable, false)
+		return stop(noteCodeUnreadable, false)
 	case !f.code.approved:
-		return stopAfterAsking(noteCodeNotApproved, true)
+		return stop(noteCodeNotApproved, true)
 	}
 	owner, err := b.ownerOf(ctx, l.AppID, b.ownerCacheTTL)
 	switch {
 	case errors.Is(err, ErrAppNotVerified):
 		return stop(noteUnverified, true)
 	case err != nil:
-		return stopAfterAsking(noteOwnerUnreadable, false)
+		return stop(noteOwnerUnreadable, false)
 	}
 	f.owner = strings.ToLower(owner.Hex())
-	f.info, err = b.InfoClient.FetchInfo(ctx, url, id.tlsPins)
-	f.answered = err == nil
+	if !moved {
+		ask()
+	}
 	switch {
-	case err != nil:
-		// It may have another TLS key now than the one that was looked up.
-		b.renewIdentity(l.AppID)
-		f.info = nil
+	case !f.answered:
 		return stop(noteUnreachable, false)
 	case f.info.BrokerAppID != b.AppID:
 		return stop(noteOtherBroker, true)
@@ -191,6 +197,21 @@ func (b *Broker) checkNow(ctx context.Context, appID, url string) {
 	b.check(ctx, appID, url, true)
 }
 
+// checkAndWait is checkNow for one who needs what the check finds, so it also
+// waits for a check that is under way.
+func (b *Broker) checkAndWait(ctx context.Context, appID string) {
+	underWay := b.check(ctx, appID, "", true)
+	if underWay == nil {
+		return
+	}
+	limit := time.NewTimer(checkTotalLimit)
+	defer limit.Stop()
+	select {
+	case <-underWay.done:
+	case <-limit.C:
+	}
+}
+
 // refreshPrice looks at a provider that has just refused a create at the stored
 // price. When it cannot look, that does not count: a few creates in one minute
 // would take the provider off the market.
@@ -198,22 +219,28 @@ func (b *Broker) refreshPrice(ctx context.Context, appID string) {
 	b.check(ctx, appID, "", false)
 }
 
-func (b *Broker) check(ctx context.Context, appID, url string, failureCounts bool) {
-	if !b.claimCheck(appID, url) {
-		return
+// check does nothing and names the other one when a check is under way.
+func (b *Broker) check(ctx context.Context, appID, url string, failureCounts bool) (underWay *runningCheck) {
+	c, mine := b.claimCheck(appID, url)
+	if !mine {
+		return c
 	}
 	defer b.releaseCheck(appID)
-	for range addressesInARow {
+	for n := range addressesInARow {
 		l, err := b.Store.GetListing(ctx, appID)
 		if err != nil {
 			zap.L().Warn("could not read a provider that was to be checked", zap.String("app", appID), zap.Error(err))
-			return
+			return nil
+		}
+		if n > 0 && url == l.URL {
+			return nil
 		}
 		b.checkRow(ctx, *l, url, failureCounts)
-		if url = b.urlLeftMeanwhile(appID); url == "" || url == l.URL {
-			return
+		if url = b.urlLeftMeanwhile(c); url == "" {
+			return nil
 		}
 	}
+	return nil
 }
 
 func (b *Broker) checkRow(ctx context.Context, l Listing, url string, failureCounts bool) {
@@ -230,36 +257,43 @@ func (b *Broker) checkRow(ctx context.Context, l Listing, url string, failureCou
 	b.storeFinding(context.WithoutCancel(ctx), l, url, f)
 }
 
-// claimCheck is false while a check of the provider is under way. A url given
-// then is left for that check: a provider that has just moved must not wait for
-// its next check-in because the check of its old address still hangs.
-func (b *Broker) claimCheck(appID, url string) bool {
-	b.checksMu.Lock()
-	defer b.checksMu.Unlock()
-	if _, running := b.checks[appID]; running {
-		if url != "" {
-			b.checks[appID] = url
-		}
-		return false
-	}
-	if b.checks == nil {
-		b.checks = map[string]string{}
-	}
-	b.checks[appID] = ""
-	return true
+type runningCheck struct {
+	url  string        // the address that the provider has given in the meantime
+	done chan struct{} // closed at the end
 }
 
-func (b *Broker) urlLeftMeanwhile(appID string) string {
+// claimCheck begins a check, or names the one that is under way. A url given
+// then is left for that one: a provider that has just moved must not wait for
+// its next check-in because the check of its old address still hangs.
+func (b *Broker) claimCheck(appID, url string) (c *runningCheck, mine bool) {
 	b.checksMu.Lock()
 	defer b.checksMu.Unlock()
-	url := b.checks[appID]
-	b.checks[appID] = ""
+	if c = b.checks[appID]; c != nil {
+		if url != "" {
+			c.url = url
+		}
+		return c, false
+	}
+	if b.checks == nil {
+		b.checks = map[string]*runningCheck{}
+	}
+	c = &runningCheck{done: make(chan struct{})}
+	b.checks[appID] = c
+	return c, true
+}
+
+func (b *Broker) urlLeftMeanwhile(c *runningCheck) string {
+	b.checksMu.Lock()
+	defer b.checksMu.Unlock()
+	url := c.url
+	c.url = ""
 	return url
 }
 
 func (b *Broker) releaseCheck(appID string) {
 	b.checksMu.Lock()
 	defer b.checksMu.Unlock()
+	close(b.checks[appID].done)
 	delete(b.checks, appID)
 }
 
@@ -318,9 +352,13 @@ func (b *Broker) setLookupFailures(appID string, fails int) {
 func (b *Broker) tellSuspended(before Listing, after CheckWrite) {
 	if before.Admission == AdmissionAdmitted && after.Suspended && !before.Suspended {
 		b.alertNow(alert.KindListingSuspended, "a provider was suspended",
-			map[string]any{"app": before.AppID, "note": after.Note, "code_note": after.CodeNote, "event": after.Note})
+			map[string]any{"app": before.AppID, "note": after.Note, "code_note": after.CodeNote, "event": after.moment()})
 	}
 }
+
+// moment tells one change from the next of the same kind, so that the second of
+// an hour is reported too.
+func (w CheckWrite) moment() string { return strconv.FormatInt(w.CheckedAt, 10) }
 
 // tellAdmin raises the alerts of one check. A provider that nobody has let in
 // can only say that it waits.
@@ -330,7 +368,7 @@ func (b *Broker) tellAdmin(ctx context.Context, before Listing, after CheckWrite
 	if wasIn && f.code != nil && before.CodeReadAt > 0 {
 		if others := strings.Join(newOtherApps(before.RunningCode, f.code.running), ", "); others != "" {
 			b.alertNow(alert.KindProviderOtherApp, "a machine of a provider started another app",
-				map[string]any{"app": appID, "other": others, "event": others})
+				map[string]any{"app": appID, "other": others, "event": after.moment()})
 		}
 	}
 	if after.Admission != AdmissionPending {
@@ -344,7 +382,7 @@ func (b *Broker) tellAdmin(ctx context.Context, before Listing, after CheckWrite
 		return
 	}
 	if (wasIn || f.good()) && b.waits(appID, true) {
-		details := map[string]any{"app": appID, "owner": after.Owner, "code": after.Code, "event": after.Owner}
+		details := map[string]any{"app": appID, "owner": after.Owner, "code": after.Code, "event": after.moment()}
 		if wasIn || before.AdmissionOwner != "" {
 			details["note"] = noteOwnerChanged
 		}

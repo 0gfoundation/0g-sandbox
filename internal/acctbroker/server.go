@@ -278,7 +278,7 @@ type Broker struct {
 	strangerRefused     map[string]time.Time
 	strangerLane        chan struct{}
 	checksMu            sync.Mutex
-	checks              map[string]string // app id → url of a check-in that came while its check was under way
+	checks              map[string]*runningCheck
 	waitsMu             sync.Mutex
 	waitsAlerted        map[string]bool
 

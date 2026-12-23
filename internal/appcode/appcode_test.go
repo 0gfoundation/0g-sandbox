@@ -340,20 +340,42 @@ func TestAReadingHasALimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func(old int) { readingLimit = old }(readingLimit)
-	readingLimit = r.size()
+	if n := r.size(); n < 2000 || n > readingLimit/10 {
+		t.Fatalf("a real reading has %d bytes, the limit is %d", n, readingLimit)
+	}
+	real := st.answer
+	files := func(n, length int) {
+		st.answer = func(op string) (int, []byte) {
+			if op != "start_app" {
+				return real(op)
+			}
+			named := map[string]string{}
+			for i := range n {
+				named[fmt.Sprintf("%0*d", length, i)] = "sha384:"
+			}
+			return http.StatusOK, answerWith(t, map[string]any{"app_id": scanApp, "result": "success", "timestamp": 1, "volumes_hash": named})
+		}
+	}
+	files(150, 1500)
 	if _, err := st.running(); err != nil {
-		t.Fatalf("a reading of just the limit: %v", err)
+		t.Fatalf("150 names of 1500 letters: %v", err)
 	}
-	readingLimit--
-	if _, err := st.running(); !errors.Is(err, ErrTooMuch) {
-		t.Fatalf("one more than the limit: %v", err)
+	for _, long := range [][2]int{{200, 1500}, {20000, 5}} {
+		files(long[0], long[1])
+		if _, err := st.running(); !errors.Is(err, ErrTooMuch) {
+			t.Fatalf("%d names of %d letters: %v", long[0], long[1], err)
+		}
 	}
-	named := len(r.OtherApps()) + len(r.Nodes[0].Starts)
-	for _, s := range r.Nodes[0].Starts {
-		named += len(s.Images) + len(s.Files)
+}
+
+func answerWith(t *testing.T, payload map[string]any) []byte {
+	now := time.Now().Unix()
+	raw, err := json.Marshal(map[string]any{"app_id": scanApp, "now": now, "nodes": []map[string]any{{
+		"signer": scanNode, "checked_at": now, "in_scope": 1, "returned": 1,
+		"events": []map[string]any{{"operation": "start_app", "digest_matches": true, "payload": payload}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r.size() != named || named < 60 {
-		t.Fatalf("a real reading counts as %d, it names %d", r.size(), named)
-	}
+	return raw
 }

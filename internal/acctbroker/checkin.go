@@ -76,10 +76,10 @@ func (b *Broker) serveCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	l, err := b.Store.GetListing(ctx, appID)
+	l, err := b.Store.GetBriefListing(ctx, appID)
 	if err == nil && !b.checkedJustNow(l, url) {
 		b.checkNow(ctx, appID, url)
-		l, err = b.Store.GetListing(ctx, appID)
+		l, err = b.Store.GetBriefListing(ctx, appID)
 	}
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

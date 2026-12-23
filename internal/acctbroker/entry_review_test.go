@@ -20,6 +20,18 @@ import (
 	"go.uber.org/zap"
 )
 
+// letIn admits a provider as an admin does who has just looked at it.
+func letIn(t *testing.T, store *SQLiteStore, appID, owner string, at int64) {
+	t.Helper()
+	l, err := store.GetListing(context.Background(), appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.AdmitListing(context.Background(), l, "0xadmin", owner, at); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+}
+
 type silentGateway struct {
 	mu     sync.Mutex
 	bodies []string
@@ -110,9 +122,7 @@ func TestTheLastMinutesOfAnOrderAreTakenInEveryState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ok, err := f.store.AdmitListing(ctx, "prov-1", "0xadmin", l.Owner, 1); err != nil || !ok {
-				t.Fatal(ok, err)
-			}
+			letIn(t, f.store, "prov-1", l.Owner, 1)
 			tc.into(t, f.store)
 			if l, _ = f.store.GetListing(ctx, "prov-1"); l.State != tc.state {
 				t.Fatalf("it is %s", l.State)
@@ -202,8 +212,8 @@ func TestAnAlertIsNotHiddenBehindAnEarlierOne(t *testing.T) {
 		check(e3WrongRunning())
 		check(e2RunningGood())
 	}
-	if n := len(told(alert.KindListingSuspended)); n != 2 {
-		t.Errorf("%d alerts for a pause because it did not answer and three because of its code, want one for each reason", n)
+	if n := len(told(alert.KindListingSuspended)); n != 4 {
+		t.Errorf("%d alerts for four pauses within an hour", n)
 	}
 }
 
@@ -321,6 +331,21 @@ func TestCheckinsInARowAreCheckedOnce(t *testing.T) {
 	}
 }
 
+func TestACheckinThatIsNotCheckedDoesNotReadALongReading(t *testing.T) {
+	f := newE2Fixture(t)
+	f.br.checkinRest = 20 * time.Second
+	f.wired(t, "prov-1", false)
+	if code, body := f.post(t, "prov-1", "https://prov-1.example"); code != http.StatusOK {
+		t.Fatalf("%d %v", code, body)
+	}
+	if _, err := f.store.exec(context.Background(), `UPDATE listings SET running_code='not json'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.post(t, "prov-1", "https://prov-1.example"); code != http.StatusOK || body["state"] != "pending" {
+		t.Fatalf("a second later: %d %v", code, body)
+	}
+}
+
 func TestAnAdmissionLooksAtTheCodeWhenTheLastLookIsOld(t *testing.T) {
 	for _, tc := range []struct {
 		name, note string
@@ -356,6 +381,115 @@ func TestAnAdmissionLooksAtTheCodeWhenTheLastLookIsOld(t *testing.T) {
 				t.Fatalf("%v, admission %s", body, l.Admission)
 			}
 		})
+	}
+}
+
+// heldLook makes the code of prov-1 due for another look, which then hangs until goOn is closed.
+func heldLook(t *testing.T, f *e4Fixture) (looks, goOn chan struct{}) {
+	t.Helper()
+	f.e4wired(t, "prov-1", false)
+	l, _ := f.store.GetListing(context.Background(), "prov-1")
+	f.br.InfoClient.(*e3Info).infos[l.URL] = goodInfo()
+	f.br.checkNow(context.Background(), "prov-1", "")
+	if _, err := f.store.exec(context.Background(), `UPDATE listings SET code_read_at=code_read_at-600`); err != nil {
+		t.Fatal(err)
+	}
+	looks, goOn = make(chan struct{}), make(chan struct{})
+	f.br.CodeReader = codeReaderFunc(func() (appcode.Running, error) {
+		close(looks)
+		<-goOn
+		return e2RunningGood(), nil
+	})
+	return looks, goOn
+}
+
+type adminAnswer struct {
+	code int
+	body map[string]any
+}
+
+func (f *e4Fixture) admitLater(t *testing.T) chan adminAnswer {
+	answer := make(chan adminAnswer, 1)
+	go func() {
+		code, body := f.admit(t, "prov-1", f.owners.owners["prov-1"])
+		answer <- adminAnswer{code, body}
+	}()
+	return answer
+}
+
+func TestAStopHoldsAgainstAnAdmissionAskedForBefore(t *testing.T) {
+	f := newAdminWorld(t)
+	looks, goOn := heldLook(t, f)
+	admitted := f.admitLater(t)
+	<-looks
+	if rec := f.adminReq(t, f.adminKey, http.MethodPost, "/v1/admin/providers/prov-1/stop", []byte(`{"reason":"do not use it"}`)); rec.Code != http.StatusOK {
+		t.Fatalf("stop: %d %s", rec.Code, rec.Body)
+	}
+	close(goOn)
+	if a := <-admitted; a.code != http.StatusConflict || a.body["error"] != "decided_meanwhile" {
+		t.Errorf("the admission: %d %v", a.code, a.body)
+	}
+	if l, _ := f.store.GetListing(context.Background(), "prov-1"); l.State != ListingStopped || l.AdmissionReason != "do not use it" {
+		t.Fatalf("it is %s, reason %q", l.State, l.AdmissionReason)
+	}
+}
+
+func TestWhatAnAdminSawDecidesOverAnAdmission(t *testing.T) {
+	ctx := context.Background()
+	w := newCheckWorld(t)
+	w.provider(t, "prov-1", AdmissionAdmitted)
+	seen := w.row(t, "prov-1")
+	stop := func(at int64) {
+		if ok, err := w.store.StopListing(ctx, "prov-1", "0xother", "no", at); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	admit := func(seen Listing, at int64, want bool) {
+		t.Helper()
+		if ok, err := w.store.AdmitListing(ctx, &seen, "0xadmin", "0xnext", at); err != nil || ok != want {
+			t.Fatalf("stored %v, %v, want %v", ok, err, want)
+		}
+	}
+	stop(seen.AdmissionAt)
+	admit(seen, 100, false)
+	stopped := w.row(t, "prov-1")
+	admit(stopped, 100, true)
+	stop(200)
+	admit(stopped, 300, false)
+	if l := w.row(t, "prov-1"); l.State != ListingStopped {
+		t.Fatalf("in the end it is %s", l.State)
+	}
+}
+
+func TestAnAdmissionWaitsForACheckThatIsUnderWay(t *testing.T) {
+	f := newAdminWorld(t)
+	looks, goOn := heldLook(t, f)
+	go f.br.checkNow(context.Background(), "prov-1", "")
+	<-looks
+	admitted := f.admitLater(t)
+	select {
+	case a := <-admitted:
+		t.Errorf("before the check has ended: %d %v", a.code, a.body)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(goOn)
+	if a := <-admitted; a.code != http.StatusOK || a.body["state"] != "listed" {
+		t.Fatalf("%d %v", a.code, a.body)
+	}
+}
+
+func TestAutoAdmissionTakesANewOwnerToo(t *testing.T) {
+	w := newCheckWorld(t)
+	w.br.AutoAdmit = true
+	w.provider(t, "prov-1", AdmissionPending)
+	for _, digits := range []string{"77", "99"} {
+		owner := common.HexToAddress("0x" + strings.Repeat(digits, 20))
+		w.owners.owners["prov-1"] = owner
+		w.now.Add(600)
+		w.br.checkNow(context.Background(), "prov-1", "")
+		if l := w.row(t, "prov-1"); l.State != ListingListed || l.AdmissionOwner != strings.ToLower(owner.Hex()) || l.AdmissionBy != "auto" {
+			t.Fatalf("%s for %s by %s", l.State, l.AdmissionOwner, l.AdmissionBy)
+		}
 	}
 }
 
@@ -414,6 +548,114 @@ func TestAProviderThatHasMovedIsFoundWhateverElseIsWrong(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type changingResolver struct {
+	w    *checkWorld
+	pins atomic.Pointer[[]string]
+}
+
+func (r *changingResolver) Resolve(context.Context, string) (common.Address, []string, time.Time, error) {
+	return common.Address{}, *r.pins.Load(), r.w.br.Now().Add(time.Hour), nil
+}
+
+// keyedInfo answers only one who expects the key of the machine at that address.
+type keyedInfo struct {
+	*e3Info
+	keys map[string]string
+}
+
+func (k *keyedInfo) FetchInfo(ctx context.Context, url string, pins []string) (*ProviderInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(pins) != 1 || pins[0] != k.keys[url] {
+		return nil, errors.New("another key than the pinned one")
+	}
+	return k.e3Info.FetchInfo(ctx, url, pins)
+}
+
+func (k *keyedInfo) FetchSnapshots(ctx context.Context, url string, pins []string) ([]SnapshotSize, error) {
+	if len(pins) != 1 || pins[0] != k.keys[url] {
+		return nil, errors.New("another key than the pinned one")
+	}
+	return k.e3Info.FetchSnapshots(ctx, url, pins)
+}
+
+func TestAMachineWithAnotherTLSKeyIsFoundInTheSameCheck(t *testing.T) {
+	const home, next = "https://prov-1.example", "https://prov-1.example:8443"
+	for _, tc := range []struct {
+		name, url string
+		running   appcode.Running
+		state     ListingState
+	}{
+		{"it has moved", next, e2RunningGood(), ListingListed},
+		{"it has moved and runs other code", next, e3WrongRunning(), ListingSuspended},
+		{"it is another machine at the same address", home, e2RunningGood(), ListingListed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCheckWorld(t)
+			res := &changingResolver{w: w}
+			res.pins.Store(&[]string{"old-key"})
+			w.br.Resolver, w.br.resolverLease, w.br.resolverCache = res, 10*time.Minute, nil
+			info := &keyedInfo{w.web, map[string]string{home: "old-key"}}
+			w.br.InfoClient = info
+			w.provider(t, "prov-1", AdmissionAdmitted)
+			w.br.checkNow(context.Background(), "prov-1", "")
+			if l := w.row(t, "prov-1"); l.State != ListingListed || l.RefreshNote != "" {
+				t.Fatalf("before the move: %s %q", l.State, l.RefreshNote)
+			}
+			res.pins.Store(&[]string{"new-key"})
+			info.keys[tc.url], w.web.infos[tc.url], w.code.running = "new-key", goodInfo(), tc.running
+			w.now.Add(60)
+			w.br.checkNow(context.Background(), "prov-1", tc.url)
+			if l := w.row(t, "prov-1"); l.URL != tc.url || l.State != tc.state {
+				t.Fatalf("it is %s at %s, %q", l.State, l.URL, l.RefreshNote)
+			}
+		})
+	}
+}
+
+type endlessCode struct{}
+
+func (endlessCode) RunningCode(ctx context.Context, _ string) (appcode.Running, error) {
+	<-ctx.Done()
+	return appcode.Running{}, ctx.Err()
+}
+
+func TestASlowScanDoesNotHideAMove(t *testing.T) {
+	const next = "https://prov-1.example:8443"
+	setLimit(t, &checkTotalLimit, 200*time.Millisecond)
+	w := newCheckWorld(t)
+	w.provider(t, "prov-1", AdmissionAdmitted)
+	w.web.infos[next] = goodInfo()
+	res := &changingResolver{w: w}
+	res.pins.Store(&[]string{"key"})
+	w.br.Resolver, w.br.InfoClient = res, &keyedInfo{w.web, map[string]string{next: "key"}}
+	w.br.CodeReader = endlessCode{}
+	w.now.Add(700)
+	w.br.checkNow(context.Background(), "prov-1", next)
+	if l := w.row(t, "prov-1"); l.URL != next || l.RefreshNote != noteCodeUnreadable {
+		t.Fatalf("its address is %s, note %q", l.URL, l.RefreshNote)
+	}
+}
+
+func TestTheLastAddressAProviderGivesCounts(t *testing.T) {
+	const home, away = "https://prov-1.example", "https://prov-1.example:8443"
+	w := newCheckWorld(t)
+	w.provider(t, "prov-1", AdmissionAdmitted)
+	w.web.infos[away] = goodInfo()
+	hang, ended := make(chan struct{}), make(chan struct{})
+	w.web.hang[away] = hang
+	before := w.web.asked.Load()
+	go func() { w.br.checkNow(context.Background(), "prov-1", away); close(ended) }()
+	waitFor(t, func() bool { return w.web.asked.Load() > before })
+	w.br.checkNow(context.Background(), "prov-1", home)
+	close(hang)
+	<-ended
+	if l := w.row(t, "prov-1"); l.URL != home {
+		t.Fatalf("its address is %s", l.URL)
 	}
 }
 

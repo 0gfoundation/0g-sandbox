@@ -135,9 +135,7 @@ func addSlowListing(t *testing.T, f *userFixture, p *b9SlowProvider, appID strin
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := f.store.AdmitListing(context.Background(), appID, "0xadmin", strings.ToLower(f.ownerAddr.Hex()), now.Unix()-1); err != nil || !applied {
-		t.Fatal(applied, err)
-	}
+	letIn(t, f.store, appID, strings.ToLower(f.ownerAddr.Hex()), now.Unix()-1)
 	f.br.OwnerReader.(*fakeRegistry).owners["prov-slow"] = f.ownerAddr
 	f.br.Resolver, _ = appauth.NewStaticResolver(strings.Join([]string{
 		"prov-1=0x0000000000000000000000000000000000000001",

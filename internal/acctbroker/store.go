@@ -302,7 +302,7 @@ type Store interface {
 	Migrate() error
 	UpsertListing(ctx context.Context, l *Listing) error
 	WriteCheck(ctx context.Context, appID string, fromVersion int64, w CheckWrite) (bool, error)
-	AdmitListing(ctx context.Context, appID, by, owner string, at int64) (bool, error)
+	AdmitListing(ctx context.Context, seen *Listing, by, owner string, at int64) (bool, error)
 	AdmitWaiting(ctx context.Context, appID, owner string, at int64) (bool, error)
 	StopListing(ctx context.Context, appID, by, reason string, at int64) (bool, error)
 	TouchCheckin(ctx context.Context, appID string, at int64) error

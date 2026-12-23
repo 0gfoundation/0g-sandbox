@@ -78,7 +78,7 @@ func (b *Broker) adminRoute(serve func(w http.ResponseWriter, r *http.Request, a
 
 func (b *Broker) serveAdminProviders(w http.ResponseWriter, r *http.Request, _ string, _ []byte) {
 	ctx := r.Context()
-	listings, err := b.Store.ListListings(ctx)
+	listings, err := b.Store.ListBriefListings(ctx)
 	if err == nil {
 		slices.SortStableFunc(listings, func(x, y Listing) int {
 			return cmp.Or(cmp.Compare(waitsLast(x), waitsLast(y)), strings.Compare(x.AppID, y.AppID))
@@ -120,8 +120,9 @@ func waitsLast(l Listing) int {
 	return 1
 }
 
-// adminEntries is all the broker knows about these providers.
-func (b *Broker) adminEntries(ctx context.Context, listings []Listing) ([]map[string]any, error) {
+// adminEntries is all the broker knows about these providers. What each has
+// started is read one after the other: it can be long.
+func (b *Broker) adminEntries(ctx context.Context, briefs []Listing) ([]map[string]any, error) {
 	snaps, err := b.Store.AllProviderSnapshots(ctx)
 	if err != nil {
 		return nil, err
@@ -135,7 +136,14 @@ func (b *Broker) adminEntries(ctx context.Context, listings []Listing) ([]map[st
 		return nil, err
 	}
 	out := []map[string]any{}
-	for _, l := range listings {
+	for _, brief := range briefs {
+		l, err := b.Store.GetListing(ctx, brief.AppID)
+		if isNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
 		decided := []map[string]any{}
 		for _, d := range decisions[l.AppID] {
 			decided = append(decided, map[string]any{"at": d.At, "by": d.By, "action": d.Action, "reason": d.Reason, "owner": d.Owner})
@@ -144,7 +152,7 @@ func (b *Broker) adminEntries(ctx context.Context, listings []Listing) ([]map[st
 			"app_id": l.AppID, "url": l.URL, "state": string(l.State), "note": l.ShownNote(),
 			"owner": l.Owner, "payout": l.Payout, "region": l.Region, "rate": l.Rate, "sealed_only": l.SealedOnly,
 			"code": l.Code, "code_note": l.CodeNote, "running_code": b.runningCodeView(l.RunningCode), "other_apps": l.RunningCode.OtherApps(),
-			"snapshots":     adminSnapshots(l, snaps[l.AppID]),
+			"snapshots":     adminSnapshots(*l, snaps[l.AppID]),
 			"first_seen_at": l.CreatedAt, "last_checkin_at": l.LastCheckinAt, "last_report_at": l.LastReportAt, "checked_at": l.CheckedAt,
 			"open_orders": open[l.AppID], "decisions": decided,
 			"admission": map[string]any{"state": string(l.Admission), "by": l.AdmissionBy, "at": l.AdmissionAt, "reason": l.AdmissionReason},
@@ -192,10 +200,9 @@ func (b *Broker) runningCodeView(running appcode.Running) []map[string]any {
 
 // answerAdminEntry answers with the provider as it is after the decision.
 func (b *Broker) answerAdminEntry(ctx context.Context, w http.ResponseWriter, appID string) {
-	l, err := b.Store.GetListing(ctx, appID)
-	var entries []map[string]any
-	if err == nil {
-		entries, err = b.adminEntries(ctx, []Listing{*l})
+	entries, err := b.adminEntries(ctx, []Listing{{AppID: appID}})
+	if err == nil && len(entries) == 0 {
+		err = ErrNotFound
 	}
 	if err != nil {
 		zap.L().Error("could not read a provider for an admin", zap.String("app", appID), zap.Error(err))
@@ -239,9 +246,10 @@ func (b *Broker) serveAdmit(w http.ResponseWriter, r *http.Request, admin string
 	if l == nil {
 		return
 	}
+	seen := l
 	ctx := context.WithoutCancel(r.Context())
 	if b.codeReadLongAgo(l) {
-		b.checkNow(ctx, l.AppID, "")
+		b.checkAndWait(ctx, l.AppID)
 		if l = b.providerOf(w, r); l == nil {
 			return
 		}
@@ -269,10 +277,20 @@ func (b *Broker) serveAdmit(w http.ResponseWriter, r *http.Request, admin string
 		writeUserError(w, http.StatusConflict, "owner_changed", map[string]any{"owner": strings.ToLower(owner.Hex())})
 		return
 	}
-	if _, err := b.Store.AdmitListing(ctx, l.AppID, admin, strings.ToLower(owner.Hex()), b.Now().Unix()); err != nil {
+	stored, err := b.Store.AdmitListing(ctx, seen, admin, strings.ToLower(owner.Hex()), b.Now().Unix())
+	if err != nil {
 		zap.L().Error("could not store an admission", zap.String("app", l.AppID), zap.Error(err))
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
+	}
+	if !stored {
+		if l = b.providerOf(w, r); l == nil {
+			return
+		}
+		if l.Admission != AdmissionAdmitted || !strings.EqualFold(l.AdmissionOwner, owner.Hex()) {
+			writeUserError(w, http.StatusConflict, "decided_meanwhile", nil)
+			return
+		}
 	}
 	b.waits(l.AppID, false)
 	b.answerAdminEntry(ctx, w, l.AppID)

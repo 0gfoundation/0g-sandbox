@@ -117,9 +117,7 @@ func newR7bListingsFixture(t *testing.T) *r7bListingsFixture {
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
-		if applied, err := store.AdmitListing(context.Background(), s.appID, "0xadmin", strings.ToLower(owner.Hex()), 1); err != nil || !applied {
-			t.Fatal(applied, err)
-		}
+		letIn(t, store, s.appID, strings.ToLower(owner.Hex()), 1)
 	}
 	return &r7bListingsFixture{t: t, store: store, br: br, srvA: srvA, srvB: srvB, srvC: srvC}
 }

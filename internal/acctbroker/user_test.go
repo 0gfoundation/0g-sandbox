@@ -347,9 +347,7 @@ func (f *userFixture) addListings() {
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			f.t.Fatal(err)
 		}
-		if applied, err := f.store.AdmitListing(context.Background(), appID, "0xadmin", strings.ToLower(f.ownerAddr.Hex()), now.Unix()-1); err != nil || !applied {
-			f.t.Fatal(applied, err)
-		}
+		letIn(f.t, f.store, appID, strings.ToLower(f.ownerAddr.Hex()), now.Unix()-1)
 	}
 	mk("prov-1", f.srv1.URL, appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, false)
 	mk("prov-2", f.srv2.URL, appauth.Rate{CPUKSecMicros: 500, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, false)

@@ -131,9 +131,7 @@ func (f *e2Fixture) wired(t *testing.T, appID string, setRow bool) *ecdsa.Privat
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
-		if applied, err := f.store.AdmitListing(context.Background(), appID, "0xadmin", strings.ToLower(owner.Hex()), 1); err != nil || !applied {
-			t.Fatal(applied, err)
-		}
+		letIn(t, f.store, appID, strings.ToLower(owner.Hex()), 1)
 	}
 	return key
 }

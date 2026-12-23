@@ -164,9 +164,7 @@ func (f *listingFixture) join() {
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		f.t.Fatal(err)
 	}
-	if applied, err := f.store.AdmitListing(context.Background(), "prov-1", "0xadmin", strings.ToLower(f.owner.Hex()), 1); err != nil || !applied {
-		f.t.Fatal(applied, err)
-	}
+	letIn(f.t, f.store, "prov-1", strings.ToLower(f.owner.Hex()), 1)
 }
 func statusOf(body []byte) int {
 	var m map[string]any

@@ -49,12 +49,8 @@ func b12Row(t *testing.T, status int, body string, err error, want string) {
 	if err := store.SavePlacingForward(context.Background(), "ord-t", "prov-1", []byte(`{}`), []byte(`{}`), now.Add(-4*time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	listing, lerr := store.GetListing(context.Background(), "prov-1")
-	if lerr != nil {
-		t.Fatal(lerr)
-	}
 	pf := PlacingForward{OrderID: "ord-t", ProviderAppID: "prov-1", ForwardBody: []byte(`{}`), Payload: []byte(`{}`), UpdatedAt: now.Add(-4 * time.Minute).Unix()}
-	br.reapOnePlacing(context.Background(), listing, pf, now)
+	br.reapOnePlacing(context.Background(), pf, now)
 
 	fresh, err := store.GetOrder(context.Background(), "ord-t")
 	if err != nil {

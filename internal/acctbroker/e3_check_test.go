@@ -88,13 +88,9 @@ func e3Insert(t *testing.T, f *e2Fixture, app string, mut ...func(*Listing)) Lis
 	}
 	switch want {
 	case AdmissionAdmitted:
-		if applied, err := f.store.AdmitListing(context.Background(), app, "0xadmin", owner, 1); err != nil || !applied {
-			t.Fatal(applied, err)
-		}
+		letIn(t, f.store, app, owner, 1)
 	case AdmissionStopped:
-		if applied, err := f.store.AdmitListing(context.Background(), app, "0xadmin", owner, 1); err != nil || !applied {
-			t.Fatal(applied, err)
-		}
+		letIn(t, f.store, app, owner, 1)
 		if applied, err := f.store.StopListing(context.Background(), app, "0xadmin", "operator asked", 2); err != nil || !applied {
 			t.Fatal(applied, err)
 		}
@@ -413,17 +409,11 @@ func TestRefreshDropsSilentStrangers(t *testing.T) {
 			BrokerAppID: "broker-1", Rate: goodInfo().Rate, CreatedAt: 1, UpdatedAt: 1,
 			LastCheckinAt: r.checkin, RunningCode: e2RunningGood(), Code: "provider 0.6.0",
 			CodeApproved: true, CodeReadAt: 1}
-		if r.admitted {
-			l.Admission = AdmissionAdmitted
-			l.AdmissionOwner = "0xowner"
-		}
 		if err := f.store.UpsertListing(ctx, l); err != nil {
 			t.Fatal(err)
 		}
 		if r.admitted {
-			if _, err := f.store.AdmitListing(ctx, r.app, "0xadmin", "0xowner", 1); err != nil {
-				t.Fatal(err)
-			}
+			letIn(t, f.store, r.app, "0xowner", 1)
 		}
 		if r.orders {
 			f.openOrderOn(r.app)

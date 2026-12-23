@@ -37,14 +37,15 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 	return b.waitResolveCall(appID, call)
 }
 
-// renewIdentity looks an app up again without waiting; until the answer is there
-// the one that still holds stays in use.
-func (b *Broker) renewIdentity(appID string) {
+// resolveAnew looks an app up again although the last answer still holds.
+func (b *Broker) resolveAnew(appID string) (*resolvedApp, error) {
 	b.resolverMu.Lock()
-	defer b.resolverMu.Unlock()
-	if _, running := b.resolverCalls[appID]; !running {
-		b.startResolveLookupLocked(appID)
+	call, running := b.resolverCalls[appID]
+	if !running {
+		call = b.startResolveLookupLocked(appID)
 	}
+	b.resolverMu.Unlock()
+	return b.waitResolveCall(appID, call)
 }
 
 func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {

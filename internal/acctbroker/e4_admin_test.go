@@ -59,9 +59,7 @@ func (f *e4Fixture) e4wired(t *testing.T, appID string, admit bool, mut ...func(
 	e3Insert(t, &f.e2Fixture, appID, append([]func(*Listing){readNow}, mut...)...)
 	if admit {
 		owner := strings.ToLower(f.owners.owners[appID].Hex())
-		if applied, err := f.store.AdmitListing(context.Background(), appID, "0xadmin", owner, 1); err != nil || !applied {
-			t.Fatal(applied, err)
-		}
+		letIn(t, f.store, appID, owner, 1)
 	}
 }
 

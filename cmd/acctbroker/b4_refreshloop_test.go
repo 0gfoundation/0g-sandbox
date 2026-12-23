@@ -98,7 +98,7 @@ func TestB4RefreshLoopRetriesAFailingListingEveryMinute(t *testing.T) {
 	if err := store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := store.AdmitListing(context.Background(), "prov-1", "0xadmin", strings.ToLower(owner.Hex()), 1); err != nil || !applied {
+	if applied, err := store.AdmitListing(context.Background(), l, "0xadmin", strings.ToLower(owner.Hex()), 1); err != nil || !applied {
 		t.Fatal(applied, err)
 	}
 

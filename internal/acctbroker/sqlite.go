@@ -765,9 +765,13 @@ func (s *SQLiteStore) insertDecisionTx(ctx context.Context, tx *sql.Tx, d Decisi
 	return err
 }
 
-// AdmitListing lets a provider in for this owner. False when that is so already.
-func (s *SQLiteStore) AdmitListing(ctx context.Context, appID, by, owner string, at int64) (bool, error) {
-	return s.admit(ctx, appID, by, owner, at, `(admission!='admitted' OR admission_owner!=?)`, owner)
+// AdmitListing is false when the provider is admitted for this owner already, or
+// when an admin has decided about it since it was seen: the looks before an
+// admission take a while, and a stop given meanwhile holds.
+func (s *SQLiteStore) AdmitListing(ctx context.Context, seen *Listing, by, owner string, at int64) (bool, error) {
+	return s.admit(ctx, seen.AppID, by, owner, at,
+		`(admission!='admitted' OR admission_owner!=?) AND admission_at=? AND (admission!='stopped' OR ?)`,
+		owner, seen.AdmissionAt, boolInt(seen.Admission == AdmissionStopped))
 }
 
 // AdmitWaiting is an admission that nobody has decided, so it does not overrule

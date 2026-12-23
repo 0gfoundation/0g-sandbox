@@ -152,9 +152,7 @@ func newB4Fixture(t *testing.T, apps ...string) *b4Fixture {
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
-		if applied, err := store.AdmitListing(context.Background(), app, "0xadmin", strings.ToLower(owner.Hex()), 1); err != nil || !applied {
-			t.Fatal(applied, err)
-		}
+		letIn(t, store, app, strings.ToLower(owner.Hex()), 1)
 	}
 	return &b4Fixture{t: t, store: store, br: br, apps: apps, srvs: srvs, urls: urls, reg: reg, res: res, ownKey: ownKey}
 }

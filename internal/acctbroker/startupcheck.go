@@ -11,11 +11,16 @@ import (
 // list this broker was started with. It runs before the port opens, so an order
 // never goes to code that the new list has dropped.
 func (b *Broker) RejudgeStoredCode(ctx context.Context) error {
-	listings, err := b.Store.ListListings(ctx)
+	listings, err := b.Store.ListBriefListings(ctx)
 	if err != nil {
 		return err
 	}
-	for _, l := range listings {
+	for _, brief := range listings {
+		whole, err := b.Store.GetListing(ctx, brief.AppID)
+		if err != nil {
+			return fmt.Errorf("judge the code of %s again: %w", brief.AppID, err)
+		}
+		l := *whole
 		code := &codeReading{running: l.RunningCode, at: l.CodeReadAt, why: l.CodeNote}
 		switch {
 		case b.CodeUnchecked:
