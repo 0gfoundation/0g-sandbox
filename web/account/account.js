@@ -100,6 +100,7 @@ function openMenu(anchor, build) {
   closeMenus();
   const menu = el('div', { class: 'menu', role: 'menu' });
   build(menu);
+  for (const item of menu.querySelectorAll('button')) item.setAttribute('role', 'menuitem');
   document.body.append(menu);
   const place = () => {
     const r = anchor.getBoundingClientRect();
