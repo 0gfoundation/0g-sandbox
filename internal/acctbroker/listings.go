@@ -134,6 +134,9 @@ func (b *Broker) ownerOf(ctx context.Context, appID string, maxAge time.Duration
 	}
 	b.ownerMu.Lock()
 	defer b.ownerMu.Unlock()
+	if newer := b.ownerCache[appID]; newer.at.After(now) {
+		return newer.owner, nil
+	}
 	if b.ownerCache == nil {
 		b.ownerCache = map[string]ownerEntry{}
 	}

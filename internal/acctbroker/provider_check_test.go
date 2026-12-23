@@ -489,3 +489,85 @@ func TestAnAdminWhoStopsAProviderDuringItsCheckIsNotOverruled(t *testing.T) {
 		t.Fatalf("%s/%s, note %q, check's note %q, checked %d s ago", l.State, l.Admission, l.ShownNote(), l.RefreshNote, w.now.Load()-l.CheckedAt)
 	}
 }
+
+func TestAutoAdmissionNeedsAGoodCheckAndLeavesAStopAlone(t *testing.T) {
+	w := newCheckWorld(t)
+	w.br.AutoAdmit = true
+	w.code.running = e3WrongRunning()
+	w.provider(t, "prov-1", AdmissionPending)
+	w.br.checkNow(context.Background(), "prov-1", "")
+	if l := w.row(t, "prov-1"); l.Admission != AdmissionPending || l.State != ListingSuspended {
+		t.Fatalf("with code that is not approved: %s, %s", l.Admission, l.State)
+	}
+	w.code.running = e2RunningGood()
+	w.br.checkNow(context.Background(), "prov-1", "")
+	l := w.row(t, "prov-1")
+	decided, err := w.store.ProviderDecisions(context.Background(), "prov-1", 5)
+	if err != nil || l.State != ListingListed || l.AdmissionOwner != l.Owner || len(decided) != 1 || decided[0].By != "auto" {
+		t.Fatalf("after a good check: %s for %q, decisions %+v, %v", l.State, l.AdmissionOwner, decided, err)
+	}
+	if n := w.alerts.count(alert.KindProviderWaits); n != 0 {
+		t.Fatalf("%d alerts say that it waits", n)
+	}
+	if _, err := w.store.StopListing(context.Background(), "prov-1", "0xadmin", "too slow", w.now.Load()); err != nil {
+		t.Fatal(err)
+	}
+	w.br.checkNow(context.Background(), "prov-1", "")
+	if l := w.row(t, "prov-1"); l.State != ListingStopped {
+		t.Fatalf("a good check let in a provider that an admin has stopped: %s", l.State)
+	}
+}
+
+func TestALookAtThePriceThatFailsDoesNotCount(t *testing.T) {
+	w := newCheckWorld(t)
+	w.provider(t, "prov-1", AdmissionAdmitted)
+	w.web.infos["https://prov-1.example"] = nil
+	for range 5 {
+		w.br.refreshPrice(context.Background(), "prov-1")
+	}
+	if l := w.row(t, "prov-1"); l.State != ListingListed || l.RefreshNote != "" {
+		t.Fatalf("five creates in a minute paused it: %s, %q", l.State, l.RefreshNote)
+	}
+	dearer := goodInfo()
+	dearer.Rate.CPUKSecMicros++
+	w.web.infos["https://prov-1.example"] = dearer
+	w.br.refreshPrice(context.Background(), "prov-1")
+	if l := w.row(t, "prov-1"); l.Rate != dearer.Rate {
+		t.Fatalf("the new price was not taken over: %+v", l.Rate)
+	}
+}
+
+type slowRegistry struct {
+	answers chan common.Address
+	asked   chan struct{}
+}
+
+func (r *slowRegistry) AppOwner(context.Context, string) (common.Address, error) {
+	r.asked <- struct{}{}
+	return <-r.answers, nil
+}
+
+func TestASlowAnswerDoesNotBringTheOldOwnerBack(t *testing.T) {
+	was, is := common.HexToAddress("0x11"), common.HexToAddress("0x22")
+	slow := &slowRegistry{answers: make(chan common.Address), asked: make(chan struct{}, 1)}
+	now := time.Unix(1800000000, 0)
+	b := &Broker{OwnerReader: slow, Now: func() time.Time { return now }}
+	first := make(chan common.Address, 1)
+	go func() {
+		owner, _ := b.ownerOf(context.Background(), "prov-1", 0)
+		first <- owner
+	}()
+	<-slow.asked
+	now = now.Add(time.Second)
+	b.OwnerReader = &fakeRegistry{owners: map[string]common.Address{"prov-1": is}}
+	if owner, err := b.ownerOf(context.Background(), "prov-1", 0); err != nil || owner != is {
+		t.Fatal(owner, err)
+	}
+	slow.answers <- was
+	if owner := <-first; owner != is {
+		t.Errorf("the question asked first is answered with %s", owner)
+	}
+	if owner, _ := b.ownerOf(context.Background(), "prov-1", time.Minute); owner != is {
+		t.Errorf("remembered: %s", owner)
+	}
+}
