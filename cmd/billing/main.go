@@ -1556,7 +1556,6 @@ type wallClock struct{}
 
 func (wallClock) Now() time.Time { return time.Now() }
 
-
 func accountCheckinState(c *acctusage.Checkin) acctusage.CheckinState {
 	if c == nil {
 		return acctusage.CheckinState{}
