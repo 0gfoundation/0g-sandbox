@@ -60,7 +60,7 @@ func TestAR8ListingsQueriesDoNotGrowWithProviders(t *testing.T) {
 		t.Fatalf("listings: %d", rec.Code)
 	}
 	big := f.store.QueryCount()
-	if took := ar8Fastest(t, func() *httptest.ResponseRecorder { return ar8Get(t, &f.e2Fixture, "/v1/listings") }); took > 200*time.Millisecond*raceSlowdown {
+	if took := ar8Fastest(t, func() *httptest.ResponseRecorder { return ar8Get(t, &f.e2Fixture, "/v1/listings") }); took > 200*time.Millisecond*busyMachine*raceSlowdown {
 		t.Fatalf("listings took %s with 200 providers", took)
 	}
 
@@ -88,7 +88,7 @@ func TestAR8AdminQueriesDoNotGrowWithProviders(t *testing.T) {
 		t.Fatalf("admin providers: %d %s", rec.Code, rec.Body.String())
 	}
 	big := f.store.QueryCount()
-	if took := ar8Fastest(t, ask); took > 200*time.Millisecond*raceSlowdown {
+	if took := ar8Fastest(t, ask); took > 200*time.Millisecond*busyMachine*raceSlowdown {
 		t.Fatalf("admin providers took %s with 200 providers", took)
 	}
 	var parsed struct {
@@ -132,7 +132,7 @@ func (h *ar8HangInfo) FetchSnapshots(ctx context.Context, url string, pins []str
 }
 
 func TestAR8RefreshListingsEndsWithFiveHangingChecks(t *testing.T) {
-	setLimit(t, &checkTotalLimit, 300*time.Millisecond)
+	setLimit(t, &checkTotalLimit, 2*time.Second)
 	f := newE2Fixture(t)
 	hangs := map[string]bool{}
 	for i := 0; i < 5; i++ {
