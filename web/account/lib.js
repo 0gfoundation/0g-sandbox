@@ -272,6 +272,8 @@ export function errorSentence({ status, json, address } = {}) {
       case 'key_unusable':
       case 'key_not_usable': return 'This key cannot be used for sandboxes. It has expired, was revoked, or lacks the permission; look at it in your 0G Account.';
       case 'ordered_by_app': return `This sandbox belongs to ${json.app_id ?? 'an app'}. Start it there.`;
+      case 'start_under_way': return 'It is being started already. Look again in a moment.';
+      case 'stopped_since': return 'It was stopped after you asked for the start, so it was not started. Start it again if you want it to run.';
       case 'insufficient_balance': return `Not enough money left: the first ten minutes need ${money(json.needed_micros)} and ${money(json.left_micros)} is left.`;
       case 'no_provider': {
         const parts = [];

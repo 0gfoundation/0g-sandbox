@@ -289,6 +289,14 @@ func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start boo
 		return nil, nil, nil, false
 	}
 	ctx, id := r.Context(), r.PathValue("id")
+	var stops map[string]int64
+	if start {
+		var err error // read first: who pays can take seconds to say
+		if stops, err = b.Store.StopPresses(ctx, id); err != nil {
+			internalError().write(w)
+			return nil, nil, nil, false
+		}
+	}
 	order, err := b.Store.FindOrderByOrderer(ctx, caller, id)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		internalError().write(w)
@@ -322,6 +330,7 @@ func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start boo
 		refused.write(w)
 		return nil, nil, nil, false
 	}
+	uc.stops = stops
 	body, ok := b.holdUserBody(w, r, m, userBodyLimit)
 	if !ok {
 		return nil, nil, nil, false

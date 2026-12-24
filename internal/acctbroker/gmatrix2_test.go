@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -54,6 +55,8 @@ func TestGMatrixWhoPaysTheChargeOfTheNextPass(t *testing.T) {
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	o := orders[len(orders)-1]
+	ordered := f.br.Now()
+	f.br.Now = func() time.Time { return ordered.Add(time.Minute) }
 	rep := map[string]any{
 		"window_start": f.br.Now().Unix() - 60,
 		"window_end":   f.br.Now().Unix(),

@@ -66,22 +66,23 @@ func q1WantNothingStored(t *testing.T, store *SQLiteStore, gw *b9Gateway) {
 	}
 }
 
-func TestQ1HangupDuringPlacementLeavesNothing(t *testing.T) {
+func TestQ1HangupDuringPlacementLeavesAnOpenOrder(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	gw := &b9Gateway{}
-	gw.script = func(c b9Call) (int, []byte, error) {
-		t.Errorf("the provider was asked anyway: %v", c)
-		return 0, nil, nil
+	gw.script = func(b9Call) (int, []byte, error) {
+		return 200, []byte(`{"id":"sbx-1","cpu":2,"memory":4,"disk":10}`), nil
 	}
 	f.br.ProviderGateway = gw
 	ctx, cancel := context.WithCancel(context.Background())
 	f.br.Store = q1HangupStore{Store: f.store, before: cancel}
-	code, body := q1CallCtx(t, f, ctx, http.MethodPost, "/api/sandbox", createBody(f, nil))
-	if code != http.StatusInternalServerError {
+	if code, body := q1CallCtx(t, f, ctx, http.MethodPost, "/api/sandbox", createBody(f, nil)); code != http.StatusOK {
 		t.Fatalf("code = %d body %s", code, body)
 	}
-	q1WantNothingStored(t, f.store, gw)
+	orders, err := f.store.ListOrdersByAccount(context.Background(), "acc-1")
+	if err != nil || len(orders) != 1 || orders[0].State != OrderOpen || orders[0].SandboxID != "sbx-1" || gw.callCount() != 1 {
+		t.Fatalf("%d calls, orders %+v %v", gw.callCount(), orders, err)
+	}
 }
 
 func TestQ1ThirdInsertFailureLeavesNothing(t *testing.T) {

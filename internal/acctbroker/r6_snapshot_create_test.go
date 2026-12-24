@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func r6SetSnaps(t *testing.T, p *fakeProviderServer, raw string) {
@@ -274,8 +275,8 @@ func TestR6UsageChecksUseAdvertisedSize(t *testing.T) {
 	if len(orders) != 1 {
 		t.Fatalf("orders = %+v", orders)
 	}
-	now := f.br.Now().Unix()
-	windowStart := now - 60
+	windowStart := f.br.Now().Unix()
+	f.br.Now = func() time.Time { return time.Unix(windowStart+60, 0) }
 	report := map[string]any{"window_start": windowStart, "window_end": windowStart + 60,
 		"items": []map[string]any{{"sandbox_id": orders[0].SandboxID, "order_id": orders[0].ID,
 			"account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,

@@ -110,8 +110,9 @@ func stopTestFixture(t *testing.T) *userFixture {
 
 func TestStopCountsWhenProviderUnreachable(t *testing.T) {
 	f := stopTestFixture(t)
-	clock := setStopClock(f, stopTestT0)
+	clock := setStopClock(f, stopTestT0-60)
 	sbx, ord := stopTestCreate(t, f)
+	clock.Store(stopTestT0)
 	rec := &stopAlerter{}
 	f.br.SetAlerter(rec)
 	f.srv1.Close()

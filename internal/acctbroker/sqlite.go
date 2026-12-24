@@ -24,6 +24,7 @@ var (
 	ErrBackwardState   = errors.New("acctbroker: order state moves only forward")
 	ErrNotFound        = errors.New("acctbroker: not found")
 	ErrNoGrant         = errors.New("acctbroker: no live grant allows this")
+	ErrStoppedSince    = errors.New("acctbroker: a stop came in after this start")
 )
 
 type SandboxTakenError struct{ OrderID string }
@@ -572,6 +573,7 @@ var migrations = []string{
 		ended_at INTEGER NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS order_stops_of_order ON order_stops(order_id, ended_at)`,
+	`ALTER TABLE orders ADD COLUMN stop_presses INTEGER NOT NULL DEFAULT 0`,
 }
 
 var entryListingColumns = []string{
@@ -1280,7 +1282,7 @@ func (s *SQLiteStore) eachListing(ctx context.Context, cols string, visit func(L
 	return rows.Err()
 }
 
-const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at,ordered_by,ordered_by_app,for_key,stop_asked_at,stop_confirmed_at,stop_reason`
+const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at,ordered_by,ordered_by_app,for_key,stop_asked_at,stop_confirmed_at,stop_reason,stop_presses`
 
 func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 	o := &Order{}
@@ -1288,7 +1290,7 @@ func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 		&o.CPU, &o.MemGB, &o.DiskGB,
 		&o.Rate.CPUKSecMicros, &o.Rate.MemGBKSecMicros, &o.Rate.DiskGBKMinMicros,
 		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount, &o.StartedAt,
-		&o.OrderedBy, &o.OrderedByApp, &o.ForKey, &o.StopAskedAt, &o.StopConfirmedAt, &o.StopReason)
+		&o.OrderedBy, &o.OrderedByApp, &o.ForKey, &o.StopAskedAt, &o.StopConfirmedAt, &o.StopReason, &o.StopPresses)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -1455,11 +1457,31 @@ func (s *SQLiteStore) SetOrderOpen(ctx context.Context, id string, sandboxID str
 	return nil
 }
 
+// StopPresses says for each open order of a sandbox how often a stop was asked for.
+func (s *SQLiteStore) StopPresses(ctx context.Context, sandboxID string) (map[string]int64, error) {
+	rows, err := s.query(ctx, `SELECT id, stop_presses FROM orders WHERE sandbox_id=? AND sandbox_id!='' AND state=?`, sandboxID, string(OrderOpen))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
 // StartOrder writes a start down and returns the order as it found it, nil when
 // it is not open. byItsApp: the app that placed the order starts it, through the
-// grant of the key it ordered for.
-func (s *SQLiteStore) StartOrder(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict, byItsApp bool) (before *Order, err error) {
-	now := tv.RefreshedAt
+// grant of the key it ordered for. stopPresses is what StopPresses said when the
+// start came in: ErrStoppedSince when a stop has come in after it.
+func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, byItsApp bool, stopPresses int64) (before *Order, err error) {
+	now := payer.RefreshedAt
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -1478,6 +1500,9 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID, principalID, keyI
 			return nil, err
 		}
 	}
+	if stopInForce(before) && before.StopPresses != stopPresses {
+		return nil, ErrStoppedSince
+	}
 	if from := stopCountsFrom(before); stopInForce(before) && from < now {
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO order_stops(order_id,counts_from,ended_at) VALUES (?,?,?)`, orderID, from, now); err != nil {
@@ -1487,24 +1512,27 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID, principalID, keyI
 	s.queries.Add(2)
 	if _, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, started_at=?, updated_at=?,
 		stop_asked_at=0, stop_confirmed_at=0, stop_reason='' WHERE id=?`,
-		principalID, keyID, now, now, orderID); err != nil {
+		payer.PrincipalID, payer.KeyID, now, now, orderID); err != nil {
 		return nil, wrapUnique(err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
 		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
 		serve=excluded.serve, reason=excluded.reason, refreshed_at=excluded.refreshed_at`,
-		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.RefreshedAt); err != nil {
+		payer.AccountID, payer.PrincipalID, payer.KeyID, boolInt(payer.Serve), payer.Reason, payer.RefreshedAt); err != nil {
 		return nil, err
 	}
 	return before, tx.Commit()
 }
 
 // UndoStart puts the order back as a refused start found it. The stop that the
-// start had ended is in force again from its first moment; one that was asked for
-// while the start was under way stays when there was none before.
+// start had ended is in force again; one that was asked for while the start was
+// under way stays when there was none before. With a stop in force this start
+// stays the last one: no report was answered "stop" while it was under way, so
+// what ran meanwhile is not free.
 func (s *SQLiteStore) UndoStart(ctx context.Context, before *Order, now int64) error {
-	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?2, key_id=?3, started_at=?4, updated_at=?5,
+	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?2, key_id=?3, updated_at=?5,
+		started_at=CASE WHEN ?6>0 OR stop_asked_at>0 THEN started_at ELSE ?4 END,
 		stop_asked_at=CASE WHEN ?6>0 THEN ?6 ELSE stop_asked_at END,
 		stop_confirmed_at=CASE WHEN ?7>0 THEN ?7 ELSE stop_confirmed_at END,
 		stop_reason=CASE WHEN stop_reason='' THEN ?8 ELSE stop_reason END
@@ -1522,8 +1550,11 @@ func (s *SQLiteStore) AskStop(ctx context.Context, orderID string, now int64) (n
 	}
 	defer tx.Rollback()
 	s.queries.Add(2)
-	if _, err := tx.ExecContext(ctx, `UPDATE orders SET stop_asked_at=?, stop_confirmed_at=0, stop_count=stop_count+1, updated_at=?
-		WHERE id=? AND state=? AND stop_asked_at=0`, now, now, orderID, string(OrderOpen)); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET stop_presses=stop_presses+1, updated_at=?1,
+		stop_count=stop_count+(stop_asked_at=0),
+		stop_confirmed_at=CASE WHEN stop_asked_at=0 THEN 0 ELSE stop_confirmed_at END,
+		stop_asked_at=CASE WHEN stop_asked_at=0 THEN ?1 ELSE stop_asked_at END
+		WHERE id=?2 AND state=?3`, now, orderID, string(OrderOpen)); err != nil {
 		return 0, err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT stop_count FROM orders WHERE id=?`, orderID).Scan(&nth); err != nil {
@@ -2497,49 +2528,37 @@ type windowRow struct {
 
 func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error) {
 	s.queries.Add(1)
-	placeholders := " AND 0"
-	args := []any{providerAppID}
-	orderIDArgs := []any{}
-	sandboxPlaceholders := " AND 0"
-	sandboxArgs := []any{}
-	if len(sandboxIDs) > 0 {
-		ph := make([]string, len(sandboxIDs))
-		for i, id := range sandboxIDs {
-			ph[i] = "?"
-			sandboxArgs = append(sandboxArgs, id)
-		}
-		sandboxPlaceholders = " AND sandbox_id IN (" + strings.Join(ph, ",") + ")"
+	// One value each, however long the report: a statement takes 32766 at most.
+	orders, err := json.Marshal(orderIDs)
+	if err != nil {
+		return nil, err
 	}
-	if len(orderIDs) > 0 {
-		ph := make([]string, len(orderIDs))
-		for i, id := range orderIDs {
-			ph[i] = "?"
-			args = append(args, id)
-			orderIDArgs = append(orderIDArgs, id)
-		}
-		placeholders = " AND id IN (" + strings.Join(ph, ",") + ")"
+	sandboxes, err := json.Marshal(sandboxIDs)
+	if err != nil {
+		return nil, err
 	}
-	query := `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_confirmed_at,started_at,stop_asked_at,stop_reason FROM orders WHERE provider_app_id=?` + placeholders + `
-UNION ALL SELECT 2, sandbox_id, window_start, item_json, answer_json, account_items, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0 FROM usage_windows WHERE provider_app_id=? AND window_start=?
-UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0 FROM triple_verdicts tv WHERE (tv.account_id, tv.principal_id, tv.key_id) IN (SELECT account_id, principal_id, key_id FROM orders WHERE provider_app_id=?` + placeholders + `)
-UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0 FROM listings WHERE app_id=?
-UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0 FROM key_states WHERE usable=0 AND key_id IN (SELECT key_id FROM orders WHERE provider_app_id=?` + placeholders + `)
-UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0 FROM usage_windows WHERE provider_app_id=?` + sandboxPlaceholders + ` AND item_closed=1
-UNION ALL SELECT 7, order_id, counts_from, ended_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0 FROM order_stops WHERE ended_at>? AND counts_from<?` + strings.ReplaceAll(placeholders, " id ", " order_id ")
-	args = append(args, providerAppID, windowStart, providerAppID)
-	args = append(args, orderIDArgs...)
-	args = append(args, providerAppID, providerAppID)
-	args = append(args, orderIDArgs...)
-	args = append(args, providerAppID)
-	args = append(args, sandboxArgs...)
-	args = append(args, windowStart, windowStart+60)
-	args = append(args, orderIDArgs...)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT 1 AS tag, id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_confirmed_at,started_at,stop_asked_at,stop_reason
+	FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3))
+UNION ALL SELECT 2, sandbox_id, window_start, item_json, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+	FROM usage_windows WHERE provider_app_id=?1 AND window_start=?2
+UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+	FROM triple_verdicts tv WHERE (tv.account_id, tv.principal_id, tv.key_id) IN
+		(SELECT account_id, principal_id, key_id FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3)))
+UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+	FROM listings WHERE app_id=?1
+UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+	FROM key_states WHERE usable=0 AND key_id IN (SELECT key_id FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3)))
+UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+	FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id IN (SELECT value FROM json_each(?4)) AND item_closed=1
+UNION ALL SELECT 7, order_id, counts_from, ended_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+	FROM order_stops WHERE order_id IN (SELECT value FROM json_each(?3)) AND ended_at>?2 AND counts_from<?2+60`,
+		providerAppID, windowStart, string(orders), string(sandboxes))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	snap := &snapshot{windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{}, keyUnusable: map[string]bool{}, closedAccepted: map[string]bool{}, stops: map[string][]timeSpan{}}
+	snap := &snapshot{orders: map[string]*Order{}, windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{},
+		keyUnusable: map[string]bool{}, closedAccepted: map[string]bool{}, stops: map[string][]timeSpan{}}
 	for rows.Next() {
 		var tag int64
 		var pad [21]any
@@ -2553,7 +2572,7 @@ UNION ALL SELECT 7, order_id, counts_from, ended_at, NULL,NULL,NULL,NULL,NULL,NU
 		}
 		switch tag {
 		case 1:
-			o := Order{}
+			o := &Order{}
 			o.ID = anyToString(pad[0])
 			o.ProviderAppID = anyToString(pad[1])
 			o.SandboxID = anyToString(pad[2])
@@ -2575,12 +2594,10 @@ UNION ALL SELECT 7, order_id, counts_from, ended_at, NULL,NULL,NULL,NULL,NULL,NU
 			o.StartedAt = anyToInt(pad[18])
 			o.StopAskedAt = anyToInt(pad[19])
 			o.StopReason = anyToString(pad[20])
-			snap.orders = append(snap.orders, o)
+			snap.orders[o.ID] = o
 		case 2:
 			w := StoredWindow{SandboxID: anyToString(pad[0]), WindowStart: anyToInt(pad[1])}
 			w.ItemJSON = []byte(anyToString(pad[2]))
-			w.AnswerJSON = []byte(anyToString(pad[3]))
-			w.AccountItems = []byte(anyToString(pad[4]))
 			snap.windows[w.SandboxID] = w
 		case 3:
 			key := [3]string{anyToString(pad[0]), anyToString(pad[1]), anyToString(pad[2])}
@@ -2674,35 +2691,9 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 	if err := s.capStopRunWindows(ctx, tx, providerAppID, rowsIn); err != nil {
 		return nil, err
 	}
-	values := make([]string, 0, len(rowsIn))
-	args := make([]any, 0, len(rowsIn)*11)
-	for _, r := range rowsIn {
-		values = append(values, "(?,?,?,?,?,?,?,?,?,?,?)")
-		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems,
-			boolInt(r.AnsweredStop), r.RunSecs, boolInt(r.StopCapped), boolInt(r.ItemClosed), r.ReceivedAt)
-	}
-	stmtW := `INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,stop_capped,item_closed,received_at)
-		VALUES ` + strings.Join(values, ",")
-	s.queries.Add(1)
-	if _, err := tx.ExecContext(ctx, stmtW, args...); err != nil {
-		return nil, wrapUnique(err)
-	}
-	oValues := make([]string, 0, len(rowsIn))
-	oArgs := make([]any, 0, len(rowsIn)*5)
-	for _, r := range rowsIn {
-		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" || string(r.AccountItems) == "null" {
-			continue
-		}
-		oValues = append(oValues, "(?,?,?,?,?,strftime('%s','now'))")
-		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountID, r.AccountItems)
-	}
-	if len(oValues) > 0 {
-		stmtO := `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
-			VALUES ` + strings.Join(oValues, ",")
-		s.queries.Add(1)
-		if _, err := tx.ExecContext(ctx, stmtO, oArgs...); err != nil {
-			return nil, wrapUnique(err)
+	for part := range slices.Chunk(rowsIn, 1000) {
+		if err := s.insertWindowsTx(ctx, tx, providerAppID, part); err != nil {
+			return nil, err
 		}
 	}
 	if err := s.addSpendOfReport(ctx, tx, providerAppID, rowsIn); err != nil {
@@ -2712,6 +2703,38 @@ func (s *SQLiteStore) InsertUsageWindowsBatch(ctx context.Context, providerAppID
 		return nil, err
 	}
 	return rowsIn, nil
+}
+
+// insertWindowsTx writes some of a report's minutes and what the account is told
+// of them: a statement takes 32766 values at most, and the more the slower.
+func (s *SQLiteStore) insertWindowsTx(ctx context.Context, tx *sql.Tx, providerAppID string, rows []windowRow) error {
+	values := make([]string, 0, len(rows))
+	args := make([]any, 0, len(rows)*11)
+	oValues := make([]string, 0, len(rows))
+	oArgs := make([]any, 0, len(rows)*5)
+	for _, r := range rows {
+		values = append(values, "(?,?,?,?,?,?,?,?,?,?,?)")
+		args = append(args, providerAppID, r.SandboxID, r.WindowStart, r.ItemJSON, r.AnswerJSON, r.AccountItems,
+			boolInt(r.AnsweredStop), r.RunSecs, boolInt(r.StopCapped), boolInt(r.ItemClosed), r.ReceivedAt)
+		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" || string(r.AccountItems) == "null" {
+			continue
+		}
+		oValues = append(oValues, "(?,?,?,?,?,strftime('%s','now'))")
+		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountID, r.AccountItems)
+	}
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,answered_stop,run_secs,stop_capped,item_closed,received_at)
+		VALUES `+strings.Join(values, ","), args...); err != nil {
+		return wrapUnique(err)
+	}
+	if len(oValues) == 0 {
+		return nil
+	}
+	s.queries.Add(1)
+	_, err := tx.ExecContext(ctx, `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
+		VALUES `+strings.Join(oValues, ","), oArgs...)
+	return wrapUnique(err)
 }
 
 func (s *SQLiteStore) addSpendOfReport(ctx context.Context, tx *sql.Tx, providerAppID string, rows []windowRow) error {

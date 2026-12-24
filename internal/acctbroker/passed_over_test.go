@@ -85,18 +85,6 @@ func TestAProviderThatLeftACreateUnansweredIsTriedLast(t *testing.T) {
 	}
 }
 
-func TestAUserWhoHangsUpDoesNotMoveAProviderToTheEnd(t *testing.T) {
-	f := newUserFixture(t)
-	f.addListings()
-	ctx, hangUp := context.WithCancel(context.Background())
-	f.answerWith(providerAnswers{"prov-1": func(context.Context) (int, string, error) { hangUp(); return 0, "", ErrRequestUnanswered }})
-	f.br.handleCreate(ctx, &userContext{address: f.addr, key: f.accounts.keys[f.addr], arrived: f.br.Now()}, createBody(f, nil))
-	asked := f.answerWith(providerAnswers{"prov-1": made("sbx-c")})
-	if rec := f.create(t, nil); rec.Code != http.StatusOK || (*asked)[0] != "prov-1" {
-		t.Fatalf("create = %d %s after %v, want the cheapest provider first", rec.Code, rec.Body, *asked)
-	}
-}
-
 func TestARouteThatIsNotOfferedSaysSo(t *testing.T) {
 	f := newUserFixture(t)
 	for _, path := range []string{"/api/toolbox", "/api/sandbox/sbx-1/labels"} {

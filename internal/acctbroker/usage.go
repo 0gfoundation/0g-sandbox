@@ -19,11 +19,9 @@ import (
 )
 
 type StoredWindow struct {
-	SandboxID    string
-	WindowStart  int64
-	ItemJSON     []byte
-	AnswerJSON   []byte
-	AccountItems []byte
+	SandboxID   string
+	WindowStart int64
+	ItemJSON    []byte
 }
 
 type storedTriple struct {
@@ -37,7 +35,7 @@ const windowGraceSecs = 120
 const reportMaxAge = 6*time.Hour + 10*time.Minute
 
 type snapshot struct {
-	orders         []Order
+	orders         map[string]*Order // by id
 	windows        map[string]StoredWindow
 	triples        map[[3]string]storedTriple
 	keyUnusable    map[string]bool
@@ -51,59 +49,70 @@ func eventID(providerAppID, sandboxID, sku string, windowStart int64) string {
 	return hex.EncodeToString(h[:])
 }
 
-func (w StoredWindow) Answer() ItemAnswer {
-	var a ItemAnswer
-	json.Unmarshal(w.AnswerJSON, &a)
-	return a
-}
-
 func (b *Broker) queueLeftoverDelete(ctx context.Context, snap *snapshot, providerAppID string, item *UsageItem, now int64, capAlerted map[string]bool) {
 	if item.OrderID == "" || item.SandboxID == "" || !validSandboxID(item.SandboxID) {
 		return
 	}
-	for j := range snap.orders {
-		o := &snap.orders[j]
-		if o.ID != item.OrderID || o.ProviderAppID != providerAppID || o.AccountID != item.AccountID || o.State != OrderAbandoned {
-			continue
-		}
-		queued, err := b.Store.ProviderDeletesQueuedForOrder(ctx, o.ID)
-		if err != nil {
-			zap.L().Warn("could not count the deletes queued for a leftover order",
-				zap.String("order", o.ID), zap.Error(err))
-			return
-		}
-		if queued >= maxLeftoverDeletes {
-			if !capAlerted[o.ID] {
-				capAlerted[o.ID] = true
-				b.alertWarn(alert.KindLeftoverDeleteCap, "a report named more leftover sandboxes for one order than the broker queues",
-					map[string]any{"order": o.ID, "provider": providerAppID, "queued": queued})
-			}
-			return
-		}
-		payload, err := json.Marshal(map[string]any{
-			"account_id":   o.AccountID,
-			"principal_id": o.PrincipalID,
-			"key_id":       o.KeyID,
-		})
-		if err != nil {
-			return
-		}
-		if err := b.Store.EnqueueProviderDelete(ctx, o.ID, providerAppID, item.SandboxID, payload, now); err != nil {
-			zap.L().Warn("could not queue the delete of a leftover sandbox",
-				zap.String("order", o.ID), zap.String("sandbox", item.SandboxID), zap.Error(err))
+	o := snap.orders[item.OrderID]
+	if o == nil || o.ProviderAppID != providerAppID || o.AccountID != item.AccountID || o.State != OrderAbandoned {
+		return
+	}
+	queued, err := b.Store.ProviderDeletesQueuedForOrder(ctx, o.ID)
+	if err != nil {
+		zap.L().Warn("could not count the deletes queued for a leftover order",
+			zap.String("order", o.ID), zap.Error(err))
+		return
+	}
+	if queued >= maxLeftoverDeletes {
+		if !capAlerted[o.ID] {
+			capAlerted[o.ID] = true
+			b.alertWarn(alert.KindLeftoverDeleteCap, "a report named more leftover sandboxes for one order than the broker queues",
+				map[string]any{"order": o.ID, "provider": providerAppID, "queued": queued})
 		}
 		return
+	}
+	payload, err := json.Marshal(map[string]any{
+		"account_id":   o.AccountID,
+		"principal_id": o.PrincipalID,
+		"key_id":       o.KeyID,
+	})
+	if err != nil {
+		return
+	}
+	if err := b.Store.EnqueueProviderDelete(ctx, o.ID, providerAppID, item.SandboxID, payload, now); err != nil {
+		zap.L().Warn("could not queue the delete of a leftover sandbox",
+			zap.String("order", o.ID), zap.String("sandbox", item.SandboxID), zap.Error(err))
 	}
 }
 
 func findOrder(snap *snapshot, providerAppID string, item *UsageItem) *Order {
-	for j := range snap.orders {
-		o := &snap.orders[j]
-		if o.SandboxID == item.SandboxID && o.ProviderAppID == providerAppID && o.ID == item.OrderID && o.AccountID == item.AccountID {
-			return o
-		}
+	o := snap.orders[item.OrderID]
+	if o == nil || o.SandboxID != item.SandboxID || o.ProviderAppID != providerAppID || o.AccountID != item.AccountID {
+		return nil
 	}
-	return nil
+	return o
+}
+
+// judge is what the provider has to do with a sandbox as things stand now, and
+// whether the minute that it reports is one to bill.
+func (b *Broker) judge(snap *snapshot, order *Order, item *UsageItem, windowStart, now int64) (answer ItemAnswer, billable bool) {
+	stop := func(reason string) (ItemAnswer, bool) { return ItemAnswer{Verdict: "stop", Reason: reason}, false }
+	_, again := snap.windows[item.SandboxID]
+	switch {
+	case order == nil || order.SandboxID == "" || order.CreatedAt > windowStart+60+windowGraceSecs:
+		return stop("unknown_order")
+	case order.State == OrderAbandoned || order.State == OrderPlacing ||
+		order.ClosedAt > 0 && (snap.closedAccepted[item.SandboxID] && !again || windowStart > order.ClosedAt+windowGraceSecs):
+		return stop("order_closed")
+	case order.CPU != item.CPU || order.MemGB != item.MemGB || order.DiskGB != item.DiskGB,
+		item.RunSecs < 0 || item.RunSecs > 60, !rateInRange(&order.Rate):
+		return stop("spec_mismatch")
+	}
+	answer = b.tripleAnswer(snap, order, now)
+	if stopInForce(order) && answer.Verdict == "continue" && item.RunSecs > 0 {
+		answer = ItemAnswer{Verdict: "stop", Reason: "stop_asked"}
+	}
+	return answer, true
 }
 
 func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []byte) (int, []byte, map[string]ItemAnswer, []AccountItem, error) {
@@ -164,8 +173,11 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		if err != nil {
 			return http.StatusInternalServerError, nil, nil, nil, err
 		}
+		order := findOrder(snap, providerAppID, &item)
+		answer, billable := b.judge(snap, order, &item, report.WindowStart, now)
+		answers[item.SandboxID] = answer
 		if stored, ok := snap.windows[item.SandboxID]; ok {
-			answers[item.SandboxID] = stored.Answer()
+			// Billed once, and answered as things stand now: what was started since must not be stopped.
 			if string(stored.ItemJSON) != string(itemJSON) {
 				b.alertWarn(alert.KindIdempotencyConflict, "usage idempotency conflict: different numbers for the same window",
 					map[string]any{"provider": providerAppID, "sandbox": item.SandboxID,
@@ -176,44 +188,20 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			}
 			continue
 		}
-		order := findOrder(snap, providerAppID, &item)
-		answer := ItemAnswer{Verdict: "continue"}
-		billable := false
-		switch {
-		case order == nil || order.SandboxID == "" || item.SandboxID == "" || order.CreatedAt > report.WindowEnd+windowGraceSecs:
-			answer = ItemAnswer{Verdict: "stop", Reason: "unknown_order"}
+		if answer.Reason == "unknown_order" {
 			b.queueLeftoverDelete(ctx, snap, providerAppID, &item, now, capAlerted)
-		case (order.State == OrderAbandoned || order.State == OrderPlacing) ||
-			(order.ClosedAt > 0 && (snap.closedAccepted[item.SandboxID] ||
-				report.WindowStart > order.ClosedAt+windowGraceSecs)):
-			answer = ItemAnswer{Verdict: "stop", Reason: "order_closed"}
-		case order.CPU != item.CPU || order.MemGB != item.MemGB || order.DiskGB != item.DiskGB:
-			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
-		case item.RunSecs < 0 || item.RunSecs > 60:
-			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
-		case !rateInRange(&order.Rate):
-			answer = ItemAnswer{Verdict: "stop", Reason: "spec_mismatch"}
-		default:
-			billable = true
 		}
 		var items []AccountItem
-		if billable && order != nil {
-			answer = b.tripleAnswer(snap, order, now)
+		newReason := ""
+		if billable {
 			billedItem := item
 			billedItem.RunSecs = min(item.RunSecs, 60-notCharged(order, snap.stops[order.ID], report.WindowStart))
 			items = b.accountItems(providerAppID, order, &billedItem, report.WindowStart, report.WindowEnd)
-		}
-		newReason := ""
-		if billable && order != nil {
-			if stopInForce(order) && answer.Verdict == "continue" && item.RunSecs > 0 {
-				answer = ItemAnswer{Verdict: "stop", Reason: "stop_asked"}
-			}
 			if answer.Verdict == "stop" && answer.Reason != "" && answer.Reason != order.StopReason &&
 				report.WindowStart >= max(order.StartedAt, order.CreatedAt)-60 {
 				newReason = answer.Reason
 			}
 		}
-		answers[item.SandboxID] = answer
 		ansJSON, _ := json.Marshal(answer)
 		itemsJSON, _ := json.Marshal(items)
 		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
@@ -221,16 +209,16 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			StopReasonOrderID: orderIDIf(order, newReason), StopReason: newReason}
 		if answer.Verdict == "stop" {
 			row.AnsweredStop = true
-			if billable && order != nil {
+			if billable {
 				row.StopOrderID = order.ID
 			}
 		}
-		if item.Closed && billable && order != nil && order.State == OrderOpen {
-			row.CloseOrderID = order.ID
-			row.CloseAt = report.WindowEnd
-		}
-		if item.Closed && billable && order != nil {
+		if item.Closed && billable {
 			row.ItemClosed = true
+			if order.State == OrderOpen {
+				row.CloseOrderID = order.ID
+				row.CloseAt = report.WindowEnd
+			}
 		}
 		newWindows = append(newWindows, row)
 	}
@@ -267,10 +255,11 @@ func orderAccount(o *Order) string {
 	return o.AccountID
 }
 
-// notCharged is how many seconds of a window its stops, those that a start has
-// ended and the one in force, and its close keep off the bill.
+// notCharged is how many seconds of a window are off the bill: those before the
+// create, and those that its stops, the ones that a start has ended and the one
+// in force, and its close keep off it.
 func notCharged(o *Order, endedStops []timeSpan, windowStart int64) int64 {
-	spans := slices.Clone(endedStops)
+	spans := append(slices.Clone(endedStops), timeSpan{0, o.CreatedAt})
 	if stopInForce(o) {
 		spans = append(spans, timeSpan{stopCountsFrom(o), math.MaxInt64})
 	}

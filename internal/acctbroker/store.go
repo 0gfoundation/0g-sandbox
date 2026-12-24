@@ -160,6 +160,7 @@ type Order struct {
 	StopAskedAt     int64 // 0 while no stop is in force
 	StopConfirmedAt int64 // when the stop or the delete was sent that the provider took on, 0 before
 	StopCount       int64 // the stops asked for so far; it tells one from the next
+	StopPresses     int64 // the same with every further press while one was in force
 	StopReason      string
 }
 
@@ -379,7 +380,8 @@ type Store interface {
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
-	StartOrder(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict, byItsApp bool) (before *Order, err error)
+	StopPresses(ctx context.Context, sandboxID string) (map[string]int64, error)
+	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, byItsApp bool, stopPresses int64) (before *Order, err error)
 	UndoStart(ctx context.Context, before *Order, now int64) error
 	AskStop(ctx context.Context, orderID string, now int64) (nth int64, err error)
 	ConfirmStop(ctx context.Context, orderID string, nth, sentAt int64) error

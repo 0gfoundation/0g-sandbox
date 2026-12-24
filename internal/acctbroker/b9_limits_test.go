@@ -289,15 +289,13 @@ func TestB9UnsentCreateAbandonsAtOnceAndMovesOn(t *testing.T) {
 	}
 }
 
-func TestB9HangUpDuringCreateSettlesAsUnanswered(t *testing.T) {
+func TestB9ACreateWhoseConnectionClosesSettlesAsUnanswered(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	setLimit(t, &createCallLimit, 25*time.Second)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 	gw := &b9Gateway{}
 	gw.script = func(c b9Call) (int, []byte, error) {
-		cancel()
 		return 0, nil, fmt.Errorf("%w: connection closed", ErrRequestUnanswered)
 	}
 	f.br.ProviderGateway = gw

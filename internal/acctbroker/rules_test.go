@@ -1101,7 +1101,7 @@ func TestRuleStopsAndStartsAtOnceLeaveOneClearState(t *testing.T) {
 	f, _, clock := accFixture(t)
 	id := f.accCreate(t)
 	var wg sync.WaitGroup
-	var bad atomic.Int64
+	var bad, gaveWay atomic.Int64
 	for i := 0; i < 24; i++ {
 		verb := "/stop"
 		if i%2 == 0 {
@@ -1111,8 +1111,10 @@ func TestRuleStopsAndStartsAtOnceLeaveOneClearState(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			code, _ := f.call(t, http.MethodPost, "/api/sandbox/"+id+verb, []byte{}, hdr)
-			if code != 200 && code != 202 {
+			switch code, body := f.call(t, http.MethodPost, "/api/sandbox/"+id+verb, []byte{}, hdr); {
+			case code == 409 && verb == "/start" && strings.Contains(string(body), `"stopped_since"`):
+				gaveWay.Add(1)
+			case code != 200 && code != 202:
 				bad.Add(1)
 			}
 		}()
@@ -1121,6 +1123,7 @@ func TestRuleStopsAndStartsAtOnceLeaveOneClearState(t *testing.T) {
 	if bad.Load() != 0 {
 		t.Errorf("%d of 24 requests failed", bad.Load())
 	}
+	t.Logf("%d of 12 starts gave way to a stop that came after them", gaveWay.Load())
 	stopped := f.accEntry(t, id)["stop_asked_at"] != nil
 	clock.to(accT0 + 185)
 	answers, secs, _ := f.accReport(t, accT0+120, map[string]int64{id: 60})

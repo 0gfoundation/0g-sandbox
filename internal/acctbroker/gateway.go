@@ -31,6 +31,8 @@ var (
 	moveOnUntil       = 60 * time.Second
 	slowRefusal       = 20 * time.Second // whoever takes longer to refuse a create is asked last for a while
 	keyLookupLimit    = 5 * time.Second  // for the account service to name a key
+	verdictLimit      = 10 * time.Second // for its verdict on a create or a start
+	startTurnLimit    = 10 * time.Second // for a start to wait for the one of the same sandbox before it
 )
 
 var (

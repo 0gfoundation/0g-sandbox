@@ -26,8 +26,10 @@ func TestS44AProviderWhoseClockIsBehind(t *testing.T) {
 				if behind == 0 && into == 0 {
 					exact = billed
 				}
-				if minute := exact / 5; billed < exact-minute || billed > exact+minute {
-					t.Errorf("billed %d for five minutes, want about %d", billed, exact)
+				// Nothing runs before it was ordered: what the provider's clock is behind, it goes without, once.
+				minute, late := exact/5, exact/300*int64(behind/time.Second)
+				if billed < exact-late-minute || billed > exact+minute {
+					t.Errorf("billed %d for five minutes, want about %d", billed, exact-late)
 				}
 			})
 		}

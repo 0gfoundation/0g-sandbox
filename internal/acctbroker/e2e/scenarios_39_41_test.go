@@ -90,24 +90,31 @@ func TestS40DeleteWhileTheProviderIsAway(t *testing.T) {
 	}
 }
 
-func TestS41UserHangsUpDuringACreate(t *testing.T) {
+func TestS41ACreateStandsWithoutItsClient(t *testing.T) {
 	e := readyEnv(t)
 	s := e.openShop(t, dearRate, "two-", "")
 	release := e.daytonaF.holdCreates()
 	e.hangUp(t, http.MethodPost, "/api/sandbox", `{"snapshot":"snap-1"}`)
 	release()
-	e.waitFor(t, "the sandbox at the provider", func() bool { return e.daytonaF.count() == 1 })
+	e.waitFor(t, "the open order", func() bool { return len(e.openOrders(t)) == 1 })
 	if n := s.daytonaF.createCount(); n != 0 {
 		t.Errorf("the second provider got %d creates, want none", n)
 	}
+	id := e.openOrders(t)[0].SandboxID
 	e.runFor(10 * time.Minute)
-	if n, m, open := e.daytonaF.count(), e.unsettled(t), len(e.openOrders(t)); n != 0 || m != 0 || open != 0 {
-		t.Errorf("%d sandboxes, %d unsettled and %d open orders are left, want none", n, m, open)
+	if n, state := e.daytonaF.count(), e.daytonaF.state(id); n != 1 || state != "started" {
+		t.Errorf("%d sandboxes, the ordered one is %q", n, state)
 	}
-	if billed := startBalance - e.balance(); billed != 0 {
-		t.Errorf("billed %d for a create nobody waited for", billed)
+	minute := appauth.Amount(2*60*1000, e.rate.CPUKSecMicros) + appauth.Amount(4*60*1000, e.rate.MemGBKSecMicros) + appauth.Amount(10*1000, e.rate.DiskGBKMinMicros)
+	if billed := startBalance - e.balance(); billed < 9*minute || billed > 10*minute {
+		t.Errorf("billed %d for ten minutes, a minute costs %d", billed, minute)
 	}
-	e.placedAt(t, `{"snapshot":"snap-1"}`, provApp)
+	if code, out := e.user(t, http.MethodDelete, "/api/sandbox/"+id, ""); code != http.StatusOK && code != http.StatusNoContent {
+		t.Errorf("delete: %d %v", code, out)
+	}
+	if n := e.daytonaF.count(); n != 0 {
+		t.Errorf("%d sandboxes are left", n)
+	}
 }
 
 func (e *env) hangUp(t *testing.T, method, path, body string) {

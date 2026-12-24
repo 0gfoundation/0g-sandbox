@@ -424,3 +424,9 @@ test('a row ordered by an app names its orderer and refuses a start by the key',
   const sentence = errorSentence({ status: 409, json: { error: 'ordered_by_app', app_id: '0g-agentic-id' }, address: '0xAbC' });
   assert.equal(sentence, 'This sandbox belongs to 0g-agentic-id. Start it there.');
 });
+
+test('a start that another word overtook says which', () => {
+  const said = (error) => errorSentence({ status: 409, json: { error }, address: '0xAbC' });
+  assert.equal(said('start_under_way'), 'It is being started already. Look again in a moment.');
+  assert.equal(said('stopped_since'), 'It was stopped after you asked for the start, so it was not started. Start it again if you want it to run.');
+});

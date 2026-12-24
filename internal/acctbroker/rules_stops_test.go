@@ -5,6 +5,7 @@ package acctbroker
 // one plays random lives of a sandbox against a second reading of them.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -177,16 +178,222 @@ func TestRuleStartsThatFailLeaveTheStop(t *testing.T) {
 	if e := f.accEntry(t, id); e["stop_asked_at"] != float64(accT0+150) {
 		t.Errorf("both starts failed and the entry says stop_asked_at %v", e["stop_asked_at"])
 	}
-	if got := f.ranFullMinutes(t, clock, id, 120, 720); got != 30 {
-		t.Errorf("stopped at T0+150 and never started again: %d s of the ten minutes from T0+120 were charged, want 30", got)
+	if got := f.ranFullMinutes(t, clock, id, 120, 720); got != 30+123 {
+		t.Errorf("stopped at T0+150, starts refused at T0+200 and T0+203: %d s of the ten minutes from T0+120 were charged, want 30 and the two minutes from each start", got)
 	}
+}
+
+// While a start is under way no report is answered "stop". What runs meanwhile is
+// charged, also when the provider refuses the start in the end.
+func TestRuleARefusedStartHidesNoRunTime(t *testing.T) {
+	f, g, clock := accFixture(t)
+	id := f.accCreate(t)
+	g.worksBut("/stop", refusesStops)
+	clock.to(accT0 + 1)
+	f.press(t, "stop", id, http.StatusAccepted)
+	var charged int64
+	for m := int64(0); m < 20; m++ {
+		g.worksBut("/start", func(context.Context, string, string, string) (int, string, error) {
+			_, secs, _ := f.accReport(t, accT0+m*60, map[string]int64{id: 60})
+			charged += secs[id]
+			return 400, `{"error":"Sandbox is not in valid state"}`, nil
+		})
+		clock.to(accT0 + m*60 + 65)
+		f.press(t, "start", id, http.StatusBadRequest)
+		if e := f.accEntry(t, id); e["stop_asked_at"] != float64(accT0+1) || e["run_charged_until"] != float64(accT0+m*60+185) {
+			t.Fatalf("refused at T0+%d: the entry says %v %v", m*60+65, e["stop_asked_at"], e["run_charged_until"])
+		}
+	}
+	if charged != 20*60 {
+		t.Errorf("it ran for 20 minutes with a refused start in each, %d s were charged", charged)
+	}
+	if got := f.ranFullMinutes(t, clock, id, 1200, 1560); got != 125 {
+		t.Errorf("the last of these starts was at T0+1205: %d s after T0+1200 were charged, want 125", got)
+	}
+}
+
+func TestRuleARefusedStartAfterAConfirmedStopCostsNothing(t *testing.T) {
+	f, g, clock := accFixture(t)
+	id := f.accCreate(t)
+	clock.to(accT0 + 150)
+	f.press(t, "stop", id, http.StatusOK)
+	g.worksBut("/start", func(context.Context, string, string, string) (int, string, error) {
+		return 503, `{"error":"full"}`, nil
+	})
+	clock.to(accT0 + 200)
+	f.press(t, "start", id, http.StatusServiceUnavailable)
+	if got := f.ranFullMinutes(t, clock, id, 120, 420); got != 30 {
+		t.Errorf("the provider had stopped it at T0+150 and refused to start it at T0+200: %d s from T0+120 on were charged, want 30", got)
+	}
+}
+
+// The last word counts, however long a start had to wait for its turn.
+func TestRuleAStartGivesWayToAStopThatCameAfterIt(t *testing.T) {
+	start := func(f *userFixture, t *testing.T, id string) chan string {
+		answer := make(chan string, 1)
+		go func() {
+			code, body := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/start", nil, nil)
+			answer <- fmt.Sprintf("%d %s", code, body)
+		}()
+		return answer
+	}
+	check := func(f *userFixture, t *testing.T, clock *accClock, id, answer string, asked float64) {
+		t.Helper()
+		if !strings.HasPrefix(answer, `409 {"error":"stopped_since"`) {
+			t.Errorf("the start that came before the stop is answered %s", answer)
+		}
+		if e := f.accEntry(t, id); e["stop_asked_at"] != asked {
+			t.Errorf("the entry says stop_asked_at %v, want %v", e["stop_asked_at"], asked)
+		}
+		if got := f.ranFullMinutes(t, clock, id, 480, 780); got != 0 {
+			t.Errorf("the last word was a stop: %d s after it were charged", got)
+		}
+	}
+	t.Run("the account service was slow", func(t *testing.T) {
+		f, g, clock := accFixture(t)
+		id := f.accCreate(t)
+		clock.to(accT0 + 200)
+		f.press(t, "stop", id, http.StatusOK)
+		waits, goOn := make(chan struct{}), make(chan struct{})
+		quick := f.br.Accounts
+		f.br.Accounts = slowVerdict{quick, func() { close(waits); <-goOn }}
+		clock.to(accT0 + 300)
+		answer := start(f, t, id)
+		<-waits
+		clock.to(accT0 + 305)
+		f.press(t, "stop", id, http.StatusOK)
+		close(goOn)
+		said := <-answer
+		f.br.Accounts = quick
+		if n := g.count("", http.MethodPost, "/start"); n != 0 {
+			t.Errorf("%d starts reached the provider", n)
+		}
+		check(f, t, clock, id, said, float64(accT0+200))
+		f.press(t, "start", id, http.StatusOK)
+	})
+	t.Run("the key took long to name", func(t *testing.T) {
+		f, g, clock := accFixture(t)
+		id := f.accCreate(t)
+		clock.to(accT0 + 200)
+		f.press(t, "stop", id, http.StatusOK)
+		waits, goOn := make(chan struct{}), make(chan struct{})
+		first := true
+		f.accounts.lookupHook = func(address string) (Key, error) {
+			if first {
+				first = false
+				close(waits)
+				<-goOn
+			}
+			return f.accounts.keys[strings.ToLower(address)], nil
+		}
+		answer := start(f, t, id)
+		<-waits
+		f.press(t, "stop", id, http.StatusOK)
+		close(goOn)
+		check(f, t, clock, id, <-answer, float64(accT0+200))
+		if n := g.count("", http.MethodPost, "/start"); n != 0 {
+			t.Errorf("%d starts reached the provider", n)
+		}
+	})
+	t.Run("a start that came after the stop has ended it", func(t *testing.T) {
+		f, g, clock := accFixture(t)
+		id := f.accCreate(t)
+		clock.to(accT0 + 200)
+		waits, goOn := make(chan struct{}), make(chan struct{})
+		first := true
+		f.accounts.lookupHook = func(address string) (Key, error) {
+			if first {
+				first = false
+				close(waits)
+				<-goOn
+			}
+			return f.accounts.keys[strings.ToLower(address)], nil
+		}
+		answer := start(f, t, id)
+		<-waits
+		f.press(t, "stop", id, http.StatusOK)
+		clock.to(accT0 + 210)
+		f.press(t, "start", id, http.StatusOK)
+		close(goOn)
+		if said := <-answer; !strings.HasPrefix(said, "200 ") {
+			t.Errorf("nothing is stopped any more, and the late start is answered %s", said)
+		}
+		if e := f.accEntry(t, id); e["stop_asked_at"] != nil {
+			t.Errorf("the entry says stop_asked_at %v", e["stop_asked_at"])
+		}
+		if n := g.count("", http.MethodPost, "/start"); n != 2 {
+			t.Errorf("%d starts reached the provider, want 2", n)
+		}
+	})
+	t.Run("another start was under way", func(t *testing.T) {
+		f, g, clock := accFixture(t)
+		id := f.accCreate(t)
+		clock.to(accT0 + 200)
+		f.press(t, "stop", id, http.StatusOK)
+		underWay, goOn := make(chan struct{}, 2), make(chan struct{})
+		g.worksBut("/start", func(context.Context, string, string, string) (int, string, error) {
+			underWay <- struct{}{}
+			<-goOn
+			return 200, `{}`, nil
+		})
+		clock.to(accT0 + 300)
+		first := start(f, t, id)
+		<-underWay
+		second := start(f, t, id)
+		time.Sleep(100 * time.Millisecond)
+		clock.to(accT0 + 310)
+		f.press(t, "stop", id, http.StatusOK)
+		close(goOn)
+		if said := <-first; !strings.HasPrefix(said, "200 ") {
+			t.Errorf("the start that was at the provider before the stop is answered %s", said)
+		}
+		check(f, t, clock, id, <-second, float64(accT0+310))
+		if n := g.count("", http.MethodPost, "/start"); n != 1 {
+			t.Errorf("%d starts reached the provider, want the first alone", n)
+		}
+	})
+}
+
+func TestRuleASecondStartWaitsTenSecondsAtMost(t *testing.T) {
+	if startTurnLimit != 10*time.Second {
+		t.Errorf("a start waits %s for the one before it, want 10 s", startTurnLimit)
+	}
+	defer func(old time.Duration) { startTurnLimit = old }(startTurnLimit)
+	startTurnLimit = 150 * time.Millisecond
+	f, g, clock := accFixture(t)
+	id := f.accCreate(t)
+	clock.to(accT0 + 200)
+	f.press(t, "stop", id, http.StatusOK)
+	underWay, goOn := make(chan struct{}, 1), make(chan struct{})
+	g.worksBut("/start", func(context.Context, string, string, string) (int, string, error) {
+		underWay <- struct{}{}
+		<-goOn
+		return 200, `{}`, nil
+	})
+	first := make(chan int, 1)
+	go func() {
+		code, _ := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/start", nil, nil)
+		first <- code
+	}()
+	<-underWay
+	begun := time.Now()
+	code, body := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/start", nil, nil)
+	if took := time.Since(begun); code != http.StatusConflict || !strings.Contains(string(body), `"start_under_way"`) || took > time.Second {
+		t.Errorf("a second start while one hangs at the provider: %d %s after %s", code, body, took)
+	}
+	close(goOn)
+	if code := <-first; code != http.StatusOK {
+		t.Errorf("the first start: %d", code)
+	}
+	f.press(t, "start", id, http.StatusOK)
 }
 
 func TestRuleAStopDuringARefusedStartStays(t *testing.T) {
 	for _, c := range []struct {
 		first      bool // one was in force before
+		confirmed  bool // the provider took on the one that came meanwhile
 		want, cost int64
-	}{{true, 120, 0}, {false, 360, 240}} {
+	}{{true, true, 120, 10}, {false, true, 360, 240}, {false, false, 360, 350}} {
 		f, g, clock := accFixture(t)
 		id := f.accCreate(t)
 		if c.first {
@@ -196,16 +403,21 @@ func TestRuleAStopDuringARefusedStartStays(t *testing.T) {
 		}
 		g.worksBut("/start", func(context.Context, string, string, string) (int, string, error) {
 			clock.to(accT0 + 360)
-			f.press(t, "stop", id, http.StatusOK)
+			if c.confirmed {
+				f.press(t, "stop", id, http.StatusOK)
+			} else {
+				g.worksBut("/stop", refusesStops)
+				f.press(t, "stop", id, http.StatusAccepted)
+			}
 			return 0, "", ErrRequestUnsent
 		})
 		clock.to(accT0 + 350)
 		f.press(t, "start", id, http.StatusBadGateway)
 		if e := f.accEntry(t, id); e["stop_asked_at"] != float64(accT0+c.want) {
-			t.Errorf("one before it %v: the entry says %v, want the stop of T0+%d", c.first, e["stop_asked_at"], c.want)
+			t.Errorf("%+v: the entry says %v, want the stop of T0+%d", c, e["stop_asked_at"], c.want)
 		}
-		if got := f.ranFullMinutes(t, clock, id, 120, 420); got != c.cost {
-			t.Errorf("one before it %v: %d s from T0+120 on were charged, want %d", c.first, got, c.cost)
+		if got := f.ranFullMinutes(t, clock, id, 120, 540); got != c.cost {
+			t.Errorf("%+v: %d s from T0+120 on were charged, want %d", c, got, c.cost)
 		}
 	}
 }
@@ -273,22 +485,21 @@ type storeWithAStop struct {
 	at int64
 }
 
-func (s *storeWithAStop) StartOrder(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict, byItsApp bool) (*Order, error) {
+func (s *storeWithAStop) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, byItsApp bool, stopPresses int64) (*Order, error) {
 	if _, err := s.Store.AskStop(ctx, orderID, s.at); err != nil {
 		return nil, err
 	}
-	return s.Store.StartOrder(ctx, orderID, principalID, keyID, tv, byItsApp)
+	return s.Store.StartOrder(ctx, orderID, payer, byItsApp, stopPresses)
 }
 
-func TestRuleAStopJustBeforeARefusedStartStays(t *testing.T) {
+func TestRuleAStopJustBeforeAStartIsWrittenStays(t *testing.T) {
 	f, g, clock := accFixture(t)
 	id := f.accCreate(t)
 	clock.to(accT0 + 200)
 	f.br.Store = &storeWithAStop{f.store, accT0 + 199}
-	g.worksBut("/start", func(context.Context, string, string, string) (int, string, error) { return 400, `{"error":"no"}`, nil })
-	f.press(t, "start", id, http.StatusBadRequest)
-	if e := f.accEntry(t, id); e["stop_asked_at"] != float64(accT0+199) {
-		t.Errorf("a stop was written, the start after it was refused, and the entry says %v", e["stop_asked_at"])
+	f.press(t, "start", id, http.StatusConflict)
+	if e := f.accEntry(t, id); e["stop_asked_at"] != float64(accT0+199) || g.count("", http.MethodPost, "/start") != 0 {
+		t.Errorf("a stop came in while the start was written: the entry says %v, %d starts were sent", e["stop_asked_at"], g.count("", http.MethodPost, "/start"))
 	}
 }
 
@@ -444,34 +655,85 @@ func TestRuleTheAnswerToAStopThatAStartEndedChangesNothing(t *testing.T) {
 	}
 }
 
-func TestRuleWhoeverLeavesHasStoppedAndDeletedAllTheSame(t *testing.T) {
-	f, _, clock := accFixture(t)
-	stopped, deleted := f.accCreate(t), f.accCreate(t)
+// Whoever signed a request and leaves has asked for it all the same.
+func TestRuleASignedRequestStandsWithoutItsClient(t *testing.T) {
+	f, g, clock := accFixture(t)
+	ids := map[string]string{}
+	for _, verb := range []string{"start", "stop", "archive", "delete"} {
+		ids[verb] = f.accCreate(t)
+	}
+	clock.to(accT0 + 150)
+	f.press(t, "stop", ids["start"], http.StatusOK)
+	f.press(t, "stop", ids["archive"], http.StatusOK)
+	g.forget()
+	const slow = 150 * time.Millisecond
 	f.accounts.lookupHook = func(address string) (Key, error) {
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(slow)
 		return f.accounts.keys[strings.ToLower(address)], nil
 	}
+	g.set(func(ctx context.Context, app, method, path string) (int, string, error) {
+		select {
+		case <-time.After(slow):
+			return g.works(ctx, app, method, path)
+		case <-ctx.Done():
+			return 0, "", ErrRequestUnanswered
+		}
+	})
 	srv := httptest.NewServer(f.br.Handler())
 	defer srv.Close()
-	clock.to(accT0 + 150)
-	inAHurry := &http.Client{Timeout: 80 * time.Millisecond}
-	if _, _, err := f.accOver(t, srv, inAHurry, http.MethodPost, "/api/sandbox/"+stopped+"/stop"); err == nil {
-		t.Fatal("the client was to leave before the answer")
+	clock.to(accT0 + 200)
+	leave := func(method, path string, body []byte) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), slow/2)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, method, srv.URL+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range f.signUserReq(t, method, path, body, f.key) {
+			req.Header.Set(k, v)
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+			t.Fatalf("%s %s: the client was to leave before the answer", method, path)
+		}
 	}
-	if _, _, err := f.accOver(t, srv, inAHurry, http.MethodDelete, "/api/sandbox/"+deleted); err == nil {
-		t.Fatal("the client was to leave before the answer")
+	leave(http.MethodPost, "/api/sandbox", createBody(f, nil))
+	for verb, id := range ids {
+		if verb == "delete" {
+			leave(http.MethodDelete, "/api/sandbox/"+id, []byte{})
+		} else {
+			leave(http.MethodPost, "/api/sandbox/"+id+"/"+verb, []byte{})
+		}
 	}
-	time.Sleep(500 * time.Millisecond)
-	orders, err := f.store.ListOrdersByAccount(context.Background(), "acc-1", OrderOpen, OrderClosed)
-	if err != nil || len(orders) != 2 {
-		t.Fatal(orders, err)
+	time.Sleep(4 * slow)
+	f.accounts.lookupHook = nil
+	orders, err := f.store.ListOrdersByAccount(context.Background(), "acc-1", OrderPlacing, OrderOpen, OrderClosed, OrderAbandoned)
+	if err != nil || len(orders) != 5 {
+		t.Fatalf("%d orders, want the four and the one whose client left: %v", len(orders), err)
 	}
 	for _, o := range orders {
-		if o.SandboxID == stopped && o.StopAskedAt != accT0+150 {
-			t.Errorf("the broker had the signed stop, and the order says stop_asked_at %d", o.StopAskedAt)
-		}
-		if o.SandboxID == deleted && o.State != OrderClosed {
-			t.Errorf("the broker had the signed delete, and the order is %s", o.State)
+		switch o.SandboxID {
+		case ids["start"]:
+			if o.StopAskedAt != 0 || o.StartedAt != accT0+200 || g.count("", http.MethodPost, o.SandboxID+"/start") != 1 {
+				t.Errorf("the start: %+v", o)
+			}
+		case ids["stop"]:
+			if o.StopAskedAt != accT0+200 || o.StopConfirmedAt != accT0+200 {
+				t.Errorf("the stop: %+v", o)
+			}
+		case ids["archive"]:
+			if g.count("", http.MethodPost, o.SandboxID+"/archive") != 1 {
+				t.Error("the archive never reached the provider")
+			}
+		case ids["delete"]:
+			if o.State != OrderClosed || g.count("", http.MethodDelete, o.SandboxID) != 1 {
+				t.Errorf("the delete: %+v", o)
+			}
+		default:
+			if o.State != OrderOpen || o.SandboxID == "" {
+				t.Errorf("the create: %+v", o)
+			}
 		}
 	}
 }
@@ -499,6 +761,40 @@ func TestRuleAnAccountServiceThatHangsHoldsUpNoStopForLong(t *testing.T) {
 	if took := time.Since(begun); took < 500*time.Millisecond || took > 750*time.Millisecond {
 		t.Errorf("a stop at a silent provider after 200 ms for the key was answered after %s, want 600 ms in all", took)
 	}
+}
+
+func TestRuleAnAccountServiceThatHangsHoldsUpNoStartForLong(t *testing.T) {
+	if verdictLimit != 10*time.Second {
+		t.Errorf("the account service has %s for a verdict, want 10 s", verdictLimit)
+	}
+	defer func(old time.Duration) { verdictLimit = old }(verdictLimit)
+	verdictLimit = 150 * time.Millisecond
+	f, g, clock := accFixture(t)
+	id := f.accCreate(t)
+	clock.to(accT0 + 200)
+	f.press(t, "stop", id, http.StatusOK)
+	f.br.Accounts = hangingVerdicts{f.accounts}
+	g.forget()
+	for path, body := range map[string][]byte{"/api/sandbox": createBody(f, nil), "/api/sandbox/" + id + "/start": nil} {
+		begun := time.Now()
+		code, answer := f.call(t, http.MethodPost, path, body, nil)
+		if took := time.Since(begun); code != http.StatusServiceUnavailable || !strings.Contains(string(answer), `"account_unavailable"`) || took > time.Second {
+			t.Errorf("POST %s without a verdict: %d %s after %s", path, code, answer, took)
+		}
+	}
+	if n := len(g.calls); n != 0 {
+		t.Errorf("%d calls reached a provider: %v", n, g.calls)
+	}
+	if e := f.accEntry(t, id); e["stop_asked_at"] != float64(accT0+200) {
+		t.Errorf("the start did not go through, and the entry says stop_asked_at %v", e["stop_asked_at"])
+	}
+}
+
+type hangingVerdicts struct{ AccountClient }
+
+func (hangingVerdicts) Verdict(ctx context.Context, _, _, _ string) (Verdict, error) {
+	<-ctx.Done()
+	return Verdict{}, ctx.Err()
 }
 
 type hangingLookups struct {
@@ -637,7 +933,7 @@ func TestRuleTheSpansOfStopsAreKeptAsLongAsAMinuteMayCome(t *testing.T) {
 
 // lifeOf is a sandbox as contract §5 and §6 have it, second by second.
 type lifeOf struct {
-	start     int64 // the last start that was taken on
+	start     int64 // the last start that was taken on, or refused while a stop was in force
 	asked     int64 // the stop in force, 0 for none
 	closed    int64 // when its delete was asked for, 0 before
 	confirmed int64 // when the stop or the delete was sent that was taken on
@@ -671,11 +967,27 @@ func (l *lifeOf) confirm(now int64, confirmed bool) {
 	}
 }
 
-func (l *lifeOf) startAgain(now int64) {
+func (l *lifeOf) startAgain(now int64, taken bool) {
+	if l.asked == 0 && !taken {
+		return
+	}
 	if l.asked != 0 {
 		l.ended = append(l.ended, [2]int64{l.countsFrom(l.asked), now})
 	}
-	l.start, l.asked, l.confirmed, l.told, l.began = now, 0, 0, 0, nil
+	l.start, l.told, l.began = now, 0, nil
+	if taken {
+		l.asked, l.confirmed = 0, 0
+	}
+}
+
+func (l *lifeOf) answer(run int64) ItemAnswer {
+	switch {
+	case !l.serve:
+		return ItemAnswer{Verdict: "stop", Reason: "no_funds"}
+	case l.asked != 0 && run > 0:
+		return ItemAnswer{Verdict: "stop", Reason: "stop_asked"}
+	}
+	return ItemAnswer{Verdict: "continue"}
 }
 
 func (l *lifeOf) minute(begin, run, now int64) (answer ItemAnswer, charged int64) {
@@ -689,14 +1001,9 @@ func (l *lifeOf) minute(begin, run, now int64) (answer ItemAnswer, charged int64
 		}
 	}
 	charged = min(charged, run)
-	switch {
-	case !l.serve:
-		answer = ItemAnswer{Verdict: "stop", Reason: "no_funds"}
-	case l.asked != 0 && run > 0:
-		answer = ItemAnswer{Verdict: "stop", Reason: "stop_asked"}
-	default:
+	if answer = l.answer(run); answer.Verdict == "continue" {
 		l.told, l.began = 0, nil
-		return ItemAnswer{Verdict: "continue"}, charged
+		return answer, charged
 	}
 	if run > 0 {
 		if l.told != 0 && begin >= l.told {
@@ -744,8 +1051,9 @@ func TestRuleRandomLives(t *testing.T) {
 				capped++
 			}
 			if rnd.Intn(5) == 0 {
-				again, secs, disk := f.accReport(t, next, map[string]int64{id: rnd.Int63n(61)})
-				if again[id] != answers[id] || secs[id] != 0 || disk[id] {
+				run := rnd.Int63n(61)
+				again, secs, disk := f.accReport(t, next, map[string]int64{id: run})
+				if again[id] != life.answer(run) || secs[id] != 0 || disk[id] {
 					t.Fatalf("seed %d: the minute T0+%d again: %+v, %d s and disk %v charged", seed, next-accT0, again[id], secs[id], disk[id])
 				}
 			}
@@ -767,8 +1075,8 @@ func TestRuleRandomLives(t *testing.T) {
 				if !life.serve && code != http.StatusForbidden {
 					t.Fatalf("seed %d: a start without money answered %d", seed, code)
 				}
-				if life.serve && !startRefused(a.status, a.err) {
-					life.startAgain(now)
+				if life.serve {
+					life.startAgain(now, !startRefused(a.status, a.err))
 				}
 				log += fmt.Sprintf(" start@%d/%d", now-accT0, code)
 			case what == 6 && rnd.Intn(3) == 0:

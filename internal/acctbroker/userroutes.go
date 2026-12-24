@@ -84,6 +84,7 @@ type userContext struct {
 	granteeApp string
 	forKey     string
 	arrived    time.Time
+	stops      map[string]int64 // for a start: Store.StopPresses when it came in
 }
 
 func userErrorBody(status int, code string, extra map[string]any) []byte {
@@ -134,6 +135,7 @@ func (b *Broker) holdUserBody(w http.ResponseWriter, r *http.Request, m *walletM
 }
 
 func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
+	r = withoutClient(r)
 	uc, body, ok := b.authenticateUserRoute(w, r, createBodyLimit, "create")
 	if !ok {
 		return
@@ -142,6 +144,12 @@ func (b *Broker) serveCreate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(resp)
+}
+
+// withoutClient is a signed request that does not end when its client leaves. The provider
+// may have it already, and then what it asks for happens all the same.
+func withoutClient(r *http.Request) *http.Request {
+	return r.WithContext(context.WithoutCancel(r.Context()))
 }
 
 const createSizeError = "the create must name a snapshot; size comes from the provider's snapshot and only the optional size selector is accepted"
@@ -280,7 +288,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		return writeJSON(http.StatusBadRequest, map[string]any{"error": "field is not accepted in a create", "field": unknown}), http.StatusBadRequest
 	}
 	req := split.req
-	verdict, err := b.Accounts.Verdict(ctx, uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
+	verdict, err := b.verdictOf(ctx, uc.key)
 	if err != nil {
 		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
 	}
@@ -366,20 +374,17 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		status, respBody, err := b.ProviderGateway.Forward(ctx, &cand.Listing, http.MethodPost, "/api/sandbox", forwardBody, payload)
 		if err != nil {
 			status = 0
-			saveCtx := context.WithoutCancel(ctx)
 			if errors.Is(err, ErrRequestUnsent) {
 				tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: 0})
-				if cerr := b.Store.SetOrderForward(saveCtx, orderID, OrderAbandoned, now); cerr != nil {
+				if cerr := b.Store.SetOrderForward(ctx, orderID, OrderAbandoned, now); cerr != nil {
 					zap.L().Warn("could not abandon the order of an unsent create; the reaper settles it",
 						zap.String("order", orderID), zap.Error(cerr))
 				}
-				b.Store.ReleaseOrderWork(saveCtx, orderID)
+				b.Store.ReleaseOrderWork(ctx, orderID)
 				continue
 			}
-			b.Store.ReleaseOrderWork(saveCtx, orderID)
-			if ctx.Err() == nil {
-				b.tryLast(cand.AppID)
-			}
+			b.Store.ReleaseOrderWork(ctx, orderID)
+			b.tryLast(cand.AppID)
 			return writeJSON(http.StatusGatewayTimeout, map[string]any{
 				"error": "create_unanswered", "provider_app_id": cand.AppID,
 			}), http.StatusGatewayTimeout
@@ -429,11 +434,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				}
 			}
 			if fresh, ferr := b.Store.GetListing(ctx, cand.AppID); ferr != nil || fresh.State != ListingListed {
-				if cerr := b.Store.AbandonPlacingWithDelete(context.WithoutCancel(ctx), orderID, now, cand.AppID, pr.ID, payload); cerr != nil {
+				if cerr := b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, pr.ID, payload); cerr != nil {
 					zap.L().Warn("could not abandon the order of a provider stopped mid-create; the reaper settles it",
 						zap.String("order", orderID), zap.Error(cerr))
 				}
-				b.Store.ReleaseOrderWork(context.WithoutCancel(ctx), orderID)
+				b.Store.ReleaseOrderWork(ctx, orderID)
 				zap.L().Info("a provider was stopped or paused while it answered a create; its sandbox is deleted",
 					zap.String("order", orderID), zap.String("provider", cand.AppID))
 				tried = append(tried, createTry{ProviderAppID: cand.AppID, Status: status, Error: "provider_stopped"})
@@ -442,12 +447,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			if err := b.Store.SetOrderOpen(ctx, orderID, pr.ID, cand.CPU, cand.MemGB, cand.DiskGB, cand.Rate, b.Now().Unix()); err != nil {
 				var taken SandboxTakenError
 				if errors.As(err, &taken) {
-					saveCtx := context.WithoutCancel(ctx)
-					if cerr := b.Store.AbandonPlacingWithDelete(saveCtx, orderID, now, cand.AppID, pr.ID, payload); cerr != nil {
+					if cerr := b.Store.AbandonPlacingWithDelete(ctx, orderID, now, cand.AppID, pr.ID, payload); cerr != nil {
 						zap.L().Warn("could not abandon the order of a reused sandbox id; the reaper settles it",
 							zap.String("order", orderID), zap.Error(cerr))
 					}
-					b.Store.ReleaseOrderWork(saveCtx, orderID)
+					b.Store.ReleaseOrderWork(ctx, orderID)
 					b.alertWarn(alert.KindSandboxIdReused, "a create answer named a sandbox id another order holds",
 						map[string]any{"order": orderID, "held_order": taken.OrderID, "sandbox": pr.ID, "provider": cand.AppID})
 					return userErrorBody(http.StatusBadGateway, "create_failed", nil), http.StatusBadGateway
@@ -714,9 +718,8 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	answerBy := time.Now().Add(stopAnswerLimit)
 	start := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start")
 	stop := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/stop")
-	if stop || r.Method == http.MethodDelete {
-		// Whoever asks for one of these and leaves has asked for it all the same.
-		r = r.WithContext(context.WithoutCancel(r.Context()))
+	if r.Method != http.MethodGet {
+		r = withoutClient(r)
 	}
 	uc, order, body, ok := b.payerAndOrder(w, r, start)
 	if !ok {
@@ -760,13 +763,15 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	var before *Order // the order as this start found it
 	if start {
 		// Two at once would each take the other for the state to go back to.
-		done, err := b.startTurns.Lock(r.Context(), order.ID)
+		turn, cancel := context.WithTimeout(r.Context(), startTurnLimit)
+		done, err := b.startTurns.Lock(turn, order.ID)
+		cancel()
 		if err != nil {
-			internalError().write(w)
+			writeUserError(w, http.StatusConflict, "start_under_way", nil)
 			return
 		}
 		defer done()
-		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
+		verdict, err := b.verdictOf(r.Context(), uc.key)
 		if err != nil {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
@@ -792,11 +797,15 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 				return cover, cover.Err
 			}
 			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
-			before, err = b.Store.StartOrder(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, tv, uc.orderer != "")
+			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, uc.orderer != "", uc.stops[order.ID])
 			return cover, err
 		}()
 		if errors.Is(err, ErrNoGrant) {
 			noGrant("start").write(w)
+			return
+		}
+		if errors.Is(err, ErrStoppedSince) {
+			writeUserError(w, http.StatusConflict, "stopped_since", nil)
 			return
 		}
 		if err != nil {
@@ -824,7 +833,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	}
 	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
 	if before != nil && startRefused(status, err) {
-		if uerr := b.Store.UndoStart(context.WithoutCancel(r.Context()), before, b.Now().Unix()); uerr != nil {
+		if uerr := b.Store.UndoStart(r.Context(), before, b.Now().Unix()); uerr != nil {
 			zap.L().Warn("could not take back a refused start", zap.String("order", order.ID), zap.Error(uerr))
 		}
 	}
@@ -858,8 +867,7 @@ func (b *Broker) answerPendingDelete(w http.ResponseWriter, ctx context.Context,
 }
 
 func (b *Broker) serveUserDelete(w http.ResponseWriter, r *http.Request, uc *userContext, id string, order *Order, listing *Listing, payloadJSON []byte, answerBy time.Time) {
-	saveCtx := context.WithoutCancel(r.Context())
-	rowID, _, cerr := b.Store.CloseOrderWithDelete(saveCtx, order.ID, order.ProviderAppID, order.SandboxID, payloadJSON, b.Now().Unix())
+	rowID, _, cerr := b.Store.CloseOrderWithDelete(r.Context(), order.ID, order.ProviderAppID, order.SandboxID, payloadJSON, b.Now().Unix())
 	if cerr != nil {
 		if errors.Is(cerr, ErrBackwardState) {
 			b.answerPendingDelete(w, r.Context(), uc.key.AccountID, id)
@@ -869,12 +877,12 @@ func (b *Broker) serveUserDelete(w http.ResponseWriter, r *http.Request, uc *use
 		return
 	}
 	if rowID > 0 && b.claimDeleteInflight(rowID) {
-		res, inTime := b.callUntil(saveCtx, "delete:"+strconv.FormatInt(rowID, 10), answerBy, func(ctx context.Context) (int, []byte, error) {
+		res, inTime := b.callUntil(r.Context(), "delete:"+strconv.FormatInt(rowID, 10), answerBy, func(ctx context.Context) (int, []byte, error) {
 			defer b.releaseDeleteInflight(rowID)
 			sentAt := b.Now().Unix()
 			status, respBody, err := b.sendProviderDelete(ctx, listing, order.SandboxID, payloadJSON)
 			if settled(status, respBody, err) {
-				if ferr := b.Store.FinishProviderDelete(saveCtx, rowID, sentAt); ferr != nil {
+				if ferr := b.Store.FinishProviderDelete(ctx, rowID, sentAt); ferr != nil {
 					zap.L().Warn("could not mark a provider delete done", zap.Int64("id", rowID), zap.Error(ferr))
 				}
 			}
