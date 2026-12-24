@@ -85,6 +85,8 @@ type fakeProviderServer struct {
 	answerExtra    int
 	oneShotStatus  int
 	forcedID       atomic.Value
+	oneShotAnswer  atomic.Value
+	createGate     atomic.Value
 	actionGate     atomic.Value
 	gateWaiting    atomic.Int64
 	owner          string
@@ -160,11 +162,18 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 	if r.URL.Path == "/api/sandbox" && r.Method == http.MethodPost {
 		p.creates.Add(1)
 		p.lastCreateBody.Store(string(body))
+		if gate, ok := p.createGate.Load().(chan struct{}); ok {
+			<-gate
+		}
 		if p.oneShotStatus != 0 && p.creates.Load() == 1 {
 			status := p.oneShotStatus
 			w.WriteHeader(status)
 			if status != http.StatusNoContent {
-				w.Write([]byte(fmt.Sprintf(`{"id":"sbx-%s-oneshot","name":"sbx","cpu":2,"memory":4,"disk":10,"state":"started","snapshot":"agentdna-base"}`, p.appID)))
+				if answer, ok := p.oneShotAnswer.Load().(string); ok && answer != "" {
+					w.Write([]byte(answer))
+				} else {
+					w.Write([]byte(fmt.Sprintf(`{"id":"sbx-%s-oneshot","name":"sbx","cpu":2,"memory":4,"disk":10,"state":"started","snapshot":"agentdna-base"}`, p.appID)))
+				}
 			}
 			return
 		}
