@@ -1104,8 +1104,7 @@ func (s *SQLiteStore) InsertProviderDecision(ctx context.Context, d Decision) er
 	return tx.Commit()
 }
 
-const neverAdmittedCond = `l.admission='pending'
-	AND NOT EXISTS (SELECT 1 FROM provider_decisions d WHERE d.app_id=l.app_id AND d.action='admit')`
+const neverAdmittedCond = `l.admission='pending' AND l.admission_owner=''`
 
 func (s *SQLiteStore) NeverAdmittedAppIDs(ctx context.Context) (map[string]bool, error) {
 	rows, err := s.query(ctx, `SELECT l.app_id FROM listings l WHERE `+neverAdmittedCond)
