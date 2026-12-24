@@ -502,9 +502,10 @@ func (e *env) note(format string, args ...any) {
 	e.t.Logf("harness note: "+format, args...)
 }
 
+func init() { gin.SetMode(gin.TestMode) }
+
 func newEnv(t *testing.T, rate appauth.Rate) *env {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	e := &env{t: t, clock: newTestClock(), rate: rate}
 	e.private.ownerKey, _ = crypto.GenerateKey()
 	e.private.userKey, _ = crypto.GenerateKey()
