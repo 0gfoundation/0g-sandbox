@@ -281,13 +281,14 @@ func TestG3IncompleteKeptBackupKeepsRepoAndNextIsCleaned(t *testing.T) {
 
 func TestG3HangingGcRestoresRegistryWithoutState(t *testing.T) {
 	t.Parallel()
-	shim := writeShim(t, "#!/bin/sh\nif [ \"$1\" = garbage-collect ]; then\n  sleep 900\nfi\nexec "+requireRegistryBinary(t)+" \"$@\"\n")
+	shim := writeShim(t, "#!/bin/sh\nif [ \"$1\" = garbage-collect ]; then\n  echo \"distribution/registry gc failed to complete\"\n  sleep 900\nfi\nexec "+requireRegistryBinary(t)+" \"$@\"\n")
 	env := map[string]string{}
 	for k, v := range fastCleanup {
 		env[k] = v
 	}
 	env["PATH"] = withPath(t, shim)
 	env["REGISTRY_CLEANUP_GC_TIMEOUT_SECONDS"] = "2"
+	env["REGISTRY_CLEANUP_RETRY_SECONDS"] = "600"
 	r := mkReg(t)
 	hold := r.holdUploads(t, repoC)
 	r.launch(t, env)
@@ -299,12 +300,98 @@ func TestG3HangingGcRestoresRegistryWithoutState(t *testing.T) {
 	if !r.waitLogContains(t, "cleanup: failed", 30*time.Second) {
 		t.Fatalf("cleanup with a hanging garbage-collect never failed; log:\n%s", r.log())
 	}
+	if !strings.Contains(r.log(), "gc failed to complete") {
+		t.Fatalf("the garbage-collect's own words are missing from the log; log:\n%s", r.log())
+	}
 	if _, err := os.Stat(statePath(r)); err == nil {
 		t.Fatalf("a failed cleanup wrote a state file; log:\n%s", r.log())
 	}
 	r.push(t, repoC, tag6, newImage(t, 42))
 	r.pullWhole(t, repoC, tag6)
 	r.pullWhole(t, repoC, tag3)
+}
+
+func TestG3KilledAtFirstRemovalFinishedAfterRestart(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{}
+	for k, v := range fastCleanup {
+		env[k] = v
+	}
+	env["PATH"] = withPath(t, rmKillShim(t))
+	r := mkReg(t)
+	r.shellOverride = "sh"
+	hold := r.holdUploads(t, repoC)
+	r.launch(t, env)
+	r.waitHealthy(t, 15*time.Second)
+	imgs := map[string]v1.Image{}
+	for _, tag := range []string{tag1, tag2, tag3, tag4} {
+		imgs[tag] = newImage(t, time.Now().UnixNano())
+		r.push(t, repoC, tag, imgs[tag])
+	}
+	hold()
+	if !r.waitLogContains(t, "cleanup: starting", 20*time.Second) {
+		t.Fatalf("cleanup never started; log:\n%s", r.log())
+	}
+	r.waitExit(t, 20*time.Second)
+	if _, err := os.Stat(statePath(r)); err == nil {
+		t.Fatalf("a killed cleanup wrote a state file")
+	}
+	if err := syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Log(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	r2 := restartReg(t, r, fastCleanup)
+	r2.waitHealthy(t, 15*time.Second)
+	r2.waitDone(t, 30*time.Second)
+	tags := r2.tagsOf(t, repoC)
+	if len(tags) != 2 || tags[0] != tag4 || tags[1] != tag3 {
+		t.Fatalf("backups not pruned after the restart: %v; log:\n%s", tags, r2.log())
+	}
+	for _, tag := range []string{tag1, tag2} {
+		d := firstLayer(t, imgs[tag])
+		if s := r2.httpStatus(t, "GET", "/v2/"+repoC+"/blobs/sha256:"+d, nil); s != 404 {
+			t.Fatalf("data of old backup %s survived the interrupted cleanup (status %d); log:\n%s", tag, s, r2.log())
+		}
+	}
+	r2.pullWhole(t, repoC, tag3)
+	r2.pullWhole(t, repoC, tag4)
+}
+
+func TestG3NoProjectRepositoryIsCleaned(t *testing.T) {
+	t.Parallel()
+	repo := "backup-77777777-2222-3333-4444-555555555555"
+	r := mkReg(t)
+	hold := r.holdUploads(t, repo)
+	r.launch(t, fastCleanup)
+	r.waitHealthy(t, 15*time.Second)
+	for _, tag := range []string{tag1, tag2, tag3, tag4, tag5} {
+		r.push(t, repo, tag, newImage(t, time.Now().UnixNano()))
+	}
+	hold()
+	r.waitDone(t, 30*time.Second)
+	tags := r.tagsOf(t, repo)
+	if len(tags) != 2 || tags[0] != tag5 || tags[1] != tag4 {
+		t.Fatalf("the repository directly below repositories/ was not cleaned: %v; log:\n%s", tags, r.log())
+	}
+	r.pullWhole(t, repo, tag5)
+}
+
+func TestG3UnwritableStateFileRunsOnce(t *testing.T) {
+	t.Parallel()
+	r := mkReg(t)
+	if err := os.MkdirAll(statePath(r), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.launch(t, fastCleanup)
+	r.waitHealthy(t, 15*time.Second)
+	r.waitDone(t, 30*time.Second)
+	if !strings.Contains(r.log(), "could not be written") {
+		t.Fatalf("no warning about the unwritable state file; log:\n%s", r.log())
+	}
+	time.Sleep(4 * time.Second)
+	if n := strings.Count(r.log(), "cleanup: starting"); n != 1 {
+		t.Fatalf("%d cleanups ran although the state file cannot be written; log:\n%s", n, r.log())
+	}
 }
 
 func TestG3KilledScriptMidCleanupDoneAgainAfterRestart(t *testing.T) {

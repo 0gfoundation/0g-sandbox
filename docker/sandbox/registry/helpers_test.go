@@ -70,14 +70,15 @@ func freePort(t *testing.T) int {
 }
 
 type reg struct {
-	t        *testing.T
-	dir      string
-	dataRoot string
-	conf     string
-	logPath  string
-	port     int
-	cmd      *exec.Cmd
-	started  time.Time
+	t             *testing.T
+	dir           string
+	dataRoot      string
+	conf          string
+	logPath       string
+	port          int
+	cmd           *exec.Cmd
+	started       time.Time
+	shellOverride string
 }
 
 func mkReg(t *testing.T) *reg {
@@ -128,6 +129,9 @@ func (r *reg) launch(t *testing.T, extraEnv map[string]string) {
 		env = append(env, k+"="+v)
 	}
 	sh := shellPrefix(t)
+	if r.shellOverride != "" {
+		sh = []string{r.shellOverride}
+	}
 	args := append(sh, serveShPath(t), r.conf)
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = env
@@ -401,17 +405,31 @@ func waitStateFile(r *reg, timeout time.Duration) bool {
 	return false
 }
 
-func writeShim(t *testing.T, body string) string {
+func writeShimName(t *testing.T, name, body string) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "regshim-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	if err := os.WriteFile(filepath.Join(dir, "registry"), []byte(body), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func writeShim(t *testing.T, body string) string {
+	t.Helper()
+	return writeShimName(t, "registry", body)
+}
+
+func rmKillShim(t *testing.T) string {
+	t.Helper()
+	real, err := exec.LookPath("rm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeShimName(t, "rm", "#!/bin/sh\n"+real+" \"$@\"\nkill -9 $PPID\n")
 }
 
 func passThroughShim(t *testing.T) string {
