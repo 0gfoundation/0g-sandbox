@@ -461,6 +461,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			merged["rate"] = cand.Rate
 			merged["size"] = map[string]any{"cpu": cand.CPU, "mem_gb": cand.MemGB, "disk_gb": cand.DiskGB}
 			merged["hourly_micros"] = appauth.HourlyCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
+			merged["stopped_hourly_micros"] = appauth.StoppedHourlyCost(cand.CPU, cand.MemGB, cand.DiskGB, &cand.Rate)
 			if req.Sealed {
 				if cert, ok := sealAttestation(respBody); ok {
 					merged["env"] = map[string]any{"SANDBOX_SEAL_ATTESTATION": cert}
@@ -823,6 +824,13 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
+	}
+	if r.Method == http.MethodGet && status >= 200 && status < 300 {
+		if _, _, ok := parsedJSONBody(status, respBody); ok {
+			w.WriteHeader(http.StatusOK)
+			w.Write(writeJSON(0, listEntry(*order, sandboxFields(respBody))))
+			return
+		}
 	}
 	b.writeProviderActionAnswer(w, r.Context(), uc, id, order, status, respBody, r.Method != http.MethodGet)
 }

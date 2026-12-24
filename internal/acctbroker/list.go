@@ -58,6 +58,13 @@ func listEntry(o Order, sb map[string]any) map[string]any {
 	sb["id"], sb["provider_app_id"], sb["ordered_at"] = o.SandboxID, o.ProviderAppID, o.CreatedAt
 	sb["cpu"], sb["memory"], sb["disk"] = o.CPU, o.MemGB, o.DiskGB
 	sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
+	sb["stopped_hourly_micros"] = appauth.StoppedHourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
+	if stopInForce(&o) {
+		sb["stop_asked_at"] = o.StopAskedAt
+	}
+	if o.StopReason != "" {
+		sb["stop_reason"] = o.StopReason
+	}
 	if o.OrderedByApp != "" {
 		sb["ordered_by"] = o.OrderedByApp
 	}
