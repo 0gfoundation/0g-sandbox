@@ -25,7 +25,7 @@ func TestG1ExitsWithChildExitCode(t *testing.T) {
 }
 
 func TestG1TermWhileServingExitsFastWithChildCode(t *testing.T) {
-	shim := writeShim(t, "#!/bin/sh\ntrap 'exit 7' TERM INT\nsleep 300\n")
+	shim := writeShim(t, "#!/bin/sh\ntrap 'exit 7' TERM INT\nwhile :; do sleep 1; done\n")
 	r := newReg(t, map[string]string{"PATH": withPath(t, shim)})
 	time.Sleep(500 * time.Millisecond)
 	start := time.Now()
@@ -41,7 +41,7 @@ func TestG1TermWhileServingExitsFastWithChildCode(t *testing.T) {
 }
 
 func TestG1IntWhileServingForwardsToChild(t *testing.T) {
-	shim := writeShim(t, "#!/bin/sh\ntrap 'exit 9' TERM INT\nsleep 300\n")
+	shim := writeShim(t, "#!/bin/sh\ntrap 'exit 9' TERM INT\nwhile :; do sleep 1; done\n")
 	r := newReg(t, map[string]string{"PATH": withPath(t, shim)})
 	time.Sleep(500 * time.Millisecond)
 	r.sig(syscall.SIGINT)
@@ -63,4 +63,3 @@ func TestG1RealRegistryTermEndsInTime(t *testing.T) {
 	}
 	r.assertNoLeftovers(t)
 }
-

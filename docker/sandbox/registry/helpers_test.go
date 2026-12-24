@@ -221,7 +221,7 @@ func (r *reg) assertNoLeftovers(t *testing.T) {
 }
 
 func (r *reg) sig(s syscall.Signal) {
-	if err := syscall.Kill(-r.cmd.Process.Pid, s); err != nil {
+	if err := syscall.Kill(r.cmd.Process.Pid, s); err != nil {
 		r.t.Fatalf("signal %v to serve.sh: %v", s, err)
 	}
 }
@@ -276,6 +276,78 @@ func newImage(t *testing.T, seed int64) v1.Image {
 
 func statePath(r *reg) string {
 	return filepath.Join(r.dataRoot, ".cleanup-last")
+}
+
+func writeState(t *testing.T, r *reg, fromNow time.Duration) {
+	t.Helper()
+	ts := time.Now().Add(fromNow).Unix()
+	if err := os.WriteFile(statePath(r), []byte(strconv.FormatInt(ts, 10)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func restartReg(t *testing.T, old *reg, extraEnv map[string]string) *reg {
+	t.Helper()
+	env := append(os.Environ(),
+		"REGISTRY_HTTP_ADDR=127.0.0.1:"+strconv.Itoa(old.port),
+		"REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY="+old.dataRoot,
+		"REGISTRY_STORAGE_DELETE_ENABLED=true",
+	)
+	for k, v := range extraEnv {
+		env = append(env, k+"="+v)
+	}
+	sh := shellPrefix(t)
+	args := append(sh, serveShPath(t), old.conf)
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Env = env
+	cmd.Dir = t.TempDir()
+	logF, err := os.OpenFile(old.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = logF
+	cmd.Stderr = logF
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		logF.Close()
+		t.Fatalf("restarting serve.sh: %v", err)
+	}
+	r := *old
+	r.cmd = cmd
+	r.started = time.Now()
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			cmd.Wait()
+		}
+		logF.Close()
+	})
+	return &r
+}
+
+func (r *reg) waitLogContains(t *testing.T, substr string, timeout time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if strings.Contains(r.log(), substr) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
+}
+
+func (r *reg) uploadFile(t *testing.T, repo string) string {
+	t.Helper()
+	dir := filepath.Join(r.dataRoot, "docker", "registry", "v2", "repositories", repo, "_uploads", "u1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "data")
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func waitStateFile(r *reg, timeout time.Duration) bool {
