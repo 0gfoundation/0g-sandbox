@@ -60,7 +60,7 @@ func listEntry(o Order, sb map[string]any) map[string]any {
 	sb["rate"], sb["hourly_micros"] = o.Rate, appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
 	sb["stopped_hourly_micros"] = appauth.StoppedHourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
 	if stopInForce(&o) {
-		sb["stop_asked_at"] = o.StopAskedAt
+		sb["stop_asked_at"], sb["run_charged_until"] = o.StopAskedAt, stopCountsFrom(&o)
 	}
 	if o.StopReason != "" {
 		sb["stop_reason"] = o.StopReason

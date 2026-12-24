@@ -67,4 +67,3 @@ func TestThirtyStopsAtOnceMakeOneProviderCall(t *testing.T) {
 		t.Fatalf("the provider was asked %d times", got)
 	}
 }
-

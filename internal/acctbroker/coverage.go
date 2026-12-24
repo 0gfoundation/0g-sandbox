@@ -1,37 +1,10 @@
 package acctbroker
 
-import (
-	"context"
-	"sync"
-)
+import "context"
 
-type keyedLock struct {
-	mu   sync.Mutex
-	refs int
-}
-
-func (b *Broker) lockAccount(accountID string) func() {
-	b.acctLockMu.Lock()
-	if b.acctLocks == nil {
-		b.acctLocks = map[string]*keyedLock{}
-	}
-	e := b.acctLocks[accountID]
-	if e == nil {
-		e = &keyedLock{}
-		b.acctLocks[accountID] = e
-	}
-	e.refs++
-	b.acctLockMu.Unlock()
-	e.mu.Lock()
-	return func() {
-		e.mu.Unlock()
-		b.acctLockMu.Lock()
-		e.refs--
-		if e.refs == 0 && b.acctLocks[accountID] == e {
-			delete(b.acctLocks, accountID)
-		}
-		b.acctLockMu.Unlock()
-	}
+func (b *Broker) lockAccount(accountID string) (unlock func()) {
+	unlock, _ = b.acctLocks.Lock(context.Background(), accountID)
+	return unlock
 }
 
 type coverResult struct {
@@ -47,8 +20,9 @@ type coverResult struct {
 // start, or until nothing came of that start for this long.
 const comingUpSecs = 1800
 
+// w is the newest minute that was reported, empty when there is none.
 func orderAtRest(o *Order, w OrderWindow, now int64) bool {
-	if stopInForce(o) {
+	if stopInForce(o) && now >= stopCountsFrom(o) {
 		return true
 	}
 	since := max(o.StartedAt, o.CreatedAt)
@@ -95,14 +69,9 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 			if o.ID == skipOrderID || o.State == OrderClosed || o.State == OrderAbandoned {
 				continue
 			}
-			if o.State == OrderOpen {
-				if stopInForce(o) {
-					continue
-				}
-				key := OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}
-				if w, ok := windows[key]; ok && orderAtRest(o, w, b.Now().Unix()) {
-					continue
-				}
+			if o.State == OrderOpen &&
+				orderAtRest(o, windows[OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}], b.Now().Unix()) {
+				continue
 			}
 			if !scopeCountsScope(*sc, o) {
 				continue

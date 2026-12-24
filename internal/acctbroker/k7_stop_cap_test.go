@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 )
@@ -36,70 +37,60 @@ func countSKU(items []AccountItem, sku string) int {
 	return n
 }
 
-func TestK7ProviderPaidAtMostFiveMinutesPastAStop(t *testing.T) {
-	f := newUsageFixture(t)
-	now := f.br.Now().Unix()
-	stop := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: false, Reason: "over_budget", RefreshedAt: now}
-	if err := f.store.SetTripleVerdict(context.Background(), stop); err != nil {
+// k7Minutes reports one minute after the other, each 5 s after it ended.
+type k7Minutes struct {
+	f    *usageFixture
+	next int64
+}
+
+func newK7Minutes(t *testing.T) *k7Minutes {
+	return &k7Minutes{f: newUsageFixture(t), next: 1800000000}
+}
+
+func (m *k7Minutes) serve(t *testing.T, serve bool, reason string) {
+	t.Helper()
+	if err := m.f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
+		Serve: serve, Reason: reason, RefreshedAt: m.next}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// billed says for each of the next n minutes whether its run seconds were billed.
+func (m *k7Minutes) billed(t *testing.T, n int, verdict string) string {
+	t.Helper()
+	out := ""
+	for i := 0; i < n; i++ {
+		at := m.next + 65
+		m.f.br.Now = func() time.Time { return time.Unix(at, 0) }
+		items, answer := k7Report(t, m.f.br, m.next)
+		if answer.Verdict != verdict || countSKU(items, "sandbox.disk") != 1 {
+			t.Fatalf("minute %d answered %+v, want %s and its disk billed: %+v", i, answer, verdict, items)
+		}
+		out += map[int]string{0: "-", 1: "x"}[countSKU(items, "sandbox.cpu")]
+		m.next += 60
+	}
+	return out
+}
+
+func TestK7ProviderPaidAtMostFiveMinutesPastAStop(t *testing.T) {
+	m := newK7Minutes(t)
 	rec := &recordingAlerter{}
-	f.br.SetAlerter(rec)
-	base := int64(1800000000/60*60) - 60*16
-	fullRunWindows := 0
-	diskOnlyWindows := 0
-	for i := 0; i < 8; i++ {
-		items, answer := k7Report(t, f.br, base+60*int64(i))
-		if answer.Verdict != "stop" {
-			t.Fatalf("window %d answered %s, want stop", i, answer.Verdict)
-		}
-		cpu := countSKU(items, "sandbox.cpu")
-		disk := countSKU(items, "sandbox.disk")
-		if disk != 1 {
-			t.Fatalf("window %d: disk not billed: %+v", i, items)
-		}
-		if cpu > 0 {
-			fullRunWindows++
-		} else {
-			diskOnlyWindows++
-		}
-	}
-	if fullRunWindows != 5 {
-		t.Fatalf("run windows billed in full = %d, want 5", fullRunWindows)
-	}
-	if diskOnlyWindows != 3 {
-		t.Fatalf("disk-only windows = %d, want 3", diskOnlyWindows)
+	m.f.br.SetAlerter(rec)
+	m.serve(t, false, "over_budget")
+	// Told 5 s after the end of the first minute, when the second had begun.
+	if got := m.billed(t, 10, "stop"); got != "xx"+"xxxxx"+"---" {
+		t.Fatalf("minutes past a stop: %s", got)
 	}
 	if n := len(rec.ofKind(alert.KindProviderIgnoresStop)); n != 1 {
 		t.Fatalf("alerts for a provider ignoring stop = %d, want 1", n)
 	}
-	serve := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: f.br.Now().Unix()}
-	if err := f.store.SetTripleVerdict(context.Background(), serve); err != nil {
-		t.Fatal(err)
+	m.serve(t, true, "")
+	if got := m.billed(t, 1, "continue"); got != "x" {
+		t.Fatal("run seconds did not come back after the top-up")
 	}
-	items, answer := k7Report(t, f.br, base+60*8)
-	if answer.Verdict != "continue" {
-		t.Fatalf("after the top-up the answer = %+v", answer)
-	}
-	if countSKU(items, "sandbox.cpu") != 1 {
-		t.Fatalf("run seconds did not come back after the top-up: %+v", items)
-	}
-	if err := f.store.SetTripleVerdict(context.Background(), stop); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 5; i++ {
-		items, answer := k7Report(t, f.br, base+60*(9+int64(i)))
-		if answer.Verdict != "stop" || countSKU(items, "sandbox.cpu") != 1 {
-			t.Fatalf("window after reset %d: %+v %+v", i, answer, items)
-		}
-	}
-	_, ans6 := k7Report(t, f.br, base+60*14)
-	if ans6.Verdict != "stop" {
-		t.Fatalf("sixth window after reset = %+v", ans6)
-	}
-	items, _ = k7Report(t, f.br, base+60*15)
-	if countSKU(items, "sandbox.cpu") != 0 {
-		t.Fatalf("the cap did not re-engage: %+v", items)
+	m.serve(t, false, "over_budget")
+	if got := m.billed(t, 9, "stop"); got != "xx"+"xxxxx"+"--" {
+		t.Fatalf("minutes past the second stop: %s", got)
 	}
 	if n := len(rec.ofKind(alert.KindProviderIgnoresStop)); n != 2 {
 		t.Fatalf("alerts after the second overrun = %d, want 2", n)
@@ -107,36 +98,36 @@ func TestK7ProviderPaidAtMostFiveMinutesPastAStop(t *testing.T) {
 }
 
 func TestK7ContinueResetsTheCount(t *testing.T) {
+	m := newK7Minutes(t)
+	m.serve(t, false, "over_budget")
+	if got := m.billed(t, 6, "stop"); got != "xxxxxx" {
+		t.Fatalf("before the cap: %s", got)
+	}
+	m.serve(t, true, "")
+	m.billed(t, 1, "continue")
+	m.serve(t, false, "over_budget")
+	if got := m.billed(t, 8, "stop"); got != "xxxxxxx-" {
+		t.Fatalf("the count was not reset by the continue window: %s", got)
+	}
+}
+
+// What began before the provider was told is no overrun, however late it comes.
+func TestK7MinutesFromBeforeTheStopAreNoOverrun(t *testing.T) {
 	f := newUsageFixture(t)
+	rec := &recordingAlerter{}
+	f.br.SetAlerter(rec)
 	now := f.br.Now().Unix()
-	stop := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: false, Reason: "over_budget", RefreshedAt: now}
-	if err := f.store.SetTripleVerdict(context.Background(), stop); err != nil {
+	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
+		Reason: "no_funds", RefreshedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	base := int64(1800000000/60*60) - 60*20
-	for i := 0; i < 4; i++ {
-		if items, _ := k7Report(t, f.br, base+60*int64(i)); countSKU(items, "sandbox.cpu") != 1 {
-			t.Fatalf("window %d not billed in full", i)
+	for i := int64(0); i < 30; i++ {
+		items, answer := k7Report(t, f.br, now-1800+60*i)
+		if answer.Verdict != "stop" || countSKU(items, "sandbox.cpu") != 1 {
+			t.Fatalf("minute %d of thirty that came at once: %+v, %d of cpu billed", i, answer, countSKU(items, "sandbox.cpu"))
 		}
 	}
-	serve := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now}
-	if err := f.store.SetTripleVerdict(context.Background(), serve); err != nil {
-		t.Fatal(err)
-	}
-	if items, _ := k7Report(t, f.br, base+60*4); countSKU(items, "sandbox.cpu") != 1 {
-		t.Fatalf("continue window not billed in full")
-	}
-	stop.RefreshedAt = f.br.Now().Unix()
-	if err := f.store.SetTripleVerdict(context.Background(), stop); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 5; i++ {
-		if items, _ := k7Report(t, f.br, base+60*(5+int64(i))); countSKU(items, "sandbox.cpu") != 1 {
-			t.Fatalf("window %d after reset not billed in full", i)
-		}
-	}
-	items, _ := k7Report(t, f.br, base+60*10)
-	if countSKU(items, "sandbox.cpu") != 0 {
-		t.Fatalf("the count was not reset by the continue window: %+v", items)
+	if n := len(rec.ofKind(alert.KindProviderIgnoresStop)); n != 0 {
+		t.Fatalf("%d alerts about a provider that had not been told anything", n)
 	}
 }

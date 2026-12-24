@@ -73,14 +73,14 @@ func TestAfterABreakOfFiveHoursEveryWindowIsChargedOnce(t *testing.T) {
 	if len(again) != 0 || qtyOf(again, "sandbox.cpu") != 0 {
 		t.Fatalf("a repeat was charged again: %+v", again)
 	}
-	}
+}
 
 type priced struct {
-	oldRate appauth.Rate
-	newRate appauth.Rate
+	oldRate  appauth.Rate
+	newRate  appauth.Rate
 	oldSnaps []SnapshotSize
 	newSnaps []SnapshotSize
-	listed  bool
+	listed   bool
 }
 
 func runPriceCheck(t *testing.T, c priced) *stopAlerter {
@@ -129,13 +129,15 @@ func TestProviderPriceRaisedAlert(t *testing.T) {
 			newRate: appauth.Rate{CPUKSecMicros: 50, MemGBKSecMicros: 50, DiskGBKMinMicros: 50}, oldSnaps: oldSnaps,
 			newSnaps: oldSnaps, listed: true}, wantBool: 0},
 		{name: "a new snapshot does not alert", c: priced{oldRate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
-			newRate: appauth.Rate{CPUKSecMicros: 200, MemGBKSecMicros: 200, DiskGBKMinMicros: 200},
+			newRate:  appauth.Rate{CPUKSecMicros: 200, MemGBKSecMicros: 200, DiskGBKMinMicros: 200},
 			oldSnaps: oldSnaps, newSnaps: []SnapshotSize{{Name: "beta", CPU: 2, MemGB: 4, DiskGB: 10}}, listed: true}, wantBool: 0},
 		{name: "from free to anything alerts", c: priced{oldRate: appauth.Rate{},
 			newRate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, oldSnaps: oldSnaps,
 			newSnaps: oldSnaps, listed: true}, wantBool: 1},
 		{name: "the same price again does not alert", c: priced{oldRate: appauth.Rate{CPUKSecMicros: 150, MemGBKSecMicros: 150, DiskGBKMinMicros: 150},
 			newRate: appauth.Rate{CPUKSecMicros: 150, MemGBKSecMicros: 150, DiskGBKMinMicros: 150}, oldSnaps: oldSnaps,
+			newSnaps: oldSnaps, listed: true}, wantBool: 0},
+		{name: "a provider that stays free does not alert", c: priced{oldRate: appauth.Rate{}, newRate: appauth.Rate{}, oldSnaps: oldSnaps,
 			newSnaps: oldSnaps, listed: true}, wantBool: 0},
 		{name: "a provider that was not listed does not alert", c: priced{oldRate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
 			newRate: appauth.Rate{CPUKSecMicros: 300, MemGBKSecMicros: 300, DiskGBKMinMicros: 300}, oldSnaps: oldSnaps,
@@ -154,7 +156,7 @@ func TestTwoRaisedSnapshotsMakeOneAlert(t *testing.T) {
 	oldSnaps := []SnapshotSize{{Name: "a", CPU: 2, MemGB: 4, DiskGB: 10}, {Name: "b", CPU: 1, MemGB: 1, DiskGB: 1}}
 	newSnaps := []SnapshotSize{{Name: "a", CPU: 4, MemGB: 8, DiskGB: 10}, {Name: "b", CPU: 2, MemGB: 2, DiskGB: 2}}
 	rec := runPriceCheck(t, priced{oldRate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
-		newRate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+		newRate:  appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
 		oldSnaps: oldSnaps, newSnaps: newSnaps, listed: true})
 	if got := rec.ofKind(alert.KindProviderPriceRaised); got != 1 {
 		t.Fatalf("two raised snapshots made %d alerts", got)

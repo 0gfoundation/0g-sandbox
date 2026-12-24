@@ -271,7 +271,7 @@
   },
   {
    "id": "f3d1e2c0-9a2b-4c8d-8e7f-6a5b4c3d2e11",
-   "name": "attestors-agent",
+   "name": "support-agent",
    "state": "stopped",
    "snapshot": "agentdna-base-09cf0b57",
    "cpu": 2,
@@ -289,11 +289,11 @@
    },
    "hourly_micros": 82860,
    "createdAt": "2026-12-22T16:59:31Z",
-   "ordered_by": "agentdna-attestor"
+   "ordered_by": "0g-agentic-id"
   },
   {
    "id": "e4c2d3b1-8b1a-4d9c-9f8e-7b6c5d4e3f22",
-   "name": "told-to-stop",
+   "name": "crawler",
    "state": "started",
    "snapshot": "agentdna-base-09cf0b57",
    "cpu": 2,
@@ -311,11 +311,12 @@
    },
    "hourly_micros": 82860,
    "createdAt": "2026-12-22T16:59:31Z",
-   "stop_asked_at": 1797989700
+   "stop_asked_at": 1797989700,
+   "run_charged_until": 1797989790
   },
   {
    "id": "d5b3c4d2-7c0b-4e1d-9a8f-8c7d6e5f4a33",
-   "name": "stopped-no-funds",
+   "name": "report-bot",
    "state": "stopped",
    "snapshot": "agentdna-base-09cf0b57",
    "cpu": 2,
@@ -337,7 +338,7 @@
   },
   {
    "id": "c6a4b5e3-6d9c-4f0e-8b9a-9d8e7f6a5b44",
-   "name": "stopped-key",
+   "name": "ci-runner",
    "state": "stopped",
    "snapshot": "agentdna-base-09cf0b57",
    "cpu": 2,
@@ -896,7 +897,7 @@
   },
   "sandbox": {
    "id": "h-1",
-   "name": "\"><svg onload=alert(1)> ‮gnp.exe longlonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglong",
+   "name": "\"><svg onload=alert(1)> \u202egnp.exe longlonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglong",
    "state": "<b>new state</b>",
    "labels": {
     "0g-sealed": "true"

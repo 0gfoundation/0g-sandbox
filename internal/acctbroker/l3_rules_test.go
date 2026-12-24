@@ -78,11 +78,11 @@ func (s *l3Store) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
 	return s.SQLiteStore.KeyUnusable(ctx, keyID)
 }
 
-func (s *l3Store) StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict, byItsApp bool) (bool, int64, error) {
+func (s *l3Store) StartOrder(ctx context.Context, orderID, principalID, keyID string, tv TripleVerdict, byItsApp bool) (*Order, error) {
 	if s.onStartOrder != nil {
 		s.onStartOrder(orderID)
 	}
-	return s.SQLiteStore.StartOrder(ctx, orderID, principalID, keyID, startedAt, tv, byItsApp)
+	return s.SQLiteStore.StartOrder(ctx, orderID, principalID, keyID, tv, byItsApp)
 }
 
 func l3OrderCost(o *Order) int64 {

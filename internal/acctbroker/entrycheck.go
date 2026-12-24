@@ -512,10 +512,7 @@ func (b *Broker) tellPriceRaise(before Listing, after CheckWrite, oldSnaps map[s
 		}
 		was := appauth.HourlyCost(old.CPU, old.MemGB, old.DiskGB, &before.Rate)
 		now := appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &after.Rate)
-		switch {
-		case was == 0 && now > 0:
-		case now*2 >= was*3:
-		default:
+		if now <= was || now*2 < was*3 {
 			continue
 		}
 		raised = append(raised, map[string]any{"snapshot": sn.Name, "was_micros": was, "now_micros": now})
@@ -523,6 +520,6 @@ func (b *Broker) tellPriceRaise(before Listing, after CheckWrite, oldSnaps map[s
 	if len(raised) == 0 {
 		return
 	}
-	b.alertNow(alert.KindProviderPriceRaised, "a listed provider has raised its price",
-		map[string]any{"app": before.AppID, "snapshots": raised})
+	b.alertWarn(alert.KindProviderPriceRaised, "a listed provider has raised its price",
+		map[string]any{"app": before.AppID, "snapshots": raised, "event": after.moment()})
 }

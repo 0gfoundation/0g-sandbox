@@ -12,11 +12,11 @@ import (
 
 func TestAFullProviderSaysItHasNoRoom(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		status     int
-		body       string
-		want       int
-		want503    bool
+		name    string
+		status  int
+		body    string
+		want    int
+		want503 bool
 	}{
 		{name: "no available runners", status: http.StatusBadRequest, body: `{"error":"Bad Request","message":"No available runners"}`, want: http.StatusServiceUnavailable, want503: true},
 		{name: "no available runners in a region", status: http.StatusBadRequest, body: `{"error":"Bad Request","message":"No available runners in region us"}`, want: http.StatusServiceUnavailable, want503: true},
@@ -24,6 +24,7 @@ func TestAFullProviderSaysItHasNoRoom(t *testing.T) {
 		{name: "the words as a list", status: http.StatusBadRequest, body: `{"message":["No available runners in region us"]}`, want: http.StatusServiceUnavailable, want503: true},
 		{name: "the same words in a 500", status: http.StatusInternalServerError, body: `{"message":"No available runners"}`, want: http.StatusInternalServerError},
 		{name: "another 400", status: http.StatusBadRequest, body: `{"error":"Bad Request","message":"unknown snapshot \"snap-x\""}`, want: http.StatusBadRequest},
+		{name: "a snapshot of that name", status: http.StatusBadRequest, body: `{"error":"Bad Request","message":"Snapshot No available runners is removing"}`, want: http.StatusBadRequest},
 		{name: "a 400 with no words", status: http.StatusBadRequest, body: `{}`, want: http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,10 +50,8 @@ func TestAFullProviderSaysItHasNoRoom(t *testing.T) {
 				if w.Body.String() != `{"error":"this provider has no room for another sandbox right now"}` {
 					t.Fatalf("the answer says %s", w.Body.String())
 				}
-			} else if tc.status == tc.want && strings.Contains(w.Body.String(), "No available runners") {
-				if tc.name != "the same words in a 500" {
-					t.Fatalf("another 400 was rewritten: %s", w.Body.String())
-				}
+			} else if strings.Contains(w.Body.String(), "no room") {
+				t.Fatalf("another refusal reads as a full machine: %s", w.Body.String())
 			}
 			if f.mr.Exists("acctorder:o-full") {
 				t.Fatal("the refused create still holds its order")

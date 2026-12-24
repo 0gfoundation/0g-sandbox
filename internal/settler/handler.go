@@ -247,6 +247,20 @@ func persistStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSigna
 	return nil
 }
 
+var dropAccountStop = redis.NewScript(`
+local v = redis.call('GET', KEYS[1])
+if v and string.sub(v, -string.len(ARGV[1])) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`)
+
+// DropAccountStop takes back the stop that QueueAccountStop queued and that the
+// stop handler has not begun yet; it leaves out a signal whose marker is gone.
+// A stop queued by QueueStop stays.
+func DropAccountStop(ctx context.Context, rdb *redis.Client, sandboxID string) error {
+	return dropAccountStop.Run(ctx, rdb, []string{"stop:sandbox:" + sandboxID}, stopOnlyMark).Err()
+}
+
 func newStopToken() string {
 	b := make([]byte, 8)
 	rand.Read(b) //nolint:errcheck

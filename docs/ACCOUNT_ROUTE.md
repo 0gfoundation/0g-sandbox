@@ -247,12 +247,17 @@ A `stop` verdict from the broker stops that one sandbox; account-route
 stops are stop only — the stop handler never archives an account sandbox.
 The broker may name the same sandbox with `stop`/`stop_asked` on every
 report until this provider has stopped it: a user's stop counts on the
-broker from the second it was asked for, whether the provider confirmed
-it or not, and the broker answers its stop route within ten seconds no
-matter what this provider does. A create this provider refuses because
+broker whether the provider confirmed it or not (one that was not
+confirmed from two minutes after the last start at the earliest), and the
+broker answers its stop route within ten seconds no matter what this
+provider does. A start takes back a stop of the broker that still waits
+here for the stop handler (`stop:sandbox:<id>`, a value that ends in
+`|account`) before Daytona is asked, so it cannot end what was just
+started. A create this provider refuses because
 it has no room — Daytona's 400 whose message says `No available runners`
-— is answered to the broker as 503 with the provider's own words, so the
-broker moves the create on to another provider instead of handing the
+— is answered to the broker as 503
+`{"error":"this provider has no room for another sandbox right now"}`, so
+the broker moves the create on to another provider instead of handing the
 400 to the customer.
 
 ## Redis keys added

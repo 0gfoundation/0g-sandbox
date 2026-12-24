@@ -2,11 +2,13 @@ package acctbroker
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,24 +182,34 @@ func TestOfTwoStartsAtOnceTheAcceptedOnePays(t *testing.T) {
 	first, second := n1AddSecondKey(t, f), n1AddSecondKey(t, f)
 	firstID := strings.ToLower(crypto.PubkeyToAddress(first.PublicKey).Hex())
 	secondID := strings.ToLower(crypto.PubkeyToAddress(second.PublicKey).Hex())
-	starts := 0
+	var starts atomic.Int64
+	underWay, letGo := make(chan struct{}), make(chan struct{})
 	f.br.ProviderGateway = forwardFunc(func(context.Context, *Listing, string, string, []byte, []byte) (int, []byte, error) {
-		if starts++; starts == 1 {
+		if starts.Add(1) == 1 {
+			close(underWay)
+			<-letGo
 			return http.StatusOK, []byte(`{"id":"sbx-1","state":"starting"}`), nil
 		}
 		return http.StatusBadRequest, []byte(`{"message":"State change in progress"}`), nil
 	})
-	overtaken := false
-	f.br.Accounts = accountInterrupted{f.accounts, func() {
-		if !overtaken {
-			overtaken = true
-			if code, body := n1Call(t, f, first, http.MethodPost, "/api/sandbox/sbx-1/start", nil); code != http.StatusOK {
-				t.Errorf("the first start: %d %s", code, body)
-			}
-		}
-	}}
-	if code, body := n1Call(t, f, second, http.MethodPost, "/api/sandbox/sbx-1/start", nil); code != http.StatusBadRequest {
-		t.Fatalf("the second start: %d %s", code, body)
+	start := func(key *ecdsa.PrivateKey) chan int {
+		answered := make(chan int, 1)
+		go func() {
+			code, _ := n1Call(t, f, key, http.MethodPost, "/api/sandbox/sbx-1/start", nil)
+			answered <- code
+		}()
+		return answered
+	}
+	accepted := start(first)
+	<-underWay
+	refused := start(second)
+	time.Sleep(100 * time.Millisecond)
+	if n := starts.Load(); n != 1 {
+		t.Errorf("%d starts of one sandbox were under way at once", n)
+	}
+	close(letGo)
+	if a, r := <-accepted, <-refused; a != http.StatusOK || r != http.StatusBadRequest {
+		t.Fatalf("the two starts were answered %d and %d", a, r)
 	}
 	order, err := f.store.GetOrder(context.Background(), "order-1")
 	if err != nil {

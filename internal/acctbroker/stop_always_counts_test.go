@@ -143,8 +143,8 @@ func TestStopCountsWhenProviderUnreachable(t *testing.T) {
 	if got := qtyOf(billed, "sandbox.disk"); got != 10000 {
 		t.Fatalf("disk charged for the window before the stop = %d", got)
 	}
-	clock.Store(stopTestT0 + 500)
-	for w := int64(0); w < 4; w++ {
+	clock.Store(stopTestT0 + 700)
+	for w := int64(2); w < 7; w++ {
 		code, answers, billed = stopTestReport(t, f, ord, sbx, stopTestT0+w*60, 60)
 		if code != http.StatusOK {
 			t.Fatalf("report after the stop: %d", code)
@@ -159,7 +159,7 @@ func TestStopCountsWhenProviderUnreachable(t *testing.T) {
 			t.Fatalf("disk after the stop, report %d: %d", w, got)
 		}
 	}
-	code, _, billed = stopTestReport(t, f, ord, sbx, stopTestT0+4*60, 60)
+	code, _, billed = stopTestReport(t, f, ord, sbx, stopTestT0+7*60, 60)
 	if code != http.StatusOK {
 		t.Fatalf("report over the cap: %d", code)
 	}
@@ -245,7 +245,7 @@ func TestStartAfterStopEndsIt(t *testing.T) {
 	}
 }
 
-func TestStopAfterStartSameSecondHoldsOneSecond(t *testing.T) {
+func TestAStopInTheSecondOfTheStartCounts(t *testing.T) {
 	f := stopTestFixture(t)
 	clock := setStopClock(f, stopTestT0)
 	sbx, ord := stopTestCreate(t, f)
@@ -260,8 +260,8 @@ func TestStopAfterStartSameSecondHoldsOneSecond(t *testing.T) {
 	if answers[sbx] != (ItemAnswer{Verdict: "stop", Reason: "stop_asked"}) {
 		t.Fatalf("a stop in the same second as the start answered %v", answers[sbx])
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 2000 {
-		t.Fatalf("only the second before the stop should be charged, got %d", got)
+	if got := qtyOf(billed, "sandbox.cpu"); got != 0 {
+		t.Fatalf("the provider took the stop on in the second of the start; charged %d", got)
 	}
 }
 
@@ -299,7 +299,7 @@ func TestStopDuringARefusedStartStays(t *testing.T) {
 		t.Fatalf("a refused start answered %d %s", startCode, startBody)
 	}
 	clock.Store(stopTestT0 + 500)
-	_, answers, billed := stopTestReport(t, f, ord, sbx, stopTestT0, 60)
+	_, answers, billed := stopTestReport(t, f, ord, sbx, stopTestT0+120, 60)
 	if answers[sbx] != (ItemAnswer{Verdict: "stop", Reason: "stop_asked"}) {
 		t.Fatalf("after a refused start answered %v", answers[sbx])
 	}
@@ -359,12 +359,13 @@ func TestBrokerRestartBetweenStopWriteAndCall(t *testing.T) {
 
 func TestStoppedOrderIsNotRunningCost(t *testing.T) {
 	f := stopTestFixture(t)
-	setStopClock(f, stopTestT0)
+	clock := setStopClock(f, stopTestT0)
 	sbx, _ := stopTestCreate(t, f)
 	f.srv1.Close()
 	if code, _ := f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/stop", nil, nil); code != http.StatusAccepted {
 		t.Fatal("the stop did not count")
 	}
+	clock.Store(stopTestT0 + 120)
 	code, body := f.call(t, http.MethodGet, "/v1/account", nil, nil)
 	if code != http.StatusOK {
 		t.Fatalf("account: %d %s", code, body)
@@ -385,7 +386,10 @@ func TestOrdersFromBeforeHaveNoStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	for _, m := range migrations[:len(migrations)-2] {
+	for _, m := range migrations {
+		if strings.Contains(m, "stop_asked_at") {
+			break
+		}
 		if _, err := store.db.Exec(m); err != nil {
 			if strings.Contains(err.Error(), "duplicate column name") {
 				continue

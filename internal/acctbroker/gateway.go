@@ -29,6 +29,8 @@ var (
 	reaperQuietAfter  = 180 * time.Second
 	orderClaimSpan    = 150 * time.Second
 	moveOnUntil       = 60 * time.Second
+	slowRefusal       = 20 * time.Second // whoever takes longer to refuse a create is asked last for a while
+	keyLookupLimit    = 5 * time.Second  // for the account service to name a key
 )
 
 var (

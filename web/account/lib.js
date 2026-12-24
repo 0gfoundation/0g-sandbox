@@ -375,8 +375,8 @@ export function stoppedReasonWord(reason) {
   return STOP_REASON_WORDS[reason] ?? String(reason);
 }
 
-export function stopHint(stopAskedAt) {
-  return `Not charged for running since ${clockTime(new Date(stopAskedAt * 1000))}`;
+export function stopHint(runChargedUntil) {
+  return `Running is charged until ${clockTime(new Date(runChargedUntil * 1000))}`;
 }
 
 export function orderedByLine(appId) {

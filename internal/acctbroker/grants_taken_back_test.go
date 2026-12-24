@@ -116,8 +116,12 @@ func TestACreateOfAnAppNeedsItsGrantUntilTheOrderIsWritten(t *testing.T) {
 				t.Fatalf("the narrower grant: %d %s", code, body)
 			}
 		},
-		"ended": func(t *testing.T, f *userFixture, _ string) {
-			f.br.Now = func() time.Time { return time.Unix(g2Future(), 0) }
+		"ended": func(t *testing.T, f *userFixture, app string) {
+			soon := f.br.Now().Unix() + 30
+			if code, body := allow(t, f, app, soon, "create"); code != http.StatusOK {
+				t.Fatalf("the shorter grant: %d %s", code, body)
+			}
+			f.br.Now = func() time.Time { return time.Unix(soon, 0) }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

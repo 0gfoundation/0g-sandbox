@@ -44,7 +44,9 @@ var errKeyMarkUnwritten = errors.New("acctbroker: the key mark could not be stor
 
 func (b *Broker) readKeyUsability(ctx context.Context, address string) (Key, error) {
 	readAt := b.Now().Unix()
-	key, err := b.Accounts.LookupKey(ctx, address)
+	lookup, cancel := context.WithTimeout(ctx, keyLookupLimit)
+	defer cancel()
+	key, err := b.Accounts.LookupKey(lookup, address)
 	if err != nil {
 		return key, err
 	}

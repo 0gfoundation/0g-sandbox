@@ -17,6 +17,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/billingmode"
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
+	"github.com/0gfoundation/0g-sandbox/internal/settler"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
@@ -673,6 +674,11 @@ func (h *Handler) accountStart(c *gin.Context) {
 		h.answerAccountRateConflict(c, stored)
 		return
 	}
+	// The stop this start ends may still wait here behind other sandboxes' stops.
+	if err := settler.DropAccountStop(c.Request.Context(), h.rdb, id); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
+		return
+	}
 	h.forwardAccount(c)
 }
 
@@ -768,7 +774,7 @@ func providerAnswerTexts(body []byte) []string {
 
 func saysNoAvailableRunners(body []byte) bool {
 	for _, text := range providerAnswerTexts(body) {
-		if strings.Contains(text, "No available runners") {
+		if strings.HasPrefix(text, "No available runners") {
 			return true
 		}
 	}

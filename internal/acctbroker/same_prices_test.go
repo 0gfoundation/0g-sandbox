@@ -100,9 +100,9 @@ func TestZeroRatesPriceAStoppedSandboxAtZero(t *testing.T) {
 		Listings []struct {
 			AppID     string `json:"app_id"`
 			Snapshots []struct {
-				Name     string `json:"name"`
-				Hourly   int64  `json:"hourly_micros"`
-				Stopped  int64  `json:"stopped_hourly_micros"`
+				Name    string `json:"name"`
+				Hourly  int64  `json:"hourly_micros"`
+				Stopped int64  `json:"stopped_hourly_micros"`
 			} `json:"snapshots"`
 		} `json:"listings"`
 	}
@@ -159,6 +159,9 @@ func TestEntriesTellAStopInForce(t *testing.T) {
 	}
 	if got, _ := list[0]["stop_asked_at"].(float64); int64(got) != stopTestT0 {
 		t.Fatalf("stop_asked_at = %v, want %d", list[0]["stop_asked_at"], stopTestT0)
+	}
+	if got, _ := list[0]["run_charged_until"].(float64); int64(got) != stopTestT0+120 {
+		t.Fatalf("run_charged_until = %v, want %d", list[0]["run_charged_until"], stopTestT0+120)
 	}
 	if list[0]["stop_reason"] != "stop_asked" {
 		t.Fatalf("stop_reason = %v", list[0]["stop_reason"])

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"go.uber.org/zap"
 )
 
+// stopAnswerLimit is how long a stop or a delete takes at most to be answered.
 var stopAnswerLimit = 10 * time.Second
 
 type providerCall struct {
@@ -23,34 +25,39 @@ type inflightProviderCall struct {
 	res  providerCall
 }
 
-func (b *Broker) callWithLimit(key string, limit time.Duration, ctx context.Context, launch func(context.Context) (int, []byte, error)) (providerCall, bool) {
-	for {
-		existing, loaded := b.actionInflight.LoadOrStore(key, &inflightProviderCall{done: make(chan struct{})})
-		c := existing.(*inflightProviderCall)
-		if loaded {
-			select {
-			case <-c.done:
-				return c.res, true
-			case <-time.After(limit):
-				return providerCall{}, false
-			}
-		}
+// callUntil waits for the provider's answer to a call until answerBy; the call itself goes on. While one with the same key
+// is on its way no second one is sent: whoever asks again waits for that one.
+func (b *Broker) callUntil(ctx context.Context, key string, answerBy time.Time, launch func(context.Context) (int, []byte, error)) (providerCall, bool) {
+	entry, onItsWay := b.actionInflight.LoadOrStore(key, &inflightProviderCall{done: make(chan struct{})})
+	c := entry.(*inflightProviderCall)
+	if !onItsWay {
 		go func() {
 			c.res.status, c.res.body, c.res.err = launch(ctx)
 			b.actionInflight.CompareAndDelete(key, c)
 			close(c.done)
 		}()
-		select {
-		case <-c.done:
-			return c.res, true
-		case <-time.After(limit):
-			return providerCall{}, false
-		}
+	}
+	select {
+	case <-c.done:
+		return c.res, true
+	case <-time.After(time.Until(answerBy)):
+		return providerCall{}, false
 	}
 }
 
-func (b *Broker) serveUserStop(w http.ResponseWriter, r *http.Request, uc *userContext, id string, order *Order) {
-	if err := b.Store.AskStop(r.Context(), order.ID, b.Now().Unix()); err != nil {
+// settled says whether a stop or a delete is over with this answer: it was taken on, or the provider's own program (it speaks JSON)
+// knows no such sandbox.
+func settled(status int, body []byte, err error) bool {
+	if err != nil || status != http.StatusNotFound {
+		return err == nil && status/100 == 2
+	}
+	_, _, ok := parsedJSONBody(status, body)
+	return ok
+}
+
+func (b *Broker) serveUserStop(w http.ResponseWriter, r *http.Request, uc *userContext, id string, order *Order, answerBy time.Time) {
+	nth, err := b.Store.AskStop(r.Context(), order.ID, b.Now().Unix())
+	if err != nil {
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 		return
 	}
@@ -66,11 +73,18 @@ func (b *Broker) serveUserStop(w http.ResponseWriter, r *http.Request, uc *userC
 		"key_id":       uc.key.KeyID,
 	})
 	forwardPath := "/api/sandbox/" + url.PathEscape(id) + "/stop"
-	saveCtx := context.WithoutCancel(r.Context())
-	res, inTime := b.callWithLimit("stop:"+order.ID, stopAnswerLimit, saveCtx, func(ctx context.Context) (int, []byte, error) {
-		return b.ProviderGateway.Forward(ctx, listing, http.MethodPost, forwardPath, []byte{}, payloadJSON)
+	key := "stop:" + order.ID + ":" + strconv.FormatInt(nth, 10)
+	res, inTime := b.callUntil(r.Context(), key, answerBy, func(ctx context.Context) (int, []byte, error) {
+		sentAt := b.Now().Unix()
+		status, respBody, err := b.ProviderGateway.Forward(ctx, listing, http.MethodPost, forwardPath, []byte{}, payloadJSON)
+		if settled(status, respBody, err) {
+			if cerr := b.Store.ConfirmStop(ctx, order.ID, nth, sentAt); cerr != nil {
+				zap.L().Warn("could not note that a stop was taken on", zap.String("order", order.ID), zap.Error(cerr))
+			}
+		}
+		return status, respBody, err
 	})
-	if inTime && res.err == nil && (res.status/100 == 2 || res.status == http.StatusNotFound) {
+	if inTime && settled(res.status, res.body, res.err) {
 		b.writeProviderActionAnswer(w, r.Context(), uc, id, order, res.status, res.body, r.Method != http.MethodGet)
 		return
 	}

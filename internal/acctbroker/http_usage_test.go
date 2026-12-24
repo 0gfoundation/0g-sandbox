@@ -164,7 +164,7 @@ func TestHTTPUsageRefusesChecks(t *testing.T) {
 	cases := []map[string]any{
 		{"window_start": alignedNow() - 55, "window_end": alignedNow() + 5, "items": []any{item("sbx-1", "ord-1", "acc-sbx-1", 2)}},
 		{"window_start": alignedNow() - 60, "window_end": alignedNow() + 10, "items": []any{item("sbx-1", "ord-1", "acc-sbx-1", 2)}},
-		{"window_start": alignedNow() - 7200, "window_end": alignedNow() - 7140, "items": []any{item("sbx-1", "ord-1", "acc-sbx-1", 2)}},
+		{"window_start": alignedNow() - 6*3600 - 720, "window_end": alignedNow() - 6*3600 - 660, "items": []any{item("sbx-1", "ord-1", "acc-sbx-1", 2)}},
 		{"window_start": alignedNow() - 60, "window_end": alignedNow(), "items": []any{item("sbx-1", "ord-1", "acc-sbx-1", 2), item("sbx-1", "ord-1", "acc-sbx-1", 2)}},
 	}
 	for i, body := range cases {

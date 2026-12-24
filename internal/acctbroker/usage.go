@@ -2,13 +2,16 @@ package acctbroker
 
 import (
 	"context"
-	"time"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
+	"math/bits"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -39,6 +42,7 @@ type snapshot struct {
 	triples        map[[3]string]storedTriple
 	keyUnusable    map[string]bool
 	closedAccepted map[string]bool
+	stops          map[string][]timeSpan // by order: the stops that a start has ended
 	firstListedAt  *int64
 }
 
@@ -196,21 +200,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		if billable && order != nil {
 			answer = b.tripleAnswer(snap, order, now)
 			billedItem := item
-			if allowed := 60 - runNotCharged(order, report.WindowStart, report.WindowEnd); allowed < 60 && billedItem.RunSecs > allowed {
-				billedItem.RunSecs = max(allowed, 0)
-			}
-			if order.State == OrderClosed && order.ClosedAt > 0 && billedItem.RunSecs > 0 {
-				allowed := order.ClosedAt - report.WindowStart
-				if allowed < 0 {
-					allowed = 0
-				}
-				if allowed > 60 {
-					allowed = 60
-				}
-				if billedItem.RunSecs > allowed {
-					billedItem.RunSecs = allowed
-				}
-			}
+			billedItem.RunSecs = min(item.RunSecs, 60-notCharged(order, snap.stops[order.ID], report.WindowStart))
 			items = b.accountItems(providerAppID, order, &billedItem, report.WindowStart, report.WindowEnd)
 		}
 		newReason := ""
@@ -227,7 +217,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		ansJSON, _ := json.Marshal(answer)
 		itemsJSON, _ := json.Marshal(items)
 		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
-			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON, RunSecs: item.RunSecs,
+			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON, RunSecs: item.RunSecs, ReceivedAt: now,
 			StopReasonOrderID: orderIDIf(order, newReason), StopReason: newReason}
 		if answer.Verdict == "stop" {
 			row.AnsweredStop = true
@@ -277,21 +267,23 @@ func orderAccount(o *Order) string {
 	return o.AccountID
 }
 
-// runNotCharged is how many seconds a window shares with [stop_asked_at, started_at):
-// the end is open while a stop is in force, and a start in the same second closes it.
-func runNotCharged(o *Order, windowStart, windowEnd int64) int64 {
-	if o == nil || o.StopAskedAt <= 0 {
-		return 0
+// notCharged is how many seconds of a window its stops, those that a start has
+// ended and the one in force, and its close keep off the bill.
+func notCharged(o *Order, endedStops []timeSpan, windowStart int64) int64 {
+	spans := slices.Clone(endedStops)
+	if stopInForce(o) {
+		spans = append(spans, timeSpan{stopCountsFrom(o), math.MaxInt64})
 	}
-	from := max(o.StopAskedAt, windowStart)
-	to := windowEnd
-	if o.StartedAt >= o.StopAskedAt {
-		to = min(o.StartedAt, windowEnd)
+	if o.State == OrderClosed && o.ClosedAt > 0 {
+		spans = append(spans, timeSpan{countsFrom(o, o.ClosedAt), math.MaxInt64})
 	}
-	if to <= from {
-		return 0
+	var seconds uint64
+	for _, s := range spans {
+		for sec := max(s.from-windowStart, 0); sec < min(s.to-windowStart, 60); sec++ {
+			seconds |= 1 << sec
+		}
 	}
-	return to - from
+	return int64(bits.OnesCount64(seconds))
 }
 
 func orderIDIf(o *Order, reason string) string {

@@ -19,6 +19,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
+	"github.com/0gfoundation/0g-sandbox/internal/turns"
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
@@ -348,8 +349,8 @@ type Broker struct {
 	reportCalls           int64
 	reportPasses          int64
 	chargesWaitingAlerted time.Time
-	acctLockMu            sync.Mutex
-	acctLocks             map[string]*keyedLock
+	acctLocks             turns.Turns
+	startTurns            turns.Turns
 	enterMu               sync.Mutex
 	enterPlaces           map[string]int
 	enterTotal            int

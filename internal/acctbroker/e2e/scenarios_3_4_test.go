@@ -55,8 +55,11 @@ func TestS3StopStartDelete(t *testing.T) {
 		appauth.Amount(4*60*1000, e.rate.MemGBKSecMicros) +
 		appauth.Amount(10*1000, e.rate.DiskGBKMinMicros)
 	diskWindow := appauth.Amount(10*1000, e.rate.DiskGBKMinMicros)
-	if spent := startBalance - e.balance(); spent != full {
-		t.Fatalf("DISAGREE: first window billed %d, want %d", spent, full)
+	untilTheStop := appauth.Amount(2*45*1000, e.rate.CPUKSecMicros) +
+		appauth.Amount(4*45*1000, e.rate.MemGBKSecMicros) +
+		appauth.Amount(10*1000, e.rate.DiskGBKMinMicros)
+	if spent := startBalance - e.balance(); spent != untilTheStop {
+		t.Fatalf("DISAGREE: first window billed %d, want %d (the stop was asked for in its second 45)", spent, untilTheStop)
 	}
 	b1 := e.balance()
 	e.runFor(2 * time.Minute)

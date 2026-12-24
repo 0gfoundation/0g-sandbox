@@ -175,7 +175,7 @@ func TestGMatrixAnOrderTheReaperSettlesStillBelongsToTheApp(t *testing.T) {
 	if err := f.store.PlaceOrder(context.Background(), order, heldUntil, now-1200, forward, payload); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetOrderOpen(context.Background(), "ord-reap", "sbx-reaped", 2, 4, 10, f.prov1.rate); err != nil {
+	if err := f.store.SetOrderOpen(context.Background(), "ord-reap", "sbx-reaped", 2, 4, 10, f.prov1.rate, f.br.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	listPath := "/api/sandbox?on_behalf_of=" + f.addr

@@ -302,7 +302,7 @@ func TestOnlyAPostStarts(t *testing.T) {
 	if err := f.store.PlaceOrder(ctx, order, 0, 0, []byte("{}"), []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetOrderOpen(ctx, order.ID, "start", 1, 1, 1, f.prov1.rate); err != nil {
+	if err := f.store.SetOrderOpen(ctx, order.ID, "start", 1, 1, 1, f.prov1.rate, f.br.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := f.store.GetOrder(ctx, order.ID)

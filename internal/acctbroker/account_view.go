@@ -53,11 +53,7 @@ func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
 	running := int64(0)
 	for i := range orders {
 		o := &orders[i]
-		key := OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}
-		if stopInForce(o) {
-			continue
-		}
-		if w, ok := windows[key]; ok && orderAtRest(o, w, now) {
+		if orderAtRest(o, windows[OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}], now) {
 			continue
 		}
 		running += appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)

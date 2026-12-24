@@ -235,7 +235,7 @@ func (e *env) establishAccountSandbox(t *testing.T) (string, string) {
 	if code != http.StatusOK || id == "" {
 		t.Fatalf("direct create: %d %s", code, raw)
 	}
-	if err := e.brok.store.SetOrderOpen(ctx, orderID, id, 2, 4, 10, e.rate); err != nil {
+	if err := e.brok.store.SetOrderOpen(ctx, orderID, id, 2, 4, 10, e.rate, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.brok.store.SetTripleVerdict(ctx, acctbroker.TripleVerdict{

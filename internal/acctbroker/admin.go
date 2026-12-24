@@ -151,7 +151,7 @@ func adminSnapshots(l Listing, snaps map[string]SnapshotSize) []map[string]any {
 		}
 		out = append(out, map[string]any{
 			"name": sn.Name, "image_hash": sn.ImageHash, "cpu": sn.CPU, "mem_gb": sn.MemGB, "disk_gb": sn.DiskGB,
-			"hourly_micros": appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate),
+			"hourly_micros":         appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate),
 			"stopped_hourly_micros": appauth.StoppedHourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate),
 		})
 	}

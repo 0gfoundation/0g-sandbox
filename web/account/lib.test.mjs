@@ -399,7 +399,8 @@ test('a stop in force reads Stopping…, and the row keeps the stopped price and
   assert.equal(state.word, 'Stopping…');
   assert.equal(state.tone, 'orange');
   assert.equal(state.changing, false);
-  assert.match(stopHint(asked.stop_asked_at), /^Not charged for running since \d\d:\d\d/);
+  assert.ok(asked.run_charged_until > asked.stop_asked_at, 'nobody confirmed it, so it counts later than it was asked');
+  assert.equal(stopHint(asked.run_charged_until), `Running is charged until ${clockTime(new Date(asked.run_charged_until * 1000))}`);
 });
 
 test('a stopped row tells its reason in words', () => {
@@ -419,7 +420,7 @@ test('a stopped row tells its reason in words', () => {
 test('a row ordered by an app names its orderer and refuses a start by the key', () => {
   const ordered = fixtures.sandboxes.find((s) => s.ordered_by);
   assert.ok(ordered);
-  assert.equal(orderedByLine(ordered.ordered_by), 'Ordered by agentdna-attestor');
-  const sentence = errorSentence({ status: 409, json: { error: 'ordered_by_app', app_id: 'agentdna-attestor' }, address: '0xAbC' });
-  assert.equal(sentence, 'This sandbox belongs to agentdna-attestor. Start it there.');
+  assert.equal(orderedByLine(ordered.ordered_by), 'Ordered by 0g-agentic-id');
+  const sentence = errorSentence({ status: 409, json: { error: 'ordered_by_app', app_id: '0g-agentic-id' }, address: '0xAbC' });
+  assert.equal(sentence, 'This sandbox belongs to 0g-agentic-id. Start it there.');
 });

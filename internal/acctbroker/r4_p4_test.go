@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 )
 
 func r4P4Fixture(t *testing.T) *usageFixture {
@@ -39,14 +40,25 @@ func r4P4StopFrom(t *testing.T, f *usageFixture, now int64) {
 	}
 }
 
+// r4P4Told: two good minutes, the money ends, and the provider is told so with
+// the answer to the next one. An hour later it is p.
+func r4P4Told(t *testing.T, f *usageFixture, p int64) {
+	t.Helper()
+	f.br.Now = func() time.Time { return time.Unix(p-3600, 0) }
+	for _, pre := range []int64{p - 3780, p - 3720} {
+		r4P4BilledRunWindow(t, f.br, pre)
+	}
+	r4P4StopFrom(t, f, p-3600)
+	if w, _ := r4P4RunTotal(r4P4BilledRunWindow(t, f.br, p-3660)); w != 1 {
+		t.Fatalf("the minute with whose answer it was told: %d billed", w)
+	}
+	f.br.Now = func() time.Time { return time.Unix(p, 0) }
+}
+
 func TestR4SixtyParallelReportsAfterAStopBillFiveRunWindows(t *testing.T) {
 	f := r4P4Fixture(t)
 	p := int64(1800000000)
-	now := f.br.Now().Unix()
-	for _, pre := range []int64{now - 3720, now - 3660} {
-		r4P4BilledRunWindow(t, f.br, pre)
-	}
-	r4P4StopFrom(t, f, f.br.Now().Unix())
+	r4P4Told(t, f, p)
 	var mu sync.Mutex
 	windows, micros := int64(0), int64(0)
 	var wg sync.WaitGroup
@@ -79,11 +91,7 @@ func TestR4OutOfOrderArrivalBillsPerWindowLikeTheSequentialRun(t *testing.T) {
 		t.Helper()
 		f := r4P4Fixture(t)
 		p := int64(1800000000)
-		now := f.br.Now().Unix()
-		for _, pre := range []int64{now - 3720, now - 3660} {
-			r4P4BilledRunWindow(t, f.br, pre)
-		}
-		r4P4StopFrom(t, f, f.br.Now().Unix())
+		r4P4Told(t, f, p)
 		perWindow := []int64{}
 		for _, i := range order {
 			items := r4P1WindowReport(t, f.br, p-3600+60*int64(i))

@@ -243,6 +243,7 @@ func forItself(w http.ResponseWriter, r *http.Request) bool {
 // authenticateUserRoute serves the routes a key uses for itself or, with
 // on_behalf_of, an app for a key that allowed it.
 func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, bodyLimit int64, wants string) (*userContext, []byte, bool) {
+	arrived := b.Now()
 	caller, m, ok := b.whoSigned(w, r)
 	if !ok {
 		return nil, nil, false
@@ -267,6 +268,7 @@ func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, b
 		refused.write(w)
 		return nil, nil, false
 	}
+	uc.arrived = arrived
 	if named && r.Method == http.MethodGet {
 		return uc, nil, noBodyPromised(w, m)
 	}

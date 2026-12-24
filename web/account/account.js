@@ -666,7 +666,7 @@ function sandboxRow(sb, providerRegion) {
   const diskMicros = stoppedDiskMonthMicros(sb.disk, sb.rate || {});
   const priceText = state.word === 'Running' || state.changing
     ? money(sb.hourly_micros ?? 0)
-    : (sb.state === 'stopped' || sb.state === 'archived' || sb.stop_asked_at) ? (diskMicros ? sumMoney(diskMicros) : 'disk free') : '';
+    : (sb.state === 'stopped' || sb.state === 'archived' || sb.stop_asked_at) ? (diskMicros ? `${sumMoney(diskMicros)} a month` : 'disk free') : '';
   const actions = [];
   const busy = S.acct.busy?.[sb.id];
   if (sb.state === 'started' && !sb.stop_asked_at) {
@@ -693,7 +693,7 @@ function sandboxRow(sb, providerRegion) {
     state.reason ? el('div', { class: 'row-hint' }, el('bdi', { text: state.reason })) : null,
     state.changing ? el('div', { class: 'row-hint', text: 'Refresh to see the result' }) : null,
     sb.stop_asked_at && sb.state !== 'stopped' && sb.state !== 'archived'
-      ? el('div', { class: 'row-hint' }, el('bdi', { text: stopHint(sb.stop_asked_at) })) : null,
+      ? el('div', { class: 'row-hint' }, el('bdi', { text: stopHint(sb.run_charged_until ?? sb.stop_asked_at) })) : null,
     sb.__note ? el('div', { class: 'row-hint' }, el('bdi', { text: sb.__note })) : null,
     sb.__error ? el('div', { class: 'row-error' }, el('bdi', { text: sb.__error })) : null,
     busy ? el('div', { class: 'row-hint', text: busy }) : null);
@@ -708,8 +708,9 @@ function sandboxRow(sb, providerRegion) {
           render();
         },
       }, isOpen ? '▾' : '▸'),
-      el('bdi', { text: sb.name || sb.id }),
-      sb.ordered_by ? el('span', { class: 'line2', text: orderedByLine(sb.ordered_by) }) : null),
+      el('div', { class: 'cell' },
+        el('bdi', { text: sb.name || sb.id }),
+        sb.ordered_by ? el('div', { class: 'line2' }, el('bdi', { text: orderedByLine(sb.ordered_by) })) : null)),
     stateCell,
     el('span', { class: 'cell', role: 'cell', text: sizeLine({ cpu: sb.cpu, mem: sb.memory ?? sb.mem, disk: sb.disk }) }),
     el('span', { class: 'cell', role: 'cell' },
