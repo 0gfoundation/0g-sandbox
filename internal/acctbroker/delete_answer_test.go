@@ -57,15 +57,15 @@ func TestRetryPassSendsNoDeleteWhileOneIsUnderWay(t *testing.T) {
 	setStopClock(f, stopTestT0)
 	sbx, _ := stopTestCreate(t, f)
 	old := stopAnswerLimit
-	stopAnswerLimit = 5 * time.Second
+	stopAnswerLimit = 100 * time.Millisecond
 	defer func() { stopAnswerLimit = old }()
 	gate := make(chan struct{})
 	f.prov1.actionGate.Store(gate)
-	inFlight := make(chan int, 1)
-	go func() {
-		code, _ := f.call(t, http.MethodDelete, "/api/sandbox/"+sbx, nil, nil)
-		inFlight <- code
-	}()
+	time.AfterFunc(300*time.Millisecond, func() { close(gate) })
+	code, _ := f.call(t, http.MethodDelete, "/api/sandbox/"+sbx, nil, nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("delete answered %d", code)
+	}
 	for end := time.Now().Add(2 * time.Second); f.prov1.deletes.Load() == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the delete never reached the provider")
@@ -83,10 +83,6 @@ func TestRetryPassSendsNoDeleteWhileOneIsUnderWay(t *testing.T) {
 	}
 	if got := f.prov1.deletes.Load(); got != 1 {
 		t.Fatalf("the retry pass asked the provider %d times while a delete was under way", got)
-	}
-	close(gate)
-	if code := <-inFlight; code != http.StatusAccepted {
-		t.Fatalf("the delete under way answered %d", code)
 	}
 }
 

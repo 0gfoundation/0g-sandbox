@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -829,13 +830,18 @@ func (b *Broker) serveUserDelete(w http.ResponseWriter, r *http.Request, uc *use
 		return
 	}
 	if rowID > 0 && b.claimDeleteInflight(rowID) {
-		defer b.releaseDeleteInflight(rowID)
-		status, respBody, err := b.sendProviderDelete(r.Context(), listing, order.SandboxID, payloadJSON)
-		if err == nil && (status >= 200 && status < 300 || status == http.StatusNotFound) {
-			if ferr := b.Store.FinishProviderDelete(saveCtx, rowID); ferr != nil {
-				zap.L().Warn("could not mark a provider delete done", zap.Int64("id", rowID), zap.Error(ferr))
+		res, inTime := b.callWithLimit("delete:"+strconv.FormatInt(rowID, 10), stopAnswerLimit, saveCtx, func(ctx context.Context) (int, []byte, error) {
+			defer b.releaseDeleteInflight(rowID)
+			status, respBody, err := b.sendProviderDelete(ctx, listing, order.SandboxID, payloadJSON)
+			if err == nil && (status >= 200 && status < 300 || status == http.StatusNotFound) {
+				if ferr := b.Store.FinishProviderDelete(saveCtx, rowID); ferr != nil {
+					zap.L().Warn("could not mark a provider delete done", zap.Int64("id", rowID), zap.Error(ferr))
+				}
 			}
-			b.answerConfirmedDelete(w, r.Context(), uc.key.AccountID, id, order, status, respBody)
+			return status, respBody, err
+		})
+		if inTime && res.err == nil && (res.status >= 200 && res.status < 300 || res.status == http.StatusNotFound) {
+			b.answerConfirmedDelete(w, r.Context(), uc.key.AccountID, id, order, res.status, res.body)
 			return
 		}
 	}
