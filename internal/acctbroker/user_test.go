@@ -99,6 +99,7 @@ type fakeProviderServer struct {
 	toolboxMode    atomic.Value
 	toolboxHeaders atomic.Value
 	enterSeen      atomic.Int64
+	stops          atomic.Int64
 }
 
 const defaultProviderSnapshots = `[{"name":"agentdna-base","state":"active","cpu":2,"mem":4,"disk":10}]`
@@ -314,6 +315,9 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method != http.MethodGet {
+		if strings.HasSuffix(r.URL.Path, "/stop") {
+			p.stops.Add(1)
+		}
 		if strings.HasSuffix(r.URL.Path, "/start") {
 			p.starts.Add(1)
 		}
