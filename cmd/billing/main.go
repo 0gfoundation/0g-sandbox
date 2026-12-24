@@ -1100,16 +1100,14 @@ var pendingStopRetryInterval = 5 * time.Minute
 // The account route's stops have a pass of their own: a full queue holds up the
 // pass that fills it.
 func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, account bool, log *zap.Logger) {
-	recoverPendingStops(ctx, rdb, stopCh, account, log)
-
 	ticker := time.NewTicker(pendingStopRetryInterval)
 	defer ticker.Stop()
 	for {
+		recoverPendingStops(ctx, rdb, stopCh, account, log)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			recoverPendingStops(ctx, rdb, stopCh, account, log)
 		}
 	}
 }
