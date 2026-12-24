@@ -226,7 +226,9 @@ six hours naming the order, the sandbox and how long it has been missing.
 Windows are
 sent to `POST <ACCOUNT_BROKER_URL>/v1/usage` oldest first, one request per minute
 window, signed with the provider key; a non-200 leaves the window queued.
-Unsent windows are kept for 6 hours and then dropped with an error log and an
+The broker accepts a window up to 6 hours 10 minutes old, so a window
+kept for the full six hours still goes through. Unsent windows are kept
+for 6 hours and then dropped with an error log and an
 alert.
 
 A close outlives its window: when the broker refuses it (400 or 422), or when
@@ -243,6 +245,15 @@ sampled; after three failures in a row the tick stops until the next one.
 
 A `stop` verdict from the broker stops that one sandbox; account-route
 stops are stop only — the stop handler never archives an account sandbox.
+The broker may name the same sandbox with `stop`/`stop_asked` on every
+report until this provider has stopped it: a user's stop counts on the
+broker from the second it was asked for, whether the provider confirmed
+it or not, and the broker answers its stop route within ten seconds no
+matter what this provider does. A create this provider refuses because
+it has no room — Daytona's 400 whose message says `No available runners`
+— is answered to the broker as 503 with the provider's own words, so the
+broker moves the create on to another provider instead of handing the
+400 to the customer.
 
 ## Redis keys added
 

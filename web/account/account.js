@@ -2,6 +2,7 @@ import {
   requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, clockTime, fullLocal, shortAddr,
   sandboxState, sandboxSealed, providerState, decisionWord, offersOf, filterOffers, regionsOf, pausedListings, sizeLine,
   imagesOf, errorSentence, notServed, dialogCheck, dialogBody, clockSkew, brokerNow,
+  stoppedReasonWord, stopHint, orderedByLine,
   walletByRdns, agoWords as wordsAgo, adminAction, codeLine, otherAppsWords, stoppedLine,
   safeUrl as safeHref, cheapestThatTakes, sealedIsLocked,
 } from './lib.js';
@@ -665,12 +666,12 @@ function sandboxRow(sb, providerRegion) {
   const diskMicros = stoppedDiskMonthMicros(sb.disk, sb.rate || {});
   const priceText = state.word === 'Running' || state.changing
     ? money(sb.hourly_micros ?? 0)
-    : (sb.state === 'stopped' || sb.state === 'archived') ? (diskMicros ? sumMoney(diskMicros) : 'disk free') : '';
+    : (sb.state === 'stopped' || sb.state === 'archived' || sb.stop_asked_at) ? (diskMicros ? sumMoney(diskMicros) : 'disk free') : '';
   const actions = [];
   const busy = S.acct.busy?.[sb.id];
-  if (sb.state === 'started') {
+  if (sb.state === 'started' && !sb.stop_asked_at) {
     actions.push(actionButton(sb, 'Stop', 'stop', 'Stopping…'));
-  } else if (sb.state === 'stopped' || sb.state === 'archived') {
+  } else if ((sb.state === 'stopped' || sb.state === 'archived') && !sb.ordered_by) {
     actions.push(actionButton(sb, 'Start', 'start', 'Starting…'));
   }
   const menuBtn = el('button', {
@@ -691,6 +692,8 @@ function sandboxRow(sb, providerRegion) {
     el('span', { class: `state ${state.tone}` }, el('span', { class: 'dot' }), el('bdi', { text: state.word })),
     state.reason ? el('div', { class: 'row-hint' }, el('bdi', { text: state.reason })) : null,
     state.changing ? el('div', { class: 'row-hint', text: 'Refresh to see the result' }) : null,
+    sb.stop_asked_at && sb.state !== 'stopped' && sb.state !== 'archived'
+      ? el('div', { class: 'row-hint' }, el('bdi', { text: stopHint(sb.stop_asked_at) })) : null,
     sb.__note ? el('div', { class: 'row-hint' }, el('bdi', { text: sb.__note })) : null,
     sb.__error ? el('div', { class: 'row-error' }, el('bdi', { text: sb.__error })) : null,
     busy ? el('div', { class: 'row-hint', text: busy }) : null);
@@ -705,7 +708,8 @@ function sandboxRow(sb, providerRegion) {
           render();
         },
       }, isOpen ? '▾' : '▸'),
-      el('bdi', { text: sb.name || sb.id })),
+      el('bdi', { text: sb.name || sb.id }),
+      sb.ordered_by ? el('span', { class: 'line2', text: orderedByLine(sb.ordered_by) }) : null),
     stateCell,
     el('span', { class: 'cell', role: 'cell', text: sizeLine({ cpu: sb.cpu, mem: sb.memory ?? sb.mem, disk: sb.disk }) }),
     el('span', { class: 'cell', role: 'cell' },
@@ -764,7 +768,7 @@ async function sandboxAction(sb, method, target, body, busyText, btn) {
       return;
     }
     if (answer.status === 202) {
-      sb.__note = 'The provider has not confirmed it yet.';
+      if (answer.json?.state !== 'stopping') sb.__note = 'The provider has not confirmed it yet.';
       Object.assign(sb, answer.json);
     } else {
       delete sb.__note;

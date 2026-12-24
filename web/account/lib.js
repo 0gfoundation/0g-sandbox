@@ -134,9 +134,12 @@ const CHANGING_WORDS = { creating: 'Creating', starting: 'Starting', stopping: '
 
 export function sandboxState(sandbox) {
   const state = String(sandbox?.state ?? '');
+  if (sandbox?.stop_asked_at && state !== 'stopped' && state !== 'archived') {
+    return { word: 'Stopping…', tone: 'orange', changing: false };
+  }
   if (state === 'started') return { word: 'Running', tone: 'green', changing: false };
-  if (state === 'stopped') return { word: 'Stopped', tone: 'grey', changing: false };
-  if (state === 'archived') return { word: 'Archived', tone: 'grey', changing: false };
+  if (state === 'stopped') return { word: 'Stopped', tone: 'grey', changing: false, reason: stoppedReasonWord(sandbox?.stop_reason) };
+  if (state === 'archived') return { word: 'Archived', tone: 'grey', changing: false, reason: stoppedReasonWord(sandbox?.stop_reason) };
   if (CHANGING.has(state)) return { word: `${CHANGING_WORDS[state]}…`, tone: 'orange', changing: true };
   if (state === 'error' || state === 'build_failed') {
     const reason = sandbox.errorReason || sandbox.error_reason || sandbox.reason || '';
@@ -268,6 +271,7 @@ export function errorSentence({ status, json, address } = {}) {
       case 'verdict': return notServed(json.reason);
       case 'key_unusable':
       case 'key_not_usable': return 'This key cannot be used for sandboxes. It has expired, was revoked, or lacks the permission; look at it in your 0G Account.';
+      case 'ordered_by_app': return `This sandbox belongs to ${json.app_id ?? 'an app'}. Start it there.`;
       case 'insufficient_balance': return `Not enough money left: the first ten minutes need ${money(json.needed_micros)} and ${money(json.left_micros)} is left.`;
       case 'no_provider': {
         const parts = [];
@@ -358,4 +362,23 @@ export function dialogBody({ image, priceMicros, name, sealed, providerAppId, po
   if (ports && ports.length) body.publicPorts = ports.map(Number);
   if (env && Object.keys(env).length) body.env = env;
   return body;
+}
+
+const STOP_REASON_WORDS = {
+  no_funds: 'The account ran out of money',
+  key_unusable: 'The key that pays was suspended or has expired',
+  account_unreachable: 'The account service did not answer',
+};
+
+export function stoppedReasonWord(reason) {
+  if (!reason || reason === 'stop_asked') return '';
+  return STOP_REASON_WORDS[reason] ?? String(reason);
+}
+
+export function stopHint(stopAskedAt) {
+  return `Not charged for running since ${clockTime(new Date(stopAskedAt * 1000))}`;
+}
+
+export function orderedByLine(appId) {
+  return `Ordered by ${appId}`;
 }

@@ -268,6 +268,94 @@
    "hourly_micros": 52980,
    "createdAt": "2026-12-23T07:31:10Z",
    "errorReason": "Sandbox exited with code 1 during start"
+  },
+  {
+   "id": "f3d1e2c0-9a2b-4c8d-8e7f-6a5b4c3d2e11",
+   "name": "attestors-agent",
+   "state": "stopped",
+   "snapshot": "agentdna-base-09cf0b57",
+   "cpu": 2,
+   "memory": 4,
+   "disk": 10,
+   "labels": {
+    "0g-sealed": "true",
+    "0g-seal-id": "0039b6acd866eba66727e5131b637797fb8f19e174b60d823e4275384626a581"
+   },
+   "provider_app_id": "0g-sandbox-provider",
+   "rate": {
+    "cpu_ksec_micros": 9000,
+    "mem_gb_ksec_micros": 1250,
+    "disk_gb_kmin_micros": 60
+   },
+   "hourly_micros": 82860,
+   "createdAt": "2026-12-22T16:59:31Z",
+   "ordered_by": "agentdna-attestor"
+  },
+  {
+   "id": "e4c2d3b1-8b1a-4d9c-9f8e-7b6c5d4e3f22",
+   "name": "told-to-stop",
+   "state": "started",
+   "snapshot": "agentdna-base-09cf0b57",
+   "cpu": 2,
+   "memory": 4,
+   "disk": 10,
+   "labels": {
+    "0g-sealed": "true",
+    "0g-seal-id": "0039b6acd866eba66727e5131b637797fb8f19e174b60d823e4275384626a581"
+   },
+   "provider_app_id": "0g-sandbox-provider",
+   "rate": {
+    "cpu_ksec_micros": 9000,
+    "mem_gb_ksec_micros": 1250,
+    "disk_gb_kmin_micros": 60
+   },
+   "hourly_micros": 82860,
+   "createdAt": "2026-12-22T16:59:31Z",
+   "stop_asked_at": 1797989700
+  },
+  {
+   "id": "d5b3c4d2-7c0b-4e1d-9a8f-8c7d6e5f4a33",
+   "name": "stopped-no-funds",
+   "state": "stopped",
+   "snapshot": "agentdna-base-09cf0b57",
+   "cpu": 2,
+   "memory": 4,
+   "disk": 10,
+   "labels": {
+    "0g-sealed": "true",
+    "0g-seal-id": "0039b6acd866eba66727e5131b637797fb8f19e174b60d823e4275384626a581"
+   },
+   "provider_app_id": "0g-sandbox-provider",
+   "rate": {
+    "cpu_ksec_micros": 9000,
+    "mem_gb_ksec_micros": 1250,
+    "disk_gb_kmin_micros": 60
+   },
+   "hourly_micros": 82860,
+   "createdAt": "2026-12-22T16:59:31Z",
+   "stop_reason": "no_funds"
+  },
+  {
+   "id": "c6a4b5e3-6d9c-4f0e-8b9a-9d8e7f6a5b44",
+   "name": "stopped-key",
+   "state": "stopped",
+   "snapshot": "agentdna-base-09cf0b57",
+   "cpu": 2,
+   "memory": 4,
+   "disk": 10,
+   "labels": {
+    "0g-sealed": "true",
+    "0g-seal-id": "0039b6acd866eba66727e5131b637797fb8f19e174b60d823e4275384626a581"
+   },
+   "provider_app_id": "0g-sandbox-provider",
+   "rate": {
+    "cpu_ksec_micros": 9000,
+    "mem_gb_ksec_micros": 1250,
+    "disk_gb_kmin_micros": 60
+   },
+   "hourly_micros": 82860,
+   "createdAt": "2026-12-22T16:59:31Z",
+   "stop_reason": "key_unusable"
   }
  ],
  "admin": {
@@ -808,7 +896,7 @@
   },
   "sandbox": {
    "id": "h-1",
-   "name": "\"><svg onload=alert(1)> \u202egnp.exe longlonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglong",
+   "name": "\"><svg onload=alert(1)> ‮gnp.exe longlonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglonglong",
    "state": "<b>new state</b>",
    "labels": {
     "0g-sealed": "true"

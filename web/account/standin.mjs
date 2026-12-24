@@ -156,6 +156,8 @@ export function standin() {
     }
     if (sandbox.state === 'unknown') return [502, { error: 'provider_unreachable' }];
     if (method === 'GET' && parts.length === 1) return [200, sandbox];
+    if (parts[1] === 'start' && sandbox.ordered_by) return [409, { error: 'ordered_by_app', app_id: sandbox.ordered_by }];
+    if (parts[1] === 'stop' && scene === 'slow') return [202, { id, state: 'stopping' }];
     const next = { start: 'started', stop: 'stopped', archive: 'archiving' }[parts[1]];
     if (method !== 'POST' || !next || parts.length !== 2) return [403, { error: 'not_offered' }];
     if (parts[1] === 'start' && scene === 'closed') return [403, { error: 'verdict', reason: 'closed' }];
