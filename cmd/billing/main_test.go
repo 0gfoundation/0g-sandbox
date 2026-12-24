@@ -150,7 +150,7 @@ func TestRecoverPendingStops_Empty(t *testing.T) {
 	rdb := newTestRedis(t)
 	stopCh := make(chan settler.StopSignal, 8)
 
-	recoverPendingStops(context.Background(), rdb, stopCh, zap.NewNop())
+	recoverPendingStops(context.Background(), rdb, stopCh, nil, zap.NewNop())
 
 	if len(stopCh) != 0 {
 		t.Errorf("expected no signals for empty Redis, got %d", len(stopCh))
@@ -164,7 +164,7 @@ func TestRecoverPendingStops_OneKey(t *testing.T) {
 
 	rdb.Set(ctx, "stop:sandbox:sb-crash-1", "insufficient_balance", 0) //nolint:errcheck
 
-	recoverPendingStops(ctx, rdb, stopCh, zap.NewNop())
+	recoverPendingStops(ctx, rdb, stopCh, nil, zap.NewNop())
 
 	if len(stopCh) != 1 {
 		t.Fatalf("expected 1 signal, got %d", len(stopCh))
@@ -192,7 +192,7 @@ func TestRecoverPendingStops_MultipleKeys(t *testing.T) {
 		rdb.Set(ctx, key, reason, 0) //nolint:errcheck
 	}
 
-	recoverPendingStops(ctx, rdb, stopCh, zap.NewNop())
+	recoverPendingStops(ctx, rdb, stopCh, nil, zap.NewNop())
 
 	if len(stopCh) != 3 {
 		t.Fatalf("expected 3 signals, got %d", len(stopCh))
@@ -225,7 +225,7 @@ func TestRecoverPendingStops_IgnoresUnrelatedKeys(t *testing.T) {
 	// One real stop key
 	rdb.Set(ctx, "stop:sandbox:sb-real", "insufficient_balance", 0) //nolint:errcheck
 
-	recoverPendingStops(ctx, rdb, stopCh, zap.NewNop())
+	recoverPendingStops(ctx, rdb, stopCh, nil, zap.NewNop())
 
 	if len(stopCh) != 1 {
 		t.Fatalf("expected 1 signal (only real stop key), got %d", len(stopCh))
@@ -249,7 +249,7 @@ func TestRecoverPendingStops_ContextCancelled(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		recoverPendingStops(ctx, rdb, stopCh, zap.NewNop())
+		recoverPendingStops(ctx, rdb, stopCh, nil, zap.NewNop())
 		close(done)
 	}()
 

@@ -18,6 +18,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
 	"github.com/0gfoundation/0g-sandbox/internal/settler"
+	"github.com/0gfoundation/0g-sandbox/internal/turns"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
@@ -40,6 +41,10 @@ type AccountRoute struct {
 	MaxStaleSecs int64
 	Retire       func(ctx context.Context, req acctusage.RetireRequest) (*acctusage.RetireResult, error)
 	Orders       func(ctx context.Context) ([]acctusage.OrderView, bool, error)
+	// Turns is taken by whatever asks the runtime to start, stop, archive or
+	// delete a sandbox, this provider's own stops included.
+	Turns  turns.Turns
+	Starts acctusage.Starts
 }
 
 func (h *Handler) accountStale(ctx context.Context) bool {
@@ -643,7 +648,7 @@ func (h *Handler) dispatchAccountAction(c *gin.Context) bool {
 }
 
 func (h *Handler) accountStart(c *gin.Context) {
-	id := c.Param("id")
+	id, began := c.Param("id"), h.Account.Starts.Began()
 	p, sb, ok := h.accountSandboxFor(c, id)
 	if !ok {
 		return
@@ -674,12 +679,42 @@ func (h *Handler) accountStart(c *gin.Context) {
 		h.answerAccountRateConflict(c, stored)
 		return
 	}
-	// The stop this start ends may still wait here behind other sandboxes' stops.
-	if err := settler.DropAccountStop(c.Request.Context(), h.rdb, id); err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
+	done, ok := h.accountTurn(c, id)
+	if !ok {
 		return
 	}
+	defer done()
 	h.forwardAccount(c)
+	if startRefused(c.Writer.Status()) {
+		return
+	}
+	h.Account.Starts.Took(id, began, func() {
+		// The stop that this start ends may still wait here.
+		if err := settler.DropAccountStop(context.WithoutCancel(c.Request.Context()), h.rdb, id); err != nil {
+			h.log.Error("account start: the stop that waits could not be taken back", zap.String("id", id), zap.Error(err))
+		}
+	})
+}
+
+// A 5xx other than 503 can hide a start that the runtime took.
+func startRefused(status int) bool {
+	return status == http.StatusServiceUnavailable || status/100 != 2 && status < 500
+}
+
+// accountTurn waits until nothing else is asked of the runtime for this
+// sandbox. A caller who gave up meanwhile is no longer served.
+func (h *Handler) accountTurn(c *gin.Context, id string) (done func(), ok bool) {
+	ctx := c.Request.Context()
+	done, err := h.Account.Turns.Lock(ctx, id)
+	if err == nil && ctx.Err() != nil {
+		done()
+		err = ctx.Err()
+	}
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: another action of this sandbox is under way"})
+		return nil, false
+	}
+	return done, true
 }
 
 func (h *Handler) accountStop(c *gin.Context) {
@@ -687,6 +722,11 @@ func (h *Handler) accountStop(c *gin.Context) {
 	if _, _, ok := h.accountSandboxFor(c, id); !ok {
 		return
 	}
+	done, ok := h.accountTurn(c, id)
+	if !ok {
+		return
+	}
+	defer done()
 	h.forwardAccount(c)
 }
 
@@ -695,6 +735,11 @@ func (h *Handler) accountArchive(c *gin.Context) {
 	if _, _, ok := h.accountSandboxFor(c, id); !ok {
 		return
 	}
+	done, ok := h.accountTurn(c, id)
+	if !ok {
+		return
+	}
+	defer done()
 	h.forwardAccount(c)
 }
 
@@ -711,6 +756,11 @@ func (h *Handler) accountDelete(c *gin.Context) {
 	if _, _, ok := h.accountSandboxFor(c, id); !ok {
 		return
 	}
+	done, ok := h.accountTurn(c, id)
+	if !ok {
+		return
+	}
+	defer done()
 	h.forwardAccount(c)
 	if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
 		ctx := context.WithoutCancel(c.Request.Context())

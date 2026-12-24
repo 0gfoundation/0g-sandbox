@@ -689,7 +689,7 @@ func (e *env) buildProvider(spec providerSpec) *providerSide {
 	side.reporter = acctusage.NewReporter(acctusage.ReporterDeps{
 		Ledger: ledger, Lister: dtona, SignKey: side.key, OwnAppID: spec.appID, BrokerAppID: brokerApp,
 		BrokerURL: spec.brokerURL, MaxStaleSecs: 600, Mock: true, Alerter: alert.Nop{},
-		QueueStop: queueStop, Now: e.clock.Now, Log: zap.NewNop(),
+		QueueStop: queueStop, Starts: &h.Account.Starts, Now: e.clock.Now, Log: zap.NewNop(),
 	})
 	side.engine = engine
 	return side

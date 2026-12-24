@@ -254,9 +254,9 @@ if v and string.sub(v, -string.len(ARGV[1])) == ARGV[1] then
 end
 return 0`)
 
-// DropAccountStop takes back the stop that QueueAccountStop queued and that the
-// stop handler has not begun yet; it leaves out a signal whose marker is gone.
-// A stop queued by QueueStop stays.
+// DropAccountStop takes back the stop that QueueAccountStop queued: whoever
+// carries it out leaves off once its marker is gone. A stop queued by QueueStop
+// stays.
 func DropAccountStop(ctx context.Context, rdb *redis.Client, sandboxID string) error {
 	return dropAccountStop.Run(ctx, rdb, []string{"stop:sandbox:" + sandboxID}, stopOnlyMark).Err()
 }
