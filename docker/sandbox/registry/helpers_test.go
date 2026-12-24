@@ -70,28 +70,32 @@ type reg struct {
 	started  time.Time
 }
 
-func newReg(t *testing.T, extraEnv map[string]string) *reg {
+func mkReg(t *testing.T) *reg {
 	t.Helper()
 	requireRegistryBinary(t)
 	dir := t.TempDir()
-	port := freePort(t)
 	r := &reg{
 		t:        t,
 		dir:      dir,
 		dataRoot: filepath.Join(dir, "data"),
 		conf:     filepath.Join(dir, "config.yml"),
 		logPath:  filepath.Join(dir, "serve.log"),
-		port:     port,
+		port:     freePort(t),
 	}
 	if err := os.MkdirAll(r.dataRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	conf := fmt.Sprintf("version: 0.1\nstorage:\n  filesystem:\n    rootdirectory: %s\n  delete:\n    enabled: true\nhttp:\n  addr: 127.0.0.1:%d\n", r.dataRoot, port)
+	conf := fmt.Sprintf("version: 0.1\nstorage:\n  filesystem:\n    rootdirectory: %s\n  delete:\n    enabled: true\nhttp:\n  addr: 127.0.0.1:%d\n", r.dataRoot, r.port)
 	if err := os.WriteFile(r.conf, []byte(conf), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return r
+}
+
+func (r *reg) launch(t *testing.T, extraEnv map[string]string) {
+	t.Helper()
 	env := append(os.Environ(),
-		"REGISTRY_HTTP_ADDR=127.0.0.1:"+strconv.Itoa(port),
+		"REGISTRY_HTTP_ADDR=127.0.0.1:"+strconv.Itoa(r.port),
 		"REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY="+r.dataRoot,
 		"REGISTRY_STORAGE_DELETE_ENABLED=true",
 	)
@@ -103,7 +107,7 @@ func newReg(t *testing.T, extraEnv map[string]string) *reg {
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = env
 	cmd.Dir = t.TempDir()
-	logF, err := os.Create(r.logPath)
+	logF, err := os.OpenFile(r.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,9 +125,14 @@ func newReg(t *testing.T, extraEnv map[string]string) *reg {
 			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			cmd.Wait()
 		}
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		logF.Close()
 	})
+}
+
+func newReg(t *testing.T, extraEnv map[string]string) *reg {
+	t.Helper()
+	r := mkReg(t)
+	r.launch(t, extraEnv)
 	return r
 }
 
@@ -288,41 +297,8 @@ func writeState(t *testing.T, r *reg, fromNow time.Duration) {
 
 func restartReg(t *testing.T, old *reg, extraEnv map[string]string) *reg {
 	t.Helper()
-	env := append(os.Environ(),
-		"REGISTRY_HTTP_ADDR=127.0.0.1:"+strconv.Itoa(old.port),
-		"REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY="+old.dataRoot,
-		"REGISTRY_STORAGE_DELETE_ENABLED=true",
-	)
-	for k, v := range extraEnv {
-		env = append(env, k+"="+v)
-	}
-	sh := shellPrefix(t)
-	args := append(sh, serveShPath(t), old.conf)
-	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = env
-	cmd.Dir = t.TempDir()
-	logF, err := os.OpenFile(old.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stdout = logF
-	cmd.Stderr = logF
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		logF.Close()
-		t.Fatalf("restarting serve.sh: %v", err)
-	}
-	r := *old
-	r.cmd = cmd
-	r.started = time.Now()
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			cmd.Wait()
-		}
-		logF.Close()
-	})
-	return &r
+	old.launch(t, extraEnv)
+	return old
 }
 
 func (r *reg) waitLogContains(t *testing.T, substr string, timeout time.Duration) bool {

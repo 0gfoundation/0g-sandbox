@@ -122,9 +122,10 @@ func TestG2WaitsForUploadsToQuiet(t *testing.T) {
 		"REGISTRY_CLEANUP_UPLOAD_QUIET_SECONDS": "5",
 		"REGISTRY_CLEANUP_UPLOAD_WAIT_SECONDS":  "30",
 	}
-	r := newReg(t, env)
-	r.waitHealthy(t, 15*time.Second)
+	r := mkReg(t)
 	up := r.uploadFile(t, "daytona/backup-11111111-2222-3333-4444-555555555555")
+	r.launch(t, env)
+	r.waitHealthy(t, 15*time.Second)
 	var stopTouch atomic.Bool
 	go func() {
 		for {
@@ -154,9 +155,10 @@ func TestG2ProceedsAfterUploadWaitAnyway(t *testing.T) {
 		"REGISTRY_CLEANUP_UPLOAD_QUIET_SECONDS": "3600",
 		"REGISTRY_CLEANUP_UPLOAD_WAIT_SECONDS":  "3",
 	}
-	r := newReg(t, env)
-	r.waitHealthy(t, 15*time.Second)
+	r := mkReg(t)
 	up := r.uploadFile(t, "daytona/backup-11111111-2222-3333-4444-555555555555")
+	r.launch(t, env)
+	r.waitHealthy(t, 15*time.Second)
 	var stopTouch atomic.Bool
 	go func() {
 		for {
