@@ -498,9 +498,12 @@ func TestG3TermMidCleanupEndsFast(t *testing.T) {
 	}
 	start := time.Now()
 	r.sig(syscall.SIGTERM)
-	r.waitExit(t, 5*time.Second)
+	code := r.waitExit(t, 5*time.Second)
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("TERM mid-cleanup took %s, want <5s", d)
+	}
+	if code != 0 && code != 143 {
+		t.Fatalf("serve.sh exited %d on TERM mid-cleanup, want 0 or 143 (TERM, not KILL); log:\n%s", code, r.log())
 	}
 	r.assertNoLeftovers(t)
 }
