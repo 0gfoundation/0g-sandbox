@@ -90,7 +90,7 @@ unset REGISTRY_CLEANUP_HOURS REGISTRY_KEEP_BACKUPS REGISTRY_CLEANUP_FIRST_MINUTE
 STARTED=$(date +%s)
 GRACE_END=$((STARTED + FIRST_MINUTES * 60))
 LAST_CHECK=0
-RETRY_AFTER=0
+HOLD_UNTIL=0
 TAG_OK='^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z$'
 UUID_OK='^backup-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
@@ -215,8 +215,8 @@ shutdown() {
 
 cleanup_due() {
   now=$(date +%s)
-  if [ "$RETRY_AFTER" -gt 0 ]; then
-    if [ "$now" -ge "$RETRY_AFTER" ]; then
+  if [ "$HOLD_UNTIL" -gt 0 ]; then
+    if [ "$now" -ge "$HOLD_UNTIL" ]; then
       return 0
     fi
     return 1
@@ -257,7 +257,10 @@ wait_upload_quiet() {
 
 finish_state() {
   mkdir -p "$ROOTDIR" 2>/dev/null
-  printf '%s\n' "$(date +%s)" >"$STATE_FILE"
+  if ( printf '%s\n' "$(date +%s)" >"$STATE_FILE" ) 2>/dev/null; then
+    return 0
+  fi
+  return 1
 }
 
 start_readonly_and_wait() {
@@ -343,8 +346,19 @@ scan_one() {
   fi
   : >"$W/keepdig"
   : >"$W/oldidx"
+  : >"$W/revpaths"
+  : >"$W/tagpaths"
   sort -r "$W/tags" | head -n "$KEEP" >"$W/keep"
   sort -r "$W/tags" | awk -v s=$((KEEP + 1)) 'NR >= s' >"$W/old"
+  tagsn=$(wc -l <"$W/tags")
+  keepn=$(wc -l <"$W/keep")
+  oldn=$(wc -l <"$W/old")
+  wantn=$KEEP
+  [ "$wantn" -gt "$tagsn" ] && wantn=$tagsn
+  if [ "$keepn" -ne "$wantn" ] || [ $((keepn + oldn)) -ne "$tagsn" ]; then
+    log "cleanup: skipping $base: its lists could not be written"
+    return 0
+  fi
   while IFS= read -r t; do
     if ! kept_ok "$tagsdir" "$t"; then
       log "cleanup: skipping $base: a kept backup is incomplete"
@@ -352,37 +366,45 @@ scan_one() {
     fi
   done <"$W/keep"
   while IFS= read -r t; do
-    p="$tagsdir/$t"
-    case "$p" in
-      "$REPOS_DIR"/*/backup-*/_manifests/tags/20*) ;;
-      *)
-        log "cleanup: refusing unexpected path $p"
-        return 1
-        ;;
-    esac
-    for link in "$p"/index/sha256/*; do
+    for link in "$tagsdir/$t"/index/sha256/*; do
       [ -e "$link" ] || continue
       printf '%s\n' "${link##*/}" >>"$W/oldidx"
     done
-    rm -rf "$p"
-    REMOVED_COUNT=$((REMOVED_COUNT + 1))
   done <"$W/old"
   sort -u "$W/oldidx" >"$W/od"
+  grep -Fxv -f "$W/keepdig" "$W/od" >"$W/revs" 2>/dev/null
   while IFS= read -r d; do
     [ -n "$d" ] || continue
-    if grep -Fxq "$d" "$W/keepdig"; then
-      continue
-    fi
-    p="$repo/_manifests/revisions/sha256/$d"
+    printf '%s\n' "$repo/_manifests/revisions/sha256/$d" >>"$W/revpaths"
+  done <"$W/revs"
+  while IFS= read -r t; do
+    printf '%s\n' "$tagsdir/$t" >>"$W/tagpaths"
+  done <"$W/old"
+  while IFS= read -r p; do
     case "$p" in
-      "$REPOS_DIR"/*/backup-*/_manifests/revisions/sha256/*) ;;
+      "$REPOS_DIR"/backup-*/_manifests/revisions/sha256/* | "$REPOS_DIR"/*/backup-*/_manifests/revisions/sha256/*) ;;
       *)
-        log "cleanup: refusing unexpected path $p"
-        return 1
+        log "cleanup: skipping $base: unexpected path $p"
+        return 0
         ;;
     esac
+  done <"$W/revpaths"
+  while IFS= read -r p; do
+    case "$p" in
+      "$REPOS_DIR"/backup-*/_manifests/tags/20* | "$REPOS_DIR"/*/backup-*/_manifests/tags/20*) ;;
+      *)
+        log "cleanup: skipping $base: unexpected path $p"
+        return 0
+        ;;
+    esac
+  done <"$W/tagpaths"
+  while IFS= read -r p; do
     rm -rf "$p"
-  done <"$W/od"
+  done <"$W/revpaths"
+  while IFS= read -r p; do
+    rm -rf "$p"
+    REMOVED_COUNT=$((REMOVED_COUNT + 1))
+  done <"$W/tagpaths"
   return 0
 }
 
@@ -394,6 +416,12 @@ scan_and_delete() {
     scan_one "$repo" || return 1
   done <"$W/repos"
   return 0
+}
+
+gc_words() {
+  if [ -s "$W/gc.log" ]; then
+    tail -n 3 "$W/gc.log" 2>/dev/null | sed 's/^/serve.sh: cleanup: gc: /'
+  fi
 }
 
 run_gc() {
@@ -411,6 +439,7 @@ run_gc() {
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
       log "cleanup: garbage-collect still running after ${GC_TIMEOUT_SECONDS}s, killing it"
+      gc_words
       stop_pid "$GC_PID" 5
       GC_PID=""
       return 1
@@ -422,25 +451,33 @@ run_gc() {
   GC_PID=""
   if [ "$rc" -ne 0 ]; then
     log "cleanup: garbage-collect failed ($rc)"
+    gc_words
     return 1
   fi
   return 0
 }
 
 disk_used_kb() {
-  df -k "$ROOTDIR" 2>/dev/null | awk 'NR==2 {print $3}'
+  df -kP "$ROOTDIR" 2>/dev/null | awk 'NR==2 {print $3}'
 }
 
 run_cleanup() {
   if ! wait_upload_quiet; then
     return 1
   fi
+  W=$(mktemp -d "${TMPDIR:-/tmp}/cleanup.XXXXXX")
+  if [ -z "$W" ] || [ ! -d "$W" ]; then
+    W=""
+    HOLD_UNTIL=$(( $(date +%s) + RETRY_SECONDS ))
+    log "cleanup: could not create a work directory, next attempt in ${RETRY_SECONDS}s"
+    return 0
+  fi
   writes_from=$(date +%s)
   log "cleanup: starting"
-  W=$(mktemp -d "${TMPDIR:-/tmp}/cleanup.XXXXXX")
   used_before=$(disk_used_kb)
   : "${used_before:=0}"
   scan_secs=0
+  fail=""
   stop_pid "$REG_PID" "$TERM_WAIT_SECONDS"
   REG_PID=""
   [ -z "$STOPPING" ] || {
@@ -448,7 +485,6 @@ run_cleanup() {
     W=""
     return 1
   }
-  fail=""
   if start_readonly_and_wait; then
     scan_from=$(date +%s)
     if scan_and_delete; then
@@ -458,7 +494,7 @@ run_cleanup() {
     else
       scan_to=$(date +%s)
       scan_secs=$((scan_to - scan_from))
-      fail="the old tags could not be removed safely"
+      fail="the old backup tags could not be removed safely"
     fi
   else
     fail="the read-only registry did not come up"
@@ -477,18 +513,23 @@ run_cleanup() {
   fi
   writes_offline=$(( $(date +%s) - writes_from ))
   if [ -n "$fail" ]; then
-    RETRY_AFTER=$(( $(date +%s) + RETRY_SECONDS ))
+    HOLD_UNTIL=$(( $(date +%s) + RETRY_SECONDS ))
     log "cleanup: failed after ${writes_offline}s: $fail, next attempt in ${RETRY_SECONDS}s"
     rm -rf "$W"
     W=""
     return 0
   fi
-  RETRY_AFTER=0
-  finish_state
+  HOLD_UNTIL=$(( $(date +%s) + CLEANUP_HOURS * 3600 ))
+  if ! finish_state; then
+    log "cleanup: the cleanup time could not be written to $STATE_FILE"
+  fi
   used_after=$(disk_used_kb)
   : "${used_after:=0}"
   freed=$(awk -v b="$used_before" -v a="$used_after" 'BEGIN { printf "%.1f", (b - a) / 1000000 }')
-  log "cleanup: done tags_removed=$REMOVED_COUNT gb_freed=$freed writes_offline=${writes_offline}s scan=${scan_secs}s volume=$(df -h "$ROOTDIR" 2>/dev/null | tail -1)"
+  vol=$(df -hP "$ROOTDIR" 2>/dev/null | awk 'NR==2 {print $5, $4}')
+  vol_used=${vol%% *}
+  vol_free=${vol#* }
+  log "cleanup: done tags_removed=$REMOVED_COUNT gb_freed=$freed writes_offline=${writes_offline}s scan=${scan_secs}s volume_used=$vol_used volume_free=$vol_free next_in=${CLEANUP_HOURS}h"
   rm -rf "$W"
   W=""
   return 0
