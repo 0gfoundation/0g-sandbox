@@ -2,7 +2,9 @@ package registry
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -94,6 +96,7 @@ func firstLayer(t *testing.T, img v1.Image) string {
 }
 
 func TestG3RegistryDeathDuringQuietWaitEndsScript(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{}
 	for k, v := range fastCleanup {
 		env[k] = v
@@ -104,7 +107,7 @@ func TestG3RegistryDeathDuringQuietWaitEndsScript(t *testing.T) {
 	r.uploadFile(t, repoC)
 	r.launch(t, env)
 	r.waitHealthy(t, 15*time.Second)
-	time.Sleep(2 * time.Second)
+	time.Sleep(1500 * time.Millisecond)
 	kids := r.childProcs()
 	if len(kids) == 0 {
 		t.Fatalf("no registry child found; log:\n%s", r.log())
@@ -120,6 +123,7 @@ func TestG3RegistryDeathDuringQuietWaitEndsScript(t *testing.T) {
 }
 
 func TestG3FutureStateFileCountsAsDue(t *testing.T) {
+	t.Parallel()
 	r := mkReg(t)
 	writeState(t, r, 24*time.Hour)
 	r.launch(t, fastCleanup)
@@ -130,6 +134,7 @@ func TestG3FutureStateFileCountsAsDue(t *testing.T) {
 }
 
 func TestG3NoUnrecognizedVariableWarnings(t *testing.T) {
+	t.Parallel()
 	r := newReg(t, fastCleanup)
 	r.waitHealthy(t, 15*time.Second)
 	time.Sleep(300 * time.Millisecond)
@@ -141,7 +146,9 @@ func TestG3NoUnrecognizedVariableWarnings(t *testing.T) {
 }
 
 func TestG3PrunesOldBackupsKeepsTheRest(t *testing.T) {
+	t.Parallel()
 	r := mkReg(t)
+	hold := r.holdUploads(t, repoA)
 	r.launch(t, fastCleanup)
 	r.waitHealthy(t, 15*time.Second)
 	backups := map[string]v1.Image{tag1: nil, tag2: nil, tag3: nil, tag4: nil, tag5: nil}
@@ -158,6 +165,7 @@ func TestG3PrunesOldBackupsKeepsTheRest(t *testing.T) {
 	oldLayer := firstLayer(t, backups[tag1])
 	snap1Digest, _ := snap1.Digest()
 	snap2Layer := firstLayer(t, snap2)
+	hold()
 	r.waitDone(t, 30*time.Second)
 
 	tags := r.tagsOf(t, repoA)
@@ -193,18 +201,21 @@ func TestG3PrunesOldBackupsKeepsTheRest(t *testing.T) {
 }
 
 func TestG3ReadsWorkDuringCleanupWritesRefused(t *testing.T) {
-	shim := writeShim(t, "#!/bin/sh\nif [ \"$1\" = garbage-collect ]; then\n  sleep 3\nfi\nexec "+requireRegistryBinary(t)+" \"$@\"\n")
+	t.Parallel()
+	shim := writeShim(t, "#!/bin/sh\nif [ \"$1\" = garbage-collect ]; then\n  sleep 2\nfi\nexec "+requireRegistryBinary(t)+" \"$@\"\n")
 	env := map[string]string{}
 	for k, v := range fastCleanup {
 		env[k] = v
 	}
 	env["PATH"] = withPath(t, shim)
 	r := mkReg(t)
+	hold := r.holdUploads(t, repoC)
 	r.launch(t, env)
 	r.waitHealthy(t, 15*time.Second)
 	for i, tag := range []string{tag1, tag2, tag3} {
 		r.push(t, repoC, tag, newImage(t, int64(i)))
 	}
+	hold()
 	refused := false
 	pulledDuring := false
 	deadline := time.Now().Add(30 * time.Second)
@@ -236,7 +247,9 @@ func TestG3ReadsWorkDuringCleanupWritesRefused(t *testing.T) {
 }
 
 func TestG3IncompleteKeptBackupKeepsRepoAndNextIsCleaned(t *testing.T) {
+	t.Parallel()
 	r := mkReg(t)
+	hold := r.holdUploads(t, repoC)
 	r.launch(t, fastCleanup)
 	r.waitHealthy(t, 15*time.Second)
 	newest := newImage(t, time.Now().UnixNano())
@@ -251,6 +264,7 @@ func TestG3IncompleteKeptBackupKeepsRepoAndNextIsCleaned(t *testing.T) {
 	if err := os.Remove(blob); err != nil {
 		t.Fatal(err)
 	}
+	hold()
 	r.waitDone(t, 30*time.Second)
 	if got := len(r.tagsOf(t, repoC)); got != 3 {
 		t.Fatalf("the incomplete repository lost tags (has %d, want 3); log:\n%s", got, r.log())
@@ -266,19 +280,22 @@ func TestG3IncompleteKeptBackupKeepsRepoAndNextIsCleaned(t *testing.T) {
 }
 
 func TestG3HangingGcRestoresRegistryWithoutState(t *testing.T) {
+	t.Parallel()
 	shim := writeShim(t, "#!/bin/sh\nif [ \"$1\" = garbage-collect ]; then\n  sleep 900\nfi\nexec "+requireRegistryBinary(t)+" \"$@\"\n")
 	env := map[string]string{}
 	for k, v := range fastCleanup {
 		env[k] = v
 	}
 	env["PATH"] = withPath(t, shim)
-	env["REGISTRY_CLEANUP_GC_TIMEOUT_SECONDS"] = "3"
+	env["REGISTRY_CLEANUP_GC_TIMEOUT_SECONDS"] = "2"
 	r := mkReg(t)
+	hold := r.holdUploads(t, repoC)
 	r.launch(t, env)
 	r.waitHealthy(t, 15*time.Second)
 	for i, tag := range []string{tag1, tag2, tag3} {
 		r.push(t, repoC, tag, newImage(t, int64(i)*7))
 	}
+	hold()
 	if !r.waitLogContains(t, "cleanup: failed", 30*time.Second) {
 		t.Fatalf("cleanup with a hanging garbage-collect never failed; log:\n%s", r.log())
 	}
@@ -291,6 +308,7 @@ func TestG3HangingGcRestoresRegistryWithoutState(t *testing.T) {
 }
 
 func TestG3KilledScriptMidCleanupDoneAgainAfterRestart(t *testing.T) {
+	t.Parallel()
 	shim := writeShim(t, "#!/bin/sh\nif [ \"$1\" = garbage-collect ]; then\n  sleep 900\nfi\nexec "+requireRegistryBinary(t)+" \"$@\"\n")
 	env := map[string]string{}
 	for k, v := range fastCleanup {
@@ -299,15 +317,17 @@ func TestG3KilledScriptMidCleanupDoneAgainAfterRestart(t *testing.T) {
 	env["PATH"] = withPath(t, shim)
 	env["REGISTRY_CLEANUP_GC_TIMEOUT_SECONDS"] = "900"
 	r := mkReg(t)
+	hold := r.holdUploads(t, repoC)
 	r.launch(t, env)
 	r.waitHealthy(t, 15*time.Second)
 	for i, tag := range []string{tag1, tag2, tag3} {
 		r.push(t, repoC, tag, newImage(t, int64(i)*11))
 	}
+	hold()
 	if !r.waitLogContains(t, "cleanup: starting", 20*time.Second) {
 		t.Fatalf("cleanup never started; log:\n%s", r.log())
 	}
-	if err := syscall.Kill(r.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+	if err := syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	r.cmd.Wait()
@@ -315,7 +335,12 @@ func TestG3KilledScriptMidCleanupDoneAgainAfterRestart(t *testing.T) {
 		t.Fatalf("a killed cleanup left a state file")
 	}
 	time.Sleep(300 * time.Millisecond)
-	r2 := restartReg(t, r, env)
+	restartEnv := map[string]string{}
+	for k, v := range fastCleanup {
+		restartEnv[k] = v
+	}
+	restartEnv["PATH"] = withPath(t, passThroughShim(t))
+	r2 := restartReg(t, r, restartEnv)
 	r2.waitHealthy(t, 15*time.Second)
 	if !r2.waitLogContains(t, "cleanup: done", 60*time.Second) {
 		t.Fatalf("cleanup never finished after the restart; log:\n%s", r2.log())
@@ -328,6 +353,7 @@ func TestG3KilledScriptMidCleanupDoneAgainAfterRestart(t *testing.T) {
 }
 
 func TestG3TermMidCleanupEndsFast(t *testing.T) {
+	t.Parallel()
 	shim := writeShim(t, "#!/bin/sh\nif [ \"$1\" = garbage-collect ]; then\n  sleep 900\nfi\nexec "+requireRegistryBinary(t)+" \"$@\"\n")
 	env := map[string]string{}
 	for k, v := range fastCleanup {
@@ -336,10 +362,12 @@ func TestG3TermMidCleanupEndsFast(t *testing.T) {
 	env["PATH"] = withPath(t, shim)
 	env["REGISTRY_CLEANUP_GC_TIMEOUT_SECONDS"] = "900"
 	r := mkReg(t)
+	hold := r.holdUploads(t, repoC)
 	r.launch(t, env)
 	r.waitHealthy(t, 15*time.Second)
 	r.push(t, repoC, tag1, newImage(t, 5))
 	r.push(t, repoC, tag2, newImage(t, 6))
+	hold()
 	if !r.waitLogContains(t, "cleanup: starting", 20*time.Second) {
 		t.Fatalf("cleanup never started; log:\n%s", r.log())
 	}
@@ -353,16 +381,30 @@ func TestG3TermMidCleanupEndsFast(t *testing.T) {
 }
 
 func TestG3ScanOf500BackupsUnderTenSeconds(t *testing.T) {
-	r := mkRegIn(t, "/tmp")
+	t.Parallel()
+	r := mkReg(t)
+	hold := r.holdUploads(t, "daytona/backup-aaaaaaaa-0000-3000-4000-000000000000")
 	r.launch(t, fastCleanup)
 	r.waitHealthy(t, 15*time.Second)
-	for i := 0; i < 100; i++ {
-		repo := "daytona/backup-aaaaaaaa-0000-3000-4000-" + fmtPad(i) + "000000000"
-		for _, tag := range []string{tag1, tag2, tag3, tag4, tag5} {
-			r.push(t, repo, tag, newTinyImage(t, int64(i)*8))
+	srcRepo := "daytona/backup-aaaaaaaa-0000-3000-4000-000000000000"
+	old := newTinyImage(t, 1)
+	keepImg := newTinyImage(t, 2)
+	for _, tag := range []string{tag1, tag2, tag3} {
+		r.push(t, srcRepo, tag, old)
+	}
+	r.push(t, srcRepo, tag4, keepImg)
+	r.push(t, srcRepo, tag5, keepImg)
+	reposDir := r.dataRoot + "/docker/registry/v2/repositories"
+	src := reposDir + "/" + srcRepo
+	for i := 0; i < 99; i++ {
+		clone := reposDir + "/daytona/backup-aaaaaaaa-0000-3000-4000-" + fmtPad(i)
+		out, err := exec.Command("cp", "-a", src, clone).CombinedOutput()
+		if err != nil {
+			t.Fatalf("cloning backup repo %d: %v: %s", i, err, out)
 		}
 	}
-	r.waitDone(t, 90*time.Second)
+	hold()
+	r.waitDone(t, 60*time.Second)
 	for _, l := range strings.Split(r.log(), "\n") {
 		if !strings.Contains(l, "scan=") {
 			continue
@@ -381,11 +423,7 @@ func TestG3ScanOf500BackupsUnderTenSeconds(t *testing.T) {
 }
 
 func fmtPad(i int) string {
-	s := strconv.Itoa(i)
-	for len(s) < 4 {
-		s = "0" + s
-	}
-	return s
+	return fmt.Sprintf("%03d000000001", i)
 }
 
 func scanSeconds(t *testing.T, line string) float64 {

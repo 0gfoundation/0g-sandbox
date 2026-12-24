@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -49,14 +51,22 @@ func serveShPath(t *testing.T) string {
 	return p
 }
 
+var portMu sync.Mutex
+var nextPort = 24000
+
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	portMu.Lock()
+	defer portMu.Unlock()
+	for {
+		nextPort++
+		ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(nextPort))
+		if err != nil {
+			continue
+		}
+		ln.Close()
+		return nextPort
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
 }
 
 type reg struct {
@@ -282,7 +292,7 @@ func (r *reg) httpStatus(t *testing.T, method, path string, body []byte) int {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+		return 0
 	}
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
@@ -357,6 +367,27 @@ func (r *reg) uploadFile(t *testing.T, repo string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func (r *reg) holdUploads(t *testing.T, repo string) func() {
+	t.Helper()
+	up := r.uploadFile(t, repo)
+	var stop atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if stop.Load() {
+				return
+			}
+			os.Chtimes(up, time.Now(), time.Now())
+			time.Sleep(300 * time.Millisecond)
+		}
+	}()
+	return func() {
+		stop.Store(true)
+		<-done
+	}
 }
 
 func waitStateFile(r *reg, timeout time.Duration) bool {

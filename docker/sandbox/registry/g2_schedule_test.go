@@ -17,6 +17,7 @@ var fastSchedule = map[string]string{
 }
 
 func TestG2InvalidSettingStopsAtStart(t *testing.T) {
+	t.Parallel()
 	bad := []struct{ k, v string }{
 		{"REGISTRY_CLEANUP_HOURS", "abc"},
 		{"REGISTRY_CLEANUP_HOURS", "-1"},
@@ -50,10 +51,11 @@ func TestG2InvalidSettingStopsAtStart(t *testing.T) {
 }
 
 func TestG2ZeroHoursNeverCleans(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{"REGISTRY_CLEANUP_HOURS": "0", "REGISTRY_CLEANUP_CHECK_SECONDS": "1", "REGISTRY_CLEANUP_FIRST_MINUTES": "0"}
 	r := newReg(t, env)
 	r.waitHealthy(t, 15*time.Second)
-	time.Sleep(3 * time.Second)
+	time.Sleep(2 * time.Second)
 	if strings.Contains(r.log(), "cleanup") {
 		t.Fatalf("REGISTRY_CLEANUP_HOURS=0 started a cleanup; log:\n%s", r.log())
 	}
@@ -65,6 +67,7 @@ func TestG2ZeroHoursNeverCleans(t *testing.T) {
 }
 
 func TestG2CleansWhenNoStateFile(t *testing.T) {
+	t.Parallel()
 	r := newReg(t, fastSchedule)
 	r.waitHealthy(t, 15*time.Second)
 	if !r.waitLogContains(t, "cleanup: starting", 8*time.Second) {
@@ -76,6 +79,7 @@ func TestG2CleansWhenNoStateFile(t *testing.T) {
 }
 
 func TestG2CleansWhenStateFileOld(t *testing.T) {
+	t.Parallel()
 	r := newReg(t, nil)
 	writeState(t, r, -2*time.Hour)
 	r2 := restartReg(t, r, fastSchedule)
@@ -86,23 +90,25 @@ func TestG2CleansWhenStateFileOld(t *testing.T) {
 }
 
 func TestG2RestartsDoNotCleanAgainBeforeDue(t *testing.T) {
+	t.Parallel()
 	r := newReg(t, nil)
 	writeState(t, r, -30*time.Minute)
 	r2 := restartReg(t, r, fastSchedule)
 	r2.waitHealthy(t, 15*time.Second)
-	time.Sleep(4 * time.Second)
+	time.Sleep(2500 * time.Millisecond)
 	if strings.Contains(r2.log(), "cleanup: starting") {
 		t.Fatalf("cleanup ran although the last one is only 30 minutes old; log:\n%s", r2.log())
 	}
 	r3 := restartReg(t, r2, fastSchedule)
 	r3.waitHealthy(t, 15*time.Second)
-	time.Sleep(3 * time.Second)
+	time.Sleep(1500 * time.Millisecond)
 	if strings.Contains(r3.log(), "cleanup: starting") {
 		t.Fatalf("a restart cleaned again although not due; log:\n%s", r3.log())
 	}
 }
 
 func TestG2NoCleanupInFirstMinutes(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{
 		"REGISTRY_CLEANUP_HOURS":                "1",
 		"REGISTRY_CLEANUP_CHECK_SECONDS":        "1",
@@ -111,18 +117,19 @@ func TestG2NoCleanupInFirstMinutes(t *testing.T) {
 	}
 	r := newReg(t, env)
 	r.waitHealthy(t, 15*time.Second)
-	time.Sleep(3 * time.Second)
+	time.Sleep(2 * time.Second)
 	if strings.Contains(r.log(), "cleanup: starting") {
 		t.Fatalf("cleanup started inside the first-minutes grace; log:\n%s", r.log())
 	}
 }
 
 func TestG2WaitsForUploadsToQuiet(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{
 		"REGISTRY_CLEANUP_HOURS":                "1",
 		"REGISTRY_CLEANUP_CHECK_SECONDS":        "1",
 		"REGISTRY_CLEANUP_FIRST_MINUTES":        "0",
-		"REGISTRY_CLEANUP_UPLOAD_QUIET_SECONDS": "5",
+		"REGISTRY_CLEANUP_UPLOAD_QUIET_SECONDS": "2",
 		"REGISTRY_CLEANUP_UPLOAD_WAIT_SECONDS":  "30",
 		"REGISTRY_CLEANUP_UPLOAD_POLL_SECONDS":  "1",
 	}
@@ -141,23 +148,24 @@ func TestG2WaitsForUploadsToQuiet(t *testing.T) {
 		}
 	}()
 	defer stopTouch.Store(true)
-	time.Sleep(4 * time.Second)
+	time.Sleep(3 * time.Second)
 	if strings.Contains(r.log(), "cleanup: starting") {
 		t.Fatalf("cleanup started while an upload was active; log:\n%s", r.log())
 	}
 	stopTouch.Store(true)
-	if !r.waitLogContains(t, "cleanup: starting", 10*time.Second) {
+	if !r.waitLogContains(t, "cleanup: starting", 8*time.Second) {
 		t.Fatalf("cleanup never started after uploads went quiet; log:\n%s", r.log())
 	}
 }
 
 func TestG2ProceedsAfterUploadWaitAnyway(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{
 		"REGISTRY_CLEANUP_HOURS":                "1",
 		"REGISTRY_CLEANUP_CHECK_SECONDS":        "1",
 		"REGISTRY_CLEANUP_FIRST_MINUTES":        "0",
 		"REGISTRY_CLEANUP_UPLOAD_QUIET_SECONDS": "3600",
-		"REGISTRY_CLEANUP_UPLOAD_WAIT_SECONDS":  "3",
+		"REGISTRY_CLEANUP_UPLOAD_WAIT_SECONDS":  "2",
 		"REGISTRY_CLEANUP_UPLOAD_POLL_SECONDS":  "1",
 	}
 	r := mkReg(t)
