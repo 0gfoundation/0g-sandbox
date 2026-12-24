@@ -411,8 +411,10 @@ func TestG3KilledScriptMidCleanupDoneAgainAfterRestart(t *testing.T) {
 	hold := r.holdUploads(t, repoC)
 	r.launch(t, env)
 	r.waitHealthy(t, 15*time.Second)
+	imgs := map[string]v1.Image{}
 	for i, tag := range []string{tag1, tag2, tag3} {
-		r.push(t, repoC, tag, newImage(t, int64(i)*11))
+		imgs[tag] = newImage(t, int64(i)*11)
+		r.push(t, repoC, tag, imgs[tag])
 	}
 	hold()
 	if !r.waitLogContains(t, "cleanup: starting", 20*time.Second) {
@@ -439,8 +441,40 @@ func TestG3KilledScriptMidCleanupDoneAgainAfterRestart(t *testing.T) {
 	if got := len(r2.tagsOf(t, repoC)); got != 2 {
 		t.Fatalf("backups not pruned after the restart (has %d, want 2); log:\n%s", got, r2.log())
 	}
+	d := firstLayer(t, imgs[tag1])
+	if s := r2.httpStatus(t, "GET", "/v2/"+repoC+"/blobs/sha256:"+d, nil); s != 404 {
+		t.Fatalf("data of the old backup was not reclaimed after the restart (status %d); log:\n%s", s, r2.log())
+	}
 	r2.push(t, repoC, tag6, newImage(t, 77))
 	r2.pullWhole(t, repoC, tag2)
+}
+
+func TestG3NonUuidBackupNameLeftAlone(t *testing.T) {
+	t.Parallel()
+	junk := "daytona/backup-not-a-uuid"
+	r := mkReg(t)
+	hold := r.holdUploads(t, junk)
+	r.launch(t, fastCleanup)
+	r.waitHealthy(t, 15*time.Second)
+	for _, tag := range []string{tag1, tag2, tag3} {
+		r.push(t, junk, tag, newImage(t, time.Now().UnixNano()))
+	}
+	r.push(t, repoC, tag1, newImage(t, time.Now().UnixNano()))
+	r.push(t, repoC, tag2, newImage(t, time.Now().UnixNano()))
+	r.push(t, repoC, tag3, newImage(t, time.Now().UnixNano()))
+	hold()
+	r.waitDone(t, 30*time.Second)
+	if got := len(r.tagsOf(t, junk)); got != 3 {
+		t.Fatalf("%s lost tags although its name is no uuid (has %d, want 3); log:\n%s", junk, got, r.log())
+	}
+	if got := len(r.tagsOf(t, repoC)); got != 2 {
+		t.Fatalf("the real backup repository was not cleaned (has %d tags, want 2); log:\n%s", got, r.log())
+	}
+	if !strings.Contains(r.log(), "skipping backup-not-a-uuid") {
+		t.Fatalf("no skip line for the non-uuid repository; log:\n%s", r.log())
+	}
+	r.pullWhole(t, junk, tag3)
+	r.pullWhole(t, repoC, tag3)
 }
 
 func TestG3TermMidCleanupEndsFast(t *testing.T) {
