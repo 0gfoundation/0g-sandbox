@@ -301,6 +301,9 @@ func fakeProviderSandboxRoute(p *fakeProviderServer, resolver appauth.Resolver, 
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/sandbox/") && r.Method == http.MethodDelete {
 		p.deletes.Add(1)
+		if gate, ok := p.actionGate.Load().(chan struct{}); ok {
+			<-gate
+		}
 		if p.failMode == "delete_503" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
