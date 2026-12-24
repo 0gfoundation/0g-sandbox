@@ -427,10 +427,14 @@ func TestStartupPipesTheBrokerLogsToTheLogger(t *testing.T) {
 	serveApp(t, app)
 
 	now := time.Now()
-	l := &acctbroker.Listing{AppID: "prov-1", URL: "https://prov.invalid", Registry: app.broker.Registry,
-		ChainID: app.broker.ChainID, Owner: "0xowner", Nonce: "n1",
-		ExpiresAt: now.Add(time.Hour).Unix(), State: acctbroker.ListingListed, SealedOnly: false,
-		BrokerAppID: "broker-1", CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+	l := &acctbroker.Listing{AppID: "prov-1",
+		URL:         "https://prov.invalid",
+		Owner:       "0xowner",
+		State:       acctbroker.ListingListed,
+		SealedOnly:  false,
+		BrokerAppID: "broker-1",
+		CreatedAt:   now.Unix(),
+		UpdatedAt:   now.Unix()}
 	if err := app.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

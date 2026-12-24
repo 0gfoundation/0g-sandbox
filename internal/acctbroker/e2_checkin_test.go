@@ -99,11 +99,15 @@ func newE2Fixture(t *testing.T) *e2Fixture {
 	code := &e2Code{running: e2RunningGood()}
 	f := &e2Fixture{t: t, store: store, res: res, owners: owners, info: info, code: code,
 		keys: map[string]*ecdsa.PrivateKey{}}
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602, Registry: "0xreg",
-		Resolver: res, OwnerReader: owners, InfoClient: info, Accounts: &httpStubAccount{},
-		Now: time.Now, Approved: e2ApprovedList(t), CodeReader: code,
-	}
+	br := &Broker{Store: store,
+		AppID:       "broker-1",
+		Resolver:    res,
+		OwnerReader: owners,
+		InfoClient:  info,
+		Accounts:    &httpStubAccount{},
+		Now:         time.Now,
+		Approved:    e2ApprovedList(t),
+		CodeReader:  code}
 	br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	f.br = br
 	return f
@@ -126,8 +130,13 @@ func (f *e2Fixture) wired(t *testing.T, appID string, setRow bool) *ecdsa.Privat
 	url := "https://" + appID + ".example"
 	f.info.infos[url] = goodInfo()
 	if setRow {
-		l := &Listing{AppID: appID, URL: url, Owner: strings.ToLower(owner.Hex()),
-			BrokerAppID: "broker-1", Rate: goodInfo().Rate, CreatedAt: 1, UpdatedAt: 1}
+		l := &Listing{AppID: appID,
+			URL:         url,
+			Owner:       strings.ToLower(owner.Hex()),
+			BrokerAppID: "broker-1",
+			Rate:        goodInfo().Rate,
+			CreatedAt:   1,
+			UpdatedAt:   1}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
@@ -412,8 +421,13 @@ func TestCheckinKeepsOnly200NeverAdmitted(t *testing.T) {
 	ctx := context.Background()
 	for i := 0; i < 200; i++ {
 		app := "fill-" + strconv.Itoa(i)
-		l := &Listing{AppID: app, URL: "https://" + app + ".example", Owner: "0xowner",
-			State: ListingPending, Admission: AdmissionPending, CreatedAt: int64(i), UpdatedAt: int64(i),
+		l := &Listing{AppID: app,
+			URL:           "https://" + app + ".example",
+			Owner:         "0xowner",
+			State:         ListingPending,
+			Admission:     AdmissionPending,
+			CreatedAt:     int64(i),
+			UpdatedAt:     int64(i),
 			LastCheckinAt: int64(i)}
 		if err := f.store.UpsertListing(ctx, l); err != nil {
 			t.Fatal(err)

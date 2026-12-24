@@ -61,19 +61,24 @@ func newHTTPUsageFixture(t *testing.T) *httpUsageFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
-		Resolver: resolver, MaxItemAge: 3600, Accounts: &httpStubAccount{},
-		Now: time.Now,
-	}
+	br := &Broker{Store: store,
+		AppID:      "broker-1",
+		Resolver:   resolver,
+		MaxItemAge: 3600,
+		Accounts:   &httpStubAccount{},
+		Now:        time.Now}
 	br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	now := time.Now().Unix() / 60 * 60
 	at := now - 7200
-	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "https://prov-1.example",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: "0xowner", Nonce: "n", ExpiresAt: now + 3600,
-		State: ListingListed, BrokerAppID: "broker-1", FirstListedAt: at, CreatedAt: at, UpdatedAt: at,
-		Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}); err != nil {
+	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1",
+		URL:           "https://prov-1.example",
+		Owner:         "0xowner",
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: at,
+		CreatedAt:     at,
+		UpdatedAt:     at,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, spec := range []struct{ id, sbx string }{

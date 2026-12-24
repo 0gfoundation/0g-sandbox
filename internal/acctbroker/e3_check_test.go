@@ -70,10 +70,19 @@ func e3Insert(t *testing.T, f *e2Fixture, app string, mut ...func(*Listing)) Lis
 	t.Helper()
 	url := "https://" + app + ".example"
 	owner := strings.ToLower(f.owners.owners[app].Hex())
-	l := &Listing{AppID: app, URL: url, Owner: owner, BrokerAppID: "broker-1",
-		Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
-		FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1, AdmissionOwner: owner,
-		RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1}
+	l := &Listing{AppID: app,
+		URL:            url,
+		Owner:          owner,
+		BrokerAppID:    "broker-1",
+		Rate:           appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+		FirstListedAt:  1,
+		CreatedAt:      1,
+		UpdatedAt:      1,
+		AdmissionOwner: owner,
+		RunningCode:    e2RunningGood(),
+		Code:           "provider 0.6.0",
+		CodeApproved:   true,
+		CodeReadAt:     1}
 	for _, m := range mut {
 		m(l)
 	}
@@ -354,10 +363,18 @@ func TestRefreshChecksAdmittedDespiteHangingStrangers(t *testing.T) {
 		url := "https://" + app + ".example"
 		f.res.signers[app] = common.HexToAddress("0x" + strings.Repeat("77", 20))
 		f.owners.owners[app] = common.HexToAddress("0x" + strings.Repeat("77", 20))
-		l := &Listing{AppID: app, URL: url, Owner: "0x" + strings.Repeat("77", 20), BrokerAppID: "broker-1",
-			Rate:        appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
-			RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1,
-			CreatedAt: 1, UpdatedAt: 1, LastCheckinAt: time.Now().Unix()}
+		l := &Listing{AppID: app,
+			URL:           url,
+			Owner:         "0x" + strings.Repeat("77", 20),
+			BrokerAppID:   "broker-1",
+			Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+			RunningCode:   e2RunningGood(),
+			Code:          "provider 0.6.0",
+			CodeApproved:  true,
+			CodeReadAt:    1,
+			CreatedAt:     1,
+			UpdatedAt:     1,
+			LastCheckinAt: time.Now().Unix()}
 		if err := f.store.UpsertListing(ctx, l); err != nil {
 			t.Fatal(err)
 		}
@@ -405,10 +422,18 @@ func TestRefreshDropsSilentStrangers(t *testing.T) {
 		{"fresh", fresh, false, false},
 	}
 	for _, r := range rows {
-		l := &Listing{AppID: r.app, URL: "https://" + r.app + ".example", Owner: "0xowner",
-			BrokerAppID: "broker-1", Rate: goodInfo().Rate, CreatedAt: 1, UpdatedAt: 1,
-			LastCheckinAt: r.checkin, RunningCode: e2RunningGood(), Code: "provider 0.6.0",
-			CodeApproved: true, CodeReadAt: 1}
+		l := &Listing{AppID: r.app,
+			URL:           "https://" + r.app + ".example",
+			Owner:         "0xowner",
+			BrokerAppID:   "broker-1",
+			Rate:          goodInfo().Rate,
+			CreatedAt:     1,
+			UpdatedAt:     1,
+			LastCheckinAt: r.checkin,
+			RunningCode:   e2RunningGood(),
+			Code:          "provider 0.6.0",
+			CodeApproved:  true,
+			CodeReadAt:    1}
 		if err := f.store.UpsertListing(ctx, l); err != nil {
 			t.Fatal(err)
 		}

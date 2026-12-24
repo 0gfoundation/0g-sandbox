@@ -798,8 +798,48 @@ func (s *SQLiteStore) Migrate() error {
 	if err := s.addAccountSpend(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	if err := s.dropSignedListings(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
 	s.QueryCountReset()
 	return nil
+}
+
+func (s *SQLiteStore) dropSignedListings() error {
+	rows, err := s.db.Query(`SELECT name FROM pragma_table_info('listings')`)
+	if err != nil {
+		return err
+	}
+	present := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		present[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, column := range []string{`registry`, `chain_id`, `nonce`, `expires_at`} {
+		if !present[column] {
+			continue
+		}
+		if _, err := tx.Exec(`ALTER TABLE listings DROP COLUMN ` + column); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS listing_nonces`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) UpsertListing(ctx context.Context, l *Listing) error {
@@ -811,30 +851,24 @@ func (s *SQLiteStore) UpsertListing(ctx context.Context, l *Listing) error {
 		return err
 	}
 	_, err = s.exec(ctx, `INSERT INTO listings
-		(app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,
+		(app_id,url,payout,owner,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,
 		admission,admission_by,admission_at,admission_reason,admission_owner,suspended,code,code_note,code_approved,running_code,code_read_at,region,last_checkin_at,last_report_at,checked_at,version)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(app_id) DO UPDATE SET
-		url=excluded.url, registry=excluded.registry, payout=excluded.payout,
-		chain_id=excluded.chain_id, owner=excluded.owner, nonce=excluded.nonce,
-		expires_at=excluded.expires_at, state=excluded.state,
+		url=excluded.url, payout=excluded.payout, owner=excluded.owner,
+		state=excluded.state,
 		cpu_ksec_micros=excluded.cpu_ksec_micros,
 		mem_gb_ksec_micros=excluded.mem_gb_ksec_micros,
 		disk_gb_kmin_micros=excluded.disk_gb_kmin_micros,
 		sealed_only=excluded.sealed_only, broker_app_id=excluded.broker_app_id,
 		first_listed_at=excluded.first_listed_at,
 		updated_at=excluded.updated_at, version=version+1`,
-		l.AppID, l.URL, l.Registry, l.Payout, l.ChainID, l.Owner, l.Nonce, l.ExpiresAt, string(l.State),
+		l.AppID, l.URL, l.Payout, l.Owner, string(l.State),
 		l.Rate.CPUKSecMicros, l.Rate.MemGBKSecMicros, l.Rate.DiskGBKMinMicros,
 		boolInt(l.SealedOnly), l.BrokerAppID, l.FirstListedAt, l.CreatedAt, l.UpdatedAt,
 		string(l.Admission), l.AdmissionBy, l.AdmissionAt, l.AdmissionReason, l.AdmissionOwner,
 		boolInt(l.Suspended), l.Code, l.CodeNote, boolInt(l.CodeApproved), string(running),
 		l.CodeReadAt, l.Region, l.LastCheckinAt, l.LastReportAt, l.CheckedAt, l.Version)
-	return err
-}
-
-func (s *SQLiteStore) SetListingRefreshNote(ctx context.Context, appID string, note string) error {
-	_, err := s.exec(ctx, `UPDATE listings SET refresh_note=?, updated_at=updated_at WHERE app_id=?`, note, appID)
 	return err
 }
 
@@ -1025,8 +1059,8 @@ func (s *SQLiteStore) AddStranger(ctx context.Context, l *Listing, max int) erro
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO listings
-		(app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,created_at,updated_at,admission)
-		VALUES (?,?,'','',0,?,'',0,?,0,0,0,0,?,?,?,?) ON CONFLICT(app_id) DO NOTHING`,
+		(app_id,url,payout,owner,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,created_at,updated_at,admission)
+		VALUES (?,?,'',?,?,0,0,0,0,?,?,?,?) ON CONFLICT(app_id) DO NOTHING`,
 		l.AppID, l.URL, l.Owner, string(l.State), l.BrokerAppID, l.CreatedAt, l.UpdatedAt, string(l.Admission)); err != nil {
 		return err
 	}
@@ -1200,7 +1234,7 @@ func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing
 	var sealed, suspended, codeApproved int64
 	var running string
 	var admission string
-	err := row.Scan(&l.AppID, &l.URL, &l.Registry, &l.Payout, &l.ChainID, &l.Owner, &l.Nonce, &l.ExpiresAt, &l.State,
+	err := row.Scan(&l.AppID, &l.URL, &l.Payout, &l.Owner, &l.State,
 		&l.Rate.CPUKSecMicros, &l.Rate.MemGBKSecMicros, &l.Rate.DiskGBKMinMicros,
 		&sealed, &l.BrokerAppID, &l.FirstListedAt, &l.CreatedAt, &l.UpdatedAt, &l.RefreshNote,
 		&admission, &l.AdmissionBy, &l.AdmissionAt, &l.AdmissionReason, &l.AdmissionOwner,
@@ -1227,7 +1261,7 @@ func (s *SQLiteStore) scanListing(row interface{ Scan(...any) error }) (*Listing
 	return l, nil
 }
 
-const listingCols = `app_id,url,registry,payout,chain_id,owner,nonce,expires_at,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,refresh_note,admission,admission_by,admission_at,admission_reason,admission_owner,suspended,code,code_note,code_approved,running_code,code_read_at,region,last_checkin_at,last_report_at,checked_at,version`
+const listingCols = `app_id,url,payout,owner,state,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,sealed_only,broker_app_id,first_listed_at,created_at,updated_at,refresh_note,admission,admission_by,admission_at,admission_reason,admission_owner,suspended,code,code_note,code_approved,running_code,code_read_at,region,last_checkin_at,last_report_at,checked_at,version`
 
 // How long a reading of the code is depends on the provider, who may be a
 // stranger. The brief reads leave RunningCode out: they serve what is asked

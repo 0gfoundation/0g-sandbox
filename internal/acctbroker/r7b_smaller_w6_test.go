@@ -64,8 +64,8 @@ func TestR7bAPanicInARefresherChildDoesNotKillTheProcess(t *testing.T) {
 		Serve: true, RefreshedAt: 1700000000}); err != nil {
 		t.Fatal(err)
 	}
-	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
+	br := &Broker{Store: store,
+		AppID:    "broker-1",
 		Accounts: r7bPanicAccount{},
 		Now:      func() time.Time { return time.Unix(1700000900, 0) }}
 	if err := br.RefreshOpenOrderTriples(context.Background()); err != nil {

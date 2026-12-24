@@ -37,11 +37,15 @@ func newE4Fixture(t *testing.T) *e4Fixture {
 	f.info = &fakeInfo{infos: map[string]*ProviderInfo{}}
 	f.code = &e2Code{running: e2RunningGood(), per: map[string]appcode.Running{}}
 	f.keys = map[string]*ecdsa.PrivateKey{}
-	br := &Broker{
-		Store: f.store, AppID: "broker-1", ChainID: 16602, Registry: "0xreg",
-		Resolver: f.res, OwnerReader: f.owners, InfoClient: f.info, Accounts: &httpStubAccount{},
-		Now: time.Now, Approved: e2ApprovedList(t), CodeReader: f.code,
-	}
+	br := &Broker{Store: f.store,
+		AppID:       "broker-1",
+		Resolver:    f.res,
+		OwnerReader: f.owners,
+		InfoClient:  f.info,
+		Accounts:    &httpStubAccount{},
+		Now:         time.Now,
+		Approved:    e2ApprovedList(t),
+		CodeReader:  f.code}
 	br.SetNonces(NewAppNonceStore(f.store), NewUserNonceStore(f.store))
 	f.br = br
 	f.adminKey, _ = crypto.GenerateKey()

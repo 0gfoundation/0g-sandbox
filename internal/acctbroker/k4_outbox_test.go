@@ -78,16 +78,20 @@ func newK4Fixture(t *testing.T, sandboxesA int) (*acctbroker.SQLiteStore, *acctb
 		t.Fatal(err)
 	}
 	acct := &k4Account{failingAccounts: map[string]bool{}, dropOutcomeFor: map[string]bool{}}
-	br := &acctbroker.Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602, Registry: "0x1234567890123456789012345678901234567890",
+	br := &acctbroker.Broker{Store: store,
+		AppID:    "broker-1",
 		Accounts: acct,
-		Now:      func() time.Time { return time.Unix(1800000000, 0) },
-	}
+		Now:      func() time.Time { return time.Unix(1800000000, 0) }}
 	now := br.Now().Unix()
-	if err := store.UpsertListing(context.Background(), &acctbroker.Listing{AppID: "prov-1", URL: "https://p.example",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: "0xowner", Nonce: "n", ExpiresAt: now + 3600,
-		State: acctbroker.ListingListed, BrokerAppID: "broker-1", FirstListedAt: now - 7200, CreatedAt: now, UpdatedAt: now,
-		Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}); err != nil {
+	if err := store.UpsertListing(context.Background(), &acctbroker.Listing{AppID: "prov-1",
+		URL:           "https://p.example",
+		Owner:         "0xowner",
+		State:         acctbroker.ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 7200,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < sandboxesA; i++ {

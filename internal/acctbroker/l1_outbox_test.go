@@ -176,15 +176,22 @@ func l1Broker(t *testing.T, accounts []string, svc *l1Accounts, alerter alert.Al
 	if err := store.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602, Registry: "0x1234567890123456789012345678901234567890",
-		Accounts: svc, MaxItemAge: 3600, Now: now, Alerter: alerter,
-	}
+	br := &Broker{Store: store,
+		AppID:      "broker-1",
+		Accounts:   svc,
+		MaxItemAge: 3600,
+		Now:        now,
+		Alerter:    alerter}
 	ts := now().Unix()
-	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "https://p.example",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: "0xowner", Nonce: "n", ExpiresAt: ts + 7200,
-		State: ListingListed, BrokerAppID: "broker-1", FirstListedAt: ts - 7200, CreatedAt: ts, UpdatedAt: ts,
-		Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}); err != nil {
+	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1",
+		URL:           "https://p.example",
+		Owner:         "0xowner",
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: ts - 7200,
+		CreatedAt:     ts,
+		UpdatedAt:     ts,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, acc := range accounts {

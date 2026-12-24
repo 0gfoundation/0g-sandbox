@@ -133,22 +133,26 @@ func newB4Fixture(t *testing.T, apps ...string) *b4Fixture {
 	for _, app := range apps {
 		res.signers[app] = common.HexToAddress("0x1")
 	}
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
-		Resolver: res, MaxItemAge: 3600,
+	br := &Broker{Store: store,
+		AppID:       "broker-1",
+		Resolver:    res,
+		MaxItemAge:  3600,
 		InfoClient:  &HTTPInfoClient{Client: &http.Client{Timeout: 5 * time.Second}},
 		OwnerReader: reg,
-		Now:         func() time.Time { return time.Now() },
-	}
+		Now:         func() time.Time { return time.Now() }}
 	br.Approved = e2ApprovedList(t)
 	br.CodeReader = &e2Code{running: e2RunningGood()}
 	br.ownerCacheTTL = 0
 	for _, app := range apps {
-		l := &Listing{AppID: app, URL: urls[app], Registry: br.Registry, ChainID: br.ChainID,
-			Owner: strings.ToLower(owner.Hex()), Nonce: app, ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			State: ListingPending, Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
-			BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
+		l := &Listing{AppID: app,
+			URL:           urls[app],
+			Owner:         strings.ToLower(owner.Hex()),
+			State:         ListingPending,
+			Rate:          appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
+			BrokerAppID:   "broker-1",
+			FirstListedAt: 1,
+			CreatedAt:     1,
+			UpdatedAt:     1}
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}

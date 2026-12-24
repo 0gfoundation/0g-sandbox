@@ -161,7 +161,13 @@ func TestStrangersThatHangHoldUpNobodyElse(t *testing.T) {
 		w.app(t, app, common.HexToAddress("0x"+strings.Repeat("77", 20)))
 		url := "https://" + app + ".example"
 		w.web.infos[url] = goodInfo()
-		if err := w.store.AddStranger(context.Background(), &Listing{AppID: app, URL: url, Owner: "0x1", State: ListingPending, Admission: AdmissionPending, CreatedAt: 1, UpdatedAt: 1}, maxNeverAdmitted); err != nil {
+		if err := w.store.AddStranger(context.Background(), &Listing{AppID: app,
+			URL:       url,
+			Owner:     "0x1",
+			State:     ListingPending,
+			Admission: AdmissionPending,
+			CreatedAt: 1,
+			UpdatedAt: 1}, maxNeverAdmitted); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.store.TouchCheckin(context.Background(), app, w.now.Load()); err != nil {
@@ -308,7 +314,13 @@ func (w *checkWorld) stranger(t *testing.T, app string, lastCheckin int64) {
 	w.app(t, app, common.HexToAddress("0x"+strings.Repeat("77", 20)))
 	url := "https://" + app + ".example"
 	w.web.infos[url] = goodInfo()
-	l := &Listing{AppID: app, URL: url, Owner: "0x1", State: ListingPending, Admission: AdmissionPending, CreatedAt: 1, UpdatedAt: 1}
+	l := &Listing{AppID: app,
+		URL:       url,
+		Owner:     "0x1",
+		State:     ListingPending,
+		Admission: AdmissionPending,
+		CreatedAt: 1,
+		UpdatedAt: 1}
 	if err := w.store.AddStranger(context.Background(), l, maxNeverAdmitted); err != nil {
 		t.Fatal(err)
 	}
@@ -587,7 +599,8 @@ func TestASlowAnswerDoesNotBringTheOldOwnerBack(t *testing.T) {
 	was, is := common.HexToAddress("0x11"), common.HexToAddress("0x22")
 	slow := &slowRegistry{answers: make(chan common.Address), asked: make(chan struct{}, 1)}
 	now := time.Unix(1800000000, 0)
-	b := &Broker{OwnerReader: slow, Now: func() time.Time { return now }}
+	b := &Broker{OwnerReader: slow,
+		Now: func() time.Time { return now }}
 	first := make(chan common.Address, 1)
 	go func() {
 		owner, _ := b.ownerOf(context.Background(), "prov-1", 0)

@@ -156,10 +156,15 @@ func TestB3HangingLookupAnswers503AndLeavesOtherProvidersAlone(t *testing.T) {
 	f.br.Resolver = res
 	now := f.br.Now().Unix()
 	at := now - 7200
-	if err := f.store.UpsertListing(context.Background(), &Listing{AppID: "prov-2", URL: "https://prov-2.example",
-		Registry: f.br.Registry, ChainID: f.br.ChainID, Owner: "0xowner2", Nonce: "n2", ExpiresAt: now + 3600,
-		State: ListingListed, BrokerAppID: "broker-1", FirstListedAt: at, CreatedAt: at, UpdatedAt: at,
-		Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}); err != nil {
+	if err := f.store.UpsertListing(context.Background(), &Listing{AppID: "prov-2",
+		URL:           "https://prov-2.example",
+		Owner:         "0xowner2",
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: at,
+		CreatedAt:     at,
+		UpdatedAt:     at,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}); err != nil {
 		t.Fatal(err)
 	}
 

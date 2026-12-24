@@ -285,8 +285,6 @@ type ownerEntry struct {
 type Broker struct {
 	Store               Store
 	AppID               string
-	ChainID             int64
-	Registry            string
 	Resolver            appauth.Resolver
 	OwnerReader         OwnerReader
 	InfoClient          InfoClient
@@ -371,9 +369,9 @@ func (b *Broker) SetAlerter(a alert.Alerter) {
 	b.Alerter = a
 }
 
-func NewBroker(store Store, appID string, chainID int64, registry string, resolver appauth.Resolver, owners OwnerReader, info InfoClient, accounts AccountClient, now func() time.Time) *Broker {
+func NewBroker(store Store, appID string, resolver appauth.Resolver, owners OwnerReader, info InfoClient, accounts AccountClient, now func() time.Time) *Broker {
 	return &Broker{
-		Store: store, AppID: appID, ChainID: chainID, Registry: registry,
+		Store: store, AppID: appID,
 		Resolver:           resolver,
 		OwnerReader:        owners,
 		InfoClient:         info,

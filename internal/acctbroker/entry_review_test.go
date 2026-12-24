@@ -270,7 +270,7 @@ func TestACheckThatBeganEarlierDoesNotUndoAnAdmission(t *testing.T) {
 
 func TestTheNextCheckSeesANewOwner(t *testing.T) {
 	w := newCheckWorld(t)
-	w.br.ownerCacheTTL = NewBroker(nil, "", 0, "", nil, nil, nil, nil, nil).ownerCacheTTL
+	w.br.ownerCacheTTL = NewBroker(nil, "", nil, nil, nil, nil, nil).ownerCacheTTL
 	w.provider(t, "prov-1", AdmissionAdmitted)
 	w.owners.owners["prov-1"] = common.HexToAddress("0x" + strings.Repeat("99", 20))
 	w.now.Add(int64(checkEvery/time.Second) - 1)
@@ -665,7 +665,10 @@ func TestStrangersAtTheSameTimeStayWithinTheLimit(t *testing.T) {
 	var all sync.WaitGroup
 	for i := range 60 {
 		all.Go(func() {
-			l := &Listing{AppID: fmt.Sprintf("app-%02d", i), State: ListingPending, Admission: AdmissionPending, CreatedAt: int64(i)}
+			l := &Listing{AppID: fmt.Sprintf("app-%02d", i),
+				State:     ListingPending,
+				Admission: AdmissionPending,
+				CreatedAt: int64(i)}
 			if err := w.store.AddStranger(context.Background(), l, 20); err != nil {
 				t.Error(err)
 			}

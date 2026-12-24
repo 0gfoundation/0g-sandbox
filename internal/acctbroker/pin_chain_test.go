@@ -80,14 +80,16 @@ func TestPinnedRefusesChainWithForeignLeafFirst(t *testing.T) {
 	pin := pinOf(t, providerLeaf)
 	srv := chainedCertServer(t, attackerCert, providerCert)
 	gw := plainDialGateway(t, mustECDSA(t), []string{pin})
-	l := &Listing{AppID: "prov-1", URL: localhostURL(srv)}
+	l := &Listing{AppID: "prov-1",
+		URL: localhostURL(srv)}
 	if _, _, err := gw.Forward(context.Background(), l, http.MethodGet, "/api/sandbox", nil, nil); err == nil {
 		t.Fatal("gateway accepted foreign leaf with pinned cert second in the chain")
 	}
 
 	honest := chainedCertServer(t, providerCert, providerCert)
 	gw2 := plainDialGateway(t, mustECDSA(t), []string{pin})
-	l2 := &Listing{AppID: "prov-1", URL: localhostURL(honest)}
+	l2 := &Listing{AppID: "prov-1",
+		URL: localhostURL(honest)}
 	if _, _, err := gw2.Forward(context.Background(), l2, http.MethodGet, "/api/sandbox", nil, nil); err != nil {
 		t.Fatalf("honest pinned leaf refused: %v", err)
 	}

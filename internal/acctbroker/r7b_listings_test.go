@@ -96,24 +96,29 @@ func newR7bListingsFixture(t *testing.T) *r7bListingsFixture {
 		t.Fatal(err)
 	}
 	owner := common.HexToAddress("0x7777")
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
-		Resolver: resolver, MaxItemAge: 3600, Accounts: &httpStubAccount{},
+	br := &Broker{Store: store,
+		AppID:      "broker-1",
+		Resolver:   resolver,
+		MaxItemAge: 3600,
+		Accounts:   &httpStubAccount{},
 		Now:        func() time.Time { return time.Unix(1800000000, 0) },
 		InfoClient: &HTTPInfoClient{Client: &http.Client{Timeout: 12 * time.Second}},
 		OwnerReader: &fakeRegistry{owners: map[string]common.Address{
 			"prov-a": owner, "prov-b": owner, "prov-c": owner,
-		}},
-	}
+		}}}
 	br.ownerCacheTTL = 0
 	br.Approved = e2ApprovedList(t)
 	br.CodeReader = &e2Code{running: e2RunningGood()}
 	for _, s := range servers {
-		l := &Listing{AppID: s.appID, URL: s.url, Registry: br.Registry, ChainID: br.ChainID,
-			Owner: strings.ToLower(owner.Hex()), Nonce: s.appID, ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
-			BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
+		l := &Listing{AppID: s.appID,
+			URL:           s.url,
+			Owner:         strings.ToLower(owner.Hex()),
+			State:         ListingListed,
+			Rate:          appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
+			BrokerAppID:   "broker-1",
+			FirstListedAt: 1,
+			CreatedAt:     1,
+			UpdatedAt:     1}
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}

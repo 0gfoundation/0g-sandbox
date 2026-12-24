@@ -127,10 +127,15 @@ func TestCreateNamedProviderRefusalIsPassedOn(t *testing.T) {
 func addUnsentThirdProvider(t *testing.T, f *userFixture) {
 	t.Helper()
 	now := f.br.Now()
-	l := &Listing{AppID: "prov-3", URL: "http://127.0.0.1:1", Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: "prov-3", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: f.prov2.rate, BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600,
-		CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+	l := &Listing{AppID: "prov-3",
+		URL:           "http://127.0.0.1:1",
+		Owner:         strings.ToLower(f.ownerAddr.Hex()),
+		State:         ListingListed,
+		Rate:          f.prov2.rate,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix()}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

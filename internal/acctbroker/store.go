@@ -59,12 +59,8 @@ const (
 type Listing struct {
 	AppID         string
 	URL           string
-	Registry      string
 	Payout        string
-	ChainID       int64
 	Owner         string
-	Nonce         string
-	ExpiresAt     int64
 	State         ListingState
 	Rate          appauth.Rate
 	SealedOnly    bool
@@ -367,7 +363,6 @@ type Store interface {
 	ProviderDecisions(ctx context.Context, appID string, limit int) ([]Decision, error)
 	AllProviderDecisions(ctx context.Context, limit int) (map[string][]Decision, error)
 	OpenOrderCounts(ctx context.Context) (map[string]int64, error)
-	SetListingRefreshNote(ctx context.Context, appID string, note string) error
 	GetListing(ctx context.Context, appID string) (*Listing, error)
 	EachListing(ctx context.Context, visit func(Listing)) error
 	GetBriefListing(ctx context.Context, appID string) (*Listing, error)

@@ -128,16 +128,22 @@ func newK2Fixture(t *testing.T, sandboxes int, account string) (*acctbroker.SQLi
 		t.Fatal(err)
 	}
 	acct := &k2Account{outcomeFor: map[string]string{}, failFor: map[string]bool{}}
-	br := &acctbroker.Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602, Registry: "0x1234567890123456789012345678901234567890",
-		Accounts: acct, MaxItemAge: 86400, ReportItemsPerCall: 200,
-		Now: func() time.Time { return time.Unix(1800000000, 0) },
-	}
+	br := &acctbroker.Broker{Store: store,
+		AppID:              "broker-1",
+		Accounts:           acct,
+		MaxItemAge:         86400,
+		ReportItemsPerCall: 200,
+		Now:                func() time.Time { return time.Unix(1800000000, 0) }}
 	now := br.Now().Unix()
-	if err := store.UpsertListing(context.Background(), &acctbroker.Listing{AppID: "prov-1", URL: "https://p.example",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: "0xowner", Nonce: "n", ExpiresAt: now + 3600,
-		State: acctbroker.ListingListed, BrokerAppID: "broker-1", FirstListedAt: now - 86400, CreatedAt: now, UpdatedAt: now,
-		Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}); err != nil {
+	if err := store.UpsertListing(context.Background(), &acctbroker.Listing{AppID: "prov-1",
+		URL:           "https://p.example",
+		Owner:         "0xowner",
+		State:         acctbroker.ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 86400,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < sandboxes; i++ {

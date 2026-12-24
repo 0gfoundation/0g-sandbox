@@ -340,8 +340,9 @@ func TestBrokerRestartBetweenStopWriteAndCall(t *testing.T) {
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/stop", nil, nil); code != http.StatusAccepted {
 		t.Fatalf("stop: %d %s", code, body)
 	}
-	restarted := &Broker{Store: f.store, AppID: f.br.AppID,
-		Now: func() time.Time { return time.Unix(stopTestT0+500, 0) }}
+	restarted := &Broker{Store: f.store,
+		AppID: f.br.AppID,
+		Now:   func() time.Time { return time.Unix(stopTestT0+500, 0) }}
 	item := map[string]any{"sandbox_id": sbx, "order_id": ord, "account_id": "acc-1", "cpu": 2, "mem_gb": 4,
 		"disk_gb": 10, "run_secs": 60, "present": true, "closed": false}
 	raw, err := json.Marshal(map[string]any{"window_start": stopTestT0, "window_end": stopTestT0 + 60,
@@ -415,18 +416,23 @@ func TestOrdersFromBeforeHaveNoStop(t *testing.T) {
 	if o.State != OrderOpen {
 		t.Fatalf("the old order = %+v", o)
 	}
-	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "https://prov-1.example",
-		Registry: "0x1234567890123456789012345678901234567890", ChainID: 16602,
-		Owner: "0xowner", Nonce: "n1", ExpiresAt: stopTestT0 + 3600, State: ListingListed,
-		BrokerAppID: "broker-1", FirstListedAt: stopTestT0 - 7200, CreatedAt: stopTestT0 - 7200, UpdatedAt: stopTestT0 - 7200,
-		Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}); err != nil {
+	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1",
+		URL:           "https://prov-1.example",
+		Owner:         "0xowner",
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: stopTestT0 - 7200,
+		CreatedAt:     stopTestT0 - 7200,
+		UpdatedAt:     stopTestT0 - 7200,
+		Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1",
 		KeyID: "key-old", Serve: true, RefreshedAt: stopTestT0}); err != nil {
 		t.Fatal(err)
 	}
-	br := &Broker{Store: store, Now: func() time.Time { return time.Unix(stopTestT0+600, 0) }}
+	br := &Broker{Store: store,
+		Now: func() time.Time { return time.Unix(stopTestT0+600, 0) }}
 	item := map[string]any{"sandbox_id": "sbx-old", "order_id": "ord-old", "account_id": "acc-1", "cpu": 2,
 		"mem_gb": 4, "disk_gb": 10, "run_secs": 60, "present": true, "closed": false}
 	raw, err := json.Marshal(map[string]any{"window_start": stopTestT0 - 60, "window_end": stopTestT0,

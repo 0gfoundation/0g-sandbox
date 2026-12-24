@@ -62,10 +62,15 @@ func newTrustFixture(t *testing.T) *trustFixture {
 	f2.start()
 	store, br := f2.store, f2.br
 	now := br.Now().Unix()
-	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "https://prov-1.example",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()),
-		Nonce: "n", ExpiresAt: now + 3600, State: ListingListed, BrokerAppID: "broker-1", FirstListedAt: now - 3600,
-		CreatedAt: now, UpdatedAt: now, Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}); err != nil {
+	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1",
+		URL:           "https://prov-1.example",
+		Owner:         strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()),
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 3600,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}); err != nil {
 		t.Fatal(err)
 	}
 	o := openOrder("ord-1", "prov-1", "sbx-1", "acc-1", "pr-1", "key-1")
@@ -90,14 +95,12 @@ func (f *trustFixture) start() {
 	}
 	key, _ := crypto.GenerateKey()
 	f.store = store
-	f.br = &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:    "0x1234567890123456789012345678901234567890",
+	f.br = &Broker{Store: store,
+		AppID:       "broker-1",
 		Resolver:    f.resolver,
 		Key:         key,
 		OwnerReader: &fakeRegistry{owners: map[string]common.Address{"prov-1": crypto.PubkeyToAddress(f.ownerKey.PublicKey)}},
-		Now:         time.Now,
-	}
+		Now:         time.Now}
 	f.br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 }
 

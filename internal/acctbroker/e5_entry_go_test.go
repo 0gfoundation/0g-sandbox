@@ -27,9 +27,20 @@ func (f *userFixture) createSandboxAt(t *testing.T, provider string) (int, []byt
 func e5SeedProvider(t *testing.T, f *userFixture, app, url string, state ListingState) {
 	t.Helper()
 	owner := strings.ToLower(f.ownerAddr.Hex())
-	l := &Listing{AppID: app, URL: url, Owner: owner, State: ListingListed,
-		BrokerAppID: "broker-1", Rate: b9Rate100(), FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1, Region: "eu-west",
-		RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1}
+	l := &Listing{AppID: app,
+		URL:           url,
+		Owner:         owner,
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		Rate:          b9Rate100(),
+		FirstListedAt: 1,
+		CreatedAt:     1,
+		UpdatedAt:     1,
+		Region:        "eu-west",
+		RunningCode:   e2RunningGood(),
+		Code:          "provider 0.6.0",
+		CodeApproved:  true,
+		CodeReadAt:    1}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +151,15 @@ func TestPriceListForEachState(t *testing.T) {
 	e5SeedProvider(t, f, "p-pend", f.srv1.URL, ListingPending)
 	e5SeedProvider(t, f, "p-stop", f.srv2.URL, ListingStopped)
 	for app, admission := range map[string]ListingAdmission{"p-new": AdmissionPending, "p-refused": AdmissionStopped} {
-		if err := f.store.UpsertListing(context.Background(), &Listing{AppID: app, URL: f.srv1.URL, Owner: strings.ToLower(f.ownerAddr.Hex()),
-			State: StateOf(admission, false), Admission: admission, BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}); err != nil {
+		if err := f.store.UpsertListing(context.Background(), &Listing{AppID: app,
+			URL:           f.srv1.URL,
+			Owner:         strings.ToLower(f.ownerAddr.Hex()),
+			State:         StateOf(admission, false),
+			Admission:     admission,
+			BrokerAppID:   "broker-1",
+			FirstListedAt: 1,
+			CreatedAt:     1,
+			UpdatedAt:     1}); err != nil {
 			t.Fatal(err)
 		}
 	}

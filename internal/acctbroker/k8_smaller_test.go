@@ -73,7 +73,8 @@ func TestNoConnectionToAProviderStaysOpen(t *testing.T) {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	gw := plainDialGateway(t, mustECDSA(t), []string{pinOf(t, providerLeaf)})
-	l := &Listing{AppID: "prov-1", URL: "https://localhost:" + fmt.Sprint(srv.Listener.Addr().(*net.TCPAddr).Port)}
+	l := &Listing{AppID: "prov-1",
+		URL: "https://localhost:" + fmt.Sprint(srv.Listener.Addr().(*net.TCPAddr).Port)}
 	for i := 0; i < 3; i++ {
 		if _, _, err := gw.Forward(context.Background(), l, http.MethodGet, "/api/sandbox", nil, nil); err != nil {
 			t.Fatalf("forward %d: %v", i, err)
@@ -171,10 +172,16 @@ func TestK8ParsedSandboxBodyReturnsOnlyDocumentedFields(t *testing.T) {
 func k8Listing(t *testing.T, f *userFixture, appID, url string, rate appauth.Rate) {
 	t.Helper()
 	now := f.br.Now()
-	l := &Listing{AppID: appID, URL: url, Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: "0xownerk8", Nonce: "nk8", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: rate, SealedOnly: false, BrokerAppID: "broker-1",
-		FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+	l := &Listing{AppID: appID,
+		URL:           url,
+		Owner:         "0xownerk8",
+		State:         ListingListed,
+		Rate:          rate,
+		SealedOnly:    false,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix()}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

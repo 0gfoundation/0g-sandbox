@@ -128,10 +128,16 @@ func addSlowListing(t *testing.T, f *userFixture, p *b9SlowProvider, appID strin
 	srv := httptest.NewServer(p.handler())
 	t.Cleanup(srv.Close)
 	now := f.br.Now()
-	l := &Listing{AppID: appID, URL: srv.URL, Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: appID + "-nonce", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: b9Rate100(), SealedOnly: false, BrokerAppID: "broker-1",
-		FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+	l := &Listing{AppID: appID,
+		URL:           srv.URL,
+		Owner:         strings.ToLower(f.ownerAddr.Hex()),
+		State:         ListingListed,
+		Rate:          b9Rate100(),
+		SealedOnly:    false,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix()}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}
@@ -458,13 +464,20 @@ func TestB9TheReapersPassReturnsWhileItsCreateRuns(t *testing.T) {
 	gw.script = func(c b9Call) (int, []byte, error) {
 		return <-released, []byte(`{"id":"sbx-reaped","cpu":2,"memory":4,"disk":10}`), nil
 	}
-	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:        "0x1234567890123456789012345678901234567890",
-		ProviderGateway: gw, Now: cl.Now, PassDeadline: 100 * time.Millisecond}
+	br := &Broker{Store: store,
+		AppID:           "broker-1",
+		ProviderGateway: gw,
+		Now:             cl.Now,
+		PassDeadline:    100 * time.Millisecond}
 	now := cl.Now()
-	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "http://prov1.invalid",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: "0xowner", Nonce: "n", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: b9Rate100(), BrokerAppID: "broker-1", CreatedAt: now.Unix(), UpdatedAt: now.Unix()}); err != nil {
+	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1",
+		URL:         "http://prov1.invalid",
+		Owner:       "0xowner",
+		State:       ListingListed,
+		Rate:        b9Rate100(),
+		BrokerAppID: "broker-1",
+		CreatedAt:   now.Unix(),
+		UpdatedAt:   now.Unix()}); err != nil {
 		t.Fatal(err)
 	}
 	o := &Order{ID: "ord-pass", ProviderAppID: "prov-1", AccountID: "acc-1",
@@ -536,13 +549,20 @@ func TestB9TheReaperDeletesTheForeignSandboxKeepsTheOrdersOwn(t *testing.T) {
 	gw.script = func(c b9Call) (int, []byte, error) {
 		return <-released, []byte(`{"id":"sbx-reaped","cpu":2,"memory":4,"disk":10}`), nil
 	}
-	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:        "0x1234567890123456789012345678901234567890",
-		ProviderGateway: gw, Now: cl.Now, PassDeadline: 2 * time.Second}
+	br := &Broker{Store: store,
+		AppID:           "broker-1",
+		ProviderGateway: gw,
+		Now:             cl.Now,
+		PassDeadline:    2 * time.Second}
 	now := cl.Now()
-	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "http://prov1.invalid",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: "0xowner", Nonce: "n", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: b9Rate100(), BrokerAppID: "broker-1", CreatedAt: now.Unix(), UpdatedAt: now.Unix()}); err != nil {
+	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1",
+		URL:         "http://prov1.invalid",
+		Owner:       "0xowner",
+		State:       ListingListed,
+		Rate:        b9Rate100(),
+		BrokerAppID: "broker-1",
+		CreatedAt:   now.Unix(),
+		UpdatedAt:   now.Unix()}); err != nil {
 		t.Fatal(err)
 	}
 	o := &Order{ID: "ord-lost", ProviderAppID: "prov-1", AccountID: "acc-1",

@@ -317,7 +317,7 @@ func sqliteMasterHas(t *testing.T, s *SQLiteStore, name string) bool {
 
 func schemaTexts(t *testing.T, s *SQLiteStore) []string {
 	t.Helper()
-	rows, err := s.query(context.Background(), "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name,tbl_name")
+	rows, err := s.query(context.Background(), "SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_master ORDER BY type,name,tbl_name")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,13 @@ func TestASignedListingDatabaseOfTheRoundBeforeOpensUnderTheNewCode(t *testing.T
 		t.Fatalf("the admission did not take: %+v", in)
 	}
 
-	stranger := &Listing{AppID: "prov-3", URL: "https://prov-3.example", Owner: "0xowner3", State: ListingPending, Admission: AdmissionPending, CreatedAt: 1700000950, UpdatedAt: 1700000950}
+	stranger := &Listing{AppID: "prov-3",
+		URL:       "https://prov-3.example",
+		Owner:     "0xowner3",
+		State:     ListingPending,
+		Admission: AdmissionPending,
+		CreatedAt: 1700000950,
+		UpdatedAt: 1700000950}
 	if err := s.AddStranger(context.Background(), stranger, 200); err != nil {
 		t.Fatal(err)
 	}

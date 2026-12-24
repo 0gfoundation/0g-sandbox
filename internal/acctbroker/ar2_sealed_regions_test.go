@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 )
@@ -91,10 +90,17 @@ func ar2Store(t *testing.T, f *userFixture) map[string]*fakeProviderServer {
 		srv := httptest.NewServer(testProviderHandler(prov, resolver, newTestNonceStore(), t))
 		t.Cleanup(srv.Close)
 		provided[p.id] = prov
-		l := &Listing{AppID: p.id, URL: srv.URL, Registry: f.br.Registry, ChainID: f.br.ChainID,
-			Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: p.id, ExpiresAt: now.Add(time.Hour).Unix(),
-			State: p.state, Rate: prov.rate, SealedOnly: p.sealed, Region: p.region, BrokerAppID: "broker-1",
-			FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+		l := &Listing{AppID: p.id,
+			URL:           srv.URL,
+			Owner:         strings.ToLower(f.ownerAddr.Hex()),
+			State:         p.state,
+			Rate:          prov.rate,
+			SealedOnly:    p.sealed,
+			Region:        p.region,
+			BrokerAppID:   "broker-1",
+			FirstListedAt: now.Unix() - 3600,
+			CreatedAt:     now.Unix(),
+			UpdatedAt:     now.Unix()}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}

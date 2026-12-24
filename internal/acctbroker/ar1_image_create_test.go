@@ -254,10 +254,15 @@ func TestAR1CandidatesOfTwoHundredProvidersTakeTwoQueriesAndMilliseconds(t *test
 	base := appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}
 	for i := 0; i < 200; i++ {
 		appID := fmt.Sprintf("prov-%03d", i)
-		l := &Listing{AppID: appID, URL: f.srv1.URL, Registry: f.br.Registry, ChainID: f.br.ChainID,
-			Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(),
-			State: ListingListed, Rate: base, BrokerAppID: "broker-1",
-			FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+		l := &Listing{AppID: appID,
+			URL:           f.srv1.URL,
+			Owner:         strings.ToLower(f.ownerAddr.Hex()),
+			State:         ListingListed,
+			Rate:          base,
+			BrokerAppID:   "broker-1",
+			FirstListedAt: now.Unix() - 3600,
+			CreatedAt:     now.Unix(),
+			UpdatedAt:     now.Unix()}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}

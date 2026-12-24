@@ -31,13 +31,19 @@ func b12Row(t *testing.T, status int, body string, err error, want string) {
 		}
 		return status, []byte(body), nil
 	}
-	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:        "0x1234567890123456789012345678901234567890",
-		ProviderGateway: gw, Now: cl.Now}
+	br := &Broker{Store: store,
+		AppID:           "broker-1",
+		ProviderGateway: gw,
+		Now:             cl.Now}
 	now := cl.Now()
-	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "http://prov1.invalid",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: "0xowner", Nonce: "n", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: b9Rate100(), BrokerAppID: "broker-1", CreatedAt: now.Unix(), UpdatedAt: now.Unix()}); err != nil {
+	if err := store.UpsertListing(context.Background(), &Listing{AppID: "prov-1",
+		URL:         "http://prov1.invalid",
+		Owner:       "0xowner",
+		State:       ListingListed,
+		Rate:        b9Rate100(),
+		BrokerAppID: "broker-1",
+		CreatedAt:   now.Unix(),
+		UpdatedAt:   now.Unix()}); err != nil {
 		t.Fatal(err)
 	}
 	o := &Order{ID: "ord-t", ProviderAppID: "prov-1", AccountID: "acc-1",

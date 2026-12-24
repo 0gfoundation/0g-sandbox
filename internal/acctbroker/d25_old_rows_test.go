@@ -21,11 +21,15 @@ func TestDeleteARowsWrittenByThePreviousVersionStillMigrateAndWork(t *testing.T)
 		t.Fatal(err)
 	}
 	now := int64(1800000000 - 60)
-	if err := old.UpsertListing(context.Background(), &Listing{AppID: "prov-1", URL: "https://prov-1.example",
-		Registry: "0x1234567890123456789012345678901234567890", ChainID: 16602,
-		Owner: "0x1234567890123456789012345678901234567890", Nonce: "n1", ExpiresAt: now + 3600,
-		State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000},
-		BrokerAppID: "broker-1", FirstListedAt: now - 3600, CreatedAt: now, UpdatedAt: now}); err != nil {
+	if err := old.UpsertListing(context.Background(), &Listing{AppID: "prov-1",
+		URL:           "https://prov-1.example",
+		Owner:         "0x1234567890123456789012345678901234567890",
+		State:         ListingListed,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000},
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 3600,
+		CreatedAt:     now,
+		UpdatedAt:     now}); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
@@ -52,7 +56,10 @@ func TestDeleteARowsWrittenByThePreviousVersionStillMigrateAndWork(t *testing.T)
 	if err := fresh.Migrate(); err != nil {
 		t.Fatalf("a database written by the previous version does not open and migrate: %v", err)
 	}
-	br := &Broker{Store: fresh, AppID: "broker-1", MaxItemAge: 3600, Now: func() time.Time { return time.Unix(1800000000, 0) }}
+	br := &Broker{Store: fresh,
+		AppID:      "broker-1",
+		MaxItemAge: 3600,
+		Now:        func() time.Time { return time.Unix(1800000000, 0) }}
 	rec := &d10Alerter{}
 	br.SetAlerter(rec)
 	gw := &b9Gateway{script: func(c b9Call) (int, []byte, error) { return 200, []byte(`{}`), nil }}

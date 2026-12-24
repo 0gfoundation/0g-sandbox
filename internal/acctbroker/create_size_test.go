@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -96,10 +95,15 @@ func TestCreateRefusesOverflowingRate(t *testing.T) {
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	now := f.br.Now()
 	owner, _ := crypto.GenerateKey()
-	l := &Listing{AppID: "prov-huge", URL: f.srv1.URL, Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: strings.ToLower(crypto.PubkeyToAddress(owner.PublicKey).Hex()), Nonce: "prov-huge", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: math.MaxInt64, MemGBKSecMicros: math.MaxInt64, DiskGBKMinMicros: math.MaxInt64},
-		BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+	l := &Listing{AppID: "prov-huge",
+		URL:           f.srv1.URL,
+		Owner:         strings.ToLower(crypto.PubkeyToAddress(owner.PublicKey).Hex()),
+		State:         ListingListed,
+		Rate:          appauth.Rate{CPUKSecMicros: math.MaxInt64, MemGBKSecMicros: math.MaxInt64, DiskGBKMinMicros: math.MaxInt64},
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix()}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

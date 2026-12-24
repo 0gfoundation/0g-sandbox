@@ -263,10 +263,15 @@ func TestAR4SixQueriesAndFiftyMillisAtScale(t *testing.T) {
 	now := f.br.Now()
 	for p := 0; p < 200; p++ {
 		appID := fmt.Sprintf("q-%03d", p)
-		l := &Listing{AppID: appID, URL: "https://" + appID + ".example", Registry: f.br.Registry, ChainID: f.br.ChainID,
-			Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(),
-			State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
-			BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+		l := &Listing{AppID: appID,
+			URL:           "https://" + appID + ".example",
+			Owner:         strings.ToLower(f.ownerAddr.Hex()),
+			State:         ListingListed,
+			Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+			BrokerAppID:   "broker-1",
+			FirstListedAt: now.Unix() - 3600,
+			CreatedAt:     now.Unix(),
+			UpdatedAt:     now.Unix()}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}

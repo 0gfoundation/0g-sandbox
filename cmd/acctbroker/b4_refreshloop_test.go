@@ -80,21 +80,24 @@ func TestB4RefreshLoopRetriesAFailingListingEveryMinute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	br := &acctbroker.Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry: "0x1234567890123456789012345678901234567890",
-		Resolver: resolver, MaxItemAge: 3600,
+	br := &acctbroker.Broker{Store: store,
+		AppID:       "broker-1",
+		Resolver:    resolver,
+		MaxItemAge:  3600,
 		InfoClient:  &acctbroker.HTTPInfoClient{Client: srv.Client()},
 		OwnerReader: &b4LoopOwner{addr: owner},
-		Now:         func() time.Time { return time.Now() },
-	}
+		Now:         func() time.Time { return time.Now() }}
 	br.Approved = approvedList(t)
 	br.CodeReader = &loopCode{}
-	l := &acctbroker.Listing{AppID: "prov-1", URL: srv.URL, Registry: br.Registry, ChainID: br.ChainID,
-		Owner: strings.ToLower(owner.Hex()), Nonce: "prov-1", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		State: acctbroker.ListingListed, BrokerAppID: "broker-1",
+	l := &acctbroker.Listing{AppID: "prov-1",
+		URL:           srv.URL,
+		Owner:         strings.ToLower(owner.Hex()),
+		State:         acctbroker.ListingListed,
+		BrokerAppID:   "broker-1",
 		Rate:          appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1},
-		FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1}
+		FirstListedAt: 1,
+		CreatedAt:     1,
+		UpdatedAt:     1}
 	if err := store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

@@ -72,10 +72,16 @@ func (g *k5Gateway) deleteCount() int64 { return g.deletes.Load() }
 func k5ThirdListing(t *testing.T, f *userFixture) {
 	t.Helper()
 	now := f.br.Now()
-	l := &Listing{AppID: "prov-3", URL: f.srv2.URL, Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: "0xowner3", Nonce: "n3", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 900, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}, SealedOnly: false, BrokerAppID: "broker-1",
-		FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+	l := &Listing{AppID: "prov-3",
+		URL:           f.srv2.URL,
+		Owner:         "0xowner3",
+		State:         ListingListed,
+		Rate:          appauth.Rate{CPUKSecMicros: 900, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+		SealedOnly:    false,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix()}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

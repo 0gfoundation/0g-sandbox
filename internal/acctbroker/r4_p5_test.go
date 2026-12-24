@@ -124,7 +124,10 @@ func TestR4FeedCursorSurvivesARestart(t *testing.T) {
 	if got := client.feedCursors.Load(); got != 1 {
 		t.Fatalf("the second feed call did not pass the advanced cursor: %d", got)
 	}
-	third := &Broker{Store: f.store, Accounts: f.br.Accounts, Now: f.br.Now, AppID: "broker-1"}
+	third := &Broker{Store: f.store,
+		Accounts: f.br.Accounts,
+		Now:      f.br.Now,
+		AppID:    "broker-1"}
 	if err := third.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -13,10 +13,15 @@ import (
 
 func d24Listing(t *testing.T, s Store, appID string, now time.Time) {
 	t.Helper()
-	l := &Listing{AppID: appID, URL: "https://" + appID + ".example", Registry: "0x1234567890123456789012345678901234567890", ChainID: 16602,
-		Owner: "0x1234567890123456789012345678901234567890", Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
-		BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+	l := &Listing{AppID: appID,
+		URL:           "https://" + appID + ".example",
+		Owner:         "0x1234567890123456789012345678901234567890",
+		State:         ListingListed,
+		Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100},
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix()}
 	if err := s.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

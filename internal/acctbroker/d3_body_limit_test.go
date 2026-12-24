@@ -118,7 +118,8 @@ func TestD3AnEndlessProviderAnswerFailsTheCall(t *testing.T) {
 	}
 	gw := NewGateway(key, "broker-1", false)
 	gw.client = newD3Client(&read)
-	code, body, err := gw.Forward(context.Background(), &Listing{URL: srv.URL, AppID: "prov-1"}, http.MethodGet, "/api/sandbox/x", nil, nil)
+	code, body, err := gw.Forward(context.Background(), &Listing{URL: srv.URL,
+		AppID: "prov-1"}, http.MethodGet, "/api/sandbox/x", nil, nil)
 	if err == nil {
 		t.Fatalf("an endless provider answer returned code %d without an error, want a failed call", code)
 	} else if code == 0 && len(body) > 0 {

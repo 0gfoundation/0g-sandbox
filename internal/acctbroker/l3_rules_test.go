@@ -345,17 +345,27 @@ func TestL3AnOpenCreateSkipsSealedOnlyProviders(t *testing.T) {
 	f := newUserFixture(t)
 	ctx := context.Background()
 	now := f.br.Now()
-	sealed := &Listing{AppID: "prov-sealed", URL: "https://sealed.example", Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: "0xowner", Nonce: "n", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, SealedOnly: true, BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600,
-		CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
-		Rate: appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1}}
-	open := &Listing{AppID: "prov-open", URL: "https://open.example", Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: "0xowner", Nonce: "n", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600,
-		CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
-		Rate: appauth.Rate{CPUKSecMicros: 500, MemGBKSecMicros: 500, DiskGBKMinMicros: 500}}
-	for _, l := range []*Listing{sealed, open} {
+	sealed := &Listing{AppID: "prov-sealed",
+		URL:           "https://sealed.example",
+		Owner:         "0xowner",
+		State:         ListingListed,
+		SealedOnly:    true,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix(),
+		Rate:          appauth.Rate{CPUKSecMicros: 1, MemGBKSecMicros: 1, DiskGBKMinMicros: 1}}
+	open := &Listing{AppID: "prov-open",
+		URL:           "https://open.example",
+		Owner:         "0xowner",
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix(),
+		Rate:          appauth.Rate{CPUKSecMicros: 500, MemGBKSecMicros: 500, DiskGBKMinMicros: 500}}
+	for _, l := range []*Listing{sealed,
+		open} {
 		if err := f.store.UpsertListing(ctx, l); err != nil {
 			t.Fatal(err)
 		}

@@ -11,12 +11,16 @@ import (
 
 func e1Upsert(t *testing.T, s *SQLiteStore, appID string) {
 	t.Helper()
-	l := &Listing{
-		AppID: appID, URL: "https://" + appID + ".example", Registry: "reg", Payout: "",
-		ChainID: 1, Owner: "0xowner", State: ListingPending,
-		Rate: appauth.Rate{}, BrokerAppID: "broker", CreatedAt: 1, UpdatedAt: 1,
-		Admission: AdmissionPending,
-	}
+	l := &Listing{AppID: appID,
+		URL:         "https://" + appID + ".example",
+		Payout:      "",
+		Owner:       "0xowner",
+		State:       ListingPending,
+		Rate:        appauth.Rate{},
+		BrokerAppID: "broker",
+		CreatedAt:   1,
+		UpdatedAt:   1,
+		Admission:   AdmissionPending}
 	if err := s.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

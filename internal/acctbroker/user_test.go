@@ -417,16 +417,14 @@ func newUserFixture(t *testing.T) *userFixture {
 		},
 	}
 	now := time.Unix(1800000000, 0)
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:      "0x1234567890123456789012345678901234567890",
+	br := &Broker{Store: store,
+		AppID:         "broker-1",
 		Key:           brokerKey,
 		SignerAddress: crypto.PubkeyToAddress(brokerKey.PublicKey),
 		Accounts:      accounts,
 		Now:           func() time.Time { return now },
 		userNonces:    newTestNonceStore(),
-		orderIDs:      func() string { return fmt.Sprintf("ord-%d", orderSeq.Add(1)) },
-	}
+		orderIDs:      func() string { return fmt.Sprintf("ord-%d", orderSeq.Add(1)) }}
 	return &userFixture{t: t, store: store, dbPath: storePath, br: br, key: key, addr: strings.ToLower(addr.Hex()), prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts,
 		ownerKey: otherOwnerKey(), ownerAddr: crypto.PubkeyToAddress(otherOwnerKey().PublicKey)}
 }
@@ -444,9 +442,16 @@ func (f *userFixture) addListings() {
 	mk := func(appID, url string, rate appauth.Rate, sealed bool) {
 		owner, _ := crypto.GenerateKey()
 		_ = owner
-		l := &Listing{AppID: appID, URL: url, Registry: f.br.Registry, ChainID: f.br.ChainID,
-			Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: appID, ExpiresAt: now.Add(time.Hour).Unix(),
-			State: ListingListed, Rate: rate, SealedOnly: sealed, BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix()}
+		l := &Listing{AppID: appID,
+			URL:           url,
+			Owner:         strings.ToLower(f.ownerAddr.Hex()),
+			State:         ListingListed,
+			Rate:          rate,
+			SealedOnly:    sealed,
+			BrokerAppID:   "broker-1",
+			FirstListedAt: now.Unix() - 3600,
+			CreatedAt:     now.Unix(),
+			UpdatedAt:     now.Unix()}
 		if err := f.store.UpsertListing(context.Background(), l); err != nil {
 			f.t.Fatal(err)
 		}

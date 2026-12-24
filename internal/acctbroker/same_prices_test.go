@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 )
@@ -81,10 +80,16 @@ func TestEveryRouteShowsTheSamePrices(t *testing.T) {
 func TestZeroRatesPriceAStoppedSandboxAtZero(t *testing.T) {
 	f := stopTestFixture(t)
 	now := f.br.Now()
-	l := &Listing{AppID: "prov-zero", URL: "https://prov-zero.example", Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: strings.ToLower(f.ownerAddr.Hex()), Nonce: "prov-zero", ExpiresAt: now.Add(time.Hour).Unix(),
-		State: ListingListed, Rate: appauth.Rate{}, BrokerAppID: "broker-1", FirstListedAt: now.Unix() - 3600,
-		CreatedAt: now.Unix(), UpdatedAt: now.Unix(), Admission: AdmissionAdmitted}
+	l := &Listing{AppID: "prov-zero",
+		URL:           "https://prov-zero.example",
+		Owner:         strings.ToLower(f.ownerAddr.Hex()),
+		State:         ListingListed,
+		Rate:          appauth.Rate{},
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix(),
+		Admission:     AdmissionAdmitted}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

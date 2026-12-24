@@ -67,16 +67,14 @@ func n1FixtureOnStoreKey(t *testing.T, store *SQLiteStore, brokerKey *ecdsa.Priv
 		},
 	}
 	now := time.Unix(1800000000, 0)
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:      "0x1234567890123456789012345678901234567890",
+	br := &Broker{Store: store,
+		AppID:         "broker-1",
 		Key:           brokerKey,
 		SignerAddress: crypto.PubkeyToAddress(brokerKey.PublicKey),
 		Accounts:      accounts,
 		Now:           func() time.Time { return now },
 		userNonces:    newTestNonceStore(),
-		orderIDs:      func() string { return fmt.Sprintf("n1-%d", orderSeq.Add(1)) },
-	}
+		orderIDs:      func() string { return fmt.Sprintf("n1-%d", orderSeq.Add(1)) }}
 	return &userFixture{t: t, store: store, br: br, key: key, addr: addr,
 		prov1: prov1, prov2: prov2, srv1: srv1, srv2: srv2, accounts: accounts,
 		ownerKey: otherOwnerKey(), ownerAddr: crypto.PubkeyToAddress(otherOwnerKey().PublicKey)}

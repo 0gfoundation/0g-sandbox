@@ -106,17 +106,21 @@ func newK1Fixture(t *testing.T) *k1Fixture {
 	inner.verdicts["acc-1/pr-1/key-2"] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1"}}}
 	inner.verdicts["acc-2/pr-2/key-3"] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-2"}}}
 	acct := &feedAccount{stubAccount: inner}
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:   "0x1234567890123456789012345678901234567890",
+	br := &Broker{Store: store,
+		AppID:      "broker-1",
 		Accounts:   acct,
 		MaxItemAge: 3600,
-		Now:        func() time.Time { return time.Unix(1800000000, 0) },
-	}
+		Now:        func() time.Time { return time.Unix(1800000000, 0) }}
 	now := br.Now().Unix()
-	l := &Listing{AppID: "prov-1", URL: "https://p.example", Registry: br.Registry, ChainID: br.ChainID,
-		Owner: "0xowner", Nonce: "n", ExpiresAt: now + 3600, State: ListingListed, BrokerAppID: "broker-1",
-		FirstListedAt: now - 7200, CreatedAt: now, UpdatedAt: now, Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}
+	l := &Listing{AppID: "prov-1",
+		URL:           "https://p.example",
+		Owner:         "0xowner",
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 7200,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}
 	if err := store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

@@ -25,9 +25,10 @@ func q2Fixture(t *testing.T) (*SQLiteStore, *Broker, *clockBox, *b9Gateway) {
 		t.Errorf("the provider was asked anyway: %v", c)
 		return http.StatusServiceUnavailable, []byte(`{}`), nil
 	}
-	br := &Broker{Store: store, AppID: "broker-1", ChainID: 16602,
-		Registry:        "0x1234567890123456789012345678901234567890",
-		ProviderGateway: gw, Now: cl.Now}
+	br := &Broker{Store: store,
+		AppID:           "broker-1",
+		ProviderGateway: gw,
+		Now:             cl.Now}
 	return store, br, cl, gw
 }
 
