@@ -90,21 +90,33 @@ func TestAStartThatTheRuntimeTookEndsTheStopThatWaits(t *testing.T) {
 	}
 }
 
-// noScripts is a Redis that answers no script while it is away.
-type noScripts struct{ away atomic.Bool }
+// scriptHook stands between a start and Redis when the start takes a stop back,
+// which is the one script on its way, until it is over.
+type scriptHook struct {
+	away  bool   // Redis does not answer
+	after func() // the stop is taken back, the start has not heard of it yet
+	over  atomic.Bool
+}
 
-func (n *noScripts) DialHook(next redis.DialHook) redis.DialHook { return next }
-func (n *noScripts) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+func (h *scriptHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h *scriptHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return next
 }
-func (n *noScripts) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+func (h *scriptHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
-		if n.away.Load() && strings.HasPrefix(cmd.Name(), "eval") {
+		if h.over.Load() || !strings.HasPrefix(cmd.Name(), "eval") {
+			return next(ctx, cmd)
+		}
+		if h.away {
 			err := errors.New("connection refused")
 			cmd.SetErr(err)
 			return err
 		}
-		return next(ctx, cmd)
+		err := next(ctx, cmd)
+		if h.after != nil && (err == nil || errors.Is(err, redis.Nil)) {
+			h.after()
+		}
+		return err
 	}
 }
 
@@ -123,7 +135,7 @@ func TestAStartIsNotSentWhileTheOlderStopCannotBeTakenBack(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	f := newAccountRouteFixtureRaw(t, srv, &[][]byte{})
-	hook := &noScripts{}
+	hook := &scriptHook{away: true}
 	f.rdb.AddHook(hook)
 	f.mr.Set(marker, stop) //nolint:errcheck
 	p := basePayload()
@@ -134,7 +146,7 @@ func TestAStartIsNotSentWhileTheOlderStopCannotBeTakenBack(t *testing.T) {
 		starts int32
 		marker string
 	}{{true, http.StatusServiceUnavailable, 0, stop}, {false, http.StatusOK, 1, ""}} {
-		hook.away.Store(c.away)
+		hook.over.Store(!c.away)
 		w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/start", nil, p)
 		if value, _ := f.mr.Get(marker); w.Code != c.status || starts.Load() != c.starts || value != c.marker {
 			t.Fatalf("Redis away %v: answered %d, sent %d times, the marker is %q", c.away, w.Code, starts.Load(), value)

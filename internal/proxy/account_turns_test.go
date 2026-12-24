@@ -260,11 +260,15 @@ func TestAStartThatCrossesTheAnswerToAReport(t *testing.T) {
 		answer int
 		early  bool // the start came in before the report went out
 		stops  int
+		away   bool // Redis takes no stop back
+		during bool // the answer comes in while the start takes the older stop back
 	}{
-		{"taken by the runtime", http.StatusOK, false, 0},
-		{"perhaps taken by the runtime", http.StatusBadGateway, false, 0},
-		{"refused by the runtime", http.StatusBadRequest, false, 1},
-		{"came in before the report went out", http.StatusOK, true, 1},
+		{name: "taken by the runtime", answer: http.StatusOK},
+		{name: "perhaps taken by the runtime", answer: http.StatusBadGateway},
+		{name: "refused by the runtime", answer: http.StatusBadRequest, stops: 1},
+		{name: "came in before the report went out", answer: http.StatusOK, early: true, stops: 1},
+		{name: "not sent", answer: http.StatusServiceUnavailable, away: true, stops: 1},
+		{name: "still taking the older stop back", answer: http.StatusOK, during: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			sb := daytona.Sandbox{ID: "sb-a", State: "started", CPU: 2, Memory: 4, Disk: 10, Labels: map[string]string{
@@ -287,17 +291,31 @@ func TestAStartThatCrossesTheAnswerToAReport(t *testing.T) {
 			}))
 			t.Cleanup(runtime.Close)
 			f := newAccountRouteFixtureRaw(t, runtime, &[][]byte{})
+			takenBack, reported := make(chan struct{}), make(chan struct{})
+			hook := &scriptHook{away: c.away}
+			if c.during {
+				f.mr.Set("stop:sandbox:sb-a", "stop_asked|older|account") //nolint:errcheck
+				hook.after = func() { close(takenBack); <-reported }
+			}
 			var status <-chan int
 			start := func() { status = f.send(t, context.Background(), http.MethodPost, "/api/sandbox/sb-a/start") }
 			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				f.rdb.AddHook(hook)
 				if c.early {
 					close(release)
 				} else {
 					start()
 				}
-				if code := answered(t, status); code != c.answer {
+				if c.during {
+					select {
+					case <-takenBack:
+					case <-time.After(5 * time.Second):
+						t.Error("the start took no stop back")
+					}
+				} else if code := answered(t, status); code != c.answer {
 					t.Errorf("the start: %d", code)
 				}
+				hook.over.Store(true)
 				w.Write([]byte(`{"sandboxes":{"sb-a":{"verdict":"stop","reason":"stop_asked"}}}`)) //nolint:errcheck
 			}))
 			t.Cleanup(broker.Close)
@@ -321,8 +339,15 @@ func TestAStartThatCrossesTheAnswerToAReport(t *testing.T) {
 				start()
 				<-starting
 			}
-			if err := reporter.ReportOnce(context.Background()); err != nil {
+			err := reporter.ReportOnce(context.Background())
+			close(reported)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if c.during {
+				if code := answered(t, status); code != c.answer {
+					t.Errorf("the start: %d", code)
+				}
 			}
 			marker, _ := f.mr.Get("stop:sandbox:sb-a")
 			if len(queued) != c.stops || (marker != "") != (c.stops == 1) {
