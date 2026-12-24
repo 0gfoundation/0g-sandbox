@@ -424,6 +424,10 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		}
 	} else {
 		freeOrder()
+		if result.StatusCode == http.StatusBadRequest && saysNoAvailableRunners(respBytes) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "this provider has no room for another sandbox right now"})
+			return
+		}
 	}
 
 	if _, requestedPorts, _ := parsePublicPorts(modified); requestedPorts && result.StatusCode >= 200 && result.StatusCode < 300 {
@@ -733,4 +737,40 @@ func extractDiskBytes(body []byte) int {
 	}
 	d, _ := m["disk"].(float64)
 	return int(d)
+}
+
+func providerAnswerTexts(body []byte) []string {
+	var probe struct {
+		Message json.RawMessage `json:"message"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(body, &probe) != nil {
+		return nil
+	}
+	var out []string
+	for _, raw := range [][]byte{probe.Message, probe.Error} {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || string(trimmed) == "null" {
+			continue
+		}
+		var one string
+		if json.Unmarshal(trimmed, &one) == nil {
+			out = append(out, one)
+			continue
+		}
+		var list []string
+		if json.Unmarshal(trimmed, &list) == nil {
+			out = append(out, list...)
+		}
+	}
+	return out
+}
+
+func saysNoAvailableRunners(body []byte) bool {
+	for _, text := range providerAnswerTexts(body) {
+		if strings.Contains(text, "No available runners") {
+			return true
+		}
+	}
+	return false
 }
