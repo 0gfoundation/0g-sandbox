@@ -34,7 +34,7 @@ func TestPendingStopRecovery_RetriesAfterTheStartupPass(t *testing.T) {
 	stopCh := make(chan settler.StopSignal, 8)
 	go func() {
 		defer close(done)
-		runPendingStopRecovery(ctx, rdb, stopCh, nil, zap.NewNop())
+		runPendingStopRecovery(ctx, rdb, stopCh, false, zap.NewNop())
 	}()
 
 	// Written after the loop has started, so only a later pass can find it.
@@ -80,7 +80,7 @@ func TestPendingStopRecovery_StillRunsAtStartup(t *testing.T) {
 	}()
 	go func() {
 		defer close(done)
-		runPendingStopRecovery(ctx, rdb, stopCh, nil, zap.NewNop())
+		runPendingStopRecovery(ctx, rdb, stopCh, false, zap.NewNop())
 	}()
 
 	select {
@@ -106,7 +106,7 @@ func TestPendingStopRecovery_StopsOnContextCancel(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		runPendingStopRecovery(ctx, rdb, make(chan settler.StopSignal, 8), nil, zap.NewNop())
+		runPendingStopRecovery(ctx, rdb, make(chan settler.StopSignal, 8), false, zap.NewNop())
 		close(done)
 	}()
 

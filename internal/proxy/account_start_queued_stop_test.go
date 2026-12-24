@@ -1,19 +1,26 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 )
 
 // A start ends the stops that the broker had asked for before it. One of them may
-// still wait here; it goes once the runtime has taken the start, and stays when
-// the runtime refused it: the sandbox runs on and has to be stopped.
+// still wait here: it is gone when the runtime gets the start, and there again
+// when the runtime refused it, for the sandbox runs on and has to be stopped.
 func TestAStartThatTheRuntimeTookEndsTheStopThatWaits(t *testing.T) {
 	const marker, stop = "stop:sandbox:sb-a", "stop_asked|tok|account"
 	for _, c := range []struct {
@@ -43,10 +50,14 @@ func TestAStartThatTheRuntimeTookEndsTheStopThatWaits(t *testing.T) {
 			sb := daytona.Sandbox{ID: "sb-a", State: "stopped", CPU: 2, Memory: 4, Disk: 10, Labels: map[string]string{
 				ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-9", rateLabel: c.rate}}
 			var asked atomic.Int32
+			var f *accountRouteFixture
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if strings.HasSuffix(r.URL.Path, "/start") {
 					asked.Add(1)
+					if value, _ := f.mr.Get(marker); strings.HasSuffix(value, "|account") {
+						t.Errorf("the runtime gets the start while %q waits", value)
+					}
 					if c.answer == 0 {
 						panic(http.ErrAbortHandler)
 					}
@@ -55,7 +66,7 @@ func TestAStartThatTheRuntimeTookEndsTheStopThatWaits(t *testing.T) {
 				json.NewEncoder(w).Encode(sb) //nolint:errcheck
 			}))
 			t.Cleanup(srv.Close)
-			f := newAccountRouteFixtureRaw(t, srv, &[][]byte{})
+			f = newAccountRouteFixtureRaw(t, srv, &[][]byte{})
 			if c.before != "" {
 				f.mr.Set(marker, c.before) //nolint:errcheck
 			}
@@ -74,6 +85,98 @@ func TestAStartThatTheRuntimeTookEndsTheStopThatWaits(t *testing.T) {
 			}
 			if value, _ := f.mr.Get(marker); value != c.after {
 				t.Errorf("after it the marker is %q, want %q", value, c.after)
+			}
+		})
+	}
+}
+
+// noScripts is a Redis that answers no script while it is away.
+type noScripts struct{ away atomic.Bool }
+
+func (n *noScripts) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (n *noScripts) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (n *noScripts) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if n.away.Load() && strings.HasPrefix(cmd.Name(), "eval") {
+			err := errors.New("connection refused")
+			cmd.SetErr(err)
+			return err
+		}
+		return next(ctx, cmd)
+	}
+}
+
+// A start that is taken on while the older stop cannot be taken back would be
+// stopped again as soon as Redis answers.
+func TestAStartIsNotSentWhileTheOlderStopCannotBeTakenBack(t *testing.T) {
+	const marker, stop = "stop:sandbox:sb-a", "stop_asked|tok|account"
+	var starts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/start") {
+			starts.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(daytona.Sandbox{ID: "sb-a", State: "stopped", CPU: 2, Memory: 4, Disk: 10, Labels: map[string]string{ //nolint:errcheck
+			ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-9", rateLabel: "1000:2000:3000"}})
+	}))
+	t.Cleanup(srv.Close)
+	f := newAccountRouteFixtureRaw(t, srv, &[][]byte{})
+	hook := &noScripts{}
+	f.rdb.AddHook(hook)
+	f.mr.Set(marker, stop) //nolint:errcheck
+	p := basePayload()
+	p["rate"] = accountTestRate
+	for _, c := range []struct {
+		away   bool
+		status int
+		starts int32
+		marker string
+	}{{true, http.StatusServiceUnavailable, 0, stop}, {false, http.StatusOK, 1, ""}} {
+		hook.away.Store(c.away)
+		w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/start", nil, p)
+		if value, _ := f.mr.Get(marker); w.Code != c.status || starts.Load() != c.starts || value != c.marker {
+			t.Fatalf("Redis away %v: answered %d, sent %d times, the marker is %q", c.away, w.Code, starts.Load(), value)
+		}
+	}
+}
+
+// A sandbox stopped for the size of its disk gets time to delete files once it
+// is started again, and is watched from then on.
+func TestAnAccountStartIsToldToTheDiskWatch(t *testing.T) {
+	for answer, told := range map[int]bool{200: true, 502: true, 400: false, 503: false} {
+		t.Run(strconv.Itoa(answer), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/start") {
+					w.WriteHeader(answer)
+				}
+				json.NewEncoder(w).Encode(daytona.Sandbox{ID: "sb-a", State: "stopped", CPU: 2, Memory: 4, Disk: 10, Labels: map[string]string{ //nolint:errcheck
+					ownerLabel: "acct:acc-1", billingLabel: "account", orderLabel: "o-9", rateLabel: "1000:2000:3000"}})
+			}))
+			t.Cleanup(srv.Close)
+			f, watch := newAccountRouteFixtureRaw(t, srv, &[][]byte{}), &fakeUsage{}
+			f.h.Usage = watch
+			p := basePayload()
+			p["rate"] = accountTestRate
+			if w := f.do(t, http.MethodPost, "/api/sandbox/sb-a/start", nil, p); w.Code != answer {
+				t.Fatalf("answered %d", w.Code)
+			}
+			started := func() []string {
+				watch.mu.Lock()
+				defer watch.mu.Unlock()
+				return slices.Clone(watch.started)
+			}
+			limit := 100 * time.Millisecond
+			if told {
+				limit = 5 * time.Second
+			}
+			for end := time.Now().Add(limit); len(started()) == 0 && time.Now().Before(end); {
+				time.Sleep(2 * time.Millisecond)
+			}
+			if got := started(); told != slices.Equal(got, []string{"sb-a"}) || !told && len(got) != 0 {
+				t.Errorf("told of %v, want it told: %v", got, told)
 			}
 		})
 	}

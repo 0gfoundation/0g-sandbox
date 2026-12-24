@@ -272,7 +272,8 @@ func main() {
 
 	// ── Goroutines ────────────────────────────────────────────────────────────
 	// Recovery must start after stopCh is ready but before settler writes to it.
-	go runPendingStopRecovery(ctx, rdb, stopCh, accountStopCh, log)
+	go runPendingStopRecovery(ctx, rdb, stopCh, false, log)
+	go runPendingStopRecovery(ctx, rdb, accountStopCh, true, log)
 	// settler.Run also runs the pre-settle sweep (issue #69): each interval it
 	// re-splits backlogged users' vouchers (queued + held) against their balance
 	// — affordable prefix aggregates and settles, the rest parks as held debt,
@@ -1095,8 +1096,11 @@ var pendingStopRetryInterval = 5 * time.Minute
 // another signal for that sandbox. A marker that survives one bad pass now
 // gets another chance a few minutes later instead of waiting for the next
 // restart.
-func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh, accountStopCh chan<- settler.StopSignal, log *zap.Logger) {
-	recoverPendingStops(ctx, rdb, stopCh, accountStopCh, log)
+//
+// The account route's stops have a pass of their own: a full queue holds up the
+// pass that fills it.
+func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, account bool, log *zap.Logger) {
+	recoverPendingStops(ctx, rdb, stopCh, account, log)
 
 	ticker := time.NewTicker(pendingStopRetryInterval)
 	defer ticker.Stop()
@@ -1105,17 +1109,18 @@ func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh, acco
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			recoverPendingStops(ctx, rdb, stopCh, accountStopCh, log)
+			recoverPendingStops(ctx, rdb, stopCh, account, log)
 		}
 	}
 }
 
 // recoverPendingStops scans stop:sandbox:* and re-queues any sandboxes that
-// were scheduled for stop but not yet processed. An order that still waits in
+// were scheduled for stop but not yet processed: those that QueueAccountStop
+// queued with account, all others without. An order that still waits in
 // stopCh is queued a second time here. That is harmless: the stop handler drops
 // a signal whose marker is gone, and its step 0 recognises a terminal sandbox;
 // accountStops knows the ones it already has.
-func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh, accountStopCh chan<- settler.StopSignal, log *zap.Logger) {
+func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, account bool, log *zap.Logger) {
 	var cursor uint64
 	for {
 		keys, next, err := rdb.Scan(ctx, cursor, "stop:sandbox:*", 100).Result()
@@ -1132,13 +1137,12 @@ func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh, account
 				}
 				continue
 			}
-			reason, token := settler.ParseStopMarkerValue(value)
-			queue := stopCh
-			if settler.MarkerStopOnly(value) {
-				queue = accountStopCh
+			if settler.MarkerStopOnly(value) != account {
+				continue
 			}
+			reason, token := settler.ParseStopMarkerValue(value)
 			select {
-			case queue <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token, StopOnly: settler.MarkerStopOnly(value)}:
+			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token, StopOnly: account}:
 				log.Info("recovered pending stop", zap.String("sandbox", sandboxID), zap.String("reason", reason))
 			case <-ctx.Done():
 				return

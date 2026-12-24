@@ -251,7 +251,9 @@ A `stop` verdict from the broker stops that one sandbox; account-route
 stops are stop only — an account sandbox is never archived by them. They
 do not go through the wallet route's stop handler: up to eight are carried
 out next to each other, each from the marker `stop:sandbox:<id>` (a value
-that ends in `|account`). One that Daytona refuses, or after which the
+that ends in `|account`). One that waits for its turn (below) takes none of
+these eight places, and while all are taken the broker's requests for its
+sandbox go first. One that Daytona refuses, or after which the
 sandbox does not come to rest within two minutes, is given up, and the
 answer to the next report brings it again.
 The broker may name the same sandbox with `stop`/`stop_asked` on every
@@ -259,12 +261,20 @@ report until this provider has stopped it: a user's stop counts on the
 broker whether the provider confirmed it or not (one that was not
 confirmed from two minutes after the last start at the earliest), and the
 broker answers its stop route within ten seconds no matter what this
-provider does. Whatever asks Daytona to start, stop, archive or delete
-one account sandbox takes turns, this provider's own stops included: the
-next one is sent when Daytona has answered the one before, and not at all
-when its caller has given up by then. A start that Daytona took, or may
-have taken (a 5xx other than 503, no answer), ends every stop that waits
-here or is under way; one that Daytona refused leaves it. The answer to a
+provider does.
+
+The broker's requests to start, stop, archive or delete one account sandbox
+and the stops above take turns, in the order in which they came in: the
+next one is looked at when Daytona has answered the one before, and not sent
+at all when its caller has given up by then. An operator's own requests
+(an admin's on the wallet route, `/force`, `/force-stop`, `archive-all`),
+the stop for the size of a disk and the archive at an orderly stop take no
+turn. A start that Daytona took, or may have taken (a 5xx other than 503, no
+answer), ends every such stop that waits here or is under way; one that
+Daytona refused leaves it. For that the marker is taken away before Daytona
+is asked and put back after a refusal; when Redis does not answer, the start
+is refused with 503 and not sent. The marker of a stop for the size of the
+disk stays. The answer to a
 report that went out before such a start came in may be older than the
 start: a `stop` in it is left out, and the next report brings the word of
 then. A create this provider refuses because

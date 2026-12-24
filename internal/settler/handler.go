@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -247,18 +248,28 @@ func persistStop(ctx context.Context, rdb *redis.Client, stopCh chan<- StopSigna
 	return nil
 }
 
-var dropAccountStop = redis.NewScript(`
+var takeAccountStop = redis.NewScript(`
 local v = redis.call('GET', KEYS[1])
 if v and string.sub(v, -string.len(ARGV[1])) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
+  redis.call('DEL', KEYS[1])
+  return v
 end
-return 0`)
+return false`)
 
-// DropAccountStop takes back the stop that QueueAccountStop queued: whoever
+// TakeAccountStop takes back the stop that QueueAccountStop queued: whoever
 // carries it out leaves off once its marker is gone. A stop queued by QueueStop
-// stays.
-func DropAccountStop(ctx context.Context, rdb *redis.Client, sandboxID string) error {
-	return dropAccountStop.Run(ctx, rdb, []string{"stop:sandbox:" + sandboxID}, stopOnlyMark).Err()
+// stays. putBack leaves everything as it was, unless another stop has been
+// queued since.
+func TakeAccountStop(ctx context.Context, rdb *redis.Client, sandboxID string) (putBack func(context.Context) error, err error) {
+	key := "stop:sandbox:" + sandboxID
+	marker, err := takeAccountStop.Run(ctx, rdb, []string{key}, stopOnlyMark).Text()
+	if errors.Is(err, redis.Nil) {
+		return func(context.Context) error { return nil }, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error { return rdb.SetNX(ctx, key, marker, 0).Err() }, nil
 }
 
 func newStopToken() string {

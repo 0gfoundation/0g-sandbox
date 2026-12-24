@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +23,8 @@ import (
 
 // orderedRuntime holds every order it gets until it is released.
 type orderedRuntime struct {
-	srv *httptest.Server
+	srv    *httptest.Server
+	onLook func() // before a look at a sandbox is answered
 
 	mu      sync.Mutex
 	orders  []string
@@ -42,6 +45,8 @@ func newOrderedRuntime(t *testing.T) *orderedRuntime {
 			case <-release:
 			case <-over:
 			}
+		} else if r.onLook != nil {
+			r.onLook()
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(daytona.Sandbox{ID: id, State: "started", CPU: 2, Memory: 4, Disk: 10, Labels: map[string]string{ //nolint:errcheck
@@ -152,13 +157,56 @@ func TestTheOrdersForOneSandboxTakeTurns(t *testing.T) {
 	}
 }
 
+var turnOrders = []struct{ name, method, path string }{
+	{"start", http.MethodPost, "/api/sandbox/sb-a/start"},
+	{"stop", http.MethodPost, "/api/sandbox/sb-a/stop"},
+	{"archive", http.MethodPost, "/api/sandbox/sb-a/archive"},
+	{"delete", http.MethodDelete, "/api/sandbox/sb-a"},
+}
+
+// Whoever pressed last has the last word, also when the look at the sandbox takes
+// longer for the first request than for the second.
+func TestAnOrderIsNotOvertakenWhileItsSandboxIsLookedUp(t *testing.T) {
+	for i, first := range turnOrders {
+		second := turnOrders[(i+1)%2] // a start after a stop or an archive, a stop after a start or a delete
+		t.Run(first.name+" then "+second.name, func(t *testing.T) {
+			runtime := newOrderedRuntime(t)
+			looking, answer := make(chan struct{}), make(chan struct{})
+			answerIt := sync.OnceFunc(func() { close(answer) })
+			t.Cleanup(answerIt)
+			var looks atomic.Int32
+			runtime.onLook = func() {
+				if looks.Add(1) == 1 {
+					close(looking)
+					<-answer
+				}
+			}
+			f := newAccountRouteFixtureRaw(t, runtime.srv, &[][]byte{})
+			one := f.send(t, context.Background(), first.method, first.path)
+			<-looking
+			two := f.send(t, context.Background(), second.method, second.path)
+			time.Sleep(50 * time.Millisecond)
+			if got := runtime.got(); len(got) != 0 {
+				t.Errorf("the runtime has got %v before the first request", got)
+			}
+			answerIt()
+			runtime.release(t, "sb-a")
+			runtime.release(t, "sb-a")
+			for _, status := range []<-chan int{one, two} {
+				if code := answered(t, status); code != http.StatusOK {
+					t.Errorf("answered %d", code)
+				}
+			}
+			want := []string{first.method + " " + strings.TrimPrefix(first.path, "/api/sandbox/"), second.method + " " + strings.TrimPrefix(second.path, "/api/sandbox/")}
+			if got := runtime.got(); !slices.Equal(got, want) {
+				t.Errorf("the runtime has got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestAnOrderWhoseCallerIsGoneIsNotCarriedOut(t *testing.T) {
-	for _, c := range []struct{ name, method, path string }{
-		{"start", http.MethodPost, "/api/sandbox/sb-a/start"},
-		{"stop", http.MethodPost, "/api/sandbox/sb-a/stop"},
-		{"archive", http.MethodPost, "/api/sandbox/sb-a/archive"},
-		{"delete", http.MethodDelete, "/api/sandbox/sb-a"},
-	} {
+	for _, c := range turnOrders {
 		t.Run(c.name, func(t *testing.T) {
 			runtime := newOrderedRuntime(t)
 			f := newAccountRouteFixtureRaw(t, runtime.srv, &[][]byte{})

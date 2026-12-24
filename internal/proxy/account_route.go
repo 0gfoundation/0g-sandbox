@@ -41,8 +41,10 @@ type AccountRoute struct {
 	MaxStaleSecs int64
 	Retire       func(ctx context.Context, req acctusage.RetireRequest) (*acctusage.RetireResult, error)
 	Orders       func(ctx context.Context) ([]acctusage.OrderView, bool, error)
-	// Turns is taken by whatever asks the runtime to start, stop, archive or
-	// delete a sandbox, this provider's own stops included.
+	// Turns is taken by the broker's requests to start, stop, archive or delete
+	// a sandbox and by the stops that settler.QueueAccountStop queues. An
+	// operator's own requests, the stop for a full disk and the archive at
+	// shutdown take none.
 	Turns  turns.Turns
 	Starts acctusage.Starts
 }
@@ -649,6 +651,11 @@ func (h *Handler) dispatchAccountAction(c *gin.Context) bool {
 
 func (h *Handler) accountStart(c *gin.Context) {
 	id, began := c.Param("id"), h.Account.Starts.Began()
+	done, ok := h.accountTurn(c, id)
+	if !ok {
+		return
+	}
+	defer done()
 	p, sb, ok := h.accountSandboxFor(c, id)
 	if !ok {
 		return
@@ -679,21 +686,29 @@ func (h *Handler) accountStart(c *gin.Context) {
 		h.answerAccountRateConflict(c, stored)
 		return
 	}
-	done, ok := h.accountTurn(c, id)
-	if !ok {
+	// The stop that this start ends may still wait here. It is taken back before the runtime has the start:
+	// afterwards a failure would leave it to stop what was started. The note comes first, so that the answer
+	// to a report cannot bring another one in between.
+	ctx := context.WithoutCancel(c.Request.Context())
+	refused := h.Account.Starts.Sent(id, began)
+	putBack, err := settler.TakeAccountStop(ctx, h.rdb, id)
+	if err != nil {
+		refused()
+		h.log.Error("account start: the stop that waits could not be taken back", zap.String("id", id), zap.Error(err))
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "account route temporarily unavailable: billing state unreadable"})
 		return
 	}
-	defer done()
 	h.forwardAccount(c)
 	if startRefused(c.Writer.Status()) {
+		refused()
+		if err := putBack(ctx); err != nil {
+			h.log.Warn("account start: refused, and the stop that waited could not be put back; the next report's answer brings it again", zap.String("id", id), zap.Error(err))
+		}
 		return
 	}
-	h.Account.Starts.Took(id, began, func() {
-		// The stop that this start ends may still wait here.
-		if err := settler.DropAccountStop(context.WithoutCancel(c.Request.Context()), h.rdb, id); err != nil {
-			h.log.Error("account start: the stop that waits could not be taken back", zap.String("id", id), zap.Error(err))
-		}
-	})
+	if h.Usage != nil {
+		go h.Usage.OnStarted(ctx, sb.ID)
+	}
 }
 
 // A 5xx other than 503 can hide a start that the runtime took.
@@ -702,7 +717,9 @@ func startRefused(status int) bool {
 }
 
 // accountTurn waits until nothing else is asked of the runtime for this
-// sandbox. A caller who gave up meanwhile is no longer served.
+// sandbox. It comes before any look at the sandbox, or a request whose look
+// takes longer would be overtaken by the next. A caller who gave up meanwhile
+// is no longer served.
 func (h *Handler) accountTurn(c *gin.Context, id string) (done func(), ok bool) {
 	ctx := c.Request.Context()
 	done, err := h.Account.Turns.Lock(ctx, id)
@@ -719,27 +736,27 @@ func (h *Handler) accountTurn(c *gin.Context, id string) (done func(), ok bool) 
 
 func (h *Handler) accountStop(c *gin.Context) {
 	id := c.Param("id")
-	if _, _, ok := h.accountSandboxFor(c, id); !ok {
-		return
-	}
 	done, ok := h.accountTurn(c, id)
 	if !ok {
 		return
 	}
 	defer done()
+	if _, _, ok := h.accountSandboxFor(c, id); !ok {
+		return
+	}
 	h.forwardAccount(c)
 }
 
 func (h *Handler) accountArchive(c *gin.Context) {
 	id := c.Param("id")
-	if _, _, ok := h.accountSandboxFor(c, id); !ok {
-		return
-	}
 	done, ok := h.accountTurn(c, id)
 	if !ok {
 		return
 	}
 	defer done()
+	if _, _, ok := h.accountSandboxFor(c, id); !ok {
+		return
+	}
 	h.forwardAccount(c)
 }
 
@@ -753,14 +770,14 @@ func (h *Handler) accountGet(c *gin.Context) {
 
 func (h *Handler) accountDelete(c *gin.Context) {
 	id := c.Param("id")
-	if _, _, ok := h.accountSandboxFor(c, id); !ok {
-		return
-	}
 	done, ok := h.accountTurn(c, id)
 	if !ok {
 		return
 	}
 	defer done()
+	if _, _, ok := h.accountSandboxFor(c, id); !ok {
+		return
+	}
 	h.forwardAccount(c)
 	if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
 		ctx := context.WithoutCancel(c.Request.Context())

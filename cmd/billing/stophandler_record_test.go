@@ -69,7 +69,7 @@ func TestAnAccountMarkerSurvivesARestartAndNeverArchives(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovered := make(chan settler.StopSignal, 4)
-	go runPendingStopRecovery(r.ctx, r.rdb, nil, recovered, zap.NewNop())
+	go runPendingStopRecovery(r.ctx, r.rdb, recovered, true, zap.NewNop())
 	select {
 	case sig := <-recovered:
 		if sig != (settler.StopSignal{SandboxID: "sb-unlabelled", Reason: "order_closed", Token: "tok", StopOnly: true}) {
@@ -145,14 +145,14 @@ func TestRecoverPendingStops_AMarkerThatCannotBeReadWaitsForTheNextPass(t *testi
 	hook := &markerReadFails{failing: true}
 	rdb.AddHook(hook)
 	stopCh := make(chan settler.StopSignal, 1)
-	recoverPendingStops(context.Background(), rdb, nil, stopCh, zap.NewNop())
+	recoverPendingStops(context.Background(), rdb, stopCh, true, zap.NewNop())
 	select {
 	case sig := <-stopCh:
 		t.Fatalf("a stop without its reason and its stop-only mark must not be queued, got %+v", sig)
 	default:
 	}
 	hook.failing = false
-	recoverPendingStops(context.Background(), rdb, nil, stopCh, zap.NewNop())
+	recoverPendingStops(context.Background(), rdb, stopCh, true, zap.NewNop())
 	select {
 	case sig := <-stopCh:
 		if sig.Reason != "order_closed" || !sig.StopOnly {

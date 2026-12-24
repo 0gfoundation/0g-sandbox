@@ -21,10 +21,10 @@ var (
 	accountStopLook    = 2 * time.Second
 )
 
-// accountStops carries out the stops of account sandboxes, several next to each
-// other and apart from runStopHandler: one that does not come to rest holds up
-// nobody else's. The marker decides. A start takes it away, and with it the
-// stop, whether that still waits or is under way.
+// accountStops carries out the stops of account sandboxes, accountStopsAtOnce
+// next to each other and apart from runStopHandler: one that does not come to
+// rest holds up nobody else's. The marker decides. A start takes it away, and
+// with it the stop, whether that still waits or is under way.
 type accountStops struct {
 	dtona      *daytona.Client
 	rdb        *redis.Client
@@ -73,13 +73,14 @@ func (a *accountStops) take(ctx context.Context, sig settler.StopSignal) {
 }
 
 func (a *accountStops) carryOut(ctx context.Context, sig settler.StopSignal) {
-	select {
-	case a.places <- struct{}{}:
-	case <-ctx.Done():
+	endTurn := a.turnAndPlace(ctx, sig)
+	if endTurn == nil {
 		return
 	}
 	defer func() { <-a.places }()
-	if !a.send(ctx, sig) {
+	sent := a.send(ctx, sig)
+	endTurn()
+	if !sent {
 		return
 	}
 	state, ended := a.awaitRest(ctx, sig)
@@ -93,19 +94,37 @@ func (a *accountStops) carryOut(ctx context.Context, sig settler.StopSignal) {
 	}
 }
 
-// send asks the runtime for the stop, in turn with what the broker orders for
-// this sandbox, and says whether there is an end to wait for.
+// turnAndPlace waits until this stop has its turn at the sandbox and one of the
+// places. It gives back the end of the turn, nil when there is nothing left to
+// carry out.
+//
+// The turn comes first: what one sandbox has to wait for must not take a place
+// from the others. And it is given up again while every place is taken, so that
+// the broker's requests for this sandbox do not wait for other sandboxes.
+func (a *accountStops) turnAndPlace(ctx context.Context, sig settler.StopSignal) (endTurn func()) {
+	for {
+		done, err := a.turns.Lock(ctx, sig.SandboxID)
+		if err != nil {
+			return nil
+		}
+		if !a.inForce(ctx, sig) {
+			done()
+			a.log.Info("stop skipped: a start has ended it, or it was already carried out",
+				zap.String("sandbox", sig.SandboxID), zap.String("reason", sig.Reason))
+			return nil
+		}
+		select {
+		case a.places <- struct{}{}:
+			return done
+		case <-time.After(accountStopLook):
+		case <-ctx.Done():
+		}
+		done()
+	}
+}
+
+// send asks the runtime for the stop and says whether there is an end to wait for.
 func (a *accountStops) send(ctx context.Context, sig settler.StopSignal) bool {
-	done, err := a.turns.Lock(ctx, sig.SandboxID)
-	if err != nil {
-		return false
-	}
-	defer done()
-	if !a.inForce(ctx, sig) {
-		a.log.Info("stop skipped: a start has ended it, or it was already carried out",
-			zap.String("sandbox", sig.SandboxID), zap.String("reason", sig.Reason))
-		return false
-	}
 	if _, rests, _ := a.look(ctx, sig.SandboxID); rests {
 		return true
 	}

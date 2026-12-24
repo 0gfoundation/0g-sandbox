@@ -2,35 +2,42 @@ package acctusage
 
 import "sync"
 
-// Starts knows the sandboxes whose start this provider took on after the report
-// under way went out. The broker may have answered that report before it took on
-// the start itself, so a stop in the answer is not meant for them. The zero
-// value is ready for use.
+// Starts knows the sandboxes whose start came in after the report under way went
+// out, and that the runtime has taken or is being asked to take. The broker may
+// have answered that report before it took on the start itself, so a stop in the
+// answer is not meant for them. The zero value is ready for use.
 type Starts struct {
 	mu      sync.Mutex
 	reports int
-	since   map[string]bool
+	since   map[string]int
 }
 
-// Began is called when a start comes in, for Took.
+// Began is called when a start comes in, for Sent.
 func (s *Starts) Began() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reports
 }
 
-// Took notes a start that the runtime did not refuse and has the stop taken back
-// that waits for its sandbox. An answer that comes in meanwhile waits for both.
-func (s *Starts) Took(sandboxID string, began int, dropStop func()) {
+// Sent notes a start before the runtime gets it. When the runtime refuses it,
+// refused takes the note back; a stop that was left out meanwhile comes again
+// with the next answer.
+func (s *Starts) Sent(sandboxID string, began int) (refused func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if began == s.reports {
-		if s.since == nil {
-			s.since = map[string]bool{}
-		}
-		s.since[sandboxID] = true
+	if began != s.reports {
+		return func() {}
 	}
-	dropStop()
+	if s.since == nil {
+		s.since = map[string]int{}
+	}
+	since := s.since
+	since[sandboxID]++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		since[sandboxID]--
+	}
 }
 
 func (s *Starts) reportGoesOut() {
@@ -50,7 +57,7 @@ func (s *Starts) answered(sandboxID string, queueStop func() error) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.since[sandboxID] {
+	if s.since[sandboxID] > 0 {
 		return nil
 	}
 	return queueStop()
