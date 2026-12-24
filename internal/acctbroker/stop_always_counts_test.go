@@ -277,12 +277,12 @@ func TestSecondStopKeepsTheFirstTime(t *testing.T) {
 		t.Fatalf("second stop: %d %s", code, body)
 	}
 	clock.Store(stopTestT0 + 500)
-	_, answers, billed := stopTestReport(t, f, ord, sbx, stopTestT0-30, 60)
+	_, answers, billed := stopTestReport(t, f, ord, sbx, stopTestT0, 60)
 	if answers[sbx] != (ItemAnswer{Verdict: "stop", Reason: "stop_asked"}) {
 		t.Fatalf("second stop answered %v", answers[sbx])
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 60000 {
-		t.Fatalf("charged up to the first stop's second, got %d", got)
+	if got := qtyOf(billed, "sandbox.cpu"); got != 0 {
+		t.Fatalf("the first stop's second must hold, not the second stop's; charged %d", got)
 	}
 }
 

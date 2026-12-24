@@ -49,10 +49,13 @@ func TestAProviderThatRefusesTheBrokersSignatureIsPassedOver(t *testing.T) {
 	if rec := f.create(t, nil); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"create_failed"`) {
 		t.Errorf("create = %d %s, want 503 create_failed: the user's own signature was fine", rec.Code, rec.Body)
 	}
-	for _, call := range [][2]string{{http.MethodGet, ""}, {http.MethodPost, "/stop"}, {http.MethodPost, "/start"}} {
+	for _, call := range [][2]string{{http.MethodGet, ""}, {http.MethodPost, "/start"}} {
 		if code, body := f.call(t, call[0], "/api/sandbox/sbx-2"+call[1], nil, nil); code != http.StatusBadGateway || !strings.Contains(string(body), "provider_unreachable") {
 			t.Errorf("%s%s = %d %s, want 502 provider_unreachable", call[0], call[1], code, body)
 		}
+	}
+	if code, body := f.call(t, http.MethodPost, "/api/sandbox/sbx-2/stop", nil, nil); code != http.StatusAccepted || !strings.Contains(string(body), `"stopping"`) {
+		t.Errorf("stop = %d %s, want 202 stopping: the stop counts without the provider", code, body)
 	}
 }
 

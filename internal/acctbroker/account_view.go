@@ -54,6 +54,9 @@ func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
 	for i := range orders {
 		o := &orders[i]
 		key := OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}
+		if stopInForce(o) {
+			continue
+		}
 		if w, ok := windows[key]; ok && orderAtRest(o, w, now) {
 			continue
 		}

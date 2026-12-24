@@ -78,7 +78,7 @@ func (s *l3Store) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
 	return s.SQLiteStore.KeyUnusable(ctx, keyID)
 }
 
-func (s *l3Store) StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict, byItsApp bool) (bool, error) {
+func (s *l3Store) StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict, byItsApp bool) (bool, int64, error) {
 	if s.onStartOrder != nil {
 		s.onStartOrder(orderID)
 	}

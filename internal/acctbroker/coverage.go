@@ -48,6 +48,9 @@ type coverResult struct {
 const comingUpSecs = 1800
 
 func orderAtRest(o *Order, w OrderWindow, now int64) bool {
+	if stopInForce(o) {
+		return true
+	}
 	since := max(o.StartedAt, o.CreatedAt)
 	if w.RunSecs != 0 || w.WindowStart <= since {
 		return false
@@ -93,6 +96,9 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 				continue
 			}
 			if o.State == OrderOpen {
+				if stopInForce(o) {
+					continue
+				}
 				key := OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}
 				if w, ok := windows[key]; ok && orderAtRest(o, w, b.Now().Unix()) {
 					continue

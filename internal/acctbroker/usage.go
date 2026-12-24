@@ -197,6 +197,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		if billable && order != nil {
 			answer = b.tripleAnswer(snap, order, now)
 			billedItem := item
+			if allowed := 60 - runNotCharged(order, report.WindowStart, report.WindowEnd); allowed < 60 && billedItem.RunSecs > allowed {
+				billedItem.RunSecs = max(allowed, 0)
+			}
 			if order.State == OrderClosed && order.ClosedAt > 0 && billedItem.RunSecs > 0 {
 				allowed := order.ClosedAt - report.WindowStart
 				if allowed < 0 {
@@ -211,11 +214,22 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			}
 			items = b.accountItems(providerAppID, order, &billedItem, report.WindowStart, report.WindowEnd)
 		}
+		newReason := ""
+		if billable && order != nil {
+			if stopInForce(order) && answer.Verdict == "continue" && item.RunSecs > 0 {
+				answer = ItemAnswer{Verdict: "stop", Reason: "stop_asked"}
+			}
+			if answer.Verdict == "stop" && answer.Reason != "" && answer.Reason != order.StopReason &&
+				report.WindowStart >= max(order.StartedAt, order.CreatedAt)-60 {
+				newReason = answer.Reason
+			}
+		}
 		answers[item.SandboxID] = answer
 		ansJSON, _ := json.Marshal(answer)
 		itemsJSON, _ := json.Marshal(items)
 		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
-			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON, RunSecs: item.RunSecs}
+			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON, RunSecs: item.RunSecs,
+			StopReasonOrderID: orderIDIf(order, newReason), StopReason: newReason}
 		if answer.Verdict == "stop" {
 			row.AnsweredStop = true
 			if billable && order != nil {
@@ -262,6 +276,30 @@ func orderAccount(o *Order) string {
 		return ""
 	}
 	return o.AccountID
+}
+
+// runNotCharged is how many seconds a window shares with [stop_asked_at, started_at):
+// the end is open while a stop is in force, and a start in the same second closes it.
+func runNotCharged(o *Order, windowStart, windowEnd int64) int64 {
+	if o == nil || o.StopAskedAt <= 0 {
+		return 0
+	}
+	from := max(o.StopAskedAt, windowStart)
+	to := windowEnd
+	if o.StartedAt >= o.StopAskedAt {
+		to = min(o.StartedAt, windowEnd)
+	}
+	if to <= from {
+		return 0
+	}
+	return to - from
+}
+
+func orderIDIf(o *Order, reason string) string {
+	if o == nil || reason == "" {
+		return ""
+	}
+	return o.ID
 }
 
 func (b *Broker) tripleAnswer(snap *snapshot, order *Order, now int64) ItemAnswer {

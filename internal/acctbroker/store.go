@@ -154,9 +154,15 @@ type Order struct {
 	ClosedAt      int64
 	StopCount     int64
 	StartedAt     int64
+	StopAskedAt   int64
+	StopReason    string
 	OrderedBy     string // the app signer that placed it for a key, "" when the key did it itself
 	OrderedByApp  string // the app id of that signer
 	ForKey        string // the key that allowed the app
+}
+
+func stopInForce(o *Order) bool {
+	return o != nil && o.StopAskedAt > o.StartedAt
 }
 
 // Grant lets an app order for the key Owner until ValidUntil.
@@ -344,7 +350,8 @@ type Store interface {
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
-	StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict, byItsApp bool) (bool, error)
+	StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict, byItsApp bool) (bool, int64, error)
+	AskStop(ctx context.Context, orderID string, now int64) error
 	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
 	UndoStart(ctx context.Context, before *Order, startedAt, now int64) error
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)

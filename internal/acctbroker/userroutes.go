@@ -689,12 +689,17 @@ func startRefused(status int, err error) bool {
 
 func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	start := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start")
+	stop := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/stop")
 	uc, order, body, ok := b.payerAndOrder(w, r, start)
 	if !ok {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	id := r.PathValue("id")
+	if stop {
+		b.serveUserStop(w, r, uc, id, order)
+		return
+	}
 	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)
 	if err != nil {
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
@@ -753,7 +758,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			}
 			before, startedAt = fresh, max(b.Now().Unix(), fresh.StartedAt+1)
 			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, RefreshedAt: b.Now().Unix()}
-			started, err = b.Store.StartOrder(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, startedAt, tv, uc.orderer != "")
+			started, startedAt, err = b.Store.StartOrder(r.Context(), order.ID, uc.key.PrincipalID, uc.key.KeyID, startedAt, tv, uc.orderer != "")
 			return cover, err
 		}()
 		if errors.Is(err, ErrNoGrant) {
@@ -794,44 +799,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
 	}
-	if status == http.StatusUnauthorized {
-		zap.L().Error("a provider refuses the broker's signature", zap.String("provider", order.ProviderAppID), zap.ByteString("answer", respBody[:min(len(respBody), 300)]))
-		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
-		return
-	}
-	out, errAnswer, ok := parsedJSONBody(status, respBody)
-	if !ok {
-		if r.Method != http.MethodGet && status >= 200 && status < 300 {
-			fresh, ferr := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
-			if ferr != nil {
-				fresh, ferr = b.Store.GetOrder(r.Context(), order.ID)
-			}
-			if ferr == nil && fresh.SandboxID != "" {
-				w.WriteHeader(http.StatusOK)
-				w.Write(brokerOrderView(fresh))
-				return
-			}
-		}
-		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
-		return
-	}
-	if errAnswer || status >= 400 {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		w.Write(out)
-		return
-	}
-	if status >= 200 && status < 300 {
-		merged := sandboxFields(respBody)
-		merged["id"] = order.SandboxID
-		merged["cpu"], merged["memory"], merged["disk"] = order.CPU, order.MemGB, order.DiskGB
-		w.WriteHeader(status)
-		w.Write(writeJSON(0, merged))
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	w.Write(out)
+	b.writeProviderActionAnswer(w, r.Context(), uc, id, order, status, respBody, r.Method != http.MethodGet)
 }
 
 func (b *Broker) answerPendingDelete(w http.ResponseWriter, ctx context.Context, accountID, id string) {

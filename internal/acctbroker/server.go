@@ -329,6 +329,7 @@ type Broker struct {
 	unanswered          map[string]time.Time
 	deleteInflightMu    sync.Mutex
 	deleteInflight      map[int64]bool
+	actionInflight      sync.Map
 	passLimsMu          sync.Mutex
 	passLims            map[string]*deleteLimiter
 	reportRefusalMu     sync.Mutex
