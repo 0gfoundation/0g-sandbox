@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"time"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +30,8 @@ type storedTriple struct {
 }
 
 const windowGraceSecs = 120
+
+const reportMaxAge = 6*time.Hour + 10*time.Minute
 
 type snapshot struct {
 	orders         []Order
@@ -125,11 +128,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		}
 	}
 	_ = providerAppID
-	maxAge := b.MaxItemAge
-	if maxAge == 0 {
-		maxAge = 21600
-	}
-	if now-maxAge > report.WindowStart {
+	if now-int64(reportMaxAge/time.Second) > report.WindowStart {
 		return http.StatusBadRequest, statusBody(http.StatusBadRequest), nil, nil, nil
 	}
 	namedOrderIDs := make([]string, 0, len(report.Items))

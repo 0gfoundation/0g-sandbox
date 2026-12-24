@@ -60,6 +60,7 @@ const (
 	KindProviderReportsRefused    Kind = "provider_reports_refused"
 	KindListingSuspended          Kind = "listing_suspended"
 	KindProviderWaits             Kind = "provider_waits"
+	KindProviderPriceRaised       Kind = "provider_price_raised"
 	KindProviderOtherApp          Kind = "provider_other_app"
 	KindBrokerScan                Kind = "broker_scan"
 )
