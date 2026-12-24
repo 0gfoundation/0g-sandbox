@@ -151,7 +151,7 @@ func TestRuleAReportMayNameThousandsOfSandboxes(t *testing.T) {
 				t.Fatalf("report %d: %s is answered %+v, want %+v", i, id, answer, want)
 			}
 		}
-		if took > 10*time.Second {
+		if took > 10*time.Second*raceSlowdown {
 			t.Errorf("report %d of %d sandboxes took %s", i, c.named, took)
 		}
 		t.Logf("report %d of %d sandboxes took %s", i, c.named, took.Round(time.Millisecond))

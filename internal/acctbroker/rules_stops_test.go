@@ -667,7 +667,9 @@ func TestRuleASignedRequestStandsWithoutItsClient(t *testing.T) {
 	f.press(t, "stop", ids["archive"], http.StatusOK)
 	g.forget()
 	const slow = 150 * time.Millisecond
+	asked := make(chan struct{}, 100) // the signature is good, the account service is asked
 	f.accounts.lookupHook = func(address string) (Key, error) {
+		asked <- struct{}{}
 		time.Sleep(slow)
 		return f.accounts.keys[strings.ToLower(address)], nil
 	}
@@ -679,12 +681,17 @@ func TestRuleASignedRequestStandsWithoutItsClient(t *testing.T) {
 			return 0, "", ErrRequestUnanswered
 		}
 	})
-	srv := httptest.NewServer(f.br.Handler())
+	var served sync.WaitGroup
+	handler := f.br.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer served.Done()
+		handler.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 	clock.to(accT0 + 200)
 	leave := func(method, path string, body []byte) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), slow/2)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, method, srv.URL+path, bytes.NewReader(body))
 		if err != nil {
@@ -693,9 +700,15 @@ func TestRuleASignedRequestStandsWithoutItsClient(t *testing.T) {
 		for k, v := range f.signUserReq(t, method, path, body, f.key) {
 			req.Header.Set(k, v)
 		}
+		served.Add(1)
+		go func() { <-asked; cancel() }()
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			resp.Body.Close()
 			t.Fatalf("%s %s: the client was to leave before the answer", method, path)
+		}
+		served.Wait()
+		for len(asked) > 0 {
+			<-asked
 		}
 	}
 	leave(http.MethodPost, "/api/sandbox", createBody(f, nil))
@@ -706,8 +719,6 @@ func TestRuleASignedRequestStandsWithoutItsClient(t *testing.T) {
 			leave(http.MethodPost, "/api/sandbox/"+id+"/"+verb, []byte{})
 		}
 	}
-	time.Sleep(4 * slow)
-	f.accounts.lookupHook = nil
 	orders, err := f.store.ListOrdersByAccount(context.Background(), "acc-1", OrderPlacing, OrderOpen, OrderClosed, OrderAbandoned)
 	if err != nil || len(orders) != 5 {
 		t.Fatalf("%d orders, want the four and the one whose client left: %v", len(orders), err)
