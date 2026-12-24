@@ -9,7 +9,7 @@ import {
   offersOf, sortOffers, filterOffers, regionsOf, pausedListings, sizeLine, imagesOf, cheapestOf,
   errorSentence, notServed, parsePorts, parseEnv, dialogCheck, dialogBody,
   clockSkew, brokerNow, walletByRdns, agoWords, adminAction, codeLine, otherAppsWords, stoppedLine, safeUrl,
-  cheapestThatTakes, sealedIsLocked,
+  cheapestThatTakes, sealedIsLocked, stoppedReasonWord, stopHint, orderedByLine,
 } from './lib.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -92,8 +92,8 @@ test('short address', () => {
 
 test('sandbox states', () => {
   assert.deepEqual(sandboxState({ state: 'started' }), { word: 'Running', tone: 'green', changing: false });
-  assert.deepEqual(sandboxState({ state: 'stopped' }), { word: 'Stopped', tone: 'grey', changing: false });
-  assert.deepEqual(sandboxState({ state: 'archived' }), { word: 'Archived', tone: 'grey', changing: false });
+  assert.deepEqual(sandboxState({ state: 'stopped' }), { word: 'Stopped', tone: 'grey', changing: false, reason: '' });
+  assert.deepEqual(sandboxState({ state: 'archived' }), { word: 'Archived', tone: 'grey', changing: false, reason: '' });
   for (const s of ['creating', 'starting', 'stopping', 'archiving', 'restoring', 'pulling_snapshot', 'deleting']) {
     const r = sandboxState({ state: s });
     assert.equal(r.tone, 'orange');
@@ -390,4 +390,36 @@ test('P3.7 safeUrl takes only a whole address', () => {
   assert.equal(safeUrl('http://example.com'), null);
   assert.equal(safeUrl('https://p1.example.com/x?y=1'), 'https://p1.example.com/x?y=1');
   assert.equal(safeUrl(null), null);
+});
+
+test('a stop in force reads Stopping…, and the row keeps the stopped price and no stop button', () => {
+  const asked = fixtures.sandboxes.find((s) => s.state === 'started' && s.stop_asked_at);
+  assert.ok(asked, 'fixtures have a row that was told to stop');
+  const state = sandboxState(asked);
+  assert.equal(state.word, 'Stopping…');
+  assert.equal(state.tone, 'orange');
+  assert.equal(state.changing, false);
+  assert.match(stopHint(asked.stop_asked_at), /^Not charged for running since \d\d:\d\d/);
+});
+
+test('a stopped row tells its reason in words', () => {
+  const noFunds = fixtures.sandboxes.find((s) => s.stop_reason === 'no_funds');
+  assert.ok(noFunds);
+  const state = sandboxState(noFunds);
+  assert.equal(state.word, 'Stopped');
+  assert.equal(state.reason, 'The account ran out of money');
+  const keySt = fixtures.sandboxes.find((s) => s.stop_reason === 'key_unusable');
+  assert.equal(sandboxState(keySt).reason, 'The key that pays was suspended or has expired');
+  assert.equal(stoppedReasonWord('account_unreachable'), 'The account service did not answer');
+  assert.equal(stoppedReasonWord('stop_asked'), '');
+  assert.equal(stoppedReasonWord('from_the_future'), 'from_the_future');
+  assert.equal(stoppedReasonWord(''), '');
+});
+
+test('a row ordered by an app names its orderer and refuses a start by the key', () => {
+  const ordered = fixtures.sandboxes.find((s) => s.ordered_by);
+  assert.ok(ordered);
+  assert.equal(orderedByLine(ordered.ordered_by), 'Ordered by agentdna-attestor');
+  const sentence = errorSentence({ status: 409, json: { error: 'ordered_by_app', app_id: 'agentdna-attestor' }, address: '0xAbC' });
+  assert.equal(sentence, 'This sandbox belongs to agentdna-attestor. Start it there.');
 });
