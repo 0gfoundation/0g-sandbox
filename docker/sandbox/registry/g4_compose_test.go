@@ -30,7 +30,7 @@ func TestG4ComposeRunsServeScript(t *testing.T) {
 		compose   string
 		mountProd string
 	}{
-		{compose: filepath.Join(wd, "..", "..", "docker-compose.yml"), mountProd: "./docker/sandbox/registry/serve.sh:/serve.sh:ro"},
+		{compose: filepath.Join(wd, "..", "..", "..", "docker-compose.yml"), mountProd: "./docker/sandbox/registry/serve.sh:/serve.sh:ro"},
 		{compose: filepath.Join(wd, "..", "docker-compose.yml"), mountProd: "./registry/serve.sh:/serve.sh:ro"},
 	} {
 		raw, err := os.ReadFile(c.compose)

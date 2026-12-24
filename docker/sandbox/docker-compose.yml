@@ -396,11 +396,15 @@ services:
 
   registry:
     image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/registry@sha256:bcece5dd3d4b6189e13e7ac71b2ccbc2aae649365f0c589852d687efeba6b290
+    entrypoint: ['/bin/sh', '/serve.sh']
     environment:
       REGISTRY_HTTP_ADDR: registry:6000
       REGISTRY_STORAGE_DELETE_ENABLED: 'true'
+      REGISTRY_CLEANUP_HOURS: ${REGISTRY_CLEANUP_HOURS:-24}
+      REGISTRY_KEEP_BACKUPS: ${REGISTRY_KEEP_BACKUPS:-2}
     volumes:
       - registry_data:/var/lib/registry
+      - ./registry/serve.sh:/serve.sh:ro
     networks:
       - app-net
     restart: unless-stopped

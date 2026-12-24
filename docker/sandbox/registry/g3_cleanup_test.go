@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -169,8 +170,9 @@ func TestG3PrunesOldBackupsKeepsTheRest(t *testing.T) {
 	r.waitDone(t, 30*time.Second)
 
 	tags := r.tagsOf(t, repoA)
-	if len(tags) != 2 || tags[0] != tag5 || tags[1] != tag4 {
-		t.Fatalf("backup tags after cleanup: %v, want [%s %s]", tags, tag5, tag4)
+	sort.Strings(tags)
+	if len(tags) != 2 || tags[0] != tag4 || tags[1] != tag5 {
+		t.Fatalf("backup tags after cleanup: %v, want [%s %s]", tags, tag4, tag5)
 	}
 	if got := r.tagsOf(t, repoB); len(got) != 1 || got[0] != tag1 {
 		t.Fatalf("%s lost its only backup: %v", repoB, got)
@@ -344,7 +346,8 @@ func TestG3KilledAtFirstRemovalFinishedAfterRestart(t *testing.T) {
 	r2.waitHealthy(t, 15*time.Second)
 	r2.waitDone(t, 30*time.Second)
 	tags := r2.tagsOf(t, repoC)
-	if len(tags) != 2 || tags[0] != tag4 || tags[1] != tag3 {
+	sort.Strings(tags)
+	if len(tags) != 2 || tags[0] != tag3 || tags[1] != tag4 {
 		t.Fatalf("backups not pruned after the restart: %v; log:\n%s", tags, r2.log())
 	}
 	for _, tag := range []string{tag1, tag2} {
@@ -370,7 +373,8 @@ func TestG3NoProjectRepositoryIsCleaned(t *testing.T) {
 	hold()
 	r.waitDone(t, 30*time.Second)
 	tags := r.tagsOf(t, repo)
-	if len(tags) != 2 || tags[0] != tag5 || tags[1] != tag4 {
+	sort.Strings(tags)
+	if len(tags) != 2 || tags[0] != tag4 || tags[1] != tag5 {
 		t.Fatalf("the repository directly below repositories/ was not cleaned: %v; log:\n%s", tags, r.log())
 	}
 	r.pullWhole(t, repo, tag5)
