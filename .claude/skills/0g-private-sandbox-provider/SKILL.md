@@ -384,7 +384,9 @@ last finished cleanup, not at a fixed time of day:
   reclaims the space. Snapshots, imported images and untagged manifests are
   never touched.
 - Reads keep working during the cleanup; writes are refused for the seconds
-  it takes (Daytona retries pushes for up to 15 minutes, so nothing is lost).
+  it takes. A runner with the repair of 0g-sandbox#168 repeats such an
+  upload for up to 15 minutes; an older runner lets that backup fail, the
+  next stop makes a new one.
 - Settings in `docker/sandbox/.env`: `REGISTRY_CLEANUP_HOURS` (default 24,
   `0` disables cleaning) and `REGISTRY_KEEP_BACKUPS` (default 2).
 
