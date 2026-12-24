@@ -72,8 +72,23 @@ type reg struct {
 
 func mkReg(t *testing.T) *reg {
 	t.Helper()
+	return mkRegIn(t, "")
+}
+
+func mkRegIn(t *testing.T, parent string) *reg {
+	t.Helper()
 	requireRegistryBinary(t)
-	dir := t.TempDir()
+	var dir string
+	var err error
+	if parent == "" {
+		dir = t.TempDir()
+	} else {
+		dir, err = os.MkdirTemp(parent, "regtest-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+	}
 	r := &reg{
 		t:        t,
 		dir:      dir,
@@ -281,6 +296,24 @@ func newImage(t *testing.T, seed int64) v1.Image {
 		t.Fatal(err)
 	}
 	return img
+}
+
+func newTinyImage(t *testing.T, seed int64) v1.Image {
+	t.Helper()
+	img, err := random.Image(2048, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return img
+}
+
+func httpGetBody(url string) ([]byte, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
 }
 
 func statePath(r *reg) string {

@@ -22,9 +22,12 @@ func TestG2InvalidSettingStopsAtStart(t *testing.T) {
 		{"REGISTRY_CLEANUP_HOURS", "-1"},
 		{"REGISTRY_CLEANUP_HOURS", "2.5"},
 		{"REGISTRY_CLEANUP_HOURS", ""},
+		{"REGISTRY_CLEANUP_HOURS", "08"},
+		{"REGISTRY_CLEANUP_HOURS", "123456789"},
 		{"REGISTRY_KEEP_BACKUPS", "0"},
 		{"REGISTRY_KEEP_BACKUPS", "two"},
 		{"REGISTRY_CLEANUP_FIRST_MINUTES", "x"},
+		{"REGISTRY_SERVE_TICK", "09"},
 	}
 	for _, b := range bad {
 		r := newReg(t, map[string]string{b.k: b.v})
@@ -121,6 +124,7 @@ func TestG2WaitsForUploadsToQuiet(t *testing.T) {
 		"REGISTRY_CLEANUP_FIRST_MINUTES":        "0",
 		"REGISTRY_CLEANUP_UPLOAD_QUIET_SECONDS": "5",
 		"REGISTRY_CLEANUP_UPLOAD_WAIT_SECONDS":  "30",
+		"REGISTRY_CLEANUP_UPLOAD_POLL_SECONDS":  "1",
 	}
 	r := mkReg(t)
 	up := r.uploadFile(t, "daytona/backup-11111111-2222-3333-4444-555555555555")
@@ -154,6 +158,7 @@ func TestG2ProceedsAfterUploadWaitAnyway(t *testing.T) {
 		"REGISTRY_CLEANUP_FIRST_MINUTES":        "0",
 		"REGISTRY_CLEANUP_UPLOAD_QUIET_SECONDS": "3600",
 		"REGISTRY_CLEANUP_UPLOAD_WAIT_SECONDS":  "3",
+		"REGISTRY_CLEANUP_UPLOAD_POLL_SECONDS":  "1",
 	}
 	r := mkReg(t)
 	up := r.uploadFile(t, "daytona/backup-11111111-2222-3333-4444-555555555555")
