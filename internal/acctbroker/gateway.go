@@ -28,6 +28,7 @@ var (
 	providerReadLimit = 10 * time.Second
 	reaperQuietAfter  = 180 * time.Second
 	orderClaimSpan    = 150 * time.Second
+	moveOnUntil       = 60 * time.Second
 )
 
 var (

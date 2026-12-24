@@ -198,27 +198,28 @@ func TestCreateTimeoutLeavesPlacingAndReaperSettles(t *testing.T) {
 	}
 }
 
-func TestCreateProvider400GoesBackToUserWithoutSecondCandidate(t *testing.T) {
+func TestCreateProvider400MovesOnToTheSecondCandidate(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	f.prov1.failMode = "400"
 	code, body := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, nil), nil)
-	if code != http.StatusBadRequest {
+	if code != http.StatusOK {
 		t.Fatalf("code = %d %s", code, body)
 	}
 	var resp map[string]any
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["error"] != "boom" {
+	if resp["provider_app_id"] != "prov-2" {
 		t.Fatalf("body = %s", body)
 	}
-	if f.prov2.creates.Load() != 0 {
-		t.Fatalf("second candidate tried: %d", f.prov2.creates.Load())
-	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
-	if len(orders) != 1 || orders[0].State != OrderAbandoned {
+	states := map[OrderState]int{}
+	for _, o := range orders {
+		states[o.State]++
+	}
+	if states[OrderAbandoned] != 1 || states[OrderOpen] != 1 {
 		t.Fatalf("orders = %+v", orders)
 	}
 }

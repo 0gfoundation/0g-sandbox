@@ -312,7 +312,13 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	}
 	var tried []createTry
 	priceChanged := false
+	arrived := b.Now()
+	var firstRefusal []byte
+	firstRefusalStatus := 0
 	for _, cand := range cands {
+		if b.Now().After(arrived.Add(moveOnUntil)) {
+			break
+		}
 		if fresh, err := b.Store.GetListing(ctx, cand.AppID); err != nil || fresh.State != ListingListed {
 			tried = append(tried, createTry{ProviderAppID: cand.AppID, Error: "provider_not_listed"})
 			continue
@@ -377,7 +383,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				"error": "create_unanswered", "provider_app_id": cand.AppID,
 			}), http.StatusGatewayTimeout
 		}
-		b.tryAsUsual(cand.AppID)
+		if status >= 500 && status != http.StatusServiceUnavailable {
+			b.tryLast(cand.AppID)
+		} else {
+			b.tryAsUsual(cand.AppID)
+		}
 		if status >= 200 && status < 300 {
 			var pr providerResp
 			if err := json.Unmarshal(respBody, &pr); err != nil || !validSandboxID(pr.ID) {
@@ -472,7 +482,14 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 				zap.String("order", orderID), zap.Error(err))
 		}
 		b.Store.ReleaseOrderWork(ctx, orderID)
-		if status == http.StatusServiceUnavailable || status == http.StatusUnauthorized || newPrice {
+		notHere := status == http.StatusServiceUnavailable || newPrice ||
+			status >= 400 && status < 500 && !(status == http.StatusConflict && !newPrice)
+		if notHere {
+			if status >= 400 && status < 500 && status != http.StatusUnauthorized && firstRefusalStatus == 0 {
+				if out, _, ok := parsedJSONBody(status, respBody); ok {
+					firstRefusal, firstRefusalStatus = out, status
+				}
+			}
 			continue
 		}
 		if out, _, ok := parsedJSONBody(status, respBody); ok {
@@ -485,6 +502,9 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	}
 	if priceChanged {
 		return writeJSON(http.StatusConflict, map[string]any{"error": "rate_mismatch", "tried": tried}), http.StatusConflict
+	}
+	if firstRefusalStatus != 0 {
+		return firstRefusal, firstRefusalStatus
 	}
 	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed", "tried": tried}), http.StatusServiceUnavailable
 }
