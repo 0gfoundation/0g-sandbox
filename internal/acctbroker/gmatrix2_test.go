@@ -87,13 +87,13 @@ func TestGMatrixStartByAnotherKeyThenByTheGranteeAgain(t *testing.T) {
 	f.accounts.keys[mAddr] = Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: mAddr, Products: []string{"sandbox"}}
 	f.accounts.verdicts["acc-1/pr-1/"+mAddr] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1", LeftMicros: left(1_000_000_000)}}}
 	code, respb := f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, f.signUserReq(t, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, member))
-	if code != http.StatusOK {
+	if code != http.StatusConflict || !strings.Contains(string(respb), "ordered_by_app") {
 		t.Fatalf("start by another key of the account: %d %s", code, respb)
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	o := orders[len(orders)-1]
-	if o.KeyID != mAddr {
-		t.Fatalf("the start by the member did not move the paying key: %+v", o)
+	if o.KeyID != f.addr {
+		t.Fatalf("the refused start moved the paying key: %+v", o)
 	}
 	startPath := "/api/sandbox/" + sbx + "/start"
 	hdr := g2Sign(t, f, http.MethodPost, startPath, nil, appKey, "", nil)

@@ -192,7 +192,7 @@ func TestGMatrixRouteStatusesForEveryCallerKind(t *testing.T) {
 		want   map[string]int
 	}{
 		{"get", http.MethodGet, "", map[string]int{"self": 200, "app-granted": 200, "app-ended": 404, "app-revoked": 403, "app-other": 404, "app-otherkey": 404, "app-second": 403, "stranger": 403}},
-		{"start", http.MethodPost, "/start", map[string]int{"self": 200, "app-granted": 200, "app-ended": 404, "app-revoked": 403, "app-other": 404, "app-otherkey": 404, "app-second": 403, "stranger": 403}},
+		{"start", http.MethodPost, "/start", map[string]int{"self": http.StatusConflict, "app-granted": 200, "app-ended": 404, "app-revoked": 403, "app-other": 404, "app-otherkey": 404, "app-second": 403, "stranger": 403}},
 		{"stop", http.MethodPost, "/stop", map[string]int{"self": 200, "app-granted": 200, "app-ended": 404, "app-revoked": 403, "app-other": 404, "app-otherkey": 404, "app-second": 403, "stranger": 403}},
 		{"archive", http.MethodPost, "/archive", map[string]int{"self": 200, "app-granted": 200, "app-ended": 404, "app-revoked": 403, "app-other": 404, "app-otherkey": 404, "app-second": 403, "stranger": 403}},
 	}

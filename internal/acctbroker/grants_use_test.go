@@ -15,7 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-func TestAGranteeStartsWhatItOrderedAfterTheUserStartedItWithAnotherKey(t *testing.T) {
+func TestAGranteeStartsWhatItOrderedAfterTheUserWasRefusedWithAnotherKey(t *testing.T) {
 	f, appKey, _ := g3GranteeFixture(t, "create", "start")
 	sbx := g4GranteeCreate(t, f, appKey)
 	second, err := crypto.GenerateKey()
@@ -33,11 +33,8 @@ func TestAGranteeStartsWhatItOrderedAfterTheUserStartedItWithAnotherKey(t *testi
 		}
 		return orders[0].KeyID
 	}
-	if code, body := g2Call(t, f, http.MethodPost, start, nil, g2Sign(t, f, http.MethodPost, start, nil, second, "", nil)); code != http.StatusOK {
+	if code, body := g2Call(t, f, http.MethodPost, start, nil, g2Sign(t, f, http.MethodPost, start, nil, second, "", nil)); code != http.StatusConflict || !strings.Contains(string(body), "ordered_by_app") {
 		t.Fatalf("the user's start with another key: %d %s", code, body)
-	}
-	if payer() != addr {
-		t.Fatalf("%s pays after the user's own start", payer())
 	}
 	code, body := g2Call(t, f, http.MethodPost, start, nil, g2Sign(t, f, http.MethodPost, start, nil, appKey, "", nil))
 	if code != http.StatusOK {

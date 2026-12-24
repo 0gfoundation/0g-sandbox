@@ -721,6 +721,10 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		b.serveUserStop(w, r, uc, id, order)
 		return
 	}
+	if start && order.OrderedBy != "" && uc.orderer == "" {
+		writeUserError(w, http.StatusConflict, "ordered_by_app", map[string]any{"app_id": order.OrderedByApp})
+		return
+	}
 	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)
 	if err != nil {
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
