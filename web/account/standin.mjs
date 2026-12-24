@@ -18,7 +18,7 @@ function fixtures() {
 // The broker names every rule, also those that left nobody out.
 const leftOut = (n) => ({ not_listed: 0, sealed: 0, sealed_only: 0, regions: 0, providers: 0, max_rate: 0, snapshot: 0, max_hourly: 0, ...n });
 
-export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'closed', 'refused', 'unanswered', 'hostile'];
+export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'closed', 'refused', 'unanswered', 'silent', 'hostile'];
 export const WALLETS = ['user', 'admin', 'none', 'refuses', 'locked'];
 const keyOf = (who) => ethers.id(`stand-in ${who}`);
 export const addressOf = (who) => new ethers.Wallet(keyOf(who)).address.toLowerCase();
@@ -144,8 +144,18 @@ export function standin() {
     return [403, { error: 'not_offered' }];
   }
 
+  // A provider that heard nothing learns of a stop with its next report: the look after this one shows the sandbox stopped.
+  function mine(w) {
+    const now = w.sandboxes.map(({ told, ...s }) => s);
+    for (const s of w.sandboxes.filter((x) => x.told)) {
+      Object.assign(s, { state: 'stopped', stop_reason: 'stop_asked' });
+      delete s.told;
+    }
+    return now;
+  }
+
   function user(w, scene, method, parts, body) {
-    if (method === 'GET' && !parts.length) return [200, w.sandboxes];
+    if (method === 'GET' && !parts.length) return [200, mine(w)];
     if (method === 'POST' && !parts.length) return create(w, scene, body);
     const id = decodeURIComponent(parts[0]);
     const sandbox = w.sandboxes.find((s) => s.id === id);
@@ -156,12 +166,26 @@ export function standin() {
     }
     if (sandbox.state === 'unknown') return [502, { error: 'provider_unreachable' }];
     if (method === 'GET' && parts.length === 1) return [200, sandbox];
+    if (parts[1] === 'start' && sandbox.ordered_by) return [409, { error: 'ordered_by_app', app_id: sandbox.ordered_by }];
+    if (parts[1] === 'stop' && scene === 'silent') {
+      const now = Math.floor(Date.now() / 1000);
+      // Nobody confirmed it, so it counts from two minutes after the start at the earliest.
+      const from = Math.max(now, (sandbox.started_at ?? 0) + 120);
+      Object.assign(sandbox, { stop_asked_at: now, run_charged_until: from, told: true });
+      return [202, { id, state: 'stopping' }];
+    }
     const next = { start: 'started', stop: 'stopped', archive: 'archiving' }[parts[1]];
     if (method !== 'POST' || !next || parts.length !== 2) return [403, { error: 'not_offered' }];
     if (parts[1] === 'start' && scene === 'closed') return [403, { error: 'verdict', reason: 'closed' }];
     if (parts[1] === 'start' && scene === 'broke') return [403, { error: 'insufficient_balance', needed_micros: 13810, left_micros: 4200 }];
     if (parts[1] === 'archive' && sandbox.state !== 'stopped') return [400, { error: 'Sandbox is not stopped' }];
     sandbox.state = next;
+    if (next === 'started') {
+      sandbox.started_at = Math.floor(Date.now() / 1000);
+      delete sandbox.stop_asked_at;
+      delete sandbox.run_charged_until;
+      delete sandbox.stop_reason;
+    }
     return [200, sandbox];
   }
 
@@ -206,7 +230,7 @@ export function standin() {
     if (scene === 'down') return [503, { error: 'account_unavailable' }];
     if (scene === 'unknown_key' || signed.wallet !== addressOf('user')) return [403, { error: 'unknown_key' }];
     if (scene === 'key_not_usable') return [403, { error: 'key_not_usable' }];
-    if (isAccount) return [200, { ...w.account, key_id: signed.wallet, sandboxes: w.sandboxes }];
+    if (isAccount) return [200, { ...w.account, key_id: signed.wallet, sandboxes: mine(w) }];
     return user(w, scene, req.method, parts.slice(2), json);
   }
 

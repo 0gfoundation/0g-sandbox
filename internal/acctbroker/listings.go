@@ -183,6 +183,7 @@ func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 		MemGB        int64  `json:"mem_gb"`
 		DiskGB       int64  `json:"disk_gb"`
 		HourlyMicros int64  `json:"hourly_micros"`
+		Stopped      int64  `json:"stopped_hourly_micros"`
 	}
 	type publicListing struct {
 		AppID       string           `json:"app_id"`
@@ -213,7 +214,8 @@ func (b *Broker) ListPublicListings(ctx context.Context) ([]byte, error) {
 				continue
 			}
 			entry.Snapshots = append(entry.Snapshots, publicSnapshot{Name: sn.Name, ImageHash: sn.ImageHash, CPU: sn.CPU, MemGB: sn.MemGB, DiskGB: sn.DiskGB,
-				HourlyMicros: appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate)})
+				HourlyMicros: appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate),
+				Stopped:      appauth.StoppedHourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &l.Rate)})
 		}
 		out = append(out, entry)
 	}

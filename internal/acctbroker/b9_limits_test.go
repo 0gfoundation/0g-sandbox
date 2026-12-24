@@ -289,20 +289,18 @@ func TestB9UnsentCreateAbandonsAtOnceAndMovesOn(t *testing.T) {
 	}
 }
 
-func TestB9HangUpDuringCreateSettlesAsUnanswered(t *testing.T) {
+func TestB9ACreateWhoseConnectionClosesSettlesAsUnanswered(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	setLimit(t, &createCallLimit, 25*time.Second)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
 	gw := &b9Gateway{}
 	gw.script = func(c b9Call) (int, []byte, error) {
-		cancel()
 		return 0, nil, fmt.Errorf("%w: connection closed", ErrRequestUnanswered)
 	}
 	f.br.ProviderGateway = gw
 	key, _ := f.accounts.LookupKey(ctx, f.addr)
-	uc := &userContext{address: f.addr, key: key}
+	uc := &userContext{address: f.addr, key: key, arrived: f.br.Now()}
 	body := createBody(f, func(b map[string]any) { b["provider_app_id"] = "prov-1" })
 	resp, code := f.br.handleCreate(ctx, uc, body)
 	if code != http.StatusGatewayTimeout {
@@ -561,7 +559,7 @@ func TestB9TheReaperDeletesTheForeignSandboxKeepsTheOrdersOwn(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- br.ReapPlacingOrders(context.Background()) }()
 	time.Sleep(300 * time.Millisecond)
-	if err := store.SetOrderOpen(context.Background(), "ord-lost", "sbx-orders-own", 2, 4, 10, b9Rate100()); err != nil {
+	if err := store.SetOrderOpen(context.Background(), "ord-lost", "sbx-orders-own", 2, 4, 10, b9Rate100(), time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	released <- http.StatusOK

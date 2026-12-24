@@ -91,7 +91,9 @@ func TestD11StartByAnotherUsableKeyOfTheAccountMovesTheOrder(t *testing.T) {
 	if fresh.PrincipalID != "pr-1b" || fresh.KeyID != addr {
 		t.Fatalf("order not moved to the starter: principal %s key %s", fresh.PrincipalID, fresh.KeyID)
 	}
-	items, answers := d11Report(t, f, order, f.br.Now().Unix()-60)
+	ordered := f.br.Now()
+	f.br.Now = func() time.Time { return ordered.Add(time.Minute) }
+	items, answers := d11Report(t, f, order, ordered.Unix())
 	if len(items) != 3 {
 		t.Fatalf("billed %d items, want 3", len(items))
 	}
@@ -168,6 +170,8 @@ func TestD11ReportDuringAStartIsChargedOnceToOneOfTheTwo(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	order := d11Create(t, f)
+	ordered := f.br.Now()
+	f.br.Now = func() time.Time { return ordered.Add(time.Minute) }
 	caller, addr := d11SecondKey(t, f, true)
 	gate := make(chan struct{})
 	f.prov1.actionGate.Store(gate)

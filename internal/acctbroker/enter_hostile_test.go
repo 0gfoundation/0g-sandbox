@@ -156,7 +156,7 @@ func TestAProviderThatSwitchesProtocolsHoldsNothing(t *testing.T) {
 	}{
 		{http.MethodPost, toolboxPath, http.StatusBadGateway},
 		{http.MethodPost, "/api/sandbox/sbx-own/ssh-access", http.StatusBadGateway},
-		{http.MethodPost, "/api/sandbox/sbx-own/stop", http.StatusBadGateway},
+		{http.MethodPost, "/api/sandbox/sbx-own/stop", http.StatusAccepted},
 		{http.MethodGet, "/api/sandbox", http.StatusOK},
 	} {
 		resp, err := client.Do(liveSignedRequest(t, f, ask.method, srv.URL, ask.path, nil, f.key))

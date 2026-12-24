@@ -159,7 +159,7 @@ func TestR7bAFailingForwardDeleteFailsTheTransition(t *testing.T) {
 	if _, err := f.store.db.ExecContext(context.Background(), `DROP TABLE placing_forwards`); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetOrderOpen(context.Background(), "ord-placing-2", "sbx-x", 2, 4, 10, orders[0].Rate); err == nil {
+	if err := f.store.SetOrderOpen(context.Background(), "ord-placing-2", "sbx-x", 2, 4, 10, orders[0].Rate, f.br.Now().Unix()); err == nil {
 		t.Fatal("SetOrderOpen succeeded although the placing-forward delete failed")
 	}
 	fresh, err := f.store.GetOrder(context.Background(), "ord-placing-2")

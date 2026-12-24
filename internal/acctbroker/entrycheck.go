@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/appcode"
 	"go.uber.org/zap"
 )
@@ -304,6 +305,10 @@ func (b *Broker) storeFinding(ctx context.Context, l Listing, url string, f find
 	if f.passing() {
 		fails = b.lookupFailures(l.AppID) + 1
 	}
+	oldSnaps, err := b.Store.AllProviderSnapshots(ctx)
+	if err != nil {
+		oldSnaps = nil
+	}
 	for {
 		w := b.afterCheck(l, url, f, fails)
 		stored, err := b.Store.WriteCheck(ctx, l.AppID, l.Version, w)
@@ -314,6 +319,7 @@ func (b *Broker) storeFinding(ctx context.Context, l Listing, url string, f find
 		if stored {
 			b.setLookupFailures(l.AppID, fails)
 			b.tellAdmin(ctx, l, w, f)
+			b.tellPriceRaise(l, w, oldSnaps[l.AppID])
 			return
 		}
 		// An admin has decided in the meantime. What was read holds for the new row
@@ -492,4 +498,28 @@ func (b *Broker) forgetDropped(listings []Listing) {
 	b.waitsMu.Lock()
 	maps.DeleteFunc(b.waitsAlerted, func(appID string, _ bool) bool { return dropped(appID) })
 	b.waitsMu.Unlock()
+}
+
+func (b *Broker) tellPriceRaise(before Listing, after CheckWrite, oldSnaps map[string]SnapshotSize) {
+	if before.State != ListingListed || after.State != ListingListed {
+		return
+	}
+	raised := []map[string]any{}
+	for _, sn := range after.Snaps {
+		old, ok := oldSnaps[sn.Name]
+		if !ok {
+			continue
+		}
+		was := appauth.HourlyCost(old.CPU, old.MemGB, old.DiskGB, &before.Rate)
+		now := appauth.HourlyCost(sn.CPU, sn.MemGB, sn.DiskGB, &after.Rate)
+		if now <= was || now*2 < was*3 {
+			continue
+		}
+		raised = append(raised, map[string]any{"snapshot": sn.Name, "was_micros": was, "now_micros": now})
+	}
+	if len(raised) == 0 {
+		return
+	}
+	b.alertWarn(alert.KindProviderPriceRaised, "a listed provider has raised its price",
+		map[string]any{"app": before.AppID, "snapshots": raised, "event": after.moment()})
 }

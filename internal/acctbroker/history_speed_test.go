@@ -144,7 +144,7 @@ func TestAMinuteCostsTheSameHoweverLongTheHistory(t *testing.T) {
 			if err := h.CreateOrder(ctx, o); err != nil {
 				return err
 			}
-			return h.SetOrderOpen(ctx, id, id, o.CPU, o.MemGB, o.DiskGB, o.Rate)
+			return h.SetOrderOpen(ctx, id, id, o.CPU, o.MemGB, o.DiskGB, o.Rate, o.CreatedAt)
 		}},
 		{"find an order by its sandbox", func(h *historyStore) error {
 			_, err := h.FindOrderBySandbox(ctx, "prov-1", "sbx-1")

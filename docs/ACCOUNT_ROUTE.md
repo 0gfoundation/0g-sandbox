@@ -226,7 +226,9 @@ six hours naming the order, the sandbox and how long it has been missing.
 Windows are
 sent to `POST <ACCOUNT_BROKER_URL>/v1/usage` oldest first, one request per minute
 window, signed with the provider key; a non-200 leaves the window queued.
-Unsent windows are kept for 6 hours and then dropped with an error log and an
+The broker accepts a window up to 6 hours 10 minutes old, so a window
+kept for the full six hours still goes through. Unsent windows are kept
+for 6 hours and then dropped with an error log and an
 alert.
 
 A close outlives its window: when the broker refuses it (400 or 422), or when
@@ -241,8 +243,46 @@ taken for a missing value: the report, or that record's sample, ends with the
 error and is tried again on the next cycle. The other records are still
 sampled; after three failures in a row the tick stops until the next one.
 
+A minute with more than 5,000 sandboxes goes out as several reports of at
+most 5,000 items, each acknowledged by itself. An answer that breaks off or
+is longer than 4 MiB acknowledges nothing: that part is sent again.
+
 A `stop` verdict from the broker stops that one sandbox; account-route
-stops are stop only — the stop handler never archives an account sandbox.
+stops are stop only — an account sandbox is never archived by them. They
+do not go through the wallet route's stop handler: up to eight are carried
+out next to each other, each from the marker `stop:sandbox:<id>` (a value
+that ends in `|account`). One that waits for its turn (below) takes none of
+these eight places, and while all are taken the broker's requests for its
+sandbox go first. One that Daytona refuses, or after which the
+sandbox does not come to rest within two minutes, is given up, and the
+answer to the next report brings it again.
+The broker may name the same sandbox with `stop`/`stop_asked` on every
+report until this provider has stopped it: a user's stop counts on the
+broker whether the provider confirmed it or not (one that was not
+confirmed from two minutes after the last start at the earliest), and the
+broker answers its stop route within ten seconds no matter what this
+provider does.
+
+The broker's requests to start, stop, archive or delete one account sandbox
+and the stops above take turns, in the order in which they came in: the
+next one is looked at when Daytona has answered the one before, and not sent
+at all when its caller has given up by then. An operator's own requests
+(an admin's on the wallet route, `/force`, `/force-stop`, `archive-all`),
+the stop for the size of a disk and the archive at an orderly stop take no
+turn. A start that Daytona took, or may have taken (a 5xx other than 503, no
+answer), ends every such stop that waits here or is under way; one that
+Daytona refused leaves it. For that the marker is taken away before Daytona
+is asked and put back after a refusal; when Redis does not answer, the start
+is refused with 503 and not sent. The marker of a stop for the size of the
+disk stays. The answer to a
+report that went out before such a start came in may be older than the
+start: a `stop` in it is left out, and the next report brings the word of
+then. A create this provider refuses because
+it has no room — Daytona's 400 whose message says `No available runners`
+— is answered to the broker as 503
+`{"error":"this provider has no room for another sandbox right now"}`, so
+the broker moves the create on to another provider instead of handing the
+400 to the customer.
 
 ## Redis keys added
 

@@ -793,7 +793,13 @@ func runStop(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	readBody("stop sandbox", sendRequest(client, req, "stop sandbox"))
+	resp := sendRequest(client, req, "stop sandbox")
+	if resp.StatusCode == http.StatusAccepted {
+		resp.Body.Close()
+		fmt.Println("The provider has not confirmed the stop yet; running is not charged any more.")
+		return
+	}
+	readBody("stop sandbox", resp)
 	fmt.Printf("Stopped sandbox %s\n", *id)
 }
 

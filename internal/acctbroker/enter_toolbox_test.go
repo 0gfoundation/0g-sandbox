@@ -58,7 +58,7 @@ func seedOpenOrder(t *testing.T, f *userFixture, provider, accountID, principalI
 	if err := f.store.PlaceOrder(t.Context(), order, now+600, now, []byte(`{}`), []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetOrderOpen(t.Context(), order.ID, sandboxID, 2, 4, 10, b9Rate100()); err != nil {
+	if err := f.store.SetOrderOpen(t.Context(), order.ID, sandboxID, 2, 4, 10, b9Rate100(), f.br.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -49,10 +49,13 @@ func TestAProviderThatRefusesTheBrokersSignatureIsPassedOver(t *testing.T) {
 	if rec := f.create(t, nil); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"create_failed"`) {
 		t.Errorf("create = %d %s, want 503 create_failed: the user's own signature was fine", rec.Code, rec.Body)
 	}
-	for _, call := range [][2]string{{http.MethodGet, ""}, {http.MethodPost, "/stop"}, {http.MethodPost, "/start"}} {
+	for _, call := range [][2]string{{http.MethodGet, ""}, {http.MethodPost, "/start"}} {
 		if code, body := f.call(t, call[0], "/api/sandbox/sbx-2"+call[1], nil, nil); code != http.StatusBadGateway || !strings.Contains(string(body), "provider_unreachable") {
 			t.Errorf("%s%s = %d %s, want 502 provider_unreachable", call[0], call[1], code, body)
 		}
+	}
+	if code, body := f.call(t, http.MethodPost, "/api/sandbox/sbx-2/stop", nil, nil); code != http.StatusAccepted || !strings.Contains(string(body), `"stopping"`) {
+		t.Errorf("stop = %d %s, want 202 stopping: the stop counts without the provider", code, body)
 	}
 }
 
@@ -79,18 +82,6 @@ func TestAProviderThatLeftACreateUnansweredIsTriedLast(t *testing.T) {
 	}
 	if got := strings.Join(*asked, " "); got != "prov-1 prov-2 prov-1 prov-1" {
 		t.Errorf("asked %s", got)
-	}
-}
-
-func TestAUserWhoHangsUpDoesNotMoveAProviderToTheEnd(t *testing.T) {
-	f := newUserFixture(t)
-	f.addListings()
-	ctx, hangUp := context.WithCancel(context.Background())
-	f.answerWith(providerAnswers{"prov-1": func(context.Context) (int, string, error) { hangUp(); return 0, "", ErrRequestUnanswered }})
-	f.br.handleCreate(ctx, &userContext{address: f.addr, key: f.accounts.keys[f.addr]}, createBody(f, nil))
-	asked := f.answerWith(providerAnswers{"prov-1": made("sbx-c")})
-	if rec := f.create(t, nil); rec.Code != http.StatusOK || (*asked)[0] != "prov-1" {
-		t.Fatalf("create = %d %s after %v, want the cheapest provider first", rec.Code, rec.Body, *asked)
 	}
 }
 

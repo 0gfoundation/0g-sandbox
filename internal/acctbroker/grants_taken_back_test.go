@@ -116,8 +116,12 @@ func TestACreateOfAnAppNeedsItsGrantUntilTheOrderIsWritten(t *testing.T) {
 				t.Fatalf("the narrower grant: %d %s", code, body)
 			}
 		},
-		"ended": func(t *testing.T, f *userFixture, _ string) {
-			f.br.Now = func() time.Time { return time.Unix(g2Future(), 0) }
+		"ended": func(t *testing.T, f *userFixture, app string) {
+			soon := f.br.Now().Unix() + 30
+			if code, body := allow(t, f, app, soon, "create"); code != http.StatusOK {
+				t.Fatalf("the shorter grant: %d %s", code, body)
+			}
+			f.br.Now = func() time.Time { return time.Unix(soon, 0) }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -182,8 +186,8 @@ func TestAStartOfAnAppNeedsItsGrantUntilItIsWritten(t *testing.T) {
 	if err != nil || after.StartedAt != before.StartedAt || after.KeyID != before.KeyID {
 		t.Fatalf("the refused start changed the order: %+v, before %+v, %v", after, before, err)
 	}
-	// The key that pays starts its own sandbox without any grant.
-	if code, body := f.call(t, http.MethodPost, path, []byte("{}"), nil); code != http.StatusOK {
+	// The key that pays cannot start what the app ordered.
+	if code, body := f.call(t, http.MethodPost, path, []byte("{}"), nil); code != http.StatusConflict || !strings.Contains(string(body), "ordered_by_app") {
 		t.Fatalf("the user's own start: %d %s", code, body)
 	}
 }

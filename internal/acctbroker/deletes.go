@@ -274,15 +274,14 @@ func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *P
 	if heldBy != "" {
 		b.alertNow(alert.KindQueuedDeleteHitsOpenOrder, "a queued delete names a sandbox another open order holds; the row is finished and nothing is sent",
 			map[string]any{"order": row.OrderID, "open_order": heldBy, "sandbox": row.SandboxID, "provider": row.ProviderAppID})
-		if err := b.Store.FinishProviderDelete(saveCtx, row.ID); err != nil {
+		if err := b.Store.FinishProviderDelete(saveCtx, row.ID, 0); err != nil {
 			zap.L().Warn("could not finish a queued delete that an open order holds", zap.Int64("id", row.ID), zap.Error(err))
 		}
 		return
 	}
-	now := b.Now().Unix()
-	status, _, err := b.sendProviderDelete(ctx, listing, row.SandboxID, payload)
-	if err == nil && status >= 200 && status < 300 || err == nil && status == http.StatusNotFound {
-		if err := b.Store.FinishProviderDelete(saveCtx, row.ID); err != nil {
+	status, body, err := b.sendProviderDelete(ctx, listing, row.SandboxID, payload)
+	if settled(status, body, err) {
+		if err := b.Store.FinishProviderDelete(saveCtx, row.ID, b.Now().Unix()); err != nil {
 			zap.L().Warn("could not mark a provider delete done", zap.Int64("id", row.ID), zap.Error(err))
 		}
 		return
@@ -299,7 +298,6 @@ func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *P
 	if err := b.Store.SaveProviderDeleteAttempt(saveCtx, row.ID, attempts, b.Now().Unix()+deleteBackoff(attempts)); err != nil {
 		zap.L().Warn("could not schedule the next provider delete try", zap.Int64("id", row.ID), zap.Error(err))
 	}
-	_ = now
 }
 
 func (b *Broker) alertNow(kind alert.Kind, message string, details map[string]any) {

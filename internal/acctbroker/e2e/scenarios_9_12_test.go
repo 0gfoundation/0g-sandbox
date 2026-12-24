@@ -40,7 +40,7 @@ func TestS9LostCreateAnswer(t *testing.T) {
 	if n := e.daytonaF.count(); n != 1 {
 		t.Fatalf("DISAGREE: %d sandboxes exist after a repeat create with the same order, want 1", n)
 	}
-	if err := e.brok.store.SetOrderOpen(t.Context(), orderID, id, 2, 4, 10, e.rate); err != nil {
+	if err := e.brok.store.SetOrderOpen(t.Context(), orderID, id, 2, 4, 10, e.rate, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.brok.store.SetTripleVerdict(t.Context(), acctbroker.TripleVerdict{
@@ -100,7 +100,7 @@ func TestS10BProviderReportsWrongSize(t *testing.T) {
 		t.Fatalf("direct create: %d %s", code, raw)
 	}
 	e.daytonaF.setSizeOverride(0, 0, 0)
-	if err := e.brok.store.SetOrderOpen(t.Context(), orderID, id, 2, 4, 10, e.rate); err != nil {
+	if err := e.brok.store.SetOrderOpen(t.Context(), orderID, id, 2, 4, 10, e.rate, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.brok.store.SetTripleVerdict(t.Context(), acctbroker.TripleVerdict{
@@ -164,7 +164,7 @@ func TestS11RateChange(t *testing.T) {
 	if code != http.StatusOK || id == "" {
 		t.Fatalf("DISAGREE: create at the new rate answered %d %s, want 200", code, raw)
 	}
-	if err := e.brok.store.SetOrderOpen(t.Context(), orderID, id, 2, 4, 10, newRate); err != nil {
+	if err := e.brok.store.SetOrderOpen(t.Context(), orderID, id, 2, 4, 10, newRate, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.brok.store.SetTripleVerdict(t.Context(), acctbroker.TripleVerdict{

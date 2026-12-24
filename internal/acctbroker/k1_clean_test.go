@@ -251,16 +251,16 @@ func k1ReportMinute(t *testing.T, br *Broker, windowStart int64) int {
 	return code
 }
 
-func TestAReportOfAMinuteOlderThanTheItemAgeIsRefused(t *testing.T) {
+func TestAReportOfAMinuteOlderThanAProviderKeepsIsRefused(t *testing.T) {
 	f := newUsageFixture(t)
 	if _, err := f.store.db.Exec(`UPDATE listings SET first_listed_at=1`); err != nil {
 		t.Fatal(err)
 	}
-	if code := k1ReportMinute(t, f.br, k1Now-3600); code != 200 {
-		t.Fatalf("a minute of an hour ago answered %d, want 200", code)
+	if code := k1ReportMinute(t, f.br, k1Now-6*3600-600); code != 200 {
+		t.Fatalf("a minute of six hours and ten minutes ago answered %d, want 200", code)
 	}
-	if code := k1ReportMinute(t, f.br, k1Now-3660); code != 400 {
-		t.Fatalf("a minute older than an hour answered %d, want 400: a deleted minute could be charged again", code)
+	if code := k1ReportMinute(t, f.br, k1Now-6*3600-660); code != 400 {
+		t.Fatalf("a minute older than that answered %d, want 400: a deleted minute could be charged again", code)
 	}
 }
 

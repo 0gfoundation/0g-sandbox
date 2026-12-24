@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,6 +63,7 @@ type ReporterDeps struct {
 	Mock         bool
 	Alerter      alert.Alerter
 	QueueStop    func(ctx context.Context, sandboxID, reason string) error
+	Starts       *Starts
 	TLSPins      func(ctx context.Context) ([]string, error)
 	Now          func() time.Time
 	Log          *zap.Logger
@@ -309,7 +311,7 @@ func (r *Reporter) pendingGroups(ctx context.Context, now int64) ([][]Window, er
 	for _, s := range starts {
 		items := byStart[s]
 		sort.Slice(items, func(i, j int) bool { return items[i].SandboxID < items[j].SandboxID })
-		groups = append(groups, items)
+		groups = slices.AppendSeq(groups, slices.Chunk(items, reportItems))
 	}
 	return groups, nil
 }
@@ -382,12 +384,13 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	if err != nil {
 		return err
 	}
+	r.deps.Starts.reportGoesOut()
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	answerBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	answerBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(answerLimit)+1))
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
 		for _, w := range finalWindows {
 			if err := r.deps.Ledger.SettleAside(ctx, w); err != nil {
@@ -402,6 +405,12 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("usage report: broker answered %d", resp.StatusCode)
+	}
+	if readErr != nil {
+		return fmt.Errorf("usage report: the answer broke off: %w", readErr)
+	}
+	if len(answerBytes) > answerLimit {
+		return fmt.Errorf("usage report: the answer is longer than %d bytes", answerLimit)
 	}
 	var answer reportAnswer
 	if err := json.Unmarshal(answerBytes, &answer); err != nil {
@@ -419,7 +428,7 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 		if !ok || sandboxAtRest(state) {
 			continue
 		}
-		if err := r.deps.QueueStop(ctx, id, verdict.Reason); err != nil {
+		if err := r.deps.Starts.answered(id, func() error { return r.deps.QueueStop(ctx, id, verdict.Reason) }); err != nil {
 			r.deps.Log.Error("acctusage: verdict stop", zap.String("sandbox", id), zap.Error(err))
 		}
 	}
@@ -433,7 +442,12 @@ func (r *Reporter) sendGroup(ctx context.Context, client *http.Client, start int
 	return r.deps.Ledger.MarkReportOK(ctx, r.deps.Now().Unix())
 }
 
-var reportLimit = 2 * time.Minute
+var (
+	reportLimit = 2 * time.Minute
+	// A minute with more items than these goes out in parts.
+	reportItems = 5000
+	answerLimit = 4 << 20
+)
 
 func (r *Reporter) httpClient(ctx context.Context) (*http.Client, error) {
 	return pinnedClient(ctx, reportLimit, r.deps.Mock, r.deps.TLSPins, &r.cache)

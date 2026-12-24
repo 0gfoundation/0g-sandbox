@@ -502,9 +502,10 @@ func (e *env) note(format string, args ...any) {
 	e.t.Logf("harness note: "+format, args...)
 }
 
+func init() { gin.SetMode(gin.TestMode) }
+
 func newEnv(t *testing.T, rate appauth.Rate) *env {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	e := &env{t: t, clock: newTestClock(), rate: rate}
 	e.private.ownerKey, _ = crypto.GenerateKey()
 	e.private.userKey, _ = crypto.GenerateKey()
@@ -689,7 +690,7 @@ func (e *env) buildProvider(spec providerSpec) *providerSide {
 	side.reporter = acctusage.NewReporter(acctusage.ReporterDeps{
 		Ledger: ledger, Lister: dtona, SignKey: side.key, OwnAppID: spec.appID, BrokerAppID: brokerApp,
 		BrokerURL: spec.brokerURL, MaxStaleSecs: 600, Mock: true, Alerter: alert.Nop{},
-		QueueStop: queueStop, Now: e.clock.Now, Log: zap.NewNop(),
+		QueueStop: queueStop, Starts: &h.Account.Starts, Now: e.clock.Now, Log: zap.NewNop(),
 	})
 	side.engine = engine
 	return side

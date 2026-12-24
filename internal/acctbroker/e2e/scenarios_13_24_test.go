@@ -336,7 +336,7 @@ func TestS21CreateFieldsArriveUnchanged(t *testing.T) {
 func TestS22DeleteWhileTheProviderIsUnreachable(t *testing.T) {
 	e := readyEnv(t)
 	id := e.placed(t, `{"snapshot":"snap-1"}`)
-	e.runFor(time.Minute)
+	e.runFor(2 * time.Minute)
 	e.provDown.Store(true)
 	code, out := e.user(t, http.MethodDelete, "/api/sandbox/"+id, "")
 	t.Logf("delete with the provider unreachable: %d %v", code, out)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -54,6 +55,8 @@ func TestGMatrixWhoPaysTheChargeOfTheNextPass(t *testing.T) {
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	o := orders[len(orders)-1]
+	ordered := f.br.Now()
+	f.br.Now = func() time.Time { return ordered.Add(time.Minute) }
 	rep := map[string]any{
 		"window_start": f.br.Now().Unix() - 60,
 		"window_end":   f.br.Now().Unix(),
@@ -87,13 +90,13 @@ func TestGMatrixStartByAnotherKeyThenByTheGranteeAgain(t *testing.T) {
 	f.accounts.keys[mAddr] = Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: mAddr, Products: []string{"sandbox"}}
 	f.accounts.verdicts["acc-1/pr-1/"+mAddr] = Verdict{Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1", LeftMicros: left(1_000_000_000)}}}
 	code, respb := f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, f.signUserReq(t, http.MethodPost, "/api/sandbox/"+sbx+"/start", nil, member))
-	if code != http.StatusOK {
+	if code != http.StatusConflict || !strings.Contains(string(respb), "ordered_by_app") {
 		t.Fatalf("start by another key of the account: %d %s", code, respb)
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	o := orders[len(orders)-1]
-	if o.KeyID != mAddr {
-		t.Fatalf("the start by the member did not move the paying key: %+v", o)
+	if o.KeyID != f.addr {
+		t.Fatalf("the refused start moved the paying key: %+v", o)
 	}
 	startPath := "/api/sandbox/" + sbx + "/start"
 	hdr := g2Sign(t, f, http.MethodPost, startPath, nil, appKey, "", nil)
@@ -175,7 +178,7 @@ func TestGMatrixAnOrderTheReaperSettlesStillBelongsToTheApp(t *testing.T) {
 	if err := f.store.PlaceOrder(context.Background(), order, heldUntil, now-1200, forward, payload); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetOrderOpen(context.Background(), "ord-reap", "sbx-reaped", 2, 4, 10, f.prov1.rate); err != nil {
+	if err := f.store.SetOrderOpen(context.Background(), "ord-reap", "sbx-reaped", 2, 4, 10, f.prov1.rate, f.br.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	listPath := "/api/sandbox?on_behalf_of=" + f.addr

@@ -14,7 +14,7 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if uc.forKey != "" {
-		verdict, err := b.Accounts.Verdict(r.Context(), uc.key.AccountID, uc.key.PrincipalID, uc.key.KeyID)
+		verdict, err := b.verdictOf(r.Context(), uc.key)
 		if err != nil {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
@@ -34,7 +34,7 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
-	verdict, err := b.Accounts.Verdict(ctx, key.AccountID, key.PrincipalID, key.KeyID)
+	verdict, err := b.verdictOf(ctx, key)
 	if err != nil {
 		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
 	}
@@ -53,8 +53,7 @@ func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
 	running := int64(0)
 	for i := range orders {
 		o := &orders[i]
-		key := OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}
-		if w, ok := windows[key]; ok && orderAtRest(o, w, now) {
+		if orderAtRest(o, windows[OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}], now) {
 			continue
 		}
 		running += appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)

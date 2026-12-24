@@ -101,20 +101,20 @@ func TestOrderSandboxIdUniquePerProvider(t *testing.T) {
 			State: OrderPlacing, CreatedAt: 1, UpdatedAt: 1}
 	}
 	a := mkOrder("ord-1")
-	if err := s.SetOrderOpen(ctx, "ord-1", "sbx-1", 0, 0, 0, appauth.Rate{}); err == nil {
+	if err := s.SetOrderOpen(ctx, "ord-1", "sbx-1", 0, 0, 0, appauth.Rate{}, 1000); err == nil {
 		t.Fatal("setting open before create")
 	}
 	if err := s.CreateOrder(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetOrderOpen(ctx, "ord-1", "sbx-1", 2, 4, 10, a.Rate); err != nil {
+	if err := s.SetOrderOpen(ctx, "ord-1", "sbx-1", 2, 4, 10, a.Rate, 1000); err != nil {
 		t.Fatal(err)
 	}
 	b := mkOrder("ord-2")
 	if err := s.CreateOrder(ctx, b); err != nil {
 		t.Fatal(err)
 	}
-	err := s.SetOrderOpen(ctx, "ord-2", "sbx-1", 2, 4, 10, appauth.Rate{})
+	err := s.SetOrderOpen(ctx, "ord-2", "sbx-1", 2, 4, 10, appauth.Rate{}, 1000)
 	if err == nil {
 		t.Fatal("duplicate sandbox per provider accepted")
 	}
@@ -136,7 +136,7 @@ func TestAbandonedOrderNewSandboxAllowed(t *testing.T) {
 	if err := s.CreateOrder(ctx, o2); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetOrderOpen(ctx, "ord-2", "sbx-1", 1, 1, 1, appauth.Rate{}); err != nil {
+	if err := s.SetOrderOpen(ctx, "ord-2", "sbx-1", 1, 1, 1, appauth.Rate{}, 1000); err != nil {
 		t.Fatal(err)
 	}
 }

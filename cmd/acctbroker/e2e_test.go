@@ -320,9 +320,9 @@ func TestEndToEndWithFake(t *testing.T) {
 
 	total := int64(0)
 	w.now = w.now.Add(4 * time.Minute)
-	openedMinute := w.now.Unix()/60*60 - 240
+	firstWhole := w.now.Unix()/60*60 - 180 // of the minute of the create only the seconds after it are charged
 	for i := int64(0); i < 3; i++ {
-		windowStart := openedMinute + i*60
+		windowStart := firstWhole + i*60
 		report := map[string]any{
 			"window_start": windowStart,
 			"window_end":   windowStart + 60,

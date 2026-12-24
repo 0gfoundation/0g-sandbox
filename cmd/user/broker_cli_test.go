@@ -116,7 +116,7 @@ func newCLIFixtureAt(t *testing.T, answer http.HandlerFunc) *cliFixture {
 	if err := store.PlaceOrder(context.Background(), order, now+600, now, []byte(`{}`), []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetOrderOpen(context.Background(), order.ID, sandboxID, 2, 4, 10, listing.Rate); err != nil {
+	if err := store.SetOrderOpen(context.Background(), order.ID, sandboxID, 2, 4, 10, listing.Rate, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	brokerSrv := httptest.NewServer(br.Handler())

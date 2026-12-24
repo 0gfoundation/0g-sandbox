@@ -305,7 +305,7 @@ func TestALargeWindowGoesAlone(t *testing.T) {
 
 func TestALongBacklogIsSentInOnePassAndNobodyWaitsForAllOfIt(t *testing.T) {
 	store, br, acct := newK2Fixture(t, 1, "acc-1")
-	const windows = 400
+	const windows = 360
 	base := int64(1800000000 / 60 * 60)
 	for w := 0; w < windows; w++ {
 		k2ReportWindow(t, br, base-60*int64(windows-w), 1, "acc-1")

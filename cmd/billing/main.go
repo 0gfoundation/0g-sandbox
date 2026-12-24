@@ -42,6 +42,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
 	"github.com/0gfoundation/0g-sandbox/internal/settler"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
+	"github.com/0gfoundation/0g-sandbox/internal/turns"
 	"github.com/0gfoundation/0g-sandbox/internal/usage"
 	"github.com/0gfoundation/0g-sandbox/internal/voucher"
 	"github.com/0gfoundation/0g-sandbox/web"
@@ -253,8 +254,9 @@ func main() {
 	// Minimum balance = createFee + one voucher interval of compute fees (per-second pricing).
 	minBalance := new(big.Int).Add(createFee, new(big.Int).Mul(computePricePerSec, big.NewInt(cfg.Billing.VoucherIntervalSec)))
 
-	// ── Stop channel (settler → stop handler, buffered) ───────────────────────
+	// ── Stop channels (settler and others → stop handlers, buffered) ──────────
 	stopCh := make(chan settler.StopSignal, 100)
+	accountStopCh := make(chan settler.StopSignal, 100)
 
 	// ── Alerter ───────────────────────────────────────────────────────────────
 	// Always construct: persists to Redis (for the dashboard) + logs even
@@ -270,7 +272,8 @@ func main() {
 
 	// ── Goroutines ────────────────────────────────────────────────────────────
 	// Recovery must start after stopCh is ready but before settler writes to it.
-	go runPendingStopRecovery(ctx, rdb, stopCh, log)
+	go runPendingStopRecovery(ctx, rdb, stopCh, false, log)
+	go runPendingStopRecovery(ctx, rdb, accountStopCh, true, log)
 	// settler.Run also runs the pre-settle sweep (issue #69): each interval it
 	// re-splits backlogged users' vouchers (queued + held) against their balance
 	// — affordable prefix aggregates and settles, the rest parks as held debt,
@@ -659,6 +662,11 @@ func main() {
 	api.PUT("/maintenance", notice.HandleSetMaintenance(rdb, proxyHandler.IsAdmin, time.Now))
 	api.DELETE("/maintenance", notice.HandleClearMaintenance(rdb, proxyHandler.IsAdmin))
 	go runStopHandler(ctx, stopCh, dtona, rdb, alerter, log, proxyHandler.BrokerDeregister, hooks)
+	accountTurns := &turns.Turns{}
+	if proxyHandler.Account != nil {
+		accountTurns = &proxyHandler.Account.Turns
+	}
+	go newAccountStops(dtona, rdb, log, proxyHandler.BrokerDeregister, hooks, accountTurns).run(ctx, accountStopCh)
 	go billing.RunGenerator(ctx, rdb, billingHandler, daytonaBillable{dtona}, proxyHandler.BrokerDeregister, log)
 	if cfg.Account.BrokerAppID != "" {
 		acctLedger := acctusage.NewLedger(rdb)
@@ -667,7 +675,7 @@ func main() {
 		proxyHandler.Account.Orders = sampler.Orders
 		sampler.Lookup = dtona
 		sampler.QueueStop = func(stopCtx context.Context, sandboxID, reason string) error {
-			return settler.QueueAccountStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+			return settler.QueueAccountStop(stopCtx, rdb, accountStopCh, sandboxID, reason, log)
 		}
 		go sampler.Run(ctx)
 		go acctusage.NewReporter(acctusage.ReporterDeps{
@@ -677,8 +685,9 @@ func main() {
 			Mock:         os.Getenv("MOCK_TEE") == "true",
 			Alerter:      alerter,
 			QueueStop: func(stopCtx context.Context, sandboxID, reason string) error {
-				return settler.QueueAccountStop(stopCtx, rdb, stopCh, sandboxID, reason, log)
+				return settler.QueueAccountStop(stopCtx, rdb, accountStopCh, sandboxID, reason, log)
 			},
+			Starts: &proxyHandler.Account.Starts,
 			TLSPins: func(pinCtx context.Context) ([]string, error) {
 				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
 				if err != nil {
@@ -1087,26 +1096,29 @@ var pendingStopRetryInterval = 5 * time.Minute
 // another signal for that sandbox. A marker that survives one bad pass now
 // gets another chance a few minutes later instead of waiting for the next
 // restart.
-func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, log *zap.Logger) {
-	recoverPendingStops(ctx, rdb, stopCh, log)
-
+//
+// The account route's stops have a pass of their own: a full queue holds up the
+// pass that fills it.
+func runPendingStopRecovery(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, account bool, log *zap.Logger) {
 	ticker := time.NewTicker(pendingStopRetryInterval)
 	defer ticker.Stop()
 	for {
+		recoverPendingStops(ctx, rdb, stopCh, account, log)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			recoverPendingStops(ctx, rdb, stopCh, log)
 		}
 	}
 }
 
 // recoverPendingStops scans stop:sandbox:* and re-queues any sandboxes that
-// were scheduled for stop but not yet processed. An order that still waits in
+// were scheduled for stop but not yet processed: those that QueueAccountStop
+// queued with account, all others without. An order that still waits in
 // stopCh is queued a second time here. That is harmless: the stop handler drops
-// a signal whose marker is gone, and its step 0 recognises a terminal sandbox.
-func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, log *zap.Logger) {
+// a signal whose marker is gone, and its step 0 recognises a terminal sandbox;
+// accountStops knows the ones it already has.
+func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- settler.StopSignal, account bool, log *zap.Logger) {
 	var cursor uint64
 	for {
 		keys, next, err := rdb.Scan(ctx, cursor, "stop:sandbox:*", 100).Result()
@@ -1123,9 +1135,12 @@ func recoverPendingStops(ctx context.Context, rdb *redis.Client, stopCh chan<- s
 				}
 				continue
 			}
+			if settler.MarkerStopOnly(value) != account {
+				continue
+			}
 			reason, token := settler.ParseStopMarkerValue(value)
 			select {
-			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token, StopOnly: settler.MarkerStopOnly(value)}:
+			case stopCh <- settler.StopSignal{SandboxID: sandboxID, Reason: reason, Token: token, StopOnly: account}:
 				log.Info("recovered pending stop", zap.String("sandbox", sandboxID), zap.String("reason", reason))
 			case <-ctx.Done():
 				return
@@ -1282,10 +1297,6 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
 				continue
 			}
-			if sig.StopOnly {
-				finishStopWithoutArchive(ctx, sig, waitErr, rdb, log, deregisterBroker, hooks)
-				continue
-			}
 			acct, acctErr := decideAccount(ctx, hooks.accountRoute, dtona, rdb, sig.SandboxID)
 			if acctErr != nil {
 				if stopLabelFails.add(sig.SandboxID) >= labelDecisionMaxTries {
@@ -1387,11 +1398,15 @@ func runStopHandler(ctx context.Context, stopCh chan settler.StopSignal, dtona *
 // billing session and drops its marker, so whoever asked for it can ask again.
 func finishStopWithoutArchive(ctx context.Context, sig settler.StopSignal, waitErr error, rdb *redis.Client, log *zap.Logger, deregisterBroker func(context.Context, string), hooks stopHooks) {
 	if waitErr != nil {
-		rdb.Del(ctx, "stop:sandbox:"+sig.SandboxID) //nolint:errcheck
+		dropOwnMarker(ctx, rdb, sig, log)
 		return
 	}
 	rdb.Del(ctx, "billing:compute:"+sig.SandboxID) //nolint:errcheck
-	rdb.Del(ctx, "stop:sandbox:"+sig.SandboxID)    //nolint:errcheck
+	dropOwnMarker(ctx, rdb, sig, log)
+	stopDone(ctx, sig, rdb, log, deregisterBroker, hooks)
+}
+
+func stopDone(ctx context.Context, sig settler.StopSignal, rdb *redis.Client, log *zap.Logger, deregisterBroker func(context.Context, string), hooks stopHooks) {
 	if deregisterBroker != nil {
 		deregisterBroker(ctx, sig.SandboxID)
 	}

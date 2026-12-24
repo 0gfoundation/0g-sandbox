@@ -152,12 +152,48 @@ type Order struct {
 	UpdatedAt     int64
 	OpenedAt      int64
 	ClosedAt      int64
-	StopCount     int64
 	StartedAt     int64
 	OrderedBy     string // the app signer that placed it for a key, "" when the key did it itself
 	OrderedByApp  string // the app id of that signer
 	ForKey        string // the key that allowed the app
+
+	StopAskedAt     int64 // 0 while no stop is in force
+	StopConfirmedAt int64 // when the provider answered that it took on the stop or the delete, 0 before
+	StopCount       int64 // the stops asked for so far; it tells one from the next
+	StopPresses     int64 // the same with every further press while one was in force
+	StopReason      string
 }
+
+// chargedAfterStart is how long after a start what runs is charged whatever was
+// asked for meanwhile. The runtime neither stops nor deletes what is still coming
+// up, so it runs on until the provider's next report or the delete's next try;
+// were that free, starts and stops in turns would run a sandbox for nothing.
+const chargedAfterStart = 120
+
+func stopInForce(o *Order) bool {
+	return o != nil && o.StopAskedAt > 0
+}
+
+func lastStart(o *Order) int64 {
+	if o.StartedAt > 0 {
+		return o.StartedAt
+	}
+	return max(o.OpenedAt, o.CreatedAt)
+}
+
+// countsFrom is the moment from which a stop or a delete asked for at asked
+// keeps run seconds off the bill.
+func countsFrom(o *Order, asked int64) int64 {
+	from := max(asked, lastStart(o)+chargedAfterStart)
+	if o.StopConfirmedAt > 0 {
+		from = min(from, o.StopConfirmedAt)
+	}
+	return from
+}
+
+func stopCountsFrom(o *Order) int64 { return countsFrom(o, o.StopAskedAt) }
+
+type timeSpan struct{ from, to int64 }
 
 // Grant lets an app order for the key Owner until ValidUntil.
 type Grant struct {
@@ -340,13 +376,16 @@ type Store interface {
 	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error
 	PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error
-	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate) error
+	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate, now int64) error
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
-	StartOrder(ctx context.Context, orderID, principalID, keyID string, startedAt int64, tv TripleVerdict, byItsApp bool) (bool, error)
+	StopPresses(ctx context.Context, sandboxID string) (map[string]int64, error)
+	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, byItsApp bool, stopPresses int64) (before *Order, err error)
+	UndoStart(ctx context.Context, before *Order, now int64) error
+	AskStop(ctx context.Context, orderID string, now int64) (nth int64, err error)
+	ConfirmStop(ctx context.Context, orderID string, nth, answeredAt int64) error
 	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
-	UndoStart(ctx context.Context, before *Order, startedAt, now int64) error
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
 	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error
@@ -361,7 +400,7 @@ type Store interface {
 	ProviderDeletesQueuedForOrder(ctx context.Context, orderID string) (int64, error)
 	DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error)
 	SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error
-	FinishProviderDelete(ctx context.Context, id int64) error
+	FinishProviderDelete(ctx context.Context, id, answeredAt int64) error
 	NotifyProviderDeleteAlerted(ctx context.Context, id int64) error
 	ProviderDeletePayload(ctx context.Context, id int64) ([]byte, error)
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error

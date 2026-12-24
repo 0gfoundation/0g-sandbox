@@ -51,3 +51,7 @@ func PrecheckCost(cpu, memGB, diskGB int64, rate *Rate) int64 {
 func HourlyCost(cpu, memGB, diskGB int64, rate *Rate) int64 {
 	return minutesCost(cpu, memGB, diskGB, 60, rate)
 }
+
+func StoppedHourlyCost(cpu, memGB, diskGB int64, rate *Rate) int64 {
+	return minutesCost(0, 0, diskGB, 60, rate)
+}

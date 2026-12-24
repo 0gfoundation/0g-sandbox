@@ -35,11 +35,10 @@ func TestS5ProviderIgnoresStop(t *testing.T) {
 	e.mu.Unlock()
 	cpuMemWindow := appauth.Amount(2*60*1000, e.rate.CPUKSecMicros) +
 		appauth.Amount(4*60*1000, e.rate.MemGBKSecMicros)
-	capFive := int64(5) * cpuMemWindow
+	run := int64(6) * cpuMemWindow // the minute whose report was answered stop, and five that began after it
 	diskEight := int64(8) * diskWindow
-	t.Logf("eight windows after the stop verdict billed %d micro-USD; cap allows run for 5 windows (%d) and disk for 8 (%d)", billed, capFive, diskEight)
-	if billed != capFive+diskEight {
-		t.Fatalf("DISAGREE: billed %d micro-USD for 8 windows after a swallowed stop, want 5 windows of run (%d) + 8 of disk (%d); the cap is 5 answered-stop windows with run_secs>0", billed, capFive, diskEight)
+	if billed != run+diskEight {
+		t.Fatalf("DISAGREE: billed %d micro-USD for 8 windows after a swallowed stop, want 6 windows of run (%d) + 8 of disk (%d)", billed, run, diskEight)
 	}
 	if e.daytonaF.stopsSwallowed == 0 {
 		t.Fatal("the fake Daytona never received a stop to swallow")
