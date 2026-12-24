@@ -1563,11 +1563,11 @@ func (s *SQLiteStore) AskStop(ctx context.Context, orderID string, now int64) (n
 	return nth, tx.Commit()
 }
 
-// ConfirmStop notes that the provider took on the stop that was sent to it at
-// sentAt. One that a start has ended meanwhile is not touched.
-func (s *SQLiteStore) ConfirmStop(ctx context.Context, orderID string, nth, sentAt int64) error {
+// ConfirmStop notes that the provider answered at answeredAt that it took on
+// the stop. One that a start has ended meanwhile is not touched.
+func (s *SQLiteStore) ConfirmStop(ctx context.Context, orderID string, nth, answeredAt int64) error {
 	_, err := s.exec(ctx, `UPDATE orders SET stop_confirmed_at=? WHERE id=? AND stop_count=? AND stop_asked_at>0 AND stop_confirmed_at=0`,
-		sentAt, orderID, nth)
+		answeredAt, orderID, nth)
 	return err
 }
 
@@ -2410,9 +2410,9 @@ func (s *SQLiteStore) SaveProviderDeleteAttempt(ctx context.Context, id, attempt
 	return err
 }
 
-// FinishProviderDelete ends a delete that the provider took on when it was sent
-// at sentAt, or one that is not to be sent any more, with 0.
-func (s *SQLiteStore) FinishProviderDelete(ctx context.Context, id, sentAt int64) error {
+// FinishProviderDelete ends a delete that the provider took on with its answer
+// at answeredAt, or one that is not to be sent any more, with 0.
+func (s *SQLiteStore) FinishProviderDelete(ctx context.Context, id, answeredAt int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -2423,7 +2423,7 @@ func (s *SQLiteStore) FinishProviderDelete(ctx context.Context, id, sentAt int64
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE orders SET stop_confirmed_at=?1 WHERE ?1>0 AND state=?2 AND stop_confirmed_at=0
-		AND id=(SELECT order_id FROM provider_deletes WHERE id=?3)`, sentAt, string(OrderClosed), id); err != nil {
+		AND id=(SELECT order_id FROM provider_deletes WHERE id=?3)`, answeredAt, string(OrderClosed), id); err != nil {
 		return err
 	}
 	return tx.Commit()

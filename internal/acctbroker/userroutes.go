@@ -831,7 +831,18 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		b.serveUserDelete(w, r, uc, id, order, listing, payloadJSON, answerBy)
 		return
 	}
-	status, respBody, err := b.ProviderGateway.Forward(r.Context(), listing, r.Method, forwardPath, fwdBody, payloadJSON)
+	forward := func(ctx context.Context) (int, []byte, error) {
+		return b.ProviderGateway.Forward(ctx, listing, r.Method, forwardPath, fwdBody, payloadJSON)
+	}
+	var status int
+	var respBody []byte
+	if r.Method == http.MethodPost && strings.HasSuffix(forwardPath, "/archive") {
+		// At the provider a stop waits behind every archive that came before it, so there is one at a time.
+		res, _ := b.callUntil(r.Context(), "archive:"+order.ID, time.Time{}, forward)
+		status, respBody, err = res.status, res.body, res.err
+	} else {
+		status, respBody, err = forward(r.Context())
+	}
 	if before != nil && startRefused(status, err) {
 		if uerr := b.Store.UndoStart(r.Context(), before, b.Now().Unix()); uerr != nil {
 			zap.L().Warn("could not take back a refused start", zap.String("order", order.ID), zap.Error(uerr))
@@ -879,10 +890,9 @@ func (b *Broker) serveUserDelete(w http.ResponseWriter, r *http.Request, uc *use
 	if rowID > 0 && b.claimDeleteInflight(rowID) {
 		res, inTime := b.callUntil(r.Context(), "delete:"+strconv.FormatInt(rowID, 10), answerBy, func(ctx context.Context) (int, []byte, error) {
 			defer b.releaseDeleteInflight(rowID)
-			sentAt := b.Now().Unix()
 			status, respBody, err := b.sendProviderDelete(ctx, listing, order.SandboxID, payloadJSON)
 			if settled(status, respBody, err) {
-				if ferr := b.Store.FinishProviderDelete(ctx, rowID, sentAt); ferr != nil {
+				if ferr := b.Store.FinishProviderDelete(ctx, rowID, b.Now().Unix()); ferr != nil {
 					zap.L().Warn("could not mark a provider delete done", zap.Int64("id", rowID), zap.Error(ferr))
 				}
 			}

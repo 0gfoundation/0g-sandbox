@@ -25,8 +25,8 @@ type inflightProviderCall struct {
 	res  providerCall
 }
 
-// callUntil waits for the provider's answer to a call until answerBy; the call itself goes on. While one with the same key
-// is on its way no second one is sent: whoever asks again waits for that one.
+// callUntil waits for the provider's answer to a call until answerBy, with a zero answerBy as long as the call takes; the
+// call itself goes on. While one with the same key is on its way no second one is sent: whoever asks again waits for that one.
 func (b *Broker) callUntil(ctx context.Context, key string, answerBy time.Time, launch func(context.Context) (int, []byte, error)) (providerCall, bool) {
 	entry, onItsWay := b.actionInflight.LoadOrStore(key, &inflightProviderCall{done: make(chan struct{})})
 	c := entry.(*inflightProviderCall)
@@ -37,10 +37,14 @@ func (b *Broker) callUntil(ctx context.Context, key string, answerBy time.Time, 
 			close(c.done)
 		}()
 	}
+	var late <-chan time.Time
+	if !answerBy.IsZero() {
+		late = time.After(time.Until(answerBy))
+	}
 	select {
 	case <-c.done:
 		return c.res, true
-	case <-time.After(time.Until(answerBy)):
+	case <-late:
 		return providerCall{}, false
 	}
 }
@@ -75,10 +79,9 @@ func (b *Broker) serveUserStop(w http.ResponseWriter, r *http.Request, uc *userC
 	forwardPath := "/api/sandbox/" + url.PathEscape(id) + "/stop"
 	key := "stop:" + order.ID + ":" + strconv.FormatInt(nth, 10)
 	res, inTime := b.callUntil(r.Context(), key, answerBy, func(ctx context.Context) (int, []byte, error) {
-		sentAt := b.Now().Unix()
 		status, respBody, err := b.ProviderGateway.Forward(ctx, listing, http.MethodPost, forwardPath, []byte{}, payloadJSON)
 		if settled(status, respBody, err) {
-			if cerr := b.Store.ConfirmStop(ctx, order.ID, nth, sentAt); cerr != nil {
+			if cerr := b.Store.ConfirmStop(ctx, order.ID, nth, b.Now().Unix()); cerr != nil {
 				zap.L().Warn("could not note that a stop was taken on", zap.String("order", order.ID), zap.Error(cerr))
 			}
 		}

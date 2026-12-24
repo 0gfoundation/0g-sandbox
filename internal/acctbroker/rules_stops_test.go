@@ -145,6 +145,73 @@ func TestRuleAStopThatIsTakenOnLaterCountsFromThen(t *testing.T) {
 	}
 }
 
+// How long a stop waits at the provider is up to its customer, who has other
+// requests in front of it: whatever ran until the provider's answer is charged.
+func TestRuleAStopThatWaitsAtTheProviderIsNotFreeMeanwhile(t *testing.T) {
+	for _, c := range []struct{ asked, answered, until int64 }{
+		{5, 57, 57},     // still coming up when it was asked for
+		{130, 175, 130}, // long after the start it counts from the moment it was asked for
+	} {
+		f, g, clock := accFixture(t)
+		id := f.accCreate(t)
+		g.worksBut("/stop", func(context.Context, string, string, string) (int, string, error) {
+			clock.to(accT0 + c.answered)
+			return 200, `{}`, nil
+		})
+		clock.to(accT0 + c.asked)
+		f.press(t, "stop", id, http.StatusOK)
+		if e := f.accEntry(t, id); e["stop_asked_at"] != float64(accT0+c.asked) || e["run_charged_until"] != float64(accT0+c.until) {
+			t.Errorf("%+v: the entry says %v %v", c, e["stop_asked_at"], e["run_charged_until"])
+		}
+		if got := f.ranFullMinutes(t, clock, id, 0, 240); got != c.until {
+			t.Errorf("%+v: %d s were charged", c, got)
+		}
+	}
+}
+
+// At the provider the requests for one sandbox take turns, and a stop waits
+// behind every archive that came before it.
+func TestRuleOneArchiveOfASandboxIsUnderWayAtATime(t *testing.T) {
+	f, g, _ := accFixture(t)
+	id, other := f.accCreate(t), f.accCreate(t)
+	arrived, letGo := make(chan struct{}, 100), make(chan struct{})
+	release := sync.OnceFunc(func() { close(letGo) })
+	t.Cleanup(release)
+	g.worksBut("/archive", func(context.Context, string, string, string) (int, string, error) {
+		arrived <- struct{}{}
+		<-letGo
+		return 400, `{"error":"Sandbox is not stopped"}`, nil
+	})
+	const presses = 30
+	answers := make(chan string, presses+1)
+	archive := func(id string) {
+		code, body := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/archive", nil, nil)
+		answers <- fmt.Sprintf("%d %s", code, body)
+	}
+	for range presses {
+		go archive(id)
+	}
+	go archive(other)
+	<-arrived
+	<-arrived
+	time.Sleep(200 * time.Millisecond)
+	if a, b := g.count("", http.MethodPost, id+"/archive"), g.count("", http.MethodPost, other+"/archive"); a != 1 || b != 1 {
+		t.Errorf("%d archives of one sandbox and %d of the other are under way, want one of each", a, b)
+	}
+	f.press(t, "stop", id, http.StatusOK)
+	release()
+	for range presses + 1 {
+		if a := <-answers; !strings.HasPrefix(a, "400 ") || !strings.Contains(a, "not stopped") {
+			t.Errorf("an archive is answered %s", a)
+		}
+	}
+	before := g.count("", http.MethodPost, id+"/archive")
+	archive(id)
+	if n := g.count("", http.MethodPost, id+"/archive"); n != before+1 {
+		t.Errorf("the next archive was sent %d times", n-before)
+	}
+}
+
 func TestRuleStartsThatFailLeaveTheStop(t *testing.T) {
 	f, g, clock := accFixture(t)
 	id := f.accCreate(t)
@@ -436,13 +503,16 @@ func TestRuleADeleteEndsTheBillLikeAStop(t *testing.T) {
 		name    string
 		before  []press
 		at      int64
+		takes   int64 // seconds until the provider answers
 		answer  accAnswer
-		again   int64 // when its next try is taken on, 0 for never
+		again   int64 // when its next try is sent, which is taken on, 0 for never
 		charged []int64
 	}{
 		{name: "taken on", at: 30, answer: says(200, nil), charged: []int64{30, 0, 0}},
+		{name: "taken on after a while", at: 30, takes: 25, answer: says(200, nil), charged: []int64{55, 0, 0}},
 		{name: "gone already", at: 30, answer: says(404, nil), charged: []int64{30, 0, 0}},
 		{name: "refused while it comes up, taken on a minute later", at: 10, answer: says(409, nil), again: 75, charged: []int64{60, 15, 0}},
+		{name: "refused at first, then taken on after a while", at: 10, takes: 25, answer: says(409, nil), again: 75, charged: []int64{60, 40, 0}},
 		{name: "never taken on", at: 10, answer: says(0, ErrRequestUnsent), charged: []int64{60, 60, 0}},
 		{name: "refused long after the start", at: 150, answer: says(500, nil), charged: []int64{60, 60, 30, 0}},
 		{name: "in the minute of a stop", before: []press{{130, "stop"}}, at: 140, answer: says(200, nil), charged: []int64{60, 60, 10, 0}},
@@ -456,13 +526,19 @@ func TestRuleADeleteEndsTheBillLikeAStop(t *testing.T) {
 				clock.to(accT0 + p.at)
 				f.press(t, p.verb, id, http.StatusOK)
 			}
-			g.worksBut("DELETE /api/sandbox/"+id, c.answer)
+			g.worksBut("DELETE /api/sandbox/"+id, func(ctx context.Context, app, method, path string) (int, string, error) {
+				clock.at.Add(c.takes)
+				return c.answer(ctx, app, method, path)
+			})
 			clock.to(accT0 + c.at)
 			if code, body := f.call(t, http.MethodDelete, "/api/sandbox/"+id, nil, nil); code/100 != 2 && code != http.StatusNotFound {
 				t.Fatalf("the delete: %d %s", code, body)
 			}
 			if c.again != 0 {
-				g.set(g.works)
+				g.worksBut("DELETE /api/sandbox/"+id, func(context.Context, string, string, string) (int, string, error) {
+					clock.at.Add(c.takes)
+					return 200, `{}`, nil
+				})
 				clock.to(accT0 + c.again)
 				if err := f.br.ProcessProviderDeletes(context.Background()); err != nil {
 					t.Fatal(err)
@@ -947,7 +1023,7 @@ type lifeOf struct {
 	start     int64 // the last start that was taken on, or refused while a stop was in force
 	asked     int64 // the stop in force, 0 for none
 	closed    int64 // when its delete was asked for, 0 before
-	confirmed int64 // when the stop or the delete was sent that was taken on
+	confirmed int64 // when the provider answered that it took on the stop or the delete
 	ended     [][2]int64
 	serve     bool
 	told      int64   // when the provider was told to stop, 0 when it was not

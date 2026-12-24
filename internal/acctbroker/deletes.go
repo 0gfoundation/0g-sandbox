@@ -279,10 +279,9 @@ func (b *Broker) tryProviderDelete(ctx context.Context, listing *Listing, row *P
 		}
 		return
 	}
-	sentAt := b.Now().Unix()
 	status, body, err := b.sendProviderDelete(ctx, listing, row.SandboxID, payload)
 	if settled(status, body, err) {
-		if err := b.Store.FinishProviderDelete(saveCtx, row.ID, sentAt); err != nil {
+		if err := b.Store.FinishProviderDelete(saveCtx, row.ID, b.Now().Unix()); err != nil {
 			zap.L().Warn("could not mark a provider delete done", zap.Int64("id", row.ID), zap.Error(err))
 		}
 		return

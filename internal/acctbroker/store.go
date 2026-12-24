@@ -158,7 +158,7 @@ type Order struct {
 	ForKey        string // the key that allowed the app
 
 	StopAskedAt     int64 // 0 while no stop is in force
-	StopConfirmedAt int64 // when the stop or the delete was sent that the provider took on, 0 before
+	StopConfirmedAt int64 // when the provider answered that it took on the stop or the delete, 0 before
 	StopCount       int64 // the stops asked for so far; it tells one from the next
 	StopPresses     int64 // the same with every further press while one was in force
 	StopReason      string
@@ -384,7 +384,7 @@ type Store interface {
 	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, byItsApp bool, stopPresses int64) (before *Order, err error)
 	UndoStart(ctx context.Context, before *Order, now int64) error
 	AskStop(ctx context.Context, orderID string, now int64) (nth int64, err error)
-	ConfirmStop(ctx context.Context, orderID string, nth, sentAt int64) error
+	ConfirmStop(ctx context.Context, orderID string, nth, answeredAt int64) error
 	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
@@ -400,7 +400,7 @@ type Store interface {
 	ProviderDeletesQueuedForOrder(ctx context.Context, orderID string) (int64, error)
 	DueProviderDeletes(ctx context.Context, now int64) ([]ProviderDelete, error)
 	SaveProviderDeleteAttempt(ctx context.Context, id, attempts, nextTryAt int64) error
-	FinishProviderDelete(ctx context.Context, id, sentAt int64) error
+	FinishProviderDelete(ctx context.Context, id, answeredAt int64) error
 	NotifyProviderDeleteAlerted(ctx context.Context, id int64) error
 	ProviderDeletePayload(ctx context.Context, id int64) ([]byte, error)
 	InsertUsageWindow(ctx context.Context, providerAppID string, sandboxID string, windowStart int64, itemBytes, amountsBytes, answer []byte, accountItems []AccountItem) error
