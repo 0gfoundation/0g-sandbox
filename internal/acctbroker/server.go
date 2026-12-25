@@ -292,6 +292,7 @@ type Broker struct {
 	Alerter             alert.Alerter
 	PassDeadline        time.Duration
 	MaxItemAge          int64 // seconds the account service takes a usage item for
+	ChargeRetryAfter    time.Duration
 	AccountStaleSecs    int64 // seconds a stored verdict is believed for
 	UsageKeepDays       int
 	Now                 func() time.Time

@@ -507,14 +507,23 @@ func w2LoadFixture(t *testing.T, withBacklog bool) *usageFixture {
 		if _, err := batch.Exec(`WITH RECURSIVE m(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM m WHERE i < ?)
 			INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
 			SELECT 'prov-1', o.sandbox_id, 1800000000-86400-m.i*60, o.account_id, o.principal_id, o.key_id, 630, '[]', 1800000000
-			FROM orders o, m WHERE o.account_id != 'acc-1' AND o.account_id != 'acc-2' AND o.account_id != 'acc-1' AND o.account_id != 'acc-2'
-				AND o.account_id BETWEEN ? AND ?`, minutes-1, pad3(from), pad3(from+24)); err != nil {
+			FROM orders o, m WHERE o.account_id BETWEEN ? AND ?`,
+			minutes-1, "acc-"+pad3(from), "acc-"+pad3(min(from+24, 299))); err != nil {
 			t.Fatal(err)
 		}
 		if err := batch.Commit(); err != nil {
 			t.Fatal(err)
 		}
 		f.store.checkpointWAL(context.Background())
+	}
+	if withBacklog {
+		var total int64
+		if err := f.store.db.QueryRow(`SELECT COUNT(*) FROM account_outbox WHERE sent_at=0`).Scan(&total); err != nil {
+			t.Fatal(err)
+		}
+		if total != customers*minutes {
+			t.Fatalf("the fixture holds %d waiting rows, want %d", total, int64(customers)*minutes)
+		}
 	}
 	for i := range customers {
 		id := fmt.Sprintf("%03d", i)

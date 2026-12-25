@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,14 +91,17 @@ func TestW3APartlyRefusedMinuteIsNotSentAgain(t *testing.T) {
 		t.Fatalf("the spend holds %d, want the refused item off and the waiting one still counted: %d", w3Spend(t, f, "acc-1"), want)
 	}
 	client.ClearRefusal(bySKU["disk"].EventID)
+	f.br.Now = func() time.Time { return time.Unix(now+700, 0) }
 	for range 3 {
 		if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if sent, never, _ := w3Row(t, f, ws); sent == 0 || never != 0 {
-		t.Fatalf("after the price is there: sent=%d never=%d", sent, never)
+	if sent, _, _ := w3Row(t, f, ws); sent == 0 {
+		t.Fatalf("after the price is there the minute is not settled: sent=%d", sent)
 	}
+	f.br.Now = func() time.Time { return time.Unix(now+700, 0) }
+	m2Report(t, f.br, ws+60, 0)
 	f.br.Now = func() time.Time { return time.Unix(now+32*86400, 0) }
 	if err := f.br.CleanOldRows(context.Background()); err != nil {
 		t.Fatal(err)
@@ -154,20 +158,38 @@ func TestW3TheLaterMinutesOfAnAccountGoBeforeAWaitingOne(t *testing.T) {
 
 func TestW3EveryMinuteIsChargedWhileOthersWait(t *testing.T) {
 	f, _, _ := newWaitingFixture(t)
-	client := &w3SKURefuser{inner: newM2Accounts(100000000), sku: "disk", reason: "unknown_sku"}
+	client := &w3CuttingClient{inner: newM2Accounts(100000000)}
 	f.br.Accounts = client
 	f.br.MaxItemAge = 7 * 86400
+	f.br.ReportItemsPerCall = 600
 	clock := &clockBox{t: time.Unix(1800000000, 0)}
 	f.br.Now = clock.Now
 	const minutes = 360
+	pass := func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		client.arm(cancel, 1)
+		f.br.DrainOutbox(ctx, 1000)
+	}
 	for m := range minutes {
 		clock.mu.Lock()
 		clock.t = time.Unix(1800000000, 0).Add(time.Duration(m) * time.Minute)
 		clock.mu.Unlock()
+		w3FreshVerdict(t, f, clock)
 		m2Report(t, f.br, clock.Now().Unix()-60, 60)
-		if err := f.br.DrainOutbox(context.Background(), 2); err != nil {
+		pass()
+	}
+	for range 240 {
+		clock.mu.Lock()
+		clock.t = clock.t.Add(10 * time.Minute)
+		clock.mu.Unlock()
+		if accounts, err := f.store.PendingOutboxAccounts(context.Background(), 0, clock.Now().Unix()); err != nil {
 			t.Fatal(err)
+		} else if len(accounts) == 0 {
+			break
 		}
+		w3FreshVerdict(t, f, clock)
+		pass()
 	}
 	for _, sku := range []string{"cpu", "mem"} {
 		if n := client.appliedCount(sku); n != minutes {
@@ -176,29 +198,42 @@ func TestW3EveryMinuteIsChargedWhileOthersWait(t *testing.T) {
 	}
 }
 
-type w3SKURefuser struct {
-	inner  *m2Accounts
-	sku    string
-	reason string
+func w3FreshVerdict(t *testing.T, f *usageFixture, clock *clockBox) {
+	t.Helper()
+	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{
+		AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true,
+		Scopes: []Scope{{Kind: "account", ID: "acc-1"}}, RefreshedAt: clock.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func (c *w3SKURefuser) LookupKey(context.Context, string) (Key, error) { return Key{}, ErrKeyUnknown }
-func (c *w3SKURefuser) Verdict(_ context.Context, acc, pr, key string) (Verdict, error) {
-	return Verdict{AccountID: acc, PrincipalID: pr, KeyID: key, Serve: true,
-		Scopes: []Scope{{Kind: "account", ID: acc}}}, nil
-}
-func (c *w3SKURefuser) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
-	return VerdictsOneByOne(ctx, c.Verdict, entries)
+type w3CuttingClient struct {
+	inner *m2Accounts
+	mu    sync.Mutex
+	cut   context.CancelFunc
+	calls int64
+	trace func(format string, args ...any)
 }
 
-func (c *w3SKURefuser) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
-	var applied []UsageItemReport
+func (c *w3CuttingClient) arm(cut context.CancelFunc, calls int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cut, c.calls = cut, calls
+}
+
+func (c *w3CuttingClient) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
+	c.mu.Lock()
+	c.calls--
+	n := c.calls
+	cut := c.cut
+	c.mu.Unlock()
+	var taken []UsageItemReport
 	for _, it := range items {
-		if it.SKU != c.sku {
-			applied = append(applied, it)
+		if it.SKU != "disk" {
+			taken = append(taken, it)
 		}
 	}
-	kept, _, err := c.inner.ReportUsage(ctx, applied)
+	kept, _, err := c.inner.ReportUsage(ctx, taken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -206,22 +241,39 @@ func (c *w3SKURefuser) ReportUsage(ctx context.Context, items []UsageItemReport)
 	for _, oc := range kept {
 		byID[oc.EventID] = oc
 	}
-	full := []ItemOutcome{}
+	out := []ItemOutcome{}
 	for _, it := range items {
-		if it.SKU == c.sku {
-			full = append(full, ItemOutcome{EventID: it.EventID, Outcome: "rejected", Reason: c.reason})
+		if it.SKU == "disk" {
+			out = append(out, ItemOutcome{EventID: it.EventID, Outcome: "rejected", Reason: "unknown_sku"})
 			continue
 		}
-		full = append(full, byID[it.EventID])
+		out = append(out, byID[it.EventID])
 	}
-	return full, nil, nil
+	if c.trace != nil {
+		c.trace("call of %d items, window %d", len(items), items[0].WindowStart)
+	}
+	if n == 0 && cut != nil {
+		cut()
+	}
+	return out, nil, nil
 }
-func (c *w3SKURefuser) Feed(context.Context, string) ([]AccountEvent, string, error) {
+
+func (c *w3CuttingClient) LookupKey(context.Context, string) (Key, error) {
+	return Key{}, ErrKeyUnknown
+}
+func (c *w3CuttingClient) Verdict(_ context.Context, acc, pr, key string) (Verdict, error) {
+	return Verdict{AccountID: acc, PrincipalID: pr, KeyID: key, Serve: true,
+		Scopes: []Scope{{Kind: "account", ID: acc}}}, nil
+}
+func (c *w3CuttingClient) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
+}
+func (c *w3CuttingClient) Feed(context.Context, string) ([]AccountEvent, string, error) {
 	return nil, "", nil
 }
-func (c *w3SKURefuser) ReclaimCheck(context.Context, string) (bool, error) { return false, nil }
+func (c *w3CuttingClient) ReclaimCheck(context.Context, string) (bool, error) { return false, nil }
 
-func (c *w3SKURefuser) appliedCount(sku string) int {
+func (c *w3CuttingClient) appliedCount(sku string) int {
 	c.inner.mu.Lock()
 	defer c.inner.mu.Unlock()
 	distinct := map[string]bool{}
@@ -333,11 +385,11 @@ type w3FailingStore struct {
 	failMark atomic.Bool
 }
 
-func (s *w3FailingStore) MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error {
+func (s *w3FailingStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, now int64) error {
 	if s.failMark.Load() {
 		return context.DeadlineExceeded
 	}
-	return s.SQLiteStore.MarkOutboxOutcomes(ctx, sent, poisoned)
+	return s.SQLiteStore.MarkOutboxOutcomes(ctx, results, now)
 }
 
 func TestW3TheEndBetweenTheCallAndTheWriteLosesNothing(t *testing.T) {

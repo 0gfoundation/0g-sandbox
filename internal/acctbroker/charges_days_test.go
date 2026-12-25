@@ -252,7 +252,7 @@ func TestM15AnAccountsMinutesComeInTheirOrder(t *testing.T) {
 	}
 	k1InsertWindow(t, store, "prov-1", "sbx-9", "other", 9*60, k1Pending, [][2]int64{{1, 1}}, false)
 	read := func(after OutboxPlace, before int64, limit int) (got string, last OutboxPlace) {
-		rows, err := store.PendingOutboxForAccount(context.Background(), "acc", after, before, limit)
+		rows, err := store.PendingOutboxForAccount(context.Background(), "acc", after, before, 1<<62, limit)
 		if err != nil {
 			t.Fatal(err)
 		}

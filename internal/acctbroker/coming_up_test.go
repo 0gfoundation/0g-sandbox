@@ -245,7 +245,7 @@ func TestTheStoreTellsHowOldAnAccountsChargesAre(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := store.PendingOutboxAccounts(context.Background(), 600)
+	got, err := store.PendingOutboxAccounts(context.Background(), 600, 1<<62)
 	if err != nil {
 		t.Fatal(err)
 	}
