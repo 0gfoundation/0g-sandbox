@@ -632,9 +632,7 @@ func TestADatabaseFromBeforeTheResendColumn(t *testing.T) {
 	if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.store.db.Exec(`DROP INDEX IF EXISTS account_outbox_wait_sums`); err != nil {
-		t.Fatal(err)
-	}
+	forgetWaitingSums(t, r.store)
 	if _, err := r.store.db.Exec(`ALTER TABLE account_outbox DROP COLUMN resend`); err != nil {
 		t.Fatal(err)
 	}

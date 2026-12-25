@@ -621,6 +621,7 @@ var migrations = []string{
 	`ALTER TABLE account_outbox ADD COLUMN next_try_at INTEGER NOT NULL DEFAULT 0`,
 	`DROP INDEX IF EXISTS usage_windows_resendable`,
 	`DROP INDEX IF EXISTS account_outbox_waiting`,
+	`DROP INDEX IF EXISTS account_outbox_wait_sums`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_due ON account_outbox(account_id, window_start, seq, next_try_at) WHERE sent_at=0 AND never_resend=0`,
 }
 
@@ -773,19 +774,72 @@ func (s *SQLiteStore) addWaitingChargeColumns() error {
 			return err
 		}
 	}
-	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS account_outbox_wait_sums
-		ON account_outbox(account_id, principal_id, key_id, micros, sent_at, never_resend, resend)
-		WHERE sent_at=0 AND never_resend=0 AND resend=0`)
-	return err
+	return nil
 }
 
-const waitingChargesGrouped = `SELECT o.account_id, o.principal_id, o.key_id,
-	COALESCE(NULLIF(t.payer_id,''), o.account_id), SUM(o.micros)
-	FROM account_outbox AS o INDEXED BY account_outbox_wait_sums
-	LEFT JOIN triple_verdicts t
-	ON t.account_id=o.account_id AND t.principal_id=o.principal_id AND t.key_id=o.key_id
-	WHERE o.sent_at=0 AND o.never_resend=0 AND o.resend=0
-	GROUP BY o.account_id, o.principal_id, o.key_id, COALESCE(NULLIF(t.payer_id,''), o.account_id)`
+// What waits is added up by the database as the rows come and go, whoever
+// writes them. A day of an outage leaves a row per sandbox and minute, and
+// every report, create and start asks for the sums.
+var waitingSumsMade = []string{
+	`CREATE TABLE waiting_sums (
+		account_id TEXT NOT NULL,
+		principal_id TEXT NOT NULL,
+		key_id TEXT NOT NULL,
+		micros INTEGER NOT NULL,
+		minutes INTEGER NOT NULL,
+		PRIMARY KEY (account_id, principal_id, key_id)
+	) WITHOUT ROWID`,
+	`CREATE INDEX account_outbox_oldest ON account_outbox(window_start) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''`,
+	`INSERT INTO waiting_sums SELECT account_id, principal_id, key_id, SUM(micros), COUNT(*) FROM account_outbox
+		WHERE sent_at=0 AND never_resend=0 AND resend=0 GROUP BY account_id, principal_id, key_id`,
+	`CREATE TRIGGER account_outbox_waits_more AFTER INSERT ON account_outbox
+	WHEN NEW.sent_at=0 AND NEW.never_resend=0 AND NEW.resend=0
+	BEGIN
+		INSERT INTO waiting_sums VALUES (NEW.account_id, NEW.principal_id, NEW.key_id, NEW.micros, 1)
+		ON CONFLICT(account_id, principal_id, key_id) DO UPDATE SET micros=micros+excluded.micros, minutes=minutes+1;
+	END`,
+	`CREATE TRIGGER account_outbox_waits_less AFTER DELETE ON account_outbox
+	WHEN OLD.sent_at=0 AND OLD.never_resend=0 AND OLD.resend=0
+	BEGIN
+		UPDATE waiting_sums SET micros=micros-OLD.micros, minutes=minutes-1
+			WHERE account_id=OLD.account_id AND principal_id=OLD.principal_id AND key_id=OLD.key_id;
+		DELETE FROM waiting_sums
+			WHERE account_id=OLD.account_id AND principal_id=OLD.principal_id AND key_id=OLD.key_id AND minutes=0;
+	END`,
+	`CREATE TRIGGER account_outbox_waits_change AFTER UPDATE OF sent_at, never_resend, resend, micros, account_id, principal_id, key_id ON account_outbox
+	BEGIN
+		UPDATE waiting_sums SET micros=micros-OLD.micros, minutes=minutes-1
+			WHERE OLD.sent_at=0 AND OLD.never_resend=0 AND OLD.resend=0
+			AND account_id=OLD.account_id AND principal_id=OLD.principal_id AND key_id=OLD.key_id;
+		INSERT INTO waiting_sums SELECT NEW.account_id, NEW.principal_id, NEW.key_id, NEW.micros, 1
+			WHERE NEW.sent_at=0 AND NEW.never_resend=0 AND NEW.resend=0
+			ON CONFLICT(account_id, principal_id, key_id) DO UPDATE SET micros=micros+excluded.micros, minutes=minutes+1;
+		DELETE FROM waiting_sums
+			WHERE account_id=OLD.account_id AND principal_id=OLD.principal_id AND key_id=OLD.key_id AND minutes=0;
+	END`,
+}
+
+func (s *SQLiteStore) addWaitingSums() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var there bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='waiting_sums')`).Scan(&there); err != nil || there {
+		return err
+	}
+	for _, m := range waitingSumsMade {
+		if _, err := tx.Exec(m); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+const waitingChargesGrouped = `SELECT w.account_id, w.principal_id, w.key_id, COALESCE(NULLIF(t.payer_id,''), w.account_id), w.micros
+	FROM waiting_sums w LEFT JOIN triple_verdicts t
+	ON t.account_id=w.account_id AND t.principal_id=w.principal_id AND t.key_id=w.key_id`
 
 const usageWindowsTakenIndex = `CREATE INDEX IF NOT EXISTS usage_windows_taken_since ON usage_windows(taken_at)`
 
@@ -998,6 +1052,9 @@ func (s *SQLiteStore) Migrate() error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addTakenColumns(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := s.addWaitingSums(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addEntryColumns(); err != nil {
@@ -2086,11 +2143,21 @@ func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEnt
 	return s.scanPendingOutbox(rows)
 }
 
-const pendingOutboxAccountsQuery = `SELECT account_id, COALESCE(MIN(CASE WHEN window_start>=? THEN window_start END),0), MIN(window_start)<?
-	FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND next_try_at<=? AND account_id != '' GROUP BY account_id`
+// It looks each account up in the index, and never at all of its minutes.
+const pendingOutboxAccountsQuery = `WITH RECURSIVE a(id) AS (
+	SELECT MIN(account_id) FROM account_outbox INDEXED BY account_outbox_due WHERE sent_at=0 AND never_resend=0 AND account_id>''
+	UNION ALL
+	SELECT (SELECT MIN(o.account_id) FROM account_outbox AS o INDEXED BY account_outbox_due
+		WHERE o.sent_at=0 AND o.never_resend=0 AND o.account_id>a.id) FROM a WHERE a.id IS NOT NULL)
+	SELECT a.id,
+	COALESCE((SELECT o.window_start FROM account_outbox AS o INDEXED BY account_outbox_due
+		WHERE o.sent_at=0 AND o.never_resend=0 AND o.account_id=a.id AND o.window_start>=?1 AND o.next_try_at<=?2 ORDER BY o.window_start LIMIT 1),0),
+	EXISTS(SELECT 1 FROM account_outbox AS o INDEXED BY account_outbox_due
+		WHERE o.sent_at=0 AND o.never_resend=0 AND o.account_id=a.id AND o.window_start<?1 AND o.next_try_at<=?2)
+	FROM a WHERE a.id IS NOT NULL`
 
 func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context, taken, now int64) ([]AccountBacklog, error) {
-	rows, err := s.query(ctx, pendingOutboxAccountsQuery, taken, taken, now)
+	rows, err := s.query(ctx, pendingOutboxAccountsQuery, taken, now)
 	if err != nil {
 		return nil, err
 	}
@@ -2101,7 +2168,9 @@ func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context, taken, now int6
 		if err := rows.Scan(&backlog.AccountID, &backlog.Oldest, &backlog.TooOld); err != nil {
 			return nil, err
 		}
-		out = append(out, backlog)
+		if backlog.Oldest > 0 || backlog.TooOld {
+			out = append(out, backlog)
+		}
 	}
 	return out, rows.Err()
 }
@@ -2117,9 +2186,13 @@ func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID str
 	return s.scanPendingOutbox(rows)
 }
 
+const waitingChargesTold = `SELECT COUNT(DISTINCT account_id), COALESCE(SUM(minutes),0),
+	COALESCE((SELECT MIN(window_start) FROM account_outbox INDEXED BY account_outbox_oldest
+		WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''),0)
+	FROM waiting_sums WHERE account_id!=''`
+
 func (s *SQLiteStore) PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error) {
-	rows, err := s.query(ctx, `SELECT COUNT(DISTINCT account_id), COUNT(*), COALESCE(MIN(window_start),0)
-		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id != ''`)
+	rows, err := s.query(ctx, waitingChargesTold)
 	if err != nil {
 		return WaitingCharges{}, err
 	}
@@ -2380,7 +2453,8 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 				sentAt = 0
 			}
 			s.queries.Add(1)
-			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=?, never_resend=? WHERE seq=?`,
+			// The items of a settled row are kept with their minute as well.
+			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=?1, never_resend=?2, items_json=CASE WHEN ?2 THEN items_json ELSE '[]' END WHERE seq=?3`,
 				sentAt, m.anyRefused, res.Seq); err != nil {
 				return err
 			}

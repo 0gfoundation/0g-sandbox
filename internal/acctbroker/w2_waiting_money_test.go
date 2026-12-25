@@ -385,9 +385,7 @@ func TestW2WaitingRowsOfTheVersionBeforeCountAfterTheMigration(t *testing.T) {
 	if err := store.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.Exec(`DROP INDEX IF EXISTS account_outbox_wait_sums`); err != nil {
-		t.Fatal(err)
-	}
+	forgetWaitingSums(t, store)
 	dropped := false
 	for _, column := range []string{"principal_id", "key_id", "micros"} {
 		if _, err := store.db.Exec(fmt.Sprintf(`ALTER TABLE account_outbox DROP COLUMN %s`, column)); err != nil {
@@ -438,42 +436,6 @@ func TestW2WaitingRowsOfTheVersionBeforeCountAfterTheMigration(t *testing.T) {
 		t.Fatalf("the row was not filled from its items: principal=%q key=%q micros=%d", pr, keyCol, microsCol)
 	}
 	store.Close()
-}
-
-func TestW2TheWaitingSumRunsOnItsOwnIndexAndTheStoreKnowsIt(t *testing.T) {
-	f := newUsageFixture(t)
-	rows, err := f.store.db.Query(`SELECT name FROM sqlite_master WHERE type='index' AND name='account_outbox_wait_sums'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !rows.Next() {
-		rows.Close()
-		t.Fatal("there is no index account_outbox_wait_sums over the rows that wait")
-	}
-	rows.Close()
-	groups, err := f.store.WaitingChargesByTriple(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(groups) != 0 {
-		t.Fatalf("an empty table groups to %d charges, want none", len(groups))
-	}
-	steps := p2Plan(t, f, waitingChargesGrouped)
-	covered := false
-	for _, step := range steps {
-		if strings.Contains(step, "account_outbox_wait_sums") && strings.Contains(step, "COVERING INDEX") {
-			covered = true
-		}
-		if strings.Contains(step, "items_json") {
-			t.Errorf("the sum reads items_json: %s", step)
-		}
-		if strings.Contains(step, "SCAN account_outbox AS o") && !strings.Contains(step, "COVERING") {
-			t.Errorf("the sum reads the table itself: %s", step)
-		}
-	}
-	if !covered {
-		t.Errorf("the sum does not run on its covering index: %v", steps)
-	}
 }
 
 func w2LoadFixture(t *testing.T, withBacklog bool) *usageFixture {
