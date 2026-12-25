@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -268,8 +269,8 @@ func TestTheDatabaseBelongsToOneKindOfAccountService(t *testing.T) {
 	t.Run("a kind the broker does not know ends the start", func(t *testing.T) {
 		db := kindStoreWith(t, "strange.db", "cheese", "")
 		_, err := startBrokerOfKind(t, db, "https://account.example", "")
-		if err == nil {
-			t.Fatal("a start went on with a kind nobody knows")
+		if err == nil || !strings.Contains(err.Error(), `"cheese"`) {
+			t.Fatalf("a kind nobody knows ended the start with %v, want the word itself", err)
 		}
 		wantStoreClosed(t, db)
 	})
