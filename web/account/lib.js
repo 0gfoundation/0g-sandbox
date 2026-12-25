@@ -273,8 +273,10 @@ export function notServed(reason, resetsAt) {
 
 export const PAID_BY_LINE = 'Paid by another 0G account';
 
+export const LEFT_HIDDEN_FROM_MEMBER = "Only the account's owner sees what is left";
+
 export function leftToSpend(micros, sponsored) {
-  if (micros === null || micros === undefined) return sponsored === true ? 'Paid by another account' : 'No limit set';
+  if (micros === null || micros === undefined) return sponsored === true ? 'Paid by another account' : LEFT_HIDDEN_FROM_MEMBER;
   return sumMoney(micros);
 }
 

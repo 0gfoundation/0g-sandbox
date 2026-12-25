@@ -64,17 +64,17 @@ func TestAccountSaysWhoPaysAndWhatIsLeft(t *testing.T) {
 			},
 			missing: []string{"Left:"},
 		},
-		"an account that pays for itself with no limit": {
+		"an account that pays for itself whose money is not shown to this key": {
 			answer: `{"account_id":"acc-1","principal_id":"pr-1","key_address":"` + wallet + `","sponsored":false,"resets_at":0,"left_micros":null,` +
 				`"running_hourly_micros":0,"spent":{"today_micros":0,"month_micros":0},"sandboxes":[]}`,
-			has:     []string{"Left: no limit set", "Wallet: " + wallet},
-			missing: []string{"Goes on by itself", "another 0G account"},
+			has:     []string{"Left: Only the account's owner sees what is left", "Wallet: " + wallet},
+			missing: []string{"Goes on by itself", "another 0G account", "no limit"},
 		},
 		"an older broker": {
 			answer: `{"account_id":"acc-1","principal_id":"pr-1","serve":true,"reason":"","left_micros":5000000,"running_hourly_micros":82860,` +
 				`"spent":{"today_micros":421870,"month_micros":12406310},"sandboxes":[{"id":"sbx-1","state":"started"}]}`,
 			has:     []string{"Left: $5.0000", "Running: $0.0829 per hour", "Open sandboxes: 1"},
-			missing: []string{"Wallet:", "Paid by:", "Goes on by itself", "no limit set"},
+			missing: []string{"Wallet:", "Paid by:", "Goes on by itself", "no limit"},
 		},
 	} {
 		url, _ := aServer(t, aBrokerSays, http.StatusOK, tc.answer)
@@ -103,10 +103,10 @@ func TestAccountOnBehalfKeepsItsLinesWithTheNewLeftRule(t *testing.T) {
 		has     []string
 		missing []string
 	}{
-		"no limit set": {
+		"money not shown to this key": {
 			answer:  `{"serve":true,"reason":"","left_micros":null}`,
-			has:     []string{"May run sandboxes: yes\nLeft: no limit set\n"},
-			missing: []string{"Wallet:", "Paid by:", "Goes on by itself"},
+			has:     []string{"May run sandboxes: yes\n"},
+			missing: []string{"Left:", "no limit", "Wallet:", "Paid by:", "Goes on by itself"},
 		},
 		"another account pays": {
 			answer:  `{"serve":false,"reason":"sponsor_cap","left_micros":5000000,"sponsored":true}`,
