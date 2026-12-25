@@ -202,13 +202,25 @@ func TestP4AFailedPayerDoesNotHoldTheCursorAndIsTriedByTheNextPass(t *testing.T)
 }
 
 func TestP4TheFeedReadsTheOpenPayersOncePerAnswer(t *testing.T) {
-	f, _ := p4Fixture(t, AccountEvent{AccountID: "acc-1", Type: "verdict"})
+	events := make([]AccountEvent, 1000)
+	ev := AccountEvent{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Type: "verdict"}
+	for i := range events {
+		events[i] = ev
+	}
+	f, c := p4Fixture(t, events...)
+	p1Wallet(t, f, "ord-1", "0xwallet-a")
 	before := f.store.queries.Load()
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	after := f.store.queries.Load()
 	if after-before > 20 {
-		t.Fatalf("one answer read the store %d times, want one read of the open payers", after-before)
+		t.Fatalf("one answer of 1000 events read the store %d times, want one read of the open payers", after-before)
+	}
+	if len(c.lookups) != 1 {
+		t.Fatalf("1000 events for one payer made %d lookups, want 1 per named payer", len(c.lookups))
+	}
+	if calls := len(c.verdictKeys()) + len(c.lookups); calls != 1 {
+		t.Fatalf("1000 events for one payer read it %d times, want once", calls)
 	}
 }
