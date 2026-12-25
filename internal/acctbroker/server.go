@@ -292,6 +292,7 @@ type Broker struct {
 	PassDeadline        time.Duration
 	MaxItemAge          int64 // seconds the account service takes a usage item for
 	AccountStaleSecs    int64 // seconds a stored verdict is believed for
+	IdentityMaxAgeSecs  int64 // seconds a verified identity still counts when no current one can be brought
 	UsageKeepDays       int
 	Now                 func() time.Time
 	Key                 *ecdsa.PrivateKey

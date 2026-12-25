@@ -113,6 +113,11 @@ type knownOutage struct {
 	srv      *httptest.Server
 	pin      string
 	url      string
+	prov2     *fakeProviderServer
+	prov2Srv  *httptest.Server
+	prov2Key  *ecdsa.PrivateKey
+	pin2      string
+	url2      string
 	provKey  *ecdsa.PrivateKey
 	userKey  *ecdsa.PrivateKey
 	userAddr string
@@ -178,7 +183,8 @@ func newKnownOutage(t *testing.T) *knownOutage {
 		Now:           f.clk.Now,
 		userNonces:    newTestNonceStore(),
 		orderIDs:      func() string { return fmt.Sprintf("ord-%d", orderSeq.Add(1)) },
-		resolverLease: f.lease}
+		resolverLease: f.lease,
+		IdentityMaxAgeSecs: 86400}
 	br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	gw := NewGateway(brokerKey, "broker-1", true)
 	gw.SetPinSource(br.PinsFor)
@@ -192,6 +198,70 @@ func newKnownOutage(t *testing.T) *knownOutage {
 
 func otherOwnerAddr() common.Address {
 	return crypto.PubkeyToAddress(otherOwnerKey().PublicKey)
+}
+
+func (f *knownOutage) newKey() (*ecdsa.PrivateKey, error) {
+	return crypto.GenerateKey()
+}
+
+func (f *knownOutage) signerOf(key *ecdsa.PrivateKey) common.Address {
+	return crypto.PubkeyToAddress(key.PublicKey)
+}
+
+func (f *knownOutage) provSigner() common.Address {
+	return f.signerOf(f.provKey)
+}
+
+func (f *knownOutage) addSecondApp(t *testing.T) {
+	f.t.Helper()
+	providerSideResolver, err := appauth.NewStaticResolver("broker-1=" + f.br.SignerAddress.Hex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov2 := &fakeProviderServer{appID: "prov-2", rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}
+	prov2.snapshots.Store(defaultProviderSnapshots)
+	unstarted := httptest.NewUnstartedServer(testProviderHandler(prov2, providerSideResolver, newTestNonceStore(), t))
+	unstarted.StartTLS()
+	t.Cleanup(unstarted.Close)
+	prov2Key, _ := crypto.GenerateKey()
+	f.prov2 = prov2
+	f.prov2Key = prov2Key
+	f.prov2Srv = unstarted
+	f.pin2 = pinOf(t, unstarted.Certificate())
+	f.url2 = localhostURL(unstarted)
+	f.res.set("prov-2", scriptIdentity{signer: f.signerOf(prov2Key), pins: []string{f.pin2}, expires: f.clk.Now().Add(time.Hour)})
+	now := f.br.Now().Unix()
+	l := &Listing{AppID: "prov-2", URL: f.url2,
+		Owner:         strings.ToLower(otherOwnerAddr().Hex()),
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 3600,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}
+	if err := f.store.UpsertListing(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	letIn(t, f.store, "prov-2", strings.ToLower(otherOwnerAddr().Hex()), now-1)
+	o := openOrder("ord-2", "prov-2", "sbx-2", "acc-1", "pr-1", f.userAddr)
+	o.OpenedAt = f.br.Now().Add(-2 * time.Hour).Unix()
+	o.CreatedAt = o.OpenedAt
+	o.UpdatedAt = o.OpenedAt
+	if err := f.store.CreateOrder(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *knownOutage) warmSecond(t *testing.T) {
+	f.t.Helper()
+	if code := f.postReportSecond(f.br.Now().Unix()/60*60-60, false); code != http.StatusOK {
+		t.Fatalf("warm report of the second app: %d", code)
+	}
+}
+
+func (f *knownOutage) postReportSecond(windowStart int64, closed bool) int {
+	f.t.Helper()
+	return f.postReportFrom("prov-2", "ord-2", f.prov2Key, windowStart, closed)
 }
 
 func (f *knownOutage) addListingAndOrder() {
@@ -248,7 +318,8 @@ func (f *knownOutage) reopen() {
 		Now:           f.clk.Now,
 		userNonces:    newTestNonceStore(),
 		orderIDs:      old.orderIDs,
-		resolverLease: f.lease}
+		resolverLease: f.lease,
+		IdentityMaxAgeSecs: old.IdentityMaxAgeSecs}
 	f.br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	gw := NewGateway(f.br.Key, f.br.AppID, true)
 	gw.SetPinSource(f.br.PinsFor)
@@ -258,11 +329,20 @@ func (f *knownOutage) reopen() {
 
 func (f *knownOutage) postReport(windowStart int64, closed bool) int {
 	f.t.Helper()
-	f.clk.Step(time.Minute)
-	item := map[string]any{"sandbox_id": "sbx-1", "order_id": "ord-1", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
+	return f.postReportAs(windowStart, closed, f.provKey)
+}
+
+func (f *knownOutage) postReportAs(windowStart int64, closed bool, key *ecdsa.PrivateKey) int {
+	f.t.Helper()
+	return f.postReportFrom("prov-1", "ord-1", key, windowStart, closed)
+}
+
+func (f *knownOutage) postReportFrom(appID, orderID string, key *ecdsa.PrivateKey, windowStart int64, closed bool) int {
+	f.t.Helper()
+	item := map[string]any{"sandbox_id": "sbx-" + strings.TrimPrefix(orderID, "ord-"), "order_id": orderID, "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
 		"run_secs": 60, "present": true, "closed": closed}
 	body, _ := json.Marshal(map[string]any{"window_start": windowStart, "window_end": windowStart + 60, "items": []any{item}})
-	headers, err := appauth.SignWithNonce(f.provKey, "prov-1", "broker-1", http.MethodPost, "/v1/usage", body, nil, f.clk.Now(), fmt.Sprintf("%032x", f.nonceSeqAfter()))
+	headers, err := appauth.SignWithNonce(key, appID, "broker-1", http.MethodPost, "/v1/usage", body, nil, f.clk.Now(), fmt.Sprintf("%032x", f.nonceSeqAfter()))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -275,6 +355,9 @@ func (f *knownOutage) postReport(windowStart int64, closed bool) int {
 	}
 	rec := httptest.NewRecorder()
 	f.br.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		f.t.Logf("report answer %d: %s", rec.Code, rec.Body.String())
+	}
 	return rec.Code
 }
 

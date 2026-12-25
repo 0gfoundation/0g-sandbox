@@ -1,6 +1,11 @@
 package acctbroker
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
+
+var knownWaitLimit = 2 * time.Second
 
 // forgetAppIdentity drops what the broker remembers in memory about an app
 // that a definite word said is not verified: whoever finds that word, a
