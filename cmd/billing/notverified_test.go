@@ -96,9 +96,9 @@ func TestCurrentMarksOnlyWordAboutTheApp(t *testing.T) {
 		{"nodes disagree about the signer", func(t *testing.T) (*attestorIdentity, *miniredis.Miniredis) {
 			return currentIdentityFor(t, &instanceStub{epoch: 100, owner: common.HexToAddress(currentOwnerHex)}, "",
 				serveCurrentFakeTapp(t, &currentFakeTapp{resp: currentResponse(func(r *tapp_service.ResolveAppIdentityResponse) {
-					second := *r.Nodes[0]
-					second.AppSigner = "0x5555555555555555555555555555555555555555"
-					r.Nodes = append(r.Nodes, &second)
+					r.Nodes = append(r.Nodes, &tapp_service.ResolvedAppNodeIdentity{
+						NodeSigner: "0x3333333333333333333333333333333333333333", AppSigner: "0x5555555555555555555555555555555555555555",
+						TlsSpkiSha256: r.Nodes[0].TlsSpkiSha256, CheckedAt: r.Nodes[0].CheckedAt, ExpiresAt: r.Nodes[0].ExpiresAt, ImageEnv: "prod"})
 				})}))
 		}, true},
 		{"registration instance other than the live one", func(t *testing.T) (*attestorIdentity, *miniredis.Miniredis) {
