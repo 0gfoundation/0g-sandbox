@@ -43,12 +43,9 @@ type knownIdentity struct {
 type identityBook struct {
 	mu        sync.Mutex
 	apps      map[string]knownIdentity
-	gone      map[string]bool
-	gen       map[string]uint64
 	lastWrite map[string]time.Time
 	failed    map[string]time.Time
 	failedErr map[string]error
-	loaded    bool
 	dbLogged  bool
 }
 
@@ -68,8 +65,8 @@ func (b *Broker) identityBook() *identityBook {
 
 func (b *Broker) loadIdentityBook() *identityBook {
 	book := &identityBook{
-		apps: map[string]knownIdentity{}, gone: map[string]bool{}, gen: map[string]uint64{},
-		lastWrite: map[string]time.Time{}, failed: map[string]time.Time{}, failedErr: map[string]error{},
+		apps: map[string]knownIdentity{}, lastWrite: map[string]time.Time{},
+		failed: map[string]time.Time{}, failedErr: map[string]error{},
 	}
 	st, ok := b.Store.(appIdentityStore)
 	if !ok {
@@ -93,17 +90,13 @@ func (b *Broker) loadIdentityBook() *identityBook {
 }
 
 func (book *identityBook) logDBOnce(err error) {
+	book.mu.Lock()
+	defer book.mu.Unlock()
 	if book.dbLogged {
 		return
 	}
 	book.dbLogged = true
 	zap.L().Warn("the identity table could not be read or written", zap.Error(err))
-}
-
-func (book *identityBook) generationOf(appID string) uint64 {
-	book.mu.Lock()
-	defer book.mu.Unlock()
-	return book.gen[appID]
 }
 
 func (book *identityBook) markFailed(appID string, err error, at time.Time) {
@@ -126,20 +119,15 @@ func (book *identityBook) lastFailedErr(appID string) error {
 }
 
 // rememberIdentity writes down what a lookup verified, at the moment that
-// lookup ended, whoever asked for it or not. A lookup that began before a
-// not-verified word about the app brought nothing, so nothing of it is written.
-func (b *Broker) rememberIdentity(appID string, entry resolvedApp, gen uint64) {
+// lookup ended, whoever asked for it or not. A lookup that a not-verified word
+// withdrew brings nothing of the app back, so nothing of it is written.
+func (b *Broker) rememberIdentity(appID string, entry resolvedApp) {
 	now := b.Now()
 	book := b.identityBook()
 	book.mu.Lock()
-	if gen != book.gen[appID] {
-		book.mu.Unlock()
-		return
-	}
 	old, had := book.apps[appID]
 	pins := append([]string(nil), entry.tlsPins...)
 	book.apps[appID] = knownIdentity{signer: entry.signer, pins: pins, verifiedAt: now}
-	delete(book.gone, appID)
 	write := !had || old.signer != entry.signer || !samePins(old.pins, pins) ||
 		now.Sub(book.lastWrite[appID]) >= knownStoreEvery
 	if write {
@@ -175,19 +163,21 @@ func samePins(a, b []string) bool {
 // forgetAppIdentity drops what the broker remembers about an app that a
 // definite word said is not verified: whoever finds that word, a lookup, the
 // code reader or the registry, forgets the app's identity at once, in memory
-// and in the database, and nothing a lookup began before it can bring back.
+// and in the database. Nothing a lookup began before the word wrote down is
+// kept, and a lookup that began after it is not touched, so whoever asks next
+// asks anew.
 func (b *Broker) forgetAppIdentity(appID string) {
 	b.resolverMu.Lock()
 	if b.resolverCache != nil {
 		delete(b.resolverCache, appID)
 	}
+	if call, running := b.resolverCalls[appID]; running {
+		call.void = true
+	}
 	b.resolverMu.Unlock()
 	book := b.identityBook()
 	book.mu.Lock()
-	book.gone[appID] = true
 	delete(book.apps, appID)
-	delete(book.failed, appID)
-	book.gen[appID]++
 	book.mu.Unlock()
 	st, ok := b.Store.(appIdentityStore)
 	if !ok {
@@ -202,8 +192,9 @@ func (b *Broker) forgetAppIdentity(appID string) {
 
 // knownApp answers with the app's current identity when there is one, else with
 // the one that was verified last while its day lasts. A caller with such an
-// identity waits at most knownWaitLimit for a lookup; the lookup goes on by
-// itself and what it brings counts.
+// identity waits at most knownWaitLimit for a lookup and the lookup goes on by
+// itself; with none it waits as resolveApp does, and only a lookup that failed
+// within the last knownRetryEvery is not begun again.
 func (b *Broker) knownApp(ctx context.Context, appID string) (*resolvedApp, error) {
 	maxAge := b.identityMaxAge()
 	if maxAge <= 0 {
@@ -228,52 +219,49 @@ func (b *Broker) knownApp(ctx context.Context, appID string) (*resolvedApp, erro
 		rc := cached
 		return &rc, nil
 	}
-	b.resolverMu.Unlock()
-
-	book.mu.Lock()
-	last, hasLast := book.apps[appID]
-	gone := book.gone[appID]
-	book.mu.Unlock()
-	if hasLast {
-		dayOver := now.Sub(last.verifiedAt) >= maxAge
-		return b.serveKnown(appID, last, maxAge, gone && !dayOver, dayOver)
+	fresh := book.memoryIsFresh(appID, maxAge, now)
+	if fresh {
+		b.resolverMu.Unlock()
+		return b.serveKnown(appID, now)
 	}
-	if gone {
-		return nil, fmt.Errorf("%w: the broker was told this app is not verified", ErrAppNotVerified)
-	}
-	if running {
-		return b.waitResolveCall(appID, call, resolveWaitLimit)
-	}
-	if book.coolingDown(appID, now) {
-		if err := book.lastFailedErr(appID); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %s", errLookupTimedOut, appID)
-	}
-	b.resolverMu.Lock()
-	call = b.startResolveLookupLocked(appID)
-	b.resolverMu.Unlock()
-	return b.waitResolveCall(appID, call, resolveWaitLimit)
-}
-
-func (b *Broker) serveKnown(appID string, last knownIdentity, maxAge time.Duration, gone, dayOver bool) (*resolvedApp, error) {
-	now := b.Now()
-	served := resolvedApp{signer: last.signer, tlsPins: last.pins, expiresAt: last.verifiedAt.Add(maxAge)}
-	limit := knownWaitLimit
-	b.resolverMu.Lock()
-	call, running := b.resolverCalls[appID]
-	if !running && !b.identityBook().coolingDown(appID, now) {
+	if !running && !book.coolingDown(appID, now) {
 		call = b.startResolveLookupLocked(appID)
 		running = true
 	}
 	b.resolverMu.Unlock()
 	if !running {
-		if gone {
-			return nil, fmt.Errorf("%w: the broker was told this app is not verified", ErrAppNotVerified)
+		if err := book.lastFailedErr(appID); err != nil {
+			return nil, err
 		}
+		return nil, fmt.Errorf("%w: %s", errLookupTimedOut, appID)
+	}
+	return b.waitResolveCall(appID, call, resolveWaitLimit)
+}
+
+func (book *identityBook) memoryIsFresh(appID string, maxAge time.Duration, now time.Time) bool {
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	last, ok := book.apps[appID]
+	return ok && now.Sub(last.verifiedAt) < maxAge
+}
+
+func (b *Broker) serveKnown(appID string, now time.Time) (*resolvedApp, error) {
+	book := b.identityBook()
+	book.mu.Lock()
+	last, _ := book.apps[appID]
+	book.mu.Unlock()
+	served := resolvedApp{signer: last.signer, tlsPins: last.pins, expiresAt: last.verifiedAt.Add(b.identityMaxAge())}
+	b.resolverMu.Lock()
+	call, running := b.resolverCalls[appID]
+	if !running && !book.coolingDown(appID, now) {
+		call = b.startResolveLookupLocked(appID)
+		running = true
+	}
+	b.resolverMu.Unlock()
+	if !running {
 		return &served, nil
 	}
-	timer := time.NewTimer(limit)
+	timer := time.NewTimer(knownWaitLimit)
 	defer timer.Stop()
 	select {
 	case <-call.done:
@@ -281,17 +269,11 @@ func (b *Broker) serveKnown(appID string, last knownIdentity, maxAge time.Durati
 			if notVerifiedWord(call.err) {
 				return nil, call.err
 			}
-			if gone {
-				return nil, fmt.Errorf("%w: the broker was told this app is not verified", ErrAppNotVerified)
-			}
 			return &served, nil
 		}
 		res := call.resolved
 		return &res, nil
 	case <-timer.C:
-		if gone {
-			return nil, fmt.Errorf("%w: the broker was told this app is not verified", ErrAppNotVerified)
-		}
 		return &served, nil
 	}
 }

@@ -52,7 +52,6 @@ func (b *Broker) resolveAnew(appID string) (*resolvedApp, error) {
 func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 	call := &resolveCall{done: make(chan struct{})}
 	b.resolverCalls[appID] = call
-	gen := b.identityBook().generationOf(appID)
 	go func() {
 		lookupCtx, cancel := context.WithTimeout(context.Background(), resolveLookupLimit)
 		defer cancel()
@@ -73,9 +72,13 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 			}
 		}
 		b.resolverMu.Lock()
-		if err == nil && b.identityBook().generationOf(appID) == gen {
+		withdrawn := call.void
+		if withdrawn && err == nil {
+			err = fmt.Errorf("%w: the app was withdrawn while it was looked up", ErrAppNotVerified)
+		}
+		if err == nil {
 			b.resolverCache[appID] = entry
-		} else if notVerifiedWord(err) || (err == nil && b.identityBook().generationOf(appID) != gen) {
+		} else if notVerifiedWord(err) {
 			delete(b.resolverCache, appID)
 		}
 		delete(b.resolverCalls, appID)
@@ -84,10 +87,10 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 		b.resolverMu.Unlock()
 		close(call.done)
 		if err == nil {
-			b.rememberIdentity(appID, entry, gen)
-		} else if notVerifiedWord(err) {
+			b.rememberIdentity(appID, entry)
+		} else if notVerifiedWord(err) && !withdrawn {
 			b.forgetAppIdentity(appID)
-		} else {
+		} else if !notVerifiedWord(err) {
 			b.identityBook().markFailed(appID, err, b.Now())
 		}
 	}()

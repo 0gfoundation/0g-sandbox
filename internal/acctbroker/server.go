@@ -241,6 +241,7 @@ type resolveCall struct {
 	done     chan struct{}
 	err      error
 	resolved resolvedApp
+	void     bool
 }
 
 var (
@@ -300,8 +301,8 @@ type Broker struct {
 	MaxItemAge          int64 // seconds the account service takes a usage item for
 	AccountStaleSecs    int64 // seconds a stored verdict is believed for
 	IdentityMaxAgeSecs  int64 // seconds a verified identity still counts when no current one can be brought
-	identity     *identityBook
-	identityOnce sync.Once
+	identity            *identityBook
+	identityOnce        sync.Once
 	UsageKeepDays       int
 	Now                 func() time.Time
 	Key                 *ecdsa.PrivateKey
