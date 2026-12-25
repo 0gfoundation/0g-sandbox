@@ -358,7 +358,6 @@ type waitKey struct{ kind, id string }
 
 type waitingSums struct {
 	ctx    context.Context
-	groups []WaitingCharge
 	loaded bool
 	byKey  map[waitKey]int64
 	err    error
@@ -374,50 +373,29 @@ func (b *Broker) waitingLoad(sums *waitingSums) {
 		sums.err = err
 		return
 	}
-	sums.groups = groups
+	byKey := make(map[waitKey]int64, len(groups)*4)
+	for i := range groups {
+		g := &groups[i]
+		byKey[waitKey{"payer", g.PayerID}] += g.Micros
+		byKey[waitKey{"account", g.AccountID}] += g.Micros
+		byKey[waitKey{"principal", g.PrincipalID}] += g.Micros
+		byKey[waitKey{"key", g.KeyID}] += g.Micros
+	}
+	sums.byKey = byKey
 }
 
 func (b *Broker) waitingOf(sums *waitingSums, kind, id string) int64 {
 	if id == "" || sums == nil {
 		return 0
 	}
-	if !sums.loaded {
-		b.waitingLoad(sums)
-	}
+	b.waitingLoad(sums)
 	if sums.err != nil {
 		return 0
 	}
-	if sums.byKey == nil {
-		sums.byKey = map[waitKey]int64{}
+	if kind == "sponsorship" {
+		kind = "account"
 	}
-	k := waitKey{kind, id}
-	if v, ok := sums.byKey[k]; ok {
-		return v
-	}
-	total := int64(0)
-	for i := range sums.groups {
-		g := &sums.groups[i]
-		switch kind {
-		case "payer":
-			if g.PayerID == id {
-				total += g.Micros
-			}
-		case "sponsorship", "account":
-			if g.AccountID == id {
-				total += g.Micros
-			}
-		case "principal":
-			if g.PrincipalID == id {
-				total += g.Micros
-			}
-		case "key":
-			if g.KeyID == id {
-				total += g.Micros
-			}
-		}
-	}
-	sums.byKey[k] = total
-	return total
+	return sums.byKey[waitKey{kind, id}]
 }
 
 func waitingScopeID(kind, scopeID, payerID, accountID string) string {
