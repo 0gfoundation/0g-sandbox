@@ -59,6 +59,24 @@ func (r *refreshBackoff) record(k tripleKey, failed bool, now time.Time) {
 	r.next[k] = now.Add(d)
 }
 
+// onePerTriple keeps the order of the payers. An order from before the wallets
+// were written down has none; another one of the same payer lends it its own.
+func onePerTriple(payers []payer) []payer {
+	at := make(map[tripleKey]int, len(payers))
+	out := make([]payer, 0, len(payers))
+	for _, p := range payers {
+		k := tripleKey{p.account, p.principal, p.key}
+		i, seen := at[k]
+		if !seen {
+			at[k] = len(out)
+			out = append(out, p)
+		} else if out[i].address == "" {
+			out[i].address = p.address
+		}
+	}
+	return out
+}
+
 func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	now := b.Now()
 	cutoff := now.Add(-refreshOrderMinAge).Unix()
@@ -68,38 +86,21 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	}
 	oldestAge := int64(0)
 	var oldest time.Time
+	payers = onePerTriple(payers)
 	due := make([]payer, 0, len(payers))
-	chosen := map[tripleKey]payer{}
 	for _, p := range payers {
-		k := tripleKey{p.account, p.principal, p.key}
-		if prev, seen := chosen[k]; !seen || (prev.address == "" && p.address != "") {
-			chosen[k] = p
-		}
-	}
-	if len(chosen) != len(due) {
-		due = due[:0]
-	}
-	due = make([]payer, 0, len(chosen))
-	unique := 0
-	for _, p := range payers {
-		k := tripleKey{p.account, p.principal, p.key}
-		if chosen[k] != p {
-			continue
-		}
-		unique++
 		if oldest.IsZero() || p.refreshedAt < oldest.Unix() {
 			oldest = time.Unix(p.refreshedAt, 0)
 		}
-		if !b.refreshBackoff.due(k, now) {
-			continue
+		if b.refreshBackoff.due(tripleKey{p.account, p.principal, p.key}, now) {
+			due = append(due, p)
 		}
-		due = append(due, p)
 	}
 	if !oldest.IsZero() {
 		oldestAge = int64(now.Sub(oldest).Seconds())
 	}
-	batchSize := unique/5 + int(b.refreshDeficit.Load())
-	if unique%5 > 0 {
+	batchSize := len(payers)/5 + int(b.refreshDeficit.Load())
+	if len(payers)%5 > 0 {
 		batchSize++
 	}
 	if batchSize < refreshMinBatch {
@@ -169,8 +170,8 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	if next < 0 {
 		next = 0
 	}
-	if next > int64(len(chosen)) {
-		next = int64(len(chosen))
+	if next > int64(len(payers)) {
+		next = int64(len(payers))
 	}
 	b.refreshDeficit.Store(next)
 	return nil

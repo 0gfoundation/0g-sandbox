@@ -167,20 +167,14 @@ func (b *Broker) namedOpenPayers(ctx context.Context, events []AccountEvent) ([]
 	if err != nil {
 		return nil, err
 	}
-	named := map[tripleKey]payer{}
-	for _, ev := range events {
-		for _, p := range payers {
+	out := []payer{}
+	for _, p := range onePerTriple(payers) {
+		for _, ev := range events {
 			if eventNamesPayer(ev, p) {
-				k := tripleKey{p.account, p.principal, p.key}
-				if prev, seen := named[k]; !seen || (prev.address == "" && p.address != "") {
-					named[k] = p
-				}
+				out = append(out, p)
+				break
 			}
 		}
-	}
-	out := make([]payer, 0, len(named))
-	for _, p := range named {
-		out = append(out, p)
 	}
 	return out, nil
 }
