@@ -450,6 +450,7 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 		entry := batch[i]
 		answered := true
 		chargeable := false
+		waiting := false
 		refusedIDs := []string{}
 		refused := map[string]bool{}
 		for j := range entry.Items {
@@ -473,6 +474,11 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 				zap.L().Warn("account held a usage item",
 					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
 			case "rejected", "event_id_collision":
+				if reasonWaitsOverThere(oc.Reason) {
+					b.alertItemsWaiting(entry.AccountID, it.EventID, oc.Reason)
+					waiting = true
+					continue
+				}
 				kind := alert.KindAccountItemRejected
 				if oc.Outcome == "event_id_collision" {
 					kind = alert.KindAccountItemCollision
@@ -489,7 +495,7 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 				answered = false
 			}
 		}
-		if !answered {
+		if !answered || waiting {
 			continue
 		}
 		if !chargeable {
@@ -506,6 +512,38 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 }
 
 const heldAlertEveryAccount = time.Hour
+
+// reasonWaitsOverThere: the refusal names a setting or a clock of the account
+// service, not the item, so the item is sent again once that is right.
+func reasonWaitsOverThere(reason string) bool {
+	switch reason {
+	case "unknown_sku", "over_item_max", "in_future":
+		return true
+	}
+	return false
+}
+
+var itemsWaitingAlertEvery = time.Hour
+
+func (b *Broker) alertItemsWaiting(account, eventID, reason string) {
+	now := b.Now()
+	b.waitingAlertsMu.Lock()
+	if b.waitingAlerts == nil {
+		b.waitingAlerts = map[string]time.Time{}
+	}
+	last, seen := b.waitingAlerts[reason]
+	due := !seen || now.Sub(last) >= itemsWaitingAlertEvery
+	if due {
+		b.waitingAlerts[reason] = now
+	}
+	b.waitingAlertsMu.Unlock()
+	if !due {
+		return
+	}
+	b.alertWarn(alert.KindAccountItemsWaiting,
+		"the account service cannot take a usage item today; the minute waits and goes out again",
+		map[string]any{"reason": reason, "account": account, "event_id": eventID})
+}
 
 func (b *Broker) alertHeldOnce(account string) {
 	now := b.Now().Unix()
