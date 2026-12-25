@@ -83,6 +83,7 @@ services:
       APPROVED_CODE_FILE: /etc/broker/approved-code.json
       IDENTITY_MAX_AGE_SECS: "86400"
       GRANTEE_APPS: dna-app
+      IDENTITY_MAX_AGE_SECS: ${IDENTITY_MAX_AGE_SECS:-86400}
     volumes:
       - sock_broker:/run/tapp
       - broker_data:/data
