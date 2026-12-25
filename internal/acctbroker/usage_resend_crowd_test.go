@@ -41,3 +41,22 @@ func TestAMinuteIsKeptAsLongAsItMayBeAskedForAgain(t *testing.T) {
 		t.Fatalf("%d of 1 minutes are left (%v), %d s after it began; the item age is %d s and a day is on top", kept, err, now-ws, int64(age))
 	}
 }
+
+func TestAMinuteThatWasNeverChargedIsNoResend(t *testing.T) {
+	r := newResendFixture(t)
+	ws := r.br.Now().Unix() - 120
+	items := fmt.Sprintf(oneItemJSON, "sbx-new", ws, ws, ws+60, "sbx-new")
+	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
+		VALUES ('prov-1','sbx-new',?,'{}','{}',?,1,60,0,'[]')`, ws, items); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,never_resend)
+		VALUES ('prov-1','sbx-new',?,'acc-1',?,?,1)`, ws, items, ws); err != nil {
+		t.Fatal(err)
+	}
+	n, err := r.store.ResendUsage(context.Background(), ws-600)
+	if err != nil || n != 0 {
+		t.Fatalf("%d minutes wait again (%v); the service refused the whole of this one, it was never charged", n, err)
+	}
+}
