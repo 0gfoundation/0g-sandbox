@@ -259,3 +259,17 @@ func TestFailureTextsCarryNoAddressOrSignature(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAnswerOverTheBoundIsMalformed(t *testing.T) {
+	key := testKey(t)
+	srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		w.Write([]byte(strings.Repeat("x", 32)))
+	})
+	c := newTestClient(t, srv.URL, key)
+	c.maxAnswer = 16
+	var out []map[string]any
+	err := c.call(context.Background(), http.MethodGet, "/v1/anything", nil, nil, &out)
+	if !errors.Is(err, ErrMalformedAnswer) {
+		t.Fatalf("an over-bound answer came back as %v", err)
+	}
+}
