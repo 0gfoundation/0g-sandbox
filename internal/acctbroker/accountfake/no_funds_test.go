@@ -34,7 +34,7 @@ func TestAnAccountWithoutMoneyIsNotServed(t *testing.T) {
 	}
 
 	_, verdicts, err := c.ReportUsage(context.Background(), []acctbroker.UsageItemReport{{EventID: "e1", AccountID: "acc-1",
-		PrincipalID: "pr-1", KeyID: "0xk1", QuantityMicros: 1_000_000, RateMicros: 150, AmountMicros: 150}})
+		PrincipalID: "pr-1", KeyID: "0xk1", SKU: "cpu", QuantityMicros: 1_000_000, RateMicros: 150, AmountMicros: 150}})
 	if err != nil {
 		t.Fatal(err)
 	}

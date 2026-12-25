@@ -38,7 +38,7 @@ func newOutboxFixture(t *testing.T, failReports int) (*acctbroker.SQLiteStore, *
 	if err := os.WriteFile(fakePath, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	client, err := accountfake.Load(fakePath)
+	client, err := accountfake.LoadAt(fakePath, func() int64 { return 1800000000 })
 	if err != nil {
 		t.Fatal(err)
 	}

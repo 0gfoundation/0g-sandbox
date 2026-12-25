@@ -15,10 +15,10 @@ test('the page knows the payer: new helpers exist', async () => {
   assert.equal(L.PAID_BY_LINE, 'Paid by another 0G account');
 });
 
-test('Left to spend: no limit, and another account that pays', async () => {
+test('Left to spend: not shown to you, and another account that pays', async () => {
   const { leftToSpend } = await import('./lib.js');
-  assert.equal(leftToSpend(null, false), 'No limit set');
-  assert.equal(leftToSpend(undefined, false), 'No limit set');
+  assert.equal(leftToSpend(null, false), "Only the account's owner sees what is left");
+  assert.equal(leftToSpend(undefined, false), "Only the account's owner sees what is left");
   assert.equal(leftToSpend(null, true), 'Paid by another account');
   assert.equal(leftToSpend(4982350, false), '$4.98');
   assert.equal(leftToSpend(4982350, true), '$4.98');

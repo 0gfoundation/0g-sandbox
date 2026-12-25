@@ -94,10 +94,10 @@ func newOutboxFixtureLocal(t *testing.T) *k8OutboxFixture {
 	if err := store.Migrate(); err != nil {
 		t.Fatal(err)
 	}
-	client := accountfake.NewFrom(accountfake.File{
+	client := accountfake.NewFromAt(accountfake.File{
 		Keys:     map[string]accountfake.KeyEntry{"0xabc": {AccountID: "acc-1", PrincipalID: "pr-1", Products: []string{"sandbox"}}},
 		Balances: map[string]int64{"acc-1": 10000000},
-	})
+	}, func() int64 { return 1800000000 })
 	br := &acctbroker.Broker{Store: store,
 		AppID:      "broker-1",
 		Accounts:   client,

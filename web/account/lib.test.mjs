@@ -9,7 +9,7 @@ import {
   offersOf, sortOffers, filterOffers, regionsOf, pausedListings, sizeLine, imagesOf, cheapestOf,
   errorSentence, notServed, parsePorts, parseEnv, dialogCheck, dialogBody,
   clockSkew, brokerNow, walletByRdns, agoWords, adminAction, codeLine, otherAppsWords, stoppedLine, safeUrl,
-  cheapestThatTakes, sealedIsLocked, stoppedReasonWord, stopHint, orderedByLine,
+  cheapestThatTakes, sealedIsLocked, stoppedReasonWord, stopHint, orderedByLine, leftToSpend,
 } from './lib.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -429,4 +429,13 @@ test('a start that another word overtook says which', () => {
   const said = (error) => errorSentence({ status: 409, json: { error }, address: '0xAbC' });
   assert.equal(said('start_under_way'), 'It is being started already. Look again in a moment.');
   assert.equal(said('stopped_since'), 'It was stopped after you asked for the start, so it was not started. Start it again if you want it to run.');
+});
+
+test('leftToSpend: null is not shown to you, not "no limit"', () => {
+  assert.equal(leftToSpend(null, false), "Only the account's owner sees what is left");
+  assert.equal(leftToSpend(undefined, false), "Only the account's owner sees what is left");
+  assert.equal(leftToSpend(null, true), 'Paid by another account');
+  assert.equal(leftToSpend(0, false), sumMoney(0));
+  assert.equal(leftToSpend(123456, false), sumMoney(123456));
+  assert.equal(leftToSpend(123456, true), sumMoney(123456));
 });

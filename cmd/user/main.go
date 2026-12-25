@@ -659,6 +659,16 @@ func runCreate(args []string) {
 
 // ── account ──────────────────────────────────────────────────────────────────
 
+func leftToSpendWords(left *int64, sponsored bool) string {
+	if left == nil {
+		if sponsored {
+			return "Paid by another account"
+		}
+		return "Only the account's owner sees what is left"
+	}
+	return "$" + microsToDollars(*left)
+}
+
 func runAccount(args []string) {
 	fs := flag.NewFlagSet("account", flag.ExitOnError)
 	apiURL, tlsPin := addAPIFlags(fs)
@@ -708,10 +718,7 @@ func runAccount(args []string) {
 	if err := json.Unmarshal(respBody, &answer); err != nil {
 		fatalf("the broker's answer cannot be read: %v", err)
 	}
-	left := "no limit set"
-	if answer.Left != nil {
-		left = "$" + microsToDollars(*answer.Left)
-	}
+	left := leftToSpendWords(answer.Left, answer.Sponsored)
 	if *onBehalf != "" {
 		// All that an app learns about the key it orders for.
 		if answer.Serve {
@@ -719,7 +726,7 @@ func runAccount(args []string) {
 		} else {
 			fmt.Printf("May run sandboxes: no (%s)\n", answer.Reason)
 		}
-		if !answer.Sponsored {
+		if !answer.Sponsored && answer.Left != nil {
 			fmt.Printf("Left: %s\n", left)
 		}
 		return

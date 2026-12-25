@@ -213,7 +213,7 @@ func newWorld(t *testing.T) *world {
 	if err := os.WriteFile(fakePath, rawFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	accounts, err := accountfake.Load(fakePath)
+	accounts, err := accountfake.LoadAt(fakePath, func() int64 { return w.now.Unix() })
 	if err != nil {
 		t.Fatal(err)
 	}
