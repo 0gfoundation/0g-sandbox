@@ -3,6 +3,7 @@ package acctbroker
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,19 +50,30 @@ func firstOrderOfDay(f *userFixture) string {
 
 func TestTheUnreachableAlertNamesTheFirstStop(t *testing.T) {
 	f, _, clock := accFixture(t)
-	seedOrderOfADay := func(refreshed int64) {
-		o := openOrder("day-"+time.Unix(refreshed, 0).Format("150405"), "prov-1", "sbx-"+time.Unix(refreshed, 0).Format("150405"), "acc-1", "pr-1", f.addr)
+	seedOrderOfADay := func(account, principal, keyID string, refreshed int64) {
+		o := openOrder("day-"+account+"-"+time.Unix(refreshed, 0).Format("150405"), "prov-1", "sbx-"+account+"-"+time.Unix(refreshed, 0).Format("150405"), account, principal, keyID)
 		o.OpenedAt, o.CreatedAt, o.UpdatedAt = refreshed, refreshed, refreshed
 		if err := f.store.CreateOrder(context.Background(), o); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: f.addr,
+		if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: account, PrincipalID: principal, KeyID: keyID,
 			Serve: true, RefreshedAt: refreshed, WrittenAt: refreshed}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	seedOrderOfADay(accT0)
-	seedOrderOfADay(accT0 + 3600)
+	seedOrderOfADay("acc-1", "pr-1", f.addr, accT0)
+	first := "day-acc-1-" + time.Unix(accT0, 0).Format("150405")
+	seedOrderOfADay("acc-2", "pr-2", strings.ToLower(otherKey().Hex()), accT0+3600)
+	closed := openOrder("day-closed", "prov-1", "sbx-day-closed", "acc-1", "pr-1", f.addr)
+	closed.State = OrderClosed
+	closed.OpenedAt, closed.CreatedAt, closed.UpdatedAt, closed.ClosedAt = accT0-3600, accT0-3600, accT0-3600, accT0-3600
+	if err := f.store.CreateOrder(context.Background(), closed); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: f.addr,
+		Serve: false, RefreshedAt: accT0 - 3600, WrittenAt: accT0 - 3600}); err != nil {
+		t.Fatal(err)
+	}
 	expect := accT0 + f.br.accountStaleSecs()
 	rec := &recordingAlerter{}
 	f.br.SetAlerter(rec)
@@ -89,6 +101,9 @@ func TestTheUnreachableAlertNamesTheFirstStop(t *testing.T) {
 	details := told[0].details
 	if details["first_stop_at"] != expect {
 		t.Fatalf("the alert says the first stop is at %v, want %d; details %+v", details["first_stop_at"], expect, details)
+	}
+	if details["first_order"] != first {
+		t.Fatalf("the alert names %+v as the first sandbox to be stopped, want %s", details["first_order"], first)
 	}
 }
 
