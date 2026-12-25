@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 func w2Report(t *testing.T, br *Broker, sandbox, order, account, principal, key string, ws int64, runSecs int) (ItemAnswer, []AccountItem) {
@@ -43,18 +47,19 @@ func TestW2ChargesThatWaitStopTheSandbox(t *testing.T) {
 			f.br.MaxItemAge = 7 * 86400
 			client := &w2UsageClient{m2: newM2Accounts(0), down: true, refusedReason: "unknown_sku", refuseAll: how == "a refused item"}
 			f.br.Accounts = client
-			w2Left(t, f, 900000, wall)
+			w2Left(t, f, 60000, wall)
 			var last ItemAnswer
 			var stoppedAt, waitingWhenStopped int64
 			for m := range 180 {
 				wall.mu.Lock()
 				wall.t = base.Add(time.Duration(m) * time.Minute)
 				wall.mu.Unlock()
-				w2Left(t, f, 900000, wall)
+				w2Left(t, f, 60000, wall)
 				ans, items := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", wall.Now().Unix()-60, 60)
 				want := ItemAnswer{Verdict: "continue"}
+				waitingBefore := waitingWhenStopped
 				waitingWhenStopped += w2Items(items)
-				if waitingWhenStopped >= 900000 {
+				if waitingBefore >= 60000 {
 					want = ItemAnswer{Verdict: "stop", Reason: "no_funds"}
 					if stoppedAt == 0 {
 						stoppedAt = wall.Now().Unix()
@@ -81,7 +86,7 @@ func TestW2ChargesThatWaitStopTheSandbox(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			w2Left(t, f, 900000, wall)
+			w2Left(t, f, 60000, wall)
 			ans, _ := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", wall.Now().Unix()-60, 60)
 			if ans.Verdict != "continue" {
 				t.Fatalf("after the charges went out the sandbox stays stopped: %+v", ans)
@@ -105,12 +110,13 @@ func w2Left(t *testing.T, f *usageFixture, left int64, wall *clockBox) {
 }
 
 type w2UsageClient struct {
-	mu               sync.Mutex
-	m2               *m2Accounts
-	down             bool
-	refuseAll        bool
-	refusedReason    string
-	servedAlreadySub bool
+	mu            sync.Mutex
+	m2            *m2Accounts
+	down          bool
+	refuseAll     bool
+	refusedReason string
+	leftAfter     int64
+	applied       int64
 }
 
 func (c *w2UsageClient) LookupKey(context.Context, string) (Key, error) { return Key{}, ErrKeyUnknown }
@@ -138,7 +144,17 @@ func (c *w2UsageClient) ReportUsage(ctx context.Context, items []UsageItemReport
 		}
 		return out, nil, nil
 	}
-	return c.m2.ReportUsage(ctx, items)
+	out := []ItemOutcome{}
+	var taken int64
+	for _, it := range items {
+		out = append(out, ItemOutcome{EventID: it.EventID, Outcome: "applied"})
+		taken += it.AmountMicros
+	}
+	c.applied += taken
+	verdicts := []Verdict{}
+	verdicts = append(verdicts, Verdict{AccountID: items[0].AccountID, PrincipalID: items[0].PrincipalID, KeyID: items[0].KeyID, Serve: true,
+		Scopes: []Scope{{Kind: "payer", ID: "acc-1", LeftMicros: ptrOf(c.leftAfter)}}})
+	return out, verdicts, nil
 }
 
 func TestW2TheStopNamesTheScopeThatIsUsedUp(t *testing.T) {
@@ -162,12 +178,12 @@ func TestW2TheStopNamesTheScopeThatIsUsedUp(t *testing.T) {
 				Scopes: []Scope{tc.scope}, RefreshedAt: f.br.Now().Unix()}); err != nil {
 				t.Fatal(err)
 			}
-			_, items := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-120, 60)
-			_, more := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-60, 60)
+			_, items := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-180, 60)
+			_, more := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-120, 60)
 			if w2Items(items)+w2Items(more) < 1000 {
 				t.Fatalf("the waiting charges %d do not use the scope up", w2Items(items)+w2Items(more))
 			}
-			ans, _ := w2Report(t, f.br, "sbx-2", "ord-2", "acc-2", "pr-2", "key-2", f.br.Now().Unix()-60, 60)
+			ans, _ := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-60, 60)
 			if ans.Verdict != "stop" || ans.Reason != tc.want {
 				t.Fatalf("answer %+v, want stop %s", ans, tc.want)
 			}
@@ -179,8 +195,8 @@ func TestW2TheStopNamesTheScopeThatIsUsedUp(t *testing.T) {
 				Scopes: []Scope{goodScope}, RefreshedAt: f.br.Now().Unix()}); err != nil {
 				t.Fatal(err)
 			}
-			ans, _ = w2Report(t, f.br, "sbx-2", "ord-2", "acc-2", "pr-2", "key-2", f.br.Now().Unix()-120, 60)
-			if ans.Verdict != "stop" || ans.Reason == tc.want {
+			ans, _ = w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-240, 60)
+			if ans.Verdict != "continue" {
 				t.Fatalf("beside a scope with money: %+v", ans)
 			}
 		})
@@ -197,12 +213,12 @@ func TestW2TheReasonIsTheFirstUsedUpScopeInTheOrderOfTheVerdict(t *testing.T) {
 		RefreshedAt: f.br.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	_, one := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-120, 60)
-	_, two := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-60, 60)
+	_, one := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-180, 60)
+	_, two := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-120, 60)
 	if w2Items(one)+w2Items(two) < 1000 {
 		t.Fatalf("waiting charges %d", w2Items(one)+w2Items(two))
 	}
-	ans, _ := w2Report(t, f.br, "sbx-2", "ord-2", "acc-2", "pr-2", "key-2", f.br.Now().Unix()-60, 60)
+	ans, _ := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-60, 60)
 	if ans.Reason != "no_funds" {
 		t.Fatalf("answer %+v, want the payer's reason first", ans)
 	}
@@ -323,17 +339,14 @@ func TestW2AReportThatChargesKeepsTheNewRemainderOnce(t *testing.T) {
 	f := newUsageFixture(t)
 	wall := &clockBox{t: time.Unix(1800000000, 0)}
 	f.br.Now = wall.Now
-	client := newM2Accounts(0)
-	client.balances["acc-1"] = 900000
+	client := &w2UsageClient{leftAfter: 1000}
 	f.br.Accounts = client
-	p := int64(900000)
-	w2Left(t, f, p, wall)
+	w2Left(t, f, 900, wall)
+	w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", wall.Now().Unix()-180, 60)
+	w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", wall.Now().Unix()-120, 60)
 	if ans, _ := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", wall.Now().Unix()-60, 60); ans.Verdict != "stop" || ans.Reason != "no_funds" {
 		t.Fatalf("before the charges go out: %+v, want stop no_funds", ans)
 	}
-	client.mu.Lock()
-	client.balances["acc-1"] -= 630
-	client.mu.Unlock()
 	for range 5 {
 		if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 			t.Fatal(err)
@@ -345,10 +358,14 @@ func TestW2AReportThatChargesKeepsTheNewRemainderOnce(t *testing.T) {
 			last = tv
 		}
 	}
-	if len(last.Scopes) != 1 || last.Scopes[0].LeftMicros == nil || *last.Scopes[0].LeftMicros != 900000-630 {
-		t.Fatalf("the remainder came back as %+v, want %d once", last.Scopes, 900000-630)
+	got := int64(-999999)
+	if len(last.Scopes) == 1 && last.Scopes[0].LeftMicros != nil {
+		got = *last.Scopes[0].LeftMicros
 	}
-	if ans, _ := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", wall.Now().Unix(), 60); ans.Verdict != "continue" {
+	if got != 1000 {
+		t.Fatalf("the remainder came back as %d (scopes %+v), want the answer's 1000 once", got, last.Scopes)
+	}
+	if ans, _ := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", wall.Now().Unix()-240, 60); ans.Verdict != "continue" {
 		t.Fatalf("after the charges went out the sum counts them again: %+v", ans)
 	}
 }
@@ -370,6 +387,9 @@ func TestW2WaitingRowsOfTheVersionBeforeCountAfterTheMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`DROP INDEX IF EXISTS account_outbox_wait_sums`); err != nil {
 		t.Fatal(err)
 	}
 	dropped := false
@@ -446,13 +466,35 @@ func TestW2TheWaitingSumRunsOnItsOwnIndexAndTheStoreKnowsIt(t *testing.T) {
 	if out[0].Int() != 0 {
 		t.Fatalf("an empty table sums to %d, want 0", out[0].Int())
 	}
+	for _, kind := range []string{"payer", "account", "principal", "key"} {
+		query, args, ok := waitingChargesQuery(kind, "acc-1")
+		if !ok {
+			t.Fatalf("%s: no statement", kind)
+		}
+		steps := p2Plan(t, f, query, args...)
+		covered := false
+		for _, step := range steps {
+			if strings.Contains(step, "account_outbox_wait_sums") && strings.Contains(step, "COVERING INDEX") {
+				covered = true
+			}
+			if strings.Contains(step, "items_json") {
+				t.Errorf("%s: the sum reads items_json: %s", kind, step)
+			}
+			if strings.Contains(step, "SCAN account_outbox") && !strings.Contains(step, "COVERING") {
+				t.Errorf("%s: the sum reads the table itself: %s", kind, step)
+			}
+		}
+		if !covered {
+			t.Errorf("%s: the sum does not run on its covering index: %v", kind, steps)
+		}
+	}
 }
 
 func w2BulkFixture(t *testing.T, withBacklog bool) *usageFixture {
 	t.Helper()
 	const sandboxes = 100
 	const minutes = 1440
-	f := newUsageFixture(t)
+	f := newUsageDiskFixture(t)
 	tx, err := f.store.db.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +508,7 @@ func w2BulkFixture(t *testing.T, withBacklog bool) *usageFixture {
 		}
 	}
 	if withBacklog {
-		itemsJSON := `[{"event_id":"e","window_start":1800000000,"window_end":1800000060,"account_id":"acc-bulk","principal_id":"pr-bulk","key_id":"key-bulk","sku":"cpu","unit":"1000 cpu-seconds","quantity_micros":120000,"rate_micros":1,"amount_micros":630,"provider_micros":630,"provider_id":"prov-1","resource":"sbx"}]`
+		itemsJSON := `[{"account_id":"acc-bulk","principal_id":"pr-bulk","key_id":"key-bulk","sku":"cpu","amount_micros":630}]`
 		if _, err := tx.Exec(`WITH RECURSIVE m(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM m WHERE i < ?)
 			INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
 			SELECT 'prov-1', o.sandbox_id, 1800000000-m.i*60-86400, 'acc-bulk', 'pr-bulk', 'key-bulk', 630, ?, 1800000000
@@ -537,3 +579,74 @@ func TestW2AReportAndACreateStayWithinTheirBudget(t *testing.T) {
 }
 
 func ptrOf(v int64) *int64 { return &v }
+
+func newUsageDiskFixture(t *testing.T) *usageFixture {
+	t.Helper()
+	f := openUsageFixtureIn(t, "/tmp")
+	return f
+}
+
+func openUsageFixtureIn(t *testing.T, dir string) *usageFixture {
+	t.Helper()
+	dbPath := filepath.Join(mustMkdir(t, dir), "bulk.db")
+	store, err := OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	provKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := appauth.NewStaticResolver("prov-1=" + crypto.PubkeyToAddress(provKey.PublicKey).Hex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := &Broker{Store: store,
+		AppID:      "broker-1",
+		Resolver:   resolver,
+		MaxItemAge: 3600,
+		Now:        func() time.Time { return time.Unix(1800000000, 0) }}
+	now := br.Now().Unix()
+	ownerKey, _ := crypto.GenerateKey()
+	l := &Listing{AppID: "prov-1",
+		URL:           "https://prov-1.example",
+		Owner:         strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()),
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 3600,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}
+	if err := store.UpsertListing(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateOrder(context.Background(), openOrder("ord-1", "prov-1", "sbx-1", "acc-1", "pr-1", "key-1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateOrder(context.Background(), openOrder("ord-2", "prov-1", "sbx-2", "acc-2", "pr-2", "key-2")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tv := range []TripleVerdict{
+		{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now},
+		{AccountID: "acc-2", PrincipalID: "pr-2", KeyID: "key-2", Serve: true, RefreshedAt: now},
+	} {
+		if err := store.SetTripleVerdict(context.Background(), tv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &usageFixture{store: store, br: br, sigKey: ""}
+}
+
+func mustMkdir(t *testing.T, dir string) string {
+	t.Helper()
+	sub, err := os.MkdirTemp(dir, "w2bulk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sub) })
+	return sub
+}

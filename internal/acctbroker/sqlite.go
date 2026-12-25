@@ -692,6 +692,101 @@ func (s *SQLiteStore) addResendColumn() error {
 	return nil
 }
 
+func (s *SQLiteStore) addWaitingChargeColumns() error {
+	present := map[string]bool{}
+	rows, err := s.db.Query(`SELECT name FROM pragma_table_info('account_outbox')`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		present[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !present["principal_id"] {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, m := range []string{
+			`ALTER TABLE account_outbox ADD COLUMN principal_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE account_outbox ADD COLUMN key_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE account_outbox ADD COLUMN micros INTEGER NOT NULL DEFAULT 0`,
+		} {
+			if _, err := tx.Exec(m); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE account_outbox SET
+			principal_id=COALESCE(json_extract(items_json,'$[0].principal_id'),''),
+			key_id=COALESCE(json_extract(items_json,'$[0].key_id'),''),
+			micros=COALESCE((SELECT SUM(json_extract(j.value,'$.amount_micros')) FROM json_each(account_outbox.items_json) AS j),0)`); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS account_outbox_wait_sums
+		ON account_outbox(account_id, principal_id, key_id, micros, sent_at, never_resend, resend)
+		WHERE sent_at=0 AND never_resend=0 AND resend=0`)
+	return err
+}
+
+const waitingChargesSelect = `SELECT COALESCE(SUM(o.micros),0) FROM account_outbox AS o INDEXED BY account_outbox_wait_sums
+	WHERE o.sent_at=0 AND o.never_resend=0 AND o.resend=0 AND `
+
+func waitingChargesQuery(kind, id string) (string, []any, bool) {
+	query := waitingChargesSelect
+	switch kind {
+	case "payer":
+		query += `(o.account_id IN (SELECT t.account_id FROM triple_verdicts t WHERE t.payer_id=?)
+			OR (o.account_id=? AND o.account_id NOT IN (SELECT t.account_id FROM triple_verdicts t WHERE t.payer_id<>'')))`
+		return query, []any{id, id}, true
+	case "sponsorship", "account":
+		query += `o.account_id=?`
+		return query, []any{id}, true
+	case "principal":
+		query += `o.principal_id=?`
+		return query, []any{id}, true
+	case "key":
+		query += `o.key_id=?`
+		return query, []any{id}, true
+	}
+	return "", nil, false
+}
+
+func (s *SQLiteStore) WaitingChargesOf(ctx context.Context, kind, id string) (int64, error) {
+	if id == "" {
+		return 0, nil
+	}
+	query, args, ok := waitingChargesQuery(kind, id)
+	if !ok {
+		return 0, nil
+	}
+	rows, err := s.query(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return 0, rows.Err()
+	}
+	var micros int64
+	if err := rows.Scan(&micros); err != nil {
+		return 0, err
+	}
+	return micros, rows.Err()
+}
+
 const accountSpendTable = `CREATE TABLE account_spend (
 	account_id TEXT NOT NULL,
 	day TEXT NOT NULL,
@@ -836,6 +931,9 @@ func (s *SQLiteStore) Migrate() error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addResendColumn(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := s.addWaitingChargeColumns(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addEntryColumns(); err != nil {
@@ -1878,14 +1976,16 @@ func (s *SQLiteStore) InsertUsageWindow(ctx context.Context, providerAppID strin
 		providerAppID, sandboxID, windowStart, itemBytes, amountsBytes, answer, itemsJSON); err != nil {
 		return wrapUnique(err)
 	}
-	accountID := ""
-	if len(accountItems) > 0 {
-		accountID = accountItems[0].AccountID
+	accountID, principalID, keyID := "", "", ""
+	var micros int64
+	for _, it := range accountItems {
+		accountID, principalID, keyID = it.AccountID, it.PrincipalID, it.KeyID
+		micros += it.AmountMicros
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_outbox
-		(provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
-		VALUES (?,?,?,?,?,strftime('%s','now'))`,
-		providerAppID, sandboxID, windowStart, accountID, itemsJSON); err != nil {
+		(provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
+		VALUES (?,?,?,?,?,?,?,?,strftime('%s','now'))`,
+		providerAppID, sandboxID, windowStart, accountID, principalID, keyID, micros, itemsJSON); err != nil {
 		return wrapUnique(err)
 	}
 	return tx.Commit()
@@ -2062,8 +2162,12 @@ func (s *SQLiteStore) resendWriteRows(ctx context.Context, batch []resendPickRow
 		if err != nil {
 			return 0, err
 		}
-		values = append(values, "(?,?,?,?,?,strftime('%s','now'),1)")
-		args = append(args, r.provider, r.sandbox, r.window, kept[0].AccountID, keptJSON)
+		var micros int64
+		for _, it := range kept {
+			micros += it.AmountMicros
+		}
+		values = append(values, "(?,?,?,?,?,?,?,?,strftime('%s','now'),1)")
+		args = append(args, r.provider, r.sandbox, r.window, kept[0].AccountID, kept[0].PrincipalID, kept[0].KeyID, micros, keptJSON)
 		written++
 	}
 	if written == 0 {
@@ -2076,10 +2180,11 @@ func (s *SQLiteStore) resendWriteRows(ctx context.Context, batch []resendPickRow
 	defer tx.Rollback()
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_outbox
-		(provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,resend)
+		(provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at,resend)
 		VALUES `+strings.Join(values, ",")+
 		` ON CONFLICT(provider_app_id,sandbox_id,window_start) DO UPDATE SET
-		account_id=excluded.account_id, items_json=excluded.items_json,
+		account_id=excluded.account_id, principal_id=excluded.principal_id, key_id=excluded.key_id,
+		micros=excluded.micros, items_json=excluded.items_json,
 		sent_at=0, never_resend=0, resend=1`, args...); err != nil {
 		return 0, err
 	}
@@ -2696,6 +2801,9 @@ func (s *SQLiteStore) ProviderHasOpenOrders(ctx context.Context, providerAppID s
 
 type windowRow struct {
 	AccountID         string
+	PrincipalID       string
+	KeyID             string
+	Micros            int64
 	SandboxID         string
 	WindowStart       int64
 	ItemJSON          []byte
@@ -2913,8 +3021,8 @@ func (s *SQLiteStore) insertWindowsTx(ctx context.Context, tx *sql.Tx, providerA
 		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" || string(r.AccountItems) == "null" {
 			continue
 		}
-		oValues = append(oValues, "(?,?,?,?,?,strftime('%s','now'))")
-		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountID, r.AccountItems)
+		oValues = append(oValues, "(?,?,?,?,?,?,?,?,strftime('%s','now'))")
+		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountID, r.PrincipalID, r.KeyID, r.Micros, r.AccountItems)
 	}
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_windows
@@ -2926,7 +3034,7 @@ func (s *SQLiteStore) insertWindowsTx(ctx context.Context, tx *sql.Tx, providerA
 		return nil
 	}
 	s.queries.Add(1)
-	_, err := tx.ExecContext(ctx, `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
+	_, err := tx.ExecContext(ctx, `INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
 		VALUES `+strings.Join(oValues, ","), oArgs...)
 	return wrapUnique(err)
 }
@@ -3086,10 +3194,12 @@ func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, provide
 			}
 		}
 		kept := items[:0]
+		var micros int64
 		for _, it := range items {
 			if it.SKU == skuCPU || it.SKU == skuMem {
 				continue
 			}
+			micros += it.AmountMicros
 			kept = append(kept, it)
 		}
 		keptJSON, err := json.Marshal(kept)
@@ -3097,6 +3207,7 @@ func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, provide
 			return err
 		}
 		r.AccountItems = keptJSON
+		r.Micros = micros
 	}
 	return nil
 }
