@@ -108,7 +108,7 @@ func (b *Broker) authenticateMessage(w http.ResponseWriter, r *http.Request) (*u
 	if !ok {
 		return nil, nil, false
 	}
-	key, asked, refused := b.payingKey(r.Context(), caller)
+	key, asked, refused := b.payingKeyFor(r.Context(), caller, "enter")
 	if refused != nil {
 		refused.write(w)
 		return nil, nil, false
@@ -742,7 +742,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		r = withoutClient(r)
 	}
-	uc, order, body, ok := b.payerAndOrder(w, r, start)
+	uc, order, body, ok := b.payerAndOrder(w, r, start, sandboxActionOf(r, start))
 	if !ok {
 		return
 	}

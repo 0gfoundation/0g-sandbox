@@ -303,6 +303,10 @@ type Broker struct {
 	IdentityMaxAgeSecs  int64 // seconds a verified identity still counts when no current one can be brought
 	identity            *identityBook
 	identityOnce        sync.Once
+	lastKeysMu          sync.Mutex
+	lastKeysOnce        sync.Once
+	lastKeysRows        map[string]LastKey
+	lastKeysWritten     map[string]time.Time
 	UsageKeepDays       int
 	Now                 func() time.Time
 	Key                 *ecdsa.PrivateKey

@@ -76,8 +76,10 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 		if withdrawn && err == nil {
 			err = fmt.Errorf("%w: the app was withdrawn while it was looked up", ErrAppNotVerified)
 		}
+		var due bool
 		if err == nil {
 			b.resolverCache[appID] = entry
+			due = b.takeIdentity(appID, entry, b.Now())
 		} else if notVerifiedWord(err) {
 			delete(b.resolverCache, appID)
 		}
@@ -86,12 +88,17 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 		call.resolved = entry
 		b.resolverMu.Unlock()
 		close(call.done)
-		if err == nil {
-			b.rememberIdentity(appID, entry)
-		} else if notVerifiedWord(err) && !withdrawn {
-			b.forgetAppIdentity(appID)
-		} else if !notVerifiedWord(err) {
-			b.identityBook().markFailed(appID, err, b.Now())
+		if err != nil {
+			if notVerifiedWord(err) && !withdrawn {
+				b.forgetAppIdentity(appID)
+			} else if !notVerifiedWord(err) {
+				b.identityBook().markFailed(appID, err, b.Now())
+			}
+		} else {
+			b.endServe(appID, b.Now())
+			if due {
+				b.flushIdentityRow(appID)
+			}
 		}
 	}()
 	return call

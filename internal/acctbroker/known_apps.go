@@ -9,12 +9,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/ethereum/go-ethereum/common"
 	"go.uber.org/zap"
 )
 
 var (
 	knownWaitLimit   = 2 * time.Second
+	knownLineAfter   = time.Minute
+	knownAlertAfter  = time.Hour
+	knownAlertEvery  = time.Hour
 	lastKeyWaitLimit = 2 * time.Second
 	knownRetryEvery  = 5 * time.Second
 	knownStoreEvery  = 10 * time.Minute
@@ -41,12 +45,21 @@ type knownIdentity struct {
 	verifiedAt time.Time
 }
 
+type servedByLast struct {
+	since    time.Time
+	lastErr  string
+	lineDone bool
+}
+
 type identityBook struct {
 	mu        sync.Mutex
 	apps      map[string]knownIdentity
 	lastWrite map[string]time.Time
 	failed    map[string]time.Time
 	failedErr map[string]error
+	serving   map[string]servedByLast
+	alertAt   time.Time
+	storeMu   sync.Mutex
 	dbLogged  bool
 }
 
@@ -122,29 +135,50 @@ func (book *identityBook) lastFailedErr(appID string) error {
 // rememberIdentity writes down what a lookup verified, at the moment that
 // lookup ended, whoever asked for it or not. A lookup that a not-verified word
 // withdrew brings nothing of the app back, so nothing of it is written.
-func (b *Broker) rememberIdentity(appID string, entry resolvedApp) {
-	now := b.Now()
+// takeIdentity writes what a lookup verified into memory, at the moment that
+// lookup ended, inside the resolver's own locked section, so a no that runs in
+// between cannot be undone. It says whether the row of the app_identities table
+// is due, and the flush writes what memory says at that moment.
+func (b *Broker) takeIdentity(appID string, entry resolvedApp, now time.Time) (due bool) {
 	book := b.identityBook()
 	book.mu.Lock()
 	old, had := book.apps[appID]
 	pins := append([]string(nil), entry.tlsPins...)
 	book.apps[appID] = knownIdentity{signer: entry.signer, pins: pins, verifiedAt: now}
-	write := !had || old.signer != entry.signer || !samePins(old.pins, pins) ||
+	delete(book.failed, appID)
+	delete(book.failedErr, appID)
+	due = !had || old.signer != entry.signer || !samePins(old.pins, pins) ||
 		now.Sub(book.lastWrite[appID]) >= knownStoreEvery
-	if write {
+	if due {
 		book.lastWrite[appID] = now
 	}
 	book.mu.Unlock()
-	if !write {
-		return
-	}
+	return due
+}
+
+// flushIdentityRow writes what memory says about an app to the table, one writer
+// at a time, so a write that was under way when a no came cannot write an
+// identity that memory no longer holds, and a deleted row cannot come back.
+func (b *Broker) flushIdentityRow(appID string) {
+	book := b.identityBook()
+	book.storeMu.Lock()
+	defer book.storeMu.Unlock()
 	st, ok := b.Store.(appIdentityStore)
 	if !ok {
 		return
 	}
+	book.mu.Lock()
+	id, has := book.apps[appID]
+	book.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), knownStoreLimit)
 	defer cancel()
-	if err := st.StoreAppIdentity(ctx, appID, strings.ToLower(entry.signer.Hex()), pins, now.Unix()); err != nil {
+	if has {
+		if err := st.StoreAppIdentity(ctx, appID, strings.ToLower(id.signer.Hex()), id.pins, id.verifiedAt.Unix()); err != nil {
+			book.logDBOnce(err)
+		}
+		return
+	}
+	if err := st.DeleteAppIdentity(ctx, appID); err != nil {
 		book.logDBOnce(err)
 	}
 }
@@ -175,19 +209,94 @@ func (b *Broker) forgetAppIdentity(appID string) {
 	if call, running := b.resolverCalls[appID]; running {
 		call.void = true
 	}
-	b.resolverMu.Unlock()
 	book := b.identityBook()
 	book.mu.Lock()
 	delete(book.apps, appID)
 	book.mu.Unlock()
-	st, ok := b.Store.(appIdentityStore)
-	if !ok {
+	b.resolverMu.Unlock()
+	b.endServe(appID, b.Now())
+	b.flushIdentityRow(appID)
+}
+
+// noteServing remembers when the broker began to go by the last identity of an
+// app, for the lines and the alert of an operator watching an outage.
+func (b *Broker) noteServing(appID string, now time.Time, lastErr error) {
+	book := b.identityBook()
+	errText := ""
+	if lastErr != nil {
+		errText = lastErr.Error()
+	}
+	book.mu.Lock()
+	if book.serving == nil {
+		book.serving = map[string]servedByLast{}
+	}
+	state, serving := book.serving[appID]
+	if !serving {
+		state = servedByLast{since: now, lastErr: errText}
+	} else if errText != "" {
+		state.lastErr = errText
+	}
+	if now.Sub(state.since) >= knownLineAfter && !state.lineDone {
+		state.lineDone = true
+		zap.L().Warn("the broker goes by the last identity of an app it cannot verify",
+			zap.String("app", appID), zap.String("error", state.lastErr))
+	}
+	book.serving[appID] = state
+	lineDone := state.lineDone
+	firstOver := b.firstDayOverLocked()
+	alertable := now.Sub(state.since) >= knownAlertAfter &&
+		(book.alertAt.IsZero() || now.Sub(book.alertAt) >= knownAlertEvery)
+	apps := make([]string, 0, len(book.serving))
+	errs := ""
+	for id, st := range book.serving {
+		if st.lineDone {
+			apps = append(apps, id)
+			if st.lastErr != "" {
+				errs = st.lastErr
+			}
+		}
+	}
+	book.mu.Unlock()
+	if alertable && lineDone && len(apps) > 0 {
+		book.mu.Lock()
+		book.alertAt = now
+		book.mu.Unlock()
+		b.alertNow(alert.KindIdentityUnverified, "the broker has gone by the identity of an app it cannot verify for an hour",
+			map[string]any{"apps": apps, "error": errs, "day_over": firstOver})
+	}
+}
+
+func (b *Broker) firstDayOverLocked() time.Time {
+	var first time.Time
+	maxAge := b.identityMaxAge()
+	book := b.identityBook()
+	for id, state := range book.serving {
+		if !state.lineDone {
+			continue
+		}
+		over := book.apps[id].verifiedAt.Add(maxAge)
+		if first.IsZero() || over.Before(first) {
+			first = over
+		}
+	}
+	return first
+}
+
+// endServe notes that an app is verified again, and writes the line that ends
+// the time when the broker went by its last identity.
+func (b *Broker) endServe(appID string, now time.Time) {
+	book := b.identityBook()
+	book.mu.Lock()
+	state, serving := book.serving[appID]
+	if !serving {
+		book.mu.Unlock()
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), knownStoreLimit)
-	defer cancel()
-	if err := st.DeleteAppIdentity(ctx, appID); err != nil {
-		book.logDBOnce(err)
+	delete(book.serving, appID)
+	book.mu.Unlock()
+	if state.lineDone {
+		zap.L().Warn("the broker goes by the current identity of an app again",
+			zap.String("app", appID), zap.String("went_by_last_for", now.Sub(state.since).Round(time.Second).String()))
 	}
 }
 
@@ -217,13 +326,14 @@ func (b *Broker) knownApp(ctx context.Context, appID string) (*resolvedApp, erro
 			b.startResolveLookupLocked(appID)
 		}
 		b.resolverMu.Unlock()
+		b.endServe(appID, now)
 		rc := cached
 		return &rc, nil
 	}
-	fresh := book.memoryIsFresh(appID, maxAge, now)
-	if fresh {
+	last, freshByLast := book.freshIdentityOf(appID, maxAge, now)
+	if freshByLast {
 		b.resolverMu.Unlock()
-		return b.serveKnown(appID, now)
+		return b.serveKnown(appID, last, now)
 	}
 	if !running && !book.coolingDown(appID, now) {
 		call = b.startResolveLookupLocked(appID)
@@ -239,27 +349,29 @@ func (b *Broker) knownApp(ctx context.Context, appID string) (*resolvedApp, erro
 	return b.waitResolveCall(appID, call, resolveWaitLimit)
 }
 
-func (book *identityBook) memoryIsFresh(appID string, maxAge time.Duration, now time.Time) bool {
+func (book *identityBook) freshIdentityOf(appID string, maxAge time.Duration, now time.Time) (knownIdentity, bool) {
 	book.mu.Lock()
 	defer book.mu.Unlock()
 	last, ok := book.apps[appID]
-	return ok && now.Sub(last.verifiedAt) < maxAge
+	return last, ok && now.Sub(last.verifiedAt) < maxAge
 }
 
-func (b *Broker) serveKnown(appID string, now time.Time) (*resolvedApp, error) {
+func (b *Broker) serveKnown(appID string, last knownIdentity, now time.Time) (*resolvedApp, error) {
+	if last.signer == (common.Address{}) || len(last.pins) == 0 {
+		return nil, fmt.Errorf("%w: the broker has no identity of %s to go by", ErrAppNotVerified, appID)
+	}
 	book := b.identityBook()
-	book.mu.Lock()
-	last, _ := book.apps[appID]
-	book.mu.Unlock()
 	served := resolvedApp{signer: last.signer, tlsPins: last.pins, expiresAt: last.verifiedAt.Add(b.identityMaxAge())}
 	b.resolverMu.Lock()
 	call, running := b.resolverCalls[appID]
-	if !running && !book.coolingDown(appID, now) {
+	cooldown := book.coolingDown(appID, now)
+	if !running && !cooldown {
 		call = b.startResolveLookupLocked(appID)
 		running = true
 	}
 	b.resolverMu.Unlock()
 	if !running {
+		b.noteServing(appID, now, book.lastFailedErr(appID))
 		return &served, nil
 	}
 	timer := time.NewTimer(knownWaitLimit)
@@ -270,11 +382,13 @@ func (b *Broker) serveKnown(appID string, now time.Time) (*resolvedApp, error) {
 			if notVerifiedWord(call.err) {
 				return nil, call.err
 			}
+			b.noteServing(appID, now, call.err)
 			return &served, nil
 		}
 		res := call.resolved
 		return &res, nil
 	case <-timer.C:
+		b.noteServing(appID, now, fmt.Errorf("%w: %s", errLookupTimedOut, appID))
 		return &served, nil
 	}
 }

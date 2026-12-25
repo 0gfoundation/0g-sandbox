@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 type firstStopOfOpenOrders interface {
@@ -36,6 +38,7 @@ func (s *SQLiteStore) FirstStopOfOpenOrders(ctx context.Context, stale int64) (s
 		return "", 0, false
 	}
 	if err != nil {
+		zap.L().Warn("the first stop of the unreachable alert could not be read", zap.Error(err))
 		return "", 0, false
 	}
 	return orderID, refreshed + stale, true
