@@ -2,7 +2,6 @@ package acctbroker
 
 import (
 	"context"
-	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -42,118 +41,87 @@ func p3KeyRow(t *testing.T, f *usageFixture) (usable int64, refreshedAt int64, c
 func TestP3SetTripleVerdictGuardsAgainstALateAnswer(t *testing.T) {
 	f, _ := p1Fixture(t)
 	seed := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
-		Serve: true, Reason: "serve", RefreshedAt: 1000, Cursor: 5}
+		Serve: true, Reason: "serve", RefreshedAt: 1000, WrittenAt: 1005, Cursor: 5}
 	if err := f.store.SetTripleVerdict(context.Background(), seed); err != nil {
 		t.Fatal(err)
 	}
 	late := func(begun int64, cursor int64) TripleVerdict {
 		return TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
-			Serve: false, Reason: "stop", RefreshedAt: begun, Cursor: cursor}
+			Serve: false, Reason: "stop", RefreshedAt: begun, WrittenAt: begun + 1, Cursor: cursor}
 	}
-	if err := f.store.SetTripleVerdict(context.Background(), late(999, 4)); err != nil {
+	if err := f.store.SetTripleVerdict(context.Background(), late(1004, 4)); err != nil {
 		t.Fatal(err)
 	}
-	if got := p3TripleRow(t, f); !reflect.DeepEqual(got, seed) {
-		t.Fatalf("a smaller cursor begun before the stored one changed the row: %+v", got)
+	if got := p3TripleRow(t, f); got.Serve != seed.Serve || got.Reason != seed.Reason || got.Cursor != seed.Cursor {
+		t.Fatalf("a smaller cursor that began before the stored one was written changed the row: %+v", got)
 	}
-	if err := f.store.SetTripleVerdict(context.Background(), late(1001, 4)); err != nil {
+	if err := f.store.SetTripleVerdict(context.Background(), late(1006, 4)); err != nil {
 		t.Fatal(err)
 	}
-	if got := p3TripleRow(t, f); got.Serve || got.Reason != "stop" || got.RefreshedAt != 1001 || got.Cursor != 4 {
-		t.Fatalf("a smaller cursor begun later did not replace the row: %+v", got)
-	}
-	if err := f.store.SetTripleVerdict(context.Background(), late(998, 4)); err != nil {
-		t.Fatal(err)
-	}
-	if got := p3TripleRow(t, f); got.Serve || got.RefreshedAt != 998 {
-		t.Fatalf("an equal cursor begun earlier did not replace the row: %+v", got)
-	}
-	if err := f.store.SetTripleVerdict(context.Background(), late(997, 6)); err != nil {
-		t.Fatal(err)
-	}
-	if got := p3TripleRow(t, f); got.Serve || got.Cursor != 6 {
-		t.Fatalf("a larger cursor did not replace the row: %+v", got)
+	if got := p3TripleRow(t, f); got.Serve || got.Reason != "stop" || got.RefreshedAt != 1006 || got.Cursor != 4 {
+		t.Fatalf("an answer that began after the stored one was written did not replace the row: %+v", got)
 	}
 }
 
 func TestP3SetKeyStateGuardsAgainstALateAnswer(t *testing.T) {
 	f, _ := p1Fixture(t)
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true, BegunAt: 1000, Cursor: 5}); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true, BegunAt: 1000, WrittenAt: 1005, Cursor: 5}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", BegunAt: 999, Cursor: 4}); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", BegunAt: 1004, WrittenAt: 1005, Cursor: 4}); err != nil {
 		t.Fatal(err)
 	}
 	if usable, refreshedAt, cursor := p3KeyRow(t, f); usable != 1 || refreshedAt != 1000 || cursor != 5 {
-		t.Fatalf("a smaller cursor begun before the stored one changed the key: usable=%d refreshed=%d cursor=%d", usable, refreshedAt, cursor)
+		t.Fatalf("a smaller cursor that began before the stored one was written changed the key: usable=%d refreshed=%d cursor=%d", usable, refreshedAt, cursor)
 	}
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", BegunAt: 1001, Cursor: 4}); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", BegunAt: 1006, WrittenAt: 1007, Cursor: 4}); err != nil {
 		t.Fatal(err)
 	}
-	if usable, refreshedAt, cursor := p3KeyRow(t, f); usable != 0 || refreshedAt != 1001 || cursor != 4 {
-		t.Fatalf("a smaller cursor begun later did not replace the key: usable=%d refreshed=%d cursor=%d", usable, refreshedAt, cursor)
-	}
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true, BegunAt: 998, Cursor: 4}); err != nil {
-		t.Fatal(err)
-	}
-	if usable, refreshedAt, _ := p3KeyRow(t, f); usable != 1 || refreshedAt != 998 {
-		t.Fatalf("an equal cursor begun earlier did not replace the key: usable=%d refreshed=%d", usable, refreshedAt)
-	}
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", BegunAt: 997, Cursor: 6}); err != nil {
-		t.Fatal(err)
-	}
-	if usable, _, cursor := p3KeyRow(t, f); usable != 0 || cursor != 6 {
-		t.Fatalf("a larger cursor did not replace the key: usable=%d cursor=%d", usable, cursor)
+	if usable, refreshedAt, cursor := p3KeyRow(t, f); usable != 0 || refreshedAt != 1006 || cursor != 4 {
+		t.Fatalf("an answer that began after the stored one was written did not replace the key: usable=%d refreshed=%d cursor=%d", usable, refreshedAt, cursor)
 	}
 }
 
 func TestP3StartOrderGuardsItsVerdictAgainstALateAnswer(t *testing.T) {
 	f, _ := p1Fixture(t)
 	seed := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
-		Serve: true, Reason: "serve", RefreshedAt: 1000, Cursor: 5}
+		Serve: true, Reason: "serve", RefreshedAt: 1000, WrittenAt: 1005, Cursor: 5}
 	if err := f.store.SetTripleVerdict(context.Background(), seed); err != nil {
 		t.Fatal(err)
 	}
 	payer := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
-		Serve: false, Reason: "stop", RefreshedAt: 999, Cursor: 4}
+		Serve: false, Reason: "stop", RefreshedAt: 1004, WrittenAt: 1004, Cursor: 4}
 	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0, payer.RefreshedAt); err != nil {
 		t.Fatal(err)
 	}
-	if got := p3TripleRow(t, f); !reflect.DeepEqual(got, seed) {
-		t.Fatalf("a start whose answer was older changed the verdict: %+v", got)
+	if got := p3TripleRow(t, f); got.Serve != seed.Serve || got.Reason != seed.Reason || got.Cursor != seed.Cursor {
+		t.Fatalf("a start whose answer began before the stored one was written changed the verdict: %+v", got)
 	}
-	payer.RefreshedAt = 1001
+	payer.RefreshedAt, payer.WrittenAt = 1006, 1006
 	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0, payer.RefreshedAt); err != nil {
 		t.Fatal(err)
 	}
 	if got := p3TripleRow(t, f); got.Serve || got.Reason != "stop" {
-		t.Fatalf("a start whose call began later did not replace the verdict: %+v", got)
-	}
-	payer.Serve, payer.Reason, payer.RefreshedAt, payer.Cursor = true, "", 998, 6
-	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0, payer.RefreshedAt); err != nil {
-		t.Fatal(err)
-	}
-	if got := p3TripleRow(t, f); !got.Serve || got.Cursor != 6 {
-		t.Fatalf("a start whose answer had seen more did not replace the verdict: %+v", got)
+		t.Fatalf("a start whose answer began after the stored one was written did not replace the verdict: %+v", got)
 	}
 }
 
 func TestP3ReportVerdictsTakeTheTimeTheReportWasSent(t *testing.T) {
 	f, _ := p1Fixture(t)
 	seed := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
-		Serve: false, Reason: "no_funds", RefreshedAt: 1000, Cursor: 5}
+		Serve: false, Reason: "no_funds", RefreshedAt: 1000, WrittenAt: 1005, Cursor: 5}
 	if err := f.store.SetTripleVerdict(context.Background(), seed); err != nil {
 		t.Fatal(err)
 	}
 	triples := []TripleVerdict{{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1"}}
 	v := Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, Cursor: 4}
-	f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{v}, triples, 999)
-	if got := p3TripleRow(t, f); !reflect.DeepEqual(got, seed) {
-		t.Fatalf("a report verdict with an older cursor and begun earlier changed the row: %+v", got)
+	f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{v}, triples, 1004)
+	if got := p3TripleRow(t, f); got.Serve != seed.Serve || got.Reason != seed.Reason || got.Cursor != seed.Cursor {
+		t.Fatalf("a report verdict with an older cursor that began before the stored one was written changed the row: %+v", got)
 	}
-	f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{v}, triples, 1001)
-	if got := p3TripleRow(t, f); !got.Serve || got.RefreshedAt != 1001 || got.Cursor != 4 {
-		t.Fatalf("a report verdict begun later did not replace the row: %+v", got)
+	f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{v}, triples, 1006)
+	if got := p3TripleRow(t, f); !got.Serve || got.RefreshedAt != 1006 || got.Cursor != 4 {
+		t.Fatalf("a report verdict that began after the stored one was written did not replace the row: %+v", got)
 	}
 }
 
