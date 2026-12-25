@@ -115,9 +115,16 @@ func TestALongOutageRaisesIdentityUnverified(t *testing.T) {
 	if code := f.postReply(1, f.provKey); code != http.StatusOK {
 		t.Fatalf("a report during the outage: %d", code)
 	}
-	f.clk.Step(400 * time.Millisecond)
+	f.clk.Step(200 * time.Millisecond)
 	if code := f.postReply(2, f.provKey); code != http.StatusOK {
 		t.Fatalf("the second report of the outage: %d", code)
+	}
+	if early := rec.ofKind(alert.KindIdentityUnverified); len(early) != 0 {
+		t.Fatalf("%d identity_unverified alerts before its time", len(early))
+	}
+	f.clk.Step(200 * time.Millisecond)
+	if code := f.postReply(3, f.provKey); code != http.StatusOK {
+		t.Fatalf("the third report of the outage: %d", code)
 	}
 	alerts := rec.ofKind(alert.KindIdentityUnverified)
 	if len(alerts) != 1 {
@@ -134,7 +141,7 @@ func TestALongOutageRaisesIdentityUnverified(t *testing.T) {
 		t.Fatalf("the alert says the day is over at %v, want %v", details["day_over"], verified.Add(f.br.identityMaxAge()))
 	}
 	f.clk.Step(30 * time.Minute)
-	if code := f.postReply(3, f.provKey); code != http.StatusOK {
+	if code := f.postReply(4, f.provKey); code != http.StatusOK {
 		t.Fatalf("a later report of the same outage: %d", code)
 	}
 	if again := rec.ofKind(alert.KindIdentityUnverified); len(again) != 1 {

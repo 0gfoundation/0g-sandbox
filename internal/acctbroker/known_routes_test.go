@@ -104,6 +104,34 @@ func TestAPathThatIsNotInTheTableNeedsACurrentIdentity(t *testing.T) {
 	}
 }
 
+func TestWhichCallsToAProviderGoByTheKnownIdentity(t *testing.T) {
+	for _, c := range []struct {
+		method, path string
+		known        bool
+	}{
+		{http.MethodGet, "/api/sandbox", true},
+		{http.MethodGet, "/api/sandbox?labels=a", true},
+		{http.MethodGet, "/api/sandbox/sbx-1", true},
+		{http.MethodDelete, "/api/sandbox/sbx-1", true},
+		{http.MethodPost, "/api/sandbox/sbx-1/stop", true},
+		{http.MethodPost, "/api/sandbox/sbx-1/archive", true},
+		{http.MethodPost, "/api/sandbox/sbx-1/ssh-access", true},
+		{http.MethodPost, "/api/toolbox/sbx-1/toolbox/process/execute", true},
+		{http.MethodGet, "/api/toolbox/sbx-1/toolbox/files?path=/", true},
+		{http.MethodPost, "/api/sandbox", false},
+		{http.MethodPost, "/api/sandbox/sbx-1/start", false},
+		{http.MethodPost, "/api/sandbox/sbx-1/start?then=/stop", false},
+		{http.MethodPost, "/api/sandbox/sbx-1/resize", false},
+		{http.MethodPut, "/api/sandbox/sbx-1/labels", false},
+		{http.MethodGet, "/api/info", false},
+		{http.MethodGet, "/api/snapshots", false},
+	} {
+		if got := routeGoesByKnown(c.method, c.path); got != c.known {
+			t.Errorf("%s %s goes by the known identity: %v, want %v", c.method, c.path, got, c.known)
+		}
+	}
+}
+
 func TestTheReaperSendsNoCreateAndGoesOnAfterTheOutage(t *testing.T) {
 	f := newKnownOutage(t)
 	verified := f.warm(t)

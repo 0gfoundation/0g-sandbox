@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,10 +53,15 @@ func TestOtherPinsAreKeptThroughARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cert, leaf := selfSignedCert(t, "the provider's new certificate")
 	moved := httptest.NewUnstartedServer(testProviderHandler(&fakeProviderServer{appID: "prov-1"}, sideResolver, newTestNonceStore(), t))
+	moved.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	moved.StartTLS()
 	t.Cleanup(moved.Close)
-	newPin := pinOf(t, moved.Certificate())
+	newPin := pinOf(t, leaf)
+	if newPin == f.pin {
+		t.Fatal("the new certificate has the old pin")
+	}
 	verified := f.warm(t)
 	f.clk.Set(verified.Add(2 * time.Minute))
 	f.res.set("prov-1", scriptIdentity{signer: f.provSigner(), pins: []string{newPin}, expires: f.br.Now().Add(time.Hour)})

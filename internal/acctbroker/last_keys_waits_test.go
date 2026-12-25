@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -186,5 +187,78 @@ func TestTheDailyCleanupEndsWhatIsRememberedToo(t *testing.T) {
 	defer f.br.lastKeysMu.Unlock()
 	if len(f.br.lastKeysRows) != 0 || len(f.br.lastKeysWritten) != 0 {
 		t.Fatalf("still remembered: %d answers, %d times", len(f.br.lastKeysRows), len(f.br.lastKeysWritten))
+	}
+}
+
+func TestTheBackgroundPassForgetsAKeyNobodyKnows(t *testing.T) {
+	f, id := lastKeyFixture(t)
+	own := f.accounts.keys[f.addr]
+	f.accounts.lookupHook = func(string) (Key, error) { return Key{}, ErrKeyUnknown }
+	if err := f.br.readPayer(context.Background(), payer{account: own.AccountID, principal: own.PrincipalID, key: own.KeyID, address: f.addr}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lastKeyRow(t, f, f.addr); ok {
+		t.Fatal("the unknown key left its stored answer behind")
+	}
+	f.accounts.lookupHook = nil
+	f.accounts.failFor.Store(1)
+	if code, _ := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/stop", nil, nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("a stop by a key that nobody knows any more: %d, want 503", code)
+	}
+}
+
+func TestANewGrantRefusesTheStoredAnswer(t *testing.T) {
+	f, _, appAddr := g2GranteeFixture(t)
+	if code, body := f.call(t, http.MethodGet, "/api/sandbox", nil, nil); code != http.StatusOK {
+		t.Fatalf("list: %d %s", code, body)
+	}
+	f.accounts.failFor.Store(1)
+	grant := g2GrantBody([]string{"stop"}, g2Future())
+	hdr := g2Sign(t, f, http.MethodPost, "/api/grants", grant, f.key, appAddr, json.RawMessage(grant))
+	if code, body := g2Call(t, f, http.MethodPost, "/api/grants", grant, hdr); code != http.StatusServiceUnavailable {
+		t.Fatalf("a new grant while the service is away: %d %s, want 503", code, body)
+	}
+}
+
+func TestAKeyWhoseExpiryPassesDuringAnOutageEndsThere(t *testing.T) {
+	f, id := lastKeyFixture(t)
+	start := f.br.Now()
+	var later atomic.Int64
+	f.br.Now = func() time.Time { return start.Add(time.Duration(later.Load()) * time.Second) }
+	own := f.accounts.keys[f.addr]
+	own.ExpiresAt = start.Unix() + 3600
+	f.accounts.keys[f.addr] = own
+	if code, body := f.call(t, http.MethodGet, "/api/sandbox/"+id, nil, nil); code != http.StatusOK {
+		t.Fatalf("get: %d %s", code, body)
+	}
+	f.accounts.failFor.Store(1)
+	later.Store(3599)
+	if code, body := f.call(t, http.MethodGet, "/api/sandbox/"+id, nil, nil); code != http.StatusOK {
+		t.Fatalf("a get a second before the key expires: %d %s", code, body)
+	}
+	later.Store(3600)
+	if code, _ := f.call(t, http.MethodGet, "/api/sandbox/"+id, nil, nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("a get when the key has expired: %d, want 503", code)
+	}
+}
+
+func TestTheSameAnswerIsWrittenOnceInTenMinutes(t *testing.T) {
+	f, _ := lastKeyFixture(t)
+	start := f.br.Now()
+	first, ok := lastKeyRow(t, f, f.addr)
+	if !ok {
+		t.Fatal("nothing is stored about the key")
+	}
+	for _, c := range []struct {
+		after   time.Duration
+		written bool
+	}{{5 * time.Minute, false}, {11 * time.Minute, true}} {
+		f.br.Now = func() time.Time { return start.Add(c.after) }
+		if _, _, err := f.br.readKeyUsability(context.Background(), f.addr, true); err != nil {
+			t.Fatal(err)
+		}
+		if at, _ := lastKeyRow(t, f, f.addr); (at != first) != c.written {
+			t.Errorf("%s after the first answer the stored time is %d, before %d; written again: want %v", c.after, at, first, c.written)
+		}
 	}
 }
