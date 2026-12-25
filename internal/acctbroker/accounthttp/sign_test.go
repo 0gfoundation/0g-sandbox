@@ -42,7 +42,7 @@ func TestSignRequestHeadersAndRecovery(t *testing.T) {
 	if len(sig) != 132 || sig[:2] != "0x" {
 		t.Fatalf("signature is not 0x and 65 bytes in hex: %q", sig)
 	}
-	v := sig[128:]
+	v := sig[130:]
 	if v != "1b" && v != "1c" {
 		t.Fatalf("signature's v is %q, want 27 or 28", v)
 	}
