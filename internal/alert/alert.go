@@ -64,6 +64,7 @@ const (
 	KindProviderPriceRaised       Kind = "provider_price_raised"
 	KindProviderOtherApp          Kind = "provider_other_app"
 	KindBrokerScan                Kind = "broker_scan"
+	KindIdentityUnverified        Kind = "identity_unverified"
 
 	KindAccountRegistrationRefused Kind = "account_registration_refused"
 )

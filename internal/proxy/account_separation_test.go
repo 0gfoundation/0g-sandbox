@@ -79,7 +79,7 @@ func newSeparationEngine(t *testing.T, sandboxes []daytona.Sandbox, key *ecKey, 
 	}
 	h := NewHandler(dtona, bh, nil, nil, nil, nil, nil, nil, nil, addr, admins, "", rdb, zap.NewNop(), "", nil, nil, 0)
 	r := gin.New()
-	api := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, nil, time.Now))
+	api := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, nil, nil, time.Now))
 	h.Register(api)
 	return r, bh
 }
@@ -237,7 +237,7 @@ func TestBrokerHooks_SkipAccountSandboxes(t *testing.T) {
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
 	h := NewHandler(dtona, &ensureTrackingBilling{}, nil, nil, nil, nil, nil, nil, nil, "", []string{admin}, "", rdb, zap.NewNop(), brokerSrv.URL, sealKey, nil, 0)
 	r := gin.New()
-	api := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, nil, time.Now))
+	api := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, nil, nil, time.Now))
 	h.Register(api)
 
 	w := doWalletRequest(t, r, adminKey, http.MethodPost, "/api/sandbox/sb-acct/force-stop")

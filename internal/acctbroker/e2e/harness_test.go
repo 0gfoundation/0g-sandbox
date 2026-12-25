@@ -627,7 +627,7 @@ func (e *env) buildProvider(spec providerSpec) *providerSide {
 	side.handler = h
 	engine := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
-	api := engine.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, spec.appID, brokerResolver, func(id string) bool { return id == brokerApp }, time.Now))
+	api := engine.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, spec.appID, brokerResolver, brokerResolver, func(id string) bool { return id == brokerApp }, time.Now))
 	api.Use(func(c *gin.Context) {
 		c.Next()
 		e.mu.Lock()

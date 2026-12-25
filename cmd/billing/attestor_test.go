@@ -17,9 +17,19 @@ type instanceStub struct {
 	epoch uint64
 	owner common.Address
 	err   error
+	block chan struct{}
+	calls atomic.Int32
 }
 
-func (s *instanceStub) GetAppInstance(context.Context, string) (uint64, common.Address, error) {
+func (s *instanceStub) GetAppInstance(ctx context.Context, _ string) (uint64, common.Address, error) {
+	s.calls.Add(1)
+	if s.block != nil {
+		select {
+		case <-s.block:
+		case <-ctx.Done():
+			return 0, common.Address{}, ctx.Err()
+		}
+	}
 	return s.epoch, s.owner, s.err
 }
 

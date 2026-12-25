@@ -117,7 +117,7 @@ func newAdminFixture(t *testing.T, frames [][]daytona.Sandbox) *adminFixture {
 	h.Account.Orders = sampler.Orders
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{ProviderAddress: adminFixtureProvider})
-	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, func(string) bool { return false }, time.Now))
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, nil, func(string) bool { return false }, time.Now))
 	h.Register(group)
 	return &adminFixture{h: h, r: r, mr: mr, rdb: rdb, ledger: ledger, sampler: sampler, adminKey: adminKey, otherKey: otherKey}
 }
@@ -400,7 +400,7 @@ func TestAccountRoutesAnswer404WhenTheAppRouteIsUnset(t *testing.T) {
 	h := NewHandler(daytona.NewClient(srv.URL, "key"), &mockBilling{}, nil, nil, nil, nil, nil, nil, nil, "", []string{crypto.PubkeyToAddress(key.PublicKey).Hex()}, "", rdb, zap.NewNop(), "", nil, nil, 0)
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{ProviderAddress: adminFixtureProvider})
-	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, func(string) bool { return false }, time.Now))
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", nil, nil, func(string) bool { return false }, time.Now))
 	h.Register(group)
 	f := &adminFixture{h: h, r: r, rdb: rdb, adminKey: key}
 
@@ -514,7 +514,7 @@ func TestAdminRetireRefusesAnAppSignedRequest(t *testing.T) {
 	h.Account = &AccountRoute{Ledger: ledger, Rate: accountTestRate}
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{ProviderAddress: adminFixtureProvider})
-	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, resolver, func(id string) bool { return id == "broker" }, time.Now))
 	h.Register(group)
 	body := []byte(`{"reason":"no"}`)
 	hdr, err := appauth.Sign(keys, "broker", "provider-app", http.MethodPost, "/api/account/orders/o-app/retire", body, []byte(`{}`), time.Now())
