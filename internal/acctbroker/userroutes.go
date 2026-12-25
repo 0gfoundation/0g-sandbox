@@ -295,7 +295,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	}
 	b.seedTripleVerdict(ctx, uc.key, verdict)
 	if !verdict.Serve {
-		return writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}), http.StatusForbidden
+		refusal := map[string]any{"error": "verdict", "reason": verdict.Reason}
+		if verdict.ResetsAt != 0 {
+			refusal["resets_at"] = verdict.ResetsAt
+		}
+		return writeJSON(http.StatusForbidden, refusal), http.StatusForbidden
 	}
 	now := b.Now().Unix()
 	snaps, err := b.Store.AllProviderSnapshots(ctx)
@@ -354,6 +358,9 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		heldUntil := sentAt + int64(orderClaimSpan/time.Second)
 		cover, err := func() (coverResult, error) {
 			defer b.lockAccount(uc.key.AccountID)()
+			if payer := verdictPayerWithLimit(verdict); payer != "" {
+				defer b.lockAccount(payerLockName(payer))()
+			}
 			cover := b.scopeCover(ctx, uc.key.AccountID, "", verdict, cost, costOK)
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
@@ -368,7 +375,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
 		if cover.Short {
-			return insufficientBalanceBody(cover), http.StatusForbidden
+			return insufficientBalanceBody(uc.key, verdict, cover), http.StatusForbidden
 		}
 		logGrantee(uc, "create", orderID)
 		asked := b.Now()
@@ -779,7 +786,11 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		}
 		b.seedTripleVerdict(r.Context(), uc.key, verdict)
 		if !verdict.Serve {
-			writeUserError(w, http.StatusForbidden, "verdict", map[string]any{"reason": verdict.Reason})
+			refusal := map[string]any{"reason": verdict.Reason}
+			if verdict.ResetsAt != 0 {
+				refusal["resets_at"] = verdict.ResetsAt
+			}
+			writeUserError(w, http.StatusForbidden, "verdict", refusal)
 			return
 		}
 		if unusable, err := b.Store.KeyUnusable(r.Context(), uc.key.KeyID); err != nil {
@@ -793,6 +804,9 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		payload["rate"] = order.Rate
 		cover, err := func() (coverResult, error) {
 			defer b.lockAccount(uc.key.AccountID)()
+			if payer := verdictPayerWithLimit(verdict); payer != "" {
+				defer b.lockAccount(payerLockName(payer))()
+			}
 			cover := b.scopeCover(r.Context(), uc.key.AccountID, order.ID, verdict, cost, costOK)
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
@@ -814,7 +828,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if cover.Short {
-			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalanceExtra(cover))
+			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalanceExtra(uc.key, verdict, cover))
 			return
 		}
 		if before == nil {

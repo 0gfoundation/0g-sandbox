@@ -8,11 +8,12 @@ func (b *Broker) lockAccount(accountID string) (unlock func()) {
 }
 
 type coverResult struct {
-	Short  bool
-	Exact  bool
-	Needed int64
-	Left   int64
-	Err    error
+	Short     bool
+	Exact     bool
+	Needed    int64
+	Left      int64
+	ShortKind string
+	Err       error
 }
 
 // A sandbox that is being created or restored reports minutes without a run
@@ -46,21 +47,66 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 	if !newCostOK {
 		return coverResult{Short: true, Exact: false}
 	}
-	orders, err := b.Store.ListOrdersByAccount(ctx, accountID, OrderPlacing, OrderOpen)
-	if err != nil {
-		return coverResult{Err: err}
-	}
-	windows := map[OrderWindowKey]OrderWindow{}
-	if len(orders) > 0 {
-		windows, err = b.Store.NewestOrderWindowsByAccount(ctx, accountID)
-		if err != nil {
-			return coverResult{Err: err}
+	now := b.Now().Unix()
+	var accountOrders []Order
+	var accountWindows map[OrderWindowKey]OrderWindow
+	accountLoaded := false
+	loadAccount := func() error {
+		if accountLoaded {
+			return nil
 		}
+		orders, err := b.Store.ListOrdersByAccount(ctx, accountID, OrderPlacing, OrderOpen)
+		if err != nil {
+			return err
+		}
+		windows := map[OrderWindowKey]OrderWindow{}
+		if len(orders) > 0 {
+			windows, err = b.Store.NewestOrderWindowsByAccount(ctx, accountID)
+			if err != nil {
+				return err
+			}
+		}
+		accountOrders, accountWindows, accountLoaded = orders, windows, true
+		return nil
+	}
+	payerLoaded := ""
+	var payerOrders []Order
+	var payerWindows map[OrderWindowKey]OrderWindow
+	loadPayer := func(payerID string) error {
+		if payerLoaded == payerID {
+			return nil
+		}
+		orders, err := b.Store.ListOrdersOfPayer(ctx, payerID)
+		if err != nil {
+			return err
+		}
+		windows := map[OrderWindowKey]OrderWindow{}
+		if len(orders) > 0 {
+			windows, err = b.Store.NewestOrderWindowsOfPayer(ctx, payerID)
+			if err != nil {
+				return err
+			}
+		}
+		payerOrders, payerWindows, payerLoaded = orders, windows, payerID
+		return nil
 	}
 	for i := range verdict.Scopes {
 		sc := &verdict.Scopes[i]
 		if sc.LeftMicros == nil {
 			continue
+		}
+		var orders []Order
+		var windows map[OrderWindowKey]OrderWindow
+		if sc.Kind == "payer" {
+			if err := loadPayer(sc.ID); err != nil {
+				return coverResult{Err: err}
+			}
+			orders, windows = payerOrders, payerWindows
+		} else {
+			if err := loadAccount(); err != nil {
+				return coverResult{Err: err}
+			}
+			orders, windows = accountOrders, accountWindows
 		}
 		needed := newCost
 		exact := true
@@ -70,7 +116,7 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 				continue
 			}
 			if o.State == OrderOpen &&
-				orderAtRest(o, windows[OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}], b.Now().Unix()) {
+				orderAtRest(o, windows[OrderWindowKey{ProviderAppID: o.ProviderAppID, SandboxID: o.SandboxID}], now) {
 				continue
 			}
 			if !scopeCountsScope(*sc, o) {
@@ -89,24 +135,44 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 			needed = sum
 		}
 		if !exact || *sc.LeftMicros < needed {
-			return coverResult{Short: true, Exact: exact, Needed: needed, Left: *sc.LeftMicros}
+			return coverResult{Short: true, Exact: exact, Needed: needed, Left: *sc.LeftMicros, ShortKind: sc.Kind}
 		}
 	}
 	return coverResult{}
 }
 
-func insufficientBalanceBody(res coverResult) []byte {
+// A payer lock is named so no account can carry it: a payer that pays for
+// itself would wait for its own account lock twice.
+func payerLockName(payerID string) string {
+	return "payer:" + payerID
+}
+
+func verdictPayerWithLimit(v Verdict) string {
+	for i := range v.Scopes {
+		if v.Scopes[i].Kind == "payer" && v.Scopes[i].LeftMicros != nil {
+			return v.Scopes[i].ID
+		}
+	}
+	return ""
+}
+
+func insufficientBalanceBody(key Key, verdict Verdict, res coverResult) []byte {
 	m := map[string]any{"error": "insufficient_balance"}
 	if res.Exact {
 		m["needed_micros"] = res.Needed
-		m["left_micros"] = res.Left
+		if res.ShortKind != "payer" || payerVisible(key, verdict) {
+			m["left_micros"] = res.Left
+		}
 	}
 	return writeJSON(0, m)
 }
 
-func insufficientBalanceExtra(res coverResult) map[string]any {
+func insufficientBalanceExtra(key Key, verdict Verdict, res coverResult) map[string]any {
 	if res.Exact {
-		return map[string]any{"needed_micros": res.Needed, "left_micros": res.Left}
+		if res.ShortKind != "payer" || payerVisible(key, verdict) {
+			return map[string]any{"needed_micros": res.Needed, "left_micros": res.Left}
+		}
+		return map[string]any{"needed_micros": res.Needed}
 	}
 	return nil
 }
