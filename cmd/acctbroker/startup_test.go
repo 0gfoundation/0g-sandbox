@@ -708,14 +708,9 @@ func (r *recordingAlerter) Notify(ctx context.Context, kind alert.Kind, severity
 }
 
 func TestTheRegistrationRefusalAlertsOnceAnHour(t *testing.T) {
-	oldWindow := registrationAlertEvery
-	registrationAlertEvery = 500 * time.Millisecond
 	oldLate := accounthttp.RegisterRetryLate
-	accounthttp.RegisterRetryLate = 5 * time.Millisecond
-	t.Cleanup(func() {
-		registrationAlertEvery = oldWindow
-		accounthttp.RegisterRetryLate = oldLate
-	})
+	accounthttp.RegisterRetryLate = time.Millisecond
+	t.Cleanup(func() { accounthttp.RegisterRetryLate = oldLate })
 	env := mockEnv(t)
 	url, attempts := refusedRegistrationServer(t)
 	env["ACCOUNT_URL"] = url
@@ -728,16 +723,22 @@ func TestTheRegistrationRefusalAlertsOnceAnHour(t *testing.T) {
 	t.Cleanup(func() { app.CloseStores() })
 	rec := &recordingAlerter{}
 	app.broker.SetAlerter(rec)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	go func() {
+		for ctx.Err() == nil && atomic.LoadInt64(attempts) < 20 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
 	app.keepRegistered(ctx, zap.NewNop())
-	if atomic.LoadInt64(attempts) < 3 {
-		t.Fatalf("only %d registrations were tried", atomic.LoadInt64(attempts))
+	if n := atomic.LoadInt64(attempts); n < 20 {
+		t.Fatalf("only %d registrations were tried", n)
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if rec.alerts != 1 {
-		t.Fatalf("%d alerts came out of a hundred refused attempts", rec.alerts)
+		t.Fatalf("%d alerts came out of %d refused attempts", rec.alerts, atomic.LoadInt64(attempts))
 	}
 }
 
