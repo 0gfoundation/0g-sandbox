@@ -285,10 +285,14 @@ func TestP2ThePayersOrdersComeWithTwoQueriesOverHoweverManyAccounts(t *testing.T
 func TestP2ThePayersCheckStaysIndexedAndFastWithACrowdOfOrders(t *testing.T) {
 	store, reader, _ := p2PayerStore(t)
 	ctx := context.Background()
-	if _, err := store.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100000)
+	closed := 100_000
+	if raceDetector {
+		closed = 5_000 // the detector makes every row twenty times as slow
+	}
+	if _, err := store.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
 		INSERT INTO orders(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,
 		cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at)
-		SELECT 'old-'||i,'prov-x','oldsbx-'||i,'acc-closed','pr-x','k-x',2,4,10,100,100,100,'closed',1800000000,1800000000,1800000000,1800000100 FROM n`); err != nil {
+		SELECT 'old-'||i,'prov-x','oldsbx-'||i,'acc-closed','pr-x','k-x',2,4,10,100,100,100,'closed',1800000000,1800000000,1800000000,1800000100 FROM n`, closed); err != nil {
 		t.Fatal(err)
 	}
 	begin := time.Now()
@@ -299,6 +303,6 @@ func TestP2ThePayersCheckStaysIndexedAndFastWithACrowdOfOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	if took := time.Since(begin); took > 50*time.Millisecond*raceSlowdown {
-		t.Fatalf("the payer's check took %s over 500 open and 100000 closed orders, want under 50 ms", took)
+		t.Fatalf("the payer's check took %s over 490 open and %d closed orders, want under 50 ms", took, closed)
 	}
 }
