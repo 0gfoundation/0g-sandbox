@@ -301,6 +301,9 @@ func (b *Broker) PollFeed(ctx context.Context) error {
 	}
 	events, next, err := b.Accounts.Feed(ctx, cursor)
 	if err != nil {
+		if errors.Is(err, ErrFeedGone) {
+			return b.readAllPayers(ctx, next, nil)
+		}
 		return err
 	}
 	if len(events) == 0 {

@@ -319,6 +319,9 @@ type Broker struct {
 	reportLocks         sync.Map
 	overdueMu           sync.Mutex
 	overdue             map[tripleKey]payer
+	feedFailsMu         sync.Mutex
+	feedFailingSince    time.Time
+	feedUnreachableAt   time.Time
 	feedStuckMu         sync.Mutex
 	feedStuckSince      map[string]time.Time
 	feedStuckAlerted    map[string]bool

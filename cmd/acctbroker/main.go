@@ -119,7 +119,7 @@ func main() {
 
 	var passWG passTracker
 	go refreshLoop(ctx, broker, log, &passWG)
-	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) }, &passWG)
+	go func() { broker.FollowFeed(ctx, feedPass{&passWG}) }()
 	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) }, &passWG)
@@ -501,6 +501,14 @@ func runListingPass(ctx context.Context, log *zap.Logger, every time.Duration, n
 		}
 	}
 }
+
+type feedPass struct {
+	t *passTracker
+}
+
+func (f feedPass) Begin() bool { return f.t.begin() }
+
+func (f feedPass) End() { f.t.end() }
 
 func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker) {
 	t := time.NewTicker(every)

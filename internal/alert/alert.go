@@ -50,6 +50,7 @@ const (
 	KindProviderDeleteGaveUp      Kind = "provider_delete_gave_up"
 	KindStuckOrderGiveUp          Kind = "stuck_order_give_up"
 	KindFeedEventStuck            Kind = "feed_event_stuck"
+	KindAccountUnreachable        Kind = "account_unreachable"
 	KindAccountItemHeld           Kind = "acct_item_held"
 	KindIdempotencyConflict       Kind = "idempotency_conflict"
 	KindSandboxIdReused           Kind = "sandbox_id_reused"

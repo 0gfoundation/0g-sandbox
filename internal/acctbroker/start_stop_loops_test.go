@@ -520,6 +520,9 @@ func TestCheckSaveStopsAtMovedVersion(t *testing.T) {
 
 func TestK1UnusableKeyStopsItsOpenOrders(t *testing.T) {
 	f := newK1Fixture(t)
+	if _, err := f.store.db.Exec(`UPDATE orders SET key_address='key-1' WHERE id='ord-key-1'`); err != nil {
+		t.Fatal(err)
+	}
 	if a := f.report(t, 1800000000-120, "key-1", "key-2"); a["sbx-key-1"].Verdict != "continue" {
 		t.Fatalf("baseline = %+v", a)
 	}
