@@ -78,8 +78,12 @@ func (b *Broker) readPayer(ctx context.Context, p payer) error {
 	})
 }
 
-// verdictOf asks while somebody waits for the answer.
+// verdictOf asks while somebody waits for the answer. A lookup that brought a
+// verdict is that answer; nobody is asked again.
 func (b *Broker) verdictOf(ctx context.Context, key Key) (Verdict, error) {
+	if key.Verdict != nil {
+		return *key.Verdict, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, verdictLimit)
 	defer cancel()
 	return b.Accounts.Verdict(ctx, key.AccountID, key.PrincipalID, key.KeyID)
