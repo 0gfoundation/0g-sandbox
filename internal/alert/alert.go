@@ -63,6 +63,8 @@ const (
 	KindProviderPriceRaised       Kind = "provider_price_raised"
 	KindProviderOtherApp          Kind = "provider_other_app"
 	KindBrokerScan                Kind = "broker_scan"
+
+	KindAccountRegistrationRefused Kind = "account_registration_refused"
 )
 
 // Severity is included in the webhook payload so receivers can route or
