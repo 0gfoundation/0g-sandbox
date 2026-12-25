@@ -612,7 +612,7 @@ func m1AddMinute(t *testing.T, store *SQLiteStore, minute int, start int64, acco
 		for i := 0; i < a.sandboxes; i++ {
 			sandbox := fmt.Sprintf("%s-%d", a.id, i)
 			items := []AccountItem{}
-			for _, sku := range []string{"sandbox.cpu", "sandbox.mem", "sandbox.disk"} {
+			for _, sku := range []string{"cpu", "mem", "disk"} {
 				items = append(items, AccountItem{EventID: eventID("prov-1", sandbox, sku, ws), WindowStart: ws, WindowEnd: ws + 60,
 					AccountID: a.id, PrincipalID: "pr", KeyID: "key", SKU: sku, AmountMicros: 5, ProviderMicros: 5, ProviderID: "prov-1", Resource: sandbox})
 			}

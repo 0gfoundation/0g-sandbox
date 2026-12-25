@@ -199,7 +199,7 @@ func TestR4TenGBSixtyWindowsBill600MicroUSD(t *testing.T) {
 			t.Fatalf("test window %d not aligned", windowStart)
 		}
 		for _, it := range r4P1WindowReport(t, f.br, windowStart) {
-			if it.SKU == "sandbox.disk" {
+			if it.SKU == "disk" {
 				if firstDisk == nil {
 					firstDisk = &AccountItem{}
 					*firstDisk = it
@@ -230,7 +230,7 @@ func TestR4OutOfOrderArrivalBillsPerWindowLikeTheSequentialRun(t *testing.T) {
 			items := r4P1WindowReport(t, f.br, p-3600+60*int64(i))
 			amount := int64(0)
 			for _, it := range items {
-				if it.SKU == "sandbox.cpu" {
+				if it.SKU == "cpu" {
 					amount += it.AmountMicros
 				}
 			}

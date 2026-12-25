@@ -16,7 +16,7 @@ func TestFakeRefusesNegativeAmount(t *testing.T) {
 	c := accountfake.NewFrom(f)
 	items := []acctbroker.UsageItemReport{{
 		EventID: "ev-neg", AccountID: "acc-1", PrincipalID: "pr-1",
-		SKU: "sandbox.cpu", QuantityMicros: 100000, RateMicros: -100, AmountMicros: -10,
+		SKU: "cpu", QuantityMicros: 100000, RateMicros: -100, AmountMicros: -10,
 	}}
 	outcomes, _, err := c.ReportUsage(context.Background(), items)
 	if err != nil {

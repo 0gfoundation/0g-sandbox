@@ -66,11 +66,11 @@ func TestAfterABreakOfFiveHoursEveryWindowIsChargedOnce(t *testing.T) {
 		return billed
 	}
 	first := charge(1800000000 - 5*3600)
-	if got := qtyOf(first, "sandbox.cpu"); got != 60000 {
+	if got := qtyOf(first, "cpu"); got != 60000 {
 		t.Fatalf("the window after the break charged %d", got)
 	}
 	again := charge(1800000000 - 5*3600)
-	if len(again) != 0 || qtyOf(again, "sandbox.cpu") != 0 {
+	if len(again) != 0 || qtyOf(again, "cpu") != 0 {
 		t.Fatalf("a repeat was charged again: %+v", again)
 	}
 }

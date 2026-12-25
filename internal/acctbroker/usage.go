@@ -32,6 +32,12 @@ type storedTriple struct {
 
 const windowGraceSecs = 120
 
+const (
+	skuCPU  = "cpu"
+	skuMem  = "mem"
+	skuDisk = "disk"
+)
+
 const reportMaxAge = 6*time.Hour + 10*time.Minute
 
 type snapshot struct {
@@ -335,8 +341,8 @@ func (b *Broker) accountItems(providerAppID string, order *Order, item *UsageIte
 			Resource:       item.SandboxID,
 		})
 	}
-	mk("sandbox.cpu", "1000 cpu-seconds", cpuQty, order.Rate.CPUKSecMicros)
-	mk("sandbox.mem", "1000 GB-seconds", memQty, order.Rate.MemGBKSecMicros)
-	mk("sandbox.disk", "1000 GB-minutes", diskQty, order.Rate.DiskGBKMinMicros)
+	mk(skuCPU, "1000 cpu-seconds", cpuQty, order.Rate.CPUKSecMicros)
+	mk(skuMem, "1000 GB-seconds", memQty, order.Rate.MemGBKSecMicros)
+	mk(skuDisk, "1000 GB-minutes", diskQty, order.Rate.DiskGBKMinMicros)
 	return out
 }

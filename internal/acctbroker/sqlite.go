@@ -2952,7 +2952,7 @@ func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, provide
 		}
 		kept := items[:0]
 		for _, it := range items {
-			if it.SKU == "sandbox.cpu" || it.SKU == "sandbox.mem" {
+			if it.SKU == skuCPU || it.SKU == skuMem {
 				continue
 			}
 			kept = append(kept, it)

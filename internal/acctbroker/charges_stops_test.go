@@ -475,10 +475,10 @@ func (m *k7Minutes) billed(t *testing.T, n int, verdict string) string {
 		at := m.next + 65
 		m.f.br.Now = func() time.Time { return time.Unix(at, 0) }
 		items, answer := k7Report(t, m.f.br, m.next)
-		if answer.Verdict != verdict || countSKU(items, "sandbox.disk") != 1 {
+		if answer.Verdict != verdict || countSKU(items, "disk") != 1 {
 			t.Fatalf("minute %d answered %+v, want %s and its disk billed: %+v", i, answer, verdict, items)
 		}
-		out += map[int]string{0: "-", 1: "x"}[countSKU(items, "sandbox.cpu")]
+		out += map[int]string{0: "-", 1: "x"}[countSKU(items, "cpu")]
 		m.next += 60
 	}
 	return out
@@ -521,8 +521,8 @@ func TestK7MinutesFromBeforeTheStopAreNoOverrun(t *testing.T) {
 	}
 	for i := int64(0); i < 30; i++ {
 		items, answer := k7Report(t, f.br, now-1800+60*i)
-		if answer.Verdict != "stop" || countSKU(items, "sandbox.cpu") != 1 {
-			t.Fatalf("minute %d of thirty that came at once: %+v, %d of cpu billed", i, answer, countSKU(items, "sandbox.cpu"))
+		if answer.Verdict != "stop" || countSKU(items, "cpu") != 1 {
+			t.Fatalf("minute %d of thirty that came at once: %+v, %d of cpu billed", i, answer, countSKU(items, "cpu"))
 		}
 	}
 	if n := len(rec.ofKind(alert.KindProviderIgnoresStop)); n != 0 {
@@ -556,7 +556,7 @@ func TestL2APartiallyRefusedMinuteKeepsItsAppliedItems(t *testing.T) {
 	clock := func() time.Time { return time.Unix(now, 0) }
 	store, br, svc := l2Fixture(t, clock)
 	partial := l2BilledBySKU(l1ReportMinute(t, br, now-120, "acc-1"))
-	disk := partial["sandbox.disk"]
+	disk := partial["disk"]
 	var newer int64
 	for _, it := range l1ReportMinute(t, br, now-60, "acc-1") {
 		newer += it.AmountMicros
@@ -595,7 +595,7 @@ func TestL2APartiallyRefusedMinuteKeepsItsAppliedItems(t *testing.T) {
 	}
 	line := lines[0].ContextMap()
 	wantMicros := newer
-	for _, sku := range [2]string{"sandbox.cpu", "sandbox.mem"} {
+	for _, sku := range [2]string{"cpu", "mem"} {
 		wantMicros += partial[sku].AmountMicros
 	}
 	if line["windows"] != int64(2) || line["micros"] != wantMicros {
@@ -603,7 +603,7 @@ func TestL2APartiallyRefusedMinuteKeepsItsAppliedItems(t *testing.T) {
 			line["windows"], line["micros"], wantMicros)
 	}
 	dayExpected := int64(0)
-	for _, sku := range [2]string{"sandbox.cpu", "sandbox.mem"} {
+	for _, sku := range [2]string{"cpu", "mem"} {
 		dayExpected += partial[sku].AmountMicros
 	}
 	now += 31 * 86400
