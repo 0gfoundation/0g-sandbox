@@ -208,7 +208,7 @@ func newKnownOutage(t *testing.T) *knownOutage {
 		IdentityMaxAgeSecs: 86400}
 	br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	gw := NewGateway(brokerKey, "broker-1", true)
-	gw.SetPinSource(br.PinsFor)
+	gw.SetPinSource(br.PinsForRoute)
 	gw.dialOverride = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	br.ProviderGateway = gw
 	f.store = store
@@ -347,7 +347,7 @@ func (f *knownOutage) reopen() {
 		IdentityMaxAgeSecs: old.IdentityMaxAgeSecs}
 	f.br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	gw := NewGateway(f.br.Key, f.br.AppID, true)
-	gw.SetPinSource(f.br.PinsFor)
+	gw.SetPinSource(f.br.PinsForRoute)
 	gw.dialOverride = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	f.br.ProviderGateway = gw
 }

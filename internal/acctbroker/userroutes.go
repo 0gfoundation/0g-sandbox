@@ -879,6 +879,10 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		if errors.Is(err, errIdentityUnavailable) {
+			writeUserError(w, http.StatusServiceUnavailable, "identity_unavailable", nil)
+			return
+		}
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
 	}

@@ -15,16 +15,16 @@ import (
 )
 
 func TestEveryFailureBeforeARequestLeavesTheBrokerIsUnsent(t *testing.T) {
-	good := func(context.Context, string) ([]string, error) { return []string{"ab"}, nil }
+	good := func(context.Context, string, string, string) ([]string, error) { return []string{"ab"}, nil }
 	for _, tc := range []struct {
 		name, url, method string
-		pins              func(context.Context, string) ([]string, error)
+		pins              func(context.Context, string, string, string) ([]string, error)
 	}{
 		{"a url that is not https", "http://p.example", "POST", good},
 		{"no pin source", "https://p.example", "POST", nil},
-		{"the identity lookup failed", "https://p.example", "POST", func(context.Context, string) ([]string, error) { return nil, errors.New("scan is down") }},
-		{"the identity lookup timed out", "https://p.example", "POST", func(context.Context, string) ([]string, error) { return nil, errLookupTimedOut }},
-		{"no pins", "https://p.example", "POST", func(context.Context, string) ([]string, error) { return nil, nil }},
+		{"the identity lookup failed", "https://p.example", "POST", func(context.Context, string, string, string) ([]string, error) { return nil, errors.New("scan is down") }},
+		{"the identity lookup timed out", "https://p.example", "POST", func(context.Context, string, string, string) ([]string, error) { return nil, errLookupTimedOut }},
+		{"no pins", "https://p.example", "POST", func(context.Context, string, string, string) ([]string, error) { return nil, nil }},
 		{"a pin that is not a hash", "https://p.example", "POST", good},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

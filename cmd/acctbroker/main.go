@@ -371,7 +371,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		broker.SetInsecureListings(true)
 	}
 	gateway := acctbroker.NewGateway(key, appID, !mockTee)
-	gateway.SetPinSource(broker.PinsFor)
+	gateway.SetPinSource(broker.PinsForRoute)
 	broker.SetGateway(gateway)
 	if err = broker.RejudgeStoredCode(ctx); err != nil {
 		return nil, err
