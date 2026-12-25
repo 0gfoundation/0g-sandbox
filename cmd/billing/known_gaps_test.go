@@ -95,12 +95,13 @@ func TestKnownRefusesAnUnconfirmedRegistrationWhileTheRegistryIsAway(t *testing.
 	expireCachedLease(t)
 	lookup.setIdentity(&tee.AppIdentity{AppID: "broker", Signer: signer, RegisteredAt: 200,
 		TLSPins: []string{"aabb"}, ExpiresAt: time.Now().Add(5 * time.Second)})
-	if known, err := identity.Known(context.Background()); err == nil || known != nil || !errors.Is(err, tee.ErrNotVerified) {
+	if known, err := identity.Known(context.Background()); err == nil || known != nil {
 		t.Fatalf("a registration this process never confirmed must be refused: %v, %v", known, err)
 	}
 	lookup.setErr(errors.New("tapp away"))
+	expireCachedLease(t)
 	if known, err := identity.Known(context.Background()); err == nil || known != nil {
-		t.Fatalf("the refused registration must be forgotten: %v, %v", known, err)
+		t.Fatalf("it must be refused from memory as well: %v, %v", known, err)
 	}
 }
 

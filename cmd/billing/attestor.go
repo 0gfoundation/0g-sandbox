@@ -63,6 +63,7 @@ type attestorIdentity struct {
 	cached     *tee.AppIdentity
 	remembered *rememberedIdentity
 	lastFailed time.Time
+	lastErr    error
 
 	knownSince    time.Time
 	knownLineDone bool
@@ -215,33 +216,35 @@ func (s *attestorIdentity) verifiedCurrent(ctx context.Context, minLease time.Du
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.verifyInstance(ctx, identity); err != nil {
+	if err := s.verifyInstance(ctx, identity); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	withdrawn := s.invalidations != chapter
+	if !withdrawn {
+		s.confirmedRegisteredAt = identity.RegisteredAt
+	}
 	s.mu.Unlock()
 	if withdrawn {
 		return nil, tee.NotVerified(fmt.Errorf("attestor identity withdrawn during authorization"))
 	}
-	s.noteConfirmedRegisteredAt(identity.RegisteredAt)
 	s.noteKnownEnd()
 	return identity, nil
 }
 
-func (s *attestorIdentity) verifyInstance(ctx context.Context, identity *tee.AppIdentity) (string, error) {
+func (s *attestorIdentity) verifyInstance(ctx context.Context, identity *tee.AppIdentity) error {
 	current, owner, err := s.chain.GetAppInstance(ctx, s.appID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if current == 0 || owner == (common.Address{}) || current != identity.RegisteredAt {
-		s.withdrawRemembered()
-		return "", tee.NotVerified(fmt.Errorf("attestor registration instance changed"))
+		s.forgetRefused()
+		return tee.NotVerified(fmt.Errorf("attestor registration instance changed"))
 	}
 	instance := strconv.FormatUint(current, 10) + ":" + strings.ToLower(owner.Hex())
 	pinned, err := s.pinned(ctx, instance)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if pinned != instance {
 		// Both values are public registry data; the log names what to authorize
@@ -251,63 +254,46 @@ func (s *attestorIdentity) verifyInstance(ctx context.Context, identity *tee.App
 		if s.authorized != "" {
 			source = "by ATTESTOR_INSTANCE"
 		}
-		s.withdrawRemembered()
-		return "", tee.NotVerified(fmt.Errorf("attestor instance requires explicit re-authorization: live %s, authorized %s (%s)", instance, pinned, source))
+		s.forgetRefused()
+		return tee.NotVerified(fmt.Errorf("attestor instance requires explicit re-authorization: live %s, authorized %s (%s)", instance, pinned, source))
 	}
 	if !time.Now().Before(identity.ExpiresAt) {
-		return "", fmt.Errorf("attestor identity expired during authorization")
+		return fmt.Errorf("attestor identity expired during authorization")
 	}
-	return instance, nil
+	return nil
 }
 
 func (s *attestorIdentity) Known(ctx context.Context) (*tee.AppIdentity, error) {
 	if s.knownMaxAge <= 0 {
 		return s.Current(ctx, 0)
 	}
-	start := time.Now()
-	rem := s.rememberedSnapshot()
-	if rem == nil || s.clock().Sub(rem.verifiedAt) > s.knownMaxAge {
+	if s.rememberedNow() == nil {
 		return s.verifiedCurrent(ctx, 0, true)
 	}
-	deadline := start.Add(s.knownWaitLimit)
-	regCtx, cancelReg := context.WithDeadline(ctx, deadline)
-	defer cancelReg()
-	regDone := make(chan error, 1)
-	go func() {
-		regDone <- s.checkRemembered(regCtx, rem)
-	}()
-	lookupCtx, cancelLookup := context.WithDeadline(ctx, deadline)
-	defer cancelLookup()
-	identity, err := s.verifiedCurrent(lookupCtx, 0, true)
-	if err == nil {
-		return identity, nil
+	limited, cancel := context.WithTimeout(ctx, s.knownWaitLimit)
+	defer cancel()
+	var asked chan registryWord
+	if cached, _ := s.cachedFor(0); cached == nil {
+		asked = make(chan registryWord, 1)
+		go func() { asked <- s.askRegistry(limited) }()
 	}
-	if errors.Is(err, tee.ErrNotVerified) {
+	identity, err := s.verifiedCurrent(limited, 0, true)
+	if err == nil || errors.Is(err, tee.ErrNotVerified) {
+		return identity, err
+	}
+	word := registryWord{err: err}
+	if asked != nil {
+		word = <-asked
+	}
+	last := s.rememberedNow()
+	if last == nil {
 		return nil, err
 	}
-	regErr := <-regDone
-	serve := s.rememberedSnapshot()
-	if serve == nil || s.clock().Sub(serve.verifiedAt) > s.knownMaxAge {
-		if regErr != nil {
-			return nil, regErr
-		}
+	if err := s.registryAgrees(word, last.identity); err != nil {
 		return nil, err
 	}
-	if serve.identity == rem.identity {
-		if regErr != nil {
-			s.withdrawRemembered()
-			return nil, regErr
-		}
-	} else {
-		recheckCtx, cancelRe := context.WithDeadline(ctx, deadline)
-		defer cancelRe()
-		if rerr := s.checkRemembered(recheckCtx, serve); rerr != nil {
-			s.withdrawRemembered()
-			return nil, rerr
-		}
-	}
-	s.noteKnownServe(ctx, serve, err)
-	return serve.identity, nil
+	s.noteKnownServe(ctx, last, err)
+	return last.identity, nil
 }
 
 func (s *attestorIdentity) noteKnownServe(ctx context.Context, rem *rememberedIdentity, cause error) {
@@ -347,37 +333,41 @@ func (s *attestorIdentity) noteKnownServe(ctx context.Context, rem *rememberedId
 	}
 }
 
-func (s *attestorIdentity) checkRemembered(ctx context.Context, rem *rememberedIdentity) error {
-	s.mu.Lock()
-	confirmed := s.confirmedRegisteredAt
-	s.mu.Unlock()
-	current, owner, err := s.chain.GetAppInstance(ctx, s.appID)
-	if err == nil && current != 0 && owner != (common.Address{}) {
-		if current != rem.identity.RegisteredAt {
-			return tee.NotVerified(fmt.Errorf("attestor registration instance changed: live %d, remembered %d", current, rem.identity.RegisteredAt))
-		}
-		instance := strconv.FormatUint(current, 10) + ":" + strings.ToLower(owner.Hex())
-		pinned := s.authorized
-		if pinned == "" {
-			stored, serr := s.rdb.Get(ctx, s.key).Result()
-			if serr == nil {
-				pinned = stored
-			} else if errors.Is(serr, redis.Nil) {
-				return tee.NotVerified(fmt.Errorf("attestor instance requires explicit re-authorization: live %s, nothing is pinned", instance))
-			}
-			err = serr
-		}
-		if err == nil {
-			if pinned != instance {
-				return tee.NotVerified(fmt.Errorf("attestor instance requires explicit re-authorization: live %s, authorized %s", instance, pinned))
-			}
+type registryWord struct {
+	registeredAt uint64
+	owner        common.Address
+	pinned       string
+	err          error
+}
+
+func (s *attestorIdentity) askRegistry(ctx context.Context) registryWord {
+	var w registryWord
+	if w.registeredAt, w.owner, w.err = s.chain.GetAppInstance(ctx, s.appID); w.err != nil || w.registeredAt == 0 {
+		return w
+	}
+	if w.pinned = s.authorized; w.pinned == "" {
+		w.pinned, w.err = s.rdb.Get(ctx, s.key).Result()
+	}
+	return w
+}
+
+// registryAgrees says whether the last verified identity may be gone by. A registry that cannot be read is no word
+// about the app: then the identity counts when this process has seen its registration confirmed.
+func (s *attestorIdentity) registryAgrees(w registryWord, identity *tee.AppIdentity) error {
+	if w.err == nil {
+		live := strconv.FormatUint(w.registeredAt, 10) + ":" + strings.ToLower(w.owner.Hex())
+		if w.registeredAt != 0 && w.registeredAt == identity.RegisteredAt && live == w.pinned {
 			return nil
 		}
+		s.forgetRefused()
+		return tee.NotVerified(fmt.Errorf("the registry names instance %s, authorized is %q, last verified %d", live, w.pinned, identity.RegisteredAt))
 	}
-	if rem.identity.RegisteredAt == confirmed && confirmed != 0 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.confirmedRegisteredAt != 0 && s.confirmedRegisteredAt == identity.RegisteredAt {
 		return nil
 	}
-	return tee.NotVerified(fmt.Errorf("attestor registration instance %d was never confirmed by this process", rem.identity.RegisteredAt))
+	return fmt.Errorf("the registration of the last verified identity cannot be checked: %w", w.err)
 }
 
 func (s *attestorIdentity) clock() time.Time {
@@ -387,17 +377,13 @@ func (s *attestorIdentity) clock() time.Time {
 	return s.now()
 }
 
-func (s *attestorIdentity) noteConfirmedRegisteredAt(registeredAt uint64) {
+// forgetRefused is for the registry's no. The identity that is still current stays for its lease: every use of it asks
+// the registry again, and a refusal costs no new lookup.
+func (s *attestorIdentity) forgetRefused() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.confirmedRegisteredAt = registeredAt
-}
-
-func (s *attestorIdentity) withdrawRemembered() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cached = nil
 	s.remembered = nil
+	s.confirmedRegisteredAt = 0
 	s.invalidations++
 }
 
@@ -420,35 +406,33 @@ func (s *attestorIdentity) noteKnownEnd() {
 	}
 }
 
-func (s *attestorIdentity) rememberedSnapshot() *rememberedIdentity {
+func (s *attestorIdentity) rememberedNow() *rememberedIdentity {
+	now := s.clock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.remembered == nil {
+	if s.remembered == nil || now.Sub(s.remembered.verifiedAt) > s.knownMaxAge {
 		return nil
 	}
 	rem := *s.remembered
 	return &rem
 }
 
-// discovered shares one tapp lookup among concurrent callers instead of
+// discover shares one tapp lookup among concurrent callers instead of
 // serializing them behind a lock. The lookup runs on its own context, bounded
 // by attestorLookupTimeout, so no caller's deadline or cancellation reaches
 // another; each caller waits only as long as its own context allows.
 func (s *attestorIdentity) discover(ctx context.Context, minLease time.Duration, cooldownGated bool) (*tee.AppIdentity, uint64, error) {
-	if cached := s.cachedFor(minLease); cached != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return cached, s.invalidations, nil
+	if cached, chapter := s.cachedFor(minLease); cached != nil {
+		return cached, chapter, nil
 	}
-	if cooldownGated && s.inCooldown() {
-		return nil, 0, errLookupCooldown
+	if cooldownGated {
+		if err := s.inCooldown(); err != nil {
+			return nil, 0, err
+		}
 	}
 	lookup := s.lookups.DoChan("resolve", func() (any, error) {
 		// A lookup that finished since the check above already serves this caller.
-		if cached := s.cachedFor(minLease); cached != nil {
-			s.mu.Lock()
-			chapter := s.invalidations
-			s.mu.Unlock()
+		if cached, chapter := s.cachedFor(minLease); cached != nil {
 			return discoveredIdentity{identity: cached, chapter: chapter}, nil
 		}
 		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attestorLookupTimeout)
@@ -466,7 +450,7 @@ func (s *attestorIdentity) discover(ctx context.Context, minLease time.Duration,
 		s.mu.Lock()
 		s.cached = identity
 		s.remembered = &rememberedIdentity{identity: identity, verifiedAt: s.clock()}
-		s.lastFailed = time.Time{}
+		s.lastFailed, s.lastErr = time.Time{}, nil
 		chapter := s.invalidations
 		s.mu.Unlock()
 		return discoveredIdentity{identity: identity, chapter: chapter}, nil
@@ -483,16 +467,19 @@ func (s *attestorIdentity) discover(ctx context.Context, minLease time.Duration,
 	}
 }
 
-func (s *attestorIdentity) inCooldown() bool {
+func (s *attestorIdentity) inCooldown() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.lastFailed.IsZero() && s.clock().Sub(s.lastFailed) < s.knownRetryLimit
+	if s.lastFailed.IsZero() || s.clock().Sub(s.lastFailed) >= s.knownRetryLimit {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", errLookupCooldown, s.lastErr)
 }
 
 func (s *attestorIdentity) noteFailure(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.lastFailed = s.clock()
+	s.lastFailed, s.lastErr = s.clock(), err
 	if errors.Is(err, tee.ErrNotVerified) {
 		s.cached = nil
 		s.remembered = nil
@@ -500,13 +487,13 @@ func (s *attestorIdentity) noteFailure(err error) {
 	}
 }
 
-func (s *attestorIdentity) cachedFor(minLease time.Duration) *tee.AppIdentity {
+func (s *attestorIdentity) cachedFor(minLease time.Duration) (*tee.AppIdentity, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cached != nil && time.Until(s.cached.ExpiresAt) > minLease {
-		return s.cached
+		return s.cached, s.invalidations
 	}
-	return nil
+	return nil, 0
 }
 
 // IsAppSigner authorizes the attestor's stable app signer as an application
