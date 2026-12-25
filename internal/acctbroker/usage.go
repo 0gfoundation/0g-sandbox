@@ -304,16 +304,19 @@ func (b *Broker) accountStaleSecs() int64 {
 }
 
 func (b *Broker) tripleAnswer(snap *snapshot, order *Order, now int64) ItemAnswer {
+	staleFor := int64(0)
+	if ks, known := snap.keys[order.KeyID]; known && (!ks.usable || ks.expiresAt > 0 && ks.expiresAt <= now) {
+		return ItemAnswer{Verdict: "stop", Reason: "key_unusable"}
+	} else if known && ks.markedAt > 0 {
+		staleFor = now - ks.markedAt
+	}
 	key := [3]string{order.AccountID, order.PrincipalID, order.KeyID}
 	st, ok := snap.triples[key]
-	if !ok || now-st.refreshedAt > b.accountStaleSecs() {
+	if !ok || now-st.refreshedAt > b.accountStaleSecs() || staleFor > b.accountStaleSecs() {
 		return ItemAnswer{Verdict: "stop", Reason: "account_unreachable"}
 	}
 	if !st.serve {
 		return ItemAnswer{Verdict: "stop", Reason: st.reason}
-	}
-	if key, known := snap.keys[order.KeyID]; known && !key.usable {
-		return ItemAnswer{Verdict: "stop", Reason: "key_unusable"}
 	}
 	return ItemAnswer{Verdict: "continue"}
 }
