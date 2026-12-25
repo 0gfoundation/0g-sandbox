@@ -19,11 +19,17 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
 		}
+		sums := &waitingSums{ctx: r.Context()}
+		left, err := b.verdictLeftFor(sums, uc.key, uc.key.AccountID, verdict)
+		if err != nil {
+			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(writeJSON(http.StatusOK, map[string]any{
 			"serve":       verdict.Serve,
 			"reason":      verdict.Reason,
-			"left_micros": verdictLeftFor(uc.key, verdict),
+			"left_micros": left,
 		}))
 		return
 	}
@@ -58,7 +64,11 @@ func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]
 		}
 		running += appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
 	}
-	left := verdictLeftFor(key, verdict)
+	sums := &waitingSums{ctx: ctx}
+	left, err := b.verdictLeftFor(sums, key, key.AccountID, verdict)
+	if err != nil {
+		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
+	}
 	monthBegun := b.Now().UTC()
 	firstOfMonth := time.Date(monthBegun.Year(), monthBegun.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
 	today := monthBegun.Format("2006-01-02")
@@ -105,20 +115,25 @@ func payerVisible(key Key, v Verdict) bool {
 }
 
 // verdictLeftFor is the smallest remainder of the verdict's scopes that this
-// key may see, nil when none of them has a limit.
-func verdictLeftFor(key Key, v Verdict) *int64 {
+// key may see, nil when none of them has a limit: for each scope what the
+// service said less what waits for it, not less than 0.
+func (b *Broker) verdictLeftFor(sums *waitingSums, key Key, accountID string, v Verdict) (*int64, error) {
 	var smallest *int64
 	for i := range v.Scopes {
-		if v.Scopes[i].LeftMicros == nil {
+		sc := v.Scopes[i]
+		if sc.LeftMicros == nil {
 			continue
 		}
-		if v.Scopes[i].Kind == "payer" && !payerVisible(key, v) {
+		if sc.Kind == "payer" && !payerVisible(key, v) {
 			continue
 		}
-		if smallest == nil || *v.Scopes[i].LeftMicros < *smallest {
-			left := *v.Scopes[i].LeftMicros
-			smallest = &left
+		after := b.scopeLeftAfterWaiting(sums, sc, v.PayerID, accountID)
+		if smallest == nil || after < *smallest {
+			smallest = &after
 		}
 	}
-	return smallest
+	if sums.err != nil {
+		return nil, sums.err
+	}
+	return smallest, nil
 }
