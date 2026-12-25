@@ -2256,7 +2256,7 @@ func (s *SQLiteStore) markThrownAway(ctx context.Context, q sqlExecer, at int64,
 		return nil
 	}
 	markArgs := append([]any{at, keyID}, args...)
-	_, err := q.ExecContext(ctx, `UPDATE key_states SET marked_at=?1 WHERE key_id=?2 AND marked_at=0 AND EXISTS(`+existsQuery+`)`, markArgs...)
+	_, err := q.ExecContext(ctx, `UPDATE key_states SET marked_at=max(marked_at, ?1) WHERE key_id=?2 AND EXISTS(`+existsQuery+`)`, markArgs...)
 	return err
 }
 
@@ -2450,8 +2450,7 @@ const payersOfOrdersQuery = `SELECT o.account_id, o.principal_id, o.key_id, o.ke
 
 const markKeySQL = `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor,marked_at)
 	VALUES (?,1,0,0,0,0,?)
-	ON CONFLICT(key_id) DO UPDATE SET marked_at=excluded.marked_at
-	WHERE key_states.marked_at=0`
+	ON CONFLICT(key_id) DO UPDATE SET marked_at=max(key_states.marked_at, excluded.marked_at)`
 
 // MoveFeedCursor is the feed's one transaction: the place moves and the keys the events name are
 // marked so that a payer whose reading fails is read again even after a restart. After the place was

@@ -118,6 +118,10 @@ func TestN2AnEventMarksTheKeyAndSurvivesARestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	lookedUp := clock.Now().Unix() - 60
+	if err := store.SetKeyState(context.Background(), KeyState{KeyID: "key-29", Usable: true, BegunAt: lookedUp, WrittenAt: lookedUp, Cursor: 7}); err != nil {
+		t.Fatal(err)
+	}
 	accounts.suspended["0x29"] = true
 	accounts.fail["0x29"] = true
 	accounts.events = []AccountEvent{{Type: "key", AccountID: "acc-29", KeyID: "key-29"}}

@@ -106,22 +106,6 @@ func (b *Broker) askFeed(ctx context.Context, place string) feedAnswer {
 	}
 }
 
-// handleAccountEvents marks the payers the events name, then reads them, as a feed turn does for its
-// events when the place does not move.
-func (b *Broker) handleAccountEvents(ctx context.Context, events []AccountEvent) error {
-	named, err := b.Store.MoveFeedCursor(ctx, "", "", b.Now().Unix(), false, events)
-	if err != nil {
-		return err
-	}
-	b.readPayers(ctx, named, func(p payer, err error) {
-		if err != nil {
-			zap.L().Warn("an event's payer could not be read",
-				zap.String("account", p.account), zap.String("key", p.key), zap.Error(err))
-		}
-	})
-	return nil
-}
-
 func eventNamesPayer(ev AccountEvent, p payer) bool {
 	switch ev.Type {
 	case "key":

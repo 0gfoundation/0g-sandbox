@@ -309,18 +309,18 @@ func TestR5RefresherBackoffCapsAtFiveMinutes(t *testing.T) {
 	var rb refreshBackoff
 	k := "key-1"
 	t0 := time.Unix(1800000000, 0)
-	for i := 0; i < 10; i++ {
-		rb.record(k, true, false, t0)
+	for _, want := range []time.Duration{1, 2, 4, 5, 5, 5} {
+		rb.record(k, true, t0)
+		if rb.due(k, false, t0.Add(want*time.Minute-time.Millisecond)) || !rb.due(k, false, t0.Add(want*time.Minute)) {
+			t.Fatalf("the back-off does not end after %d minutes", want)
+		}
+		if !rb.due(k, true, t0.Add(time.Millisecond)) {
+			t.Fatal("a marked key waits for its back-off")
+		}
 	}
-	if next := rb.next[k]; next.Sub(t0) > 5*time.Minute {
-		t.Fatalf("backoff = %s past the failure, want at most 5 minutes", next.Sub(t0))
-	}
-	rb.record(k, true, true, t0)
-	if next := rb.next[k]; next.Sub(t0) != time.Minute {
-		t.Fatalf("a marked key waits %s, want one minute", next.Sub(t0))
-	}
-	if !rb.due(k, false, t0.Add(5*time.Minute)) {
-		t.Fatal("the backoff exceeded five minutes")
+	rb.record(k, false, t0)
+	if !rb.due(k, false, t0) {
+		t.Fatal("a key that was read well still waits")
 	}
 }
 

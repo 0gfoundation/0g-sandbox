@@ -9,6 +9,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type n4Client struct {
@@ -302,10 +306,11 @@ func TestN4AClosedOrderIsNotAskedAgainAndTheMapsAreEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	br.refreshBackoff.mu.Lock()
-	next, last := len(br.refreshBackoff.next), len(br.refreshBackoff.last)
+	_, gone := br.refreshBackoff.tries["key-a"]
+	held := len(br.refreshBackoff.tries)
 	br.refreshBackoff.mu.Unlock()
-	if next+last != 0 {
-		t.Fatalf("the back-off still holds %d next-try and %d wait entries of payers that are gone", next, last)
+	if gone || held != 1 {
+		t.Fatalf("the back-off holds %d keys, the closed order's among them: %v", held, gone)
 	}
 	n := 0
 	c.mu.Lock()
@@ -400,6 +405,63 @@ func TestN4ThePassReadsThePayerWhoseKeyIsTheOldest(t *testing.T) {
 	_ = n4FirstSeen
 }
 
+func TestN4AKeyThatFailedAMinuteAgoWaitsBehindThoseNobodyHasTried(t *testing.T) {
+	f := newUsageFixture(t)
+	base := time.Unix(1800000600, 0)
+	f.br.Now = (&clockBox{t: base}).Now
+	if _, err := f.store.db.Exec(`DELETE FROM orders`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, end := context.WithCancel(context.Background())
+	defer end()
+	c := &n4EndingClient{n2Client: n2Client{lookups: map[string]int{}, fail: map[string]bool{}, suspended: map[string]bool{}},
+		left: refreshMaxConcurrency, end: end}
+	f.br.Accounts = c
+	for i := range refreshMaxConcurrency + 1 {
+		id := fmt.Sprintf("%02d", i)
+		n2Seed(t, f.store, "ord-"+id, "sbx-"+id, "acc-"+id, "pr-"+id, "key-"+id, "0x"+id)
+		at := base.Unix() - 3600 + int64(i)
+		if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-" + id, Usable: true, BegunAt: at, WrittenAt: at, Cursor: 7}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.br.refreshBackoff.record("key-00", true, base.Add(-time.Minute))
+	if err := f.br.RefreshOpenOrderTriples(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.count("0x00"); n != 0 {
+		t.Fatal("the key that failed a minute ago took the place of one that nobody has tried for an hour")
+	}
+	for i := range refreshMaxConcurrency {
+		if id := fmt.Sprintf("0x%02d", i+1); c.count(id) != 1 {
+			t.Fatalf("%s was read %d times in the pass that had time for %d, want once", id, c.count(id), refreshMaxConcurrency)
+		}
+	}
+}
+
+// n4EndingClient ends the pass when so many lookups have come in, and answers none of them before that.
+type n4EndingClient struct {
+	n2Client
+	at   sync.Mutex
+	left int
+	end  context.CancelFunc
+}
+
+func (c *n4EndingClient) LookupKey(ctx context.Context, address string) (Key, error) {
+	if ctx.Err() != nil {
+		return Key{}, ctx.Err()
+	}
+	k, err := c.n2Client.LookupKey(ctx, address)
+	c.at.Lock()
+	c.left--
+	if c.left == 0 {
+		c.end()
+	}
+	c.at.Unlock()
+	<-ctx.Done()
+	return k, err
+}
+
 func TestN4APlacingOrderIsReadByThePass(t *testing.T) {
 	store := n2Open(t, filepath.Join(t.TempDir(), "db"))
 	base := time.Unix(1800000600, 0)
@@ -419,5 +481,105 @@ func TestN4APlacingOrderIsReadByThePass(t *testing.T) {
 	}
 	if !n4Seen(t, c, "0xp") {
 		t.Fatal("the pass did not read the payer of an order that is still placing")
+	}
+}
+
+func TestN4AKeyThatWasReadWellIsForgottenWithItsOrder(t *testing.T) {
+	store := n2Open(t, filepath.Join(t.TempDir(), "db"))
+	clock := &clockBox{t: time.Unix(1800000600, 0)}
+	c := &n4Client{n2Client: n2Client{lookups: map[string]int{}, fail: map[string]bool{}, suspended: map[string]bool{}}}
+	n2Seed(t, store, "ord-a", "sbx-a", "acc-a", "pr-a", "key-a", "0xa")
+	br := n2Broker(store, c, clock)
+	pass := func() {
+		t.Helper()
+		if err := br.RefreshOpenOrderTriples(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	if _, err := store.db.Exec(`UPDATE orders SET state='closed', closed_at=1 WHERE id='ord-a'`); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	if n := len(br.refreshBackoff.tries); n != 0 {
+		t.Fatalf("the pass remembers %d keys that no order names", n)
+	}
+}
+
+func TestN4AMarkedKeyIsTriedInEveryPassHoweverEarlyItBegins(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	defer zap.ReplaceGlobals(zap.New(core))()
+	store := n2Open(t, filepath.Join(t.TempDir(), "db"))
+	base := time.Unix(1800000600, 0)
+	clock := &clockBox{t: base}
+	c := &n4Client{n2Client: n2Client{lookups: map[string]int{}, fail: map[string]bool{"0xa": true}, suspended: map[string]bool{}}}
+	n2Seed(t, store, "ord-a", "sbx-a", "acc-a", "pr-a", "key-a", "0xa")
+	n2Seed(t, store, "ord-b", "sbx-b", "acc-b", "pr-b", "key-b", "0xb")
+	for id, age := range map[string]int64{"key-a": 700, "key-b": 20} {
+		if err := store.SetKeyState(context.Background(), KeyState{KeyID: id, Usable: true,
+			BegunAt: base.Unix() - age, WrittenAt: base.Unix() - age, Cursor: 100}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.MoveFeedCursor(context.Background(), "", "", base.Unix(), false, []AccountEvent{{Type: "key", KeyID: "key-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	br := n2Broker(store, c, clock)
+	for m := range 6 {
+		clock.mu.Lock()
+		clock.t = base.Add(time.Duration(m) * (time.Minute - 5*time.Millisecond))
+		clock.mu.Unlock()
+		if err := br.RefreshOpenOrderTriples(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tried := 0
+	for _, a := range c.seen {
+		if a == "0xa" {
+			tried++
+		}
+	}
+	if tried != 6 {
+		t.Fatalf("six passes tried the marked key %d times", tried)
+	}
+	told := logs.FilterMessage("payer refresh failed; backed off").All()
+	if len(told) != 6 || told[0].ContextMap()["error"] == nil {
+		t.Fatalf("the failed lookups were told %d times, with their reason: %v", len(told), told)
+	}
+	if passes := logs.FilterMessage("open-order key refresh pass").All(); len(passes) != 6 || passes[0].ContextMap()["oldest_age_secs"] != int64(700) {
+		t.Fatalf("the pass does not tell the age of its oldest key: %v", passes)
+	}
+}
+
+func TestN4ASecondEventMovesTheMark(t *testing.T) {
+	store := n2Open(t, filepath.Join(t.TempDir(), "db"))
+	n2Seed(t, store, "ord-a", "sbx-a", "acc-a", "pr-a", "key-a", "0xa")
+	ctx := context.Background()
+	marked := func() (at int64) {
+		t.Helper()
+		if err := store.db.QueryRow(`SELECT marked_at FROM key_states WHERE key_id='key-a'`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	for _, at := range []int64{100, 105, 103} {
+		if _, err := store.MoveFeedCursor(ctx, "", "", at, false, []AccountEvent{{Type: "key", KeyID: "key-a"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if at := marked(); at != 105 {
+		t.Fatalf("after events at 100, 105 and 103 the mark says %d", at)
+	}
+	if err := store.SetKeyState(ctx, KeyState{KeyID: "key-a", Usable: true, BegunAt: 102, WrittenAt: 106, Cursor: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if marked() == 0 {
+		t.Fatal("an answer asked for before the second event took its mark away")
+	}
+	if err := store.SetKeyState(ctx, KeyState{KeyID: "key-a", Usable: true, BegunAt: 105, WrittenAt: 107, Cursor: 8}); err != nil {
+		t.Fatal(err)
+	}
+	if at := marked(); at != 0 {
+		t.Fatalf("the answer asked for after the last event left the mark %d", at)
 	}
 }

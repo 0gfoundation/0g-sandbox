@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -462,17 +463,21 @@ func TestAFailedPriceLookupAfterAMismatchIsNoFailedRefresh(t *testing.T) {
 }
 
 func TestR5DeadlineCutReadIsNotABackedOffFailure(t *testing.T) {
-	f := r4P4Fixture(t)
-	now := f.br.Now().Unix()
-	acct := &r5RecordingAccount{calls: make(chan [3]string, 64), cut: true}
-	f.br.Accounts = acct
-	r5SeedOpenTriple(t, f, 0, now-30*60)
+	store := n2Open(t, filepath.Join(t.TempDir(), "db"))
+	clock := &clockBox{t: time.Unix(1800000600, 0)}
+	c := &n4Client{n2Client: n2Client{lookups: map[string]int{}, fail: map[string]bool{}, suspended: map[string]bool{}},
+		hang: map[string]bool{"0xa": true}, hangWait: time.Minute}
+	n2Seed(t, store, "ord-a", "sbx-a", "acc-a", "pr-a", "key-a", "0xa")
+	br := n2Broker(store, c, clock)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := f.br.RefreshOpenOrderTriples(ctx); err != nil {
+	if err := br.RefreshOpenOrderTriples(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !f.br.refreshBackoff.due("key-1", false, f.br.Now().Add(30*time.Second)) {
+	if !n4Seen(t, c, "0xa") {
+		t.Fatal("the pass did not look the key up")
+	}
+	if !br.refreshBackoff.due("key-a", false, clock.Now().Add(30*time.Second)) {
 		t.Fatal("a read cut off by the pass deadline was backed off")
 	}
 }

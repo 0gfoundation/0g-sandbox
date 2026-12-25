@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -18,7 +19,6 @@ const (
 	refreshMaxConcurrency = 8
 	refreshReadDeadline   = 5 * time.Second
 	refreshReReadWindow   = 5 * time.Minute
-	refreshMarkedEvery    = time.Minute
 )
 
 const (
@@ -32,77 +32,49 @@ type tripleKey struct {
 }
 
 // refreshBackoff lives in memory: when a key was last tried and when it may be tried again. A lookup that failed waits
-// 1, 2, 4 and then every 5 minutes; a marked key is tried every minute. It forgets every key that is not in the list of
+// 1, 2, 4 and then every 5 minutes; a marked key is due in every pass. It forgets every key that is not in the list of
 // the pass it sees.
 type refreshBackoff struct {
-	mu      sync.Mutex
-	next    map[string]time.Time
-	last    map[string]time.Duration
-	triedAt map[string]time.Time
+	mu    sync.Mutex
+	tries map[string]keyTry
 }
 
-func (r *refreshBackoff) forgettable() {
-	if r.next == nil {
-		r.next = map[string]time.Time{}
-		r.last = map[string]time.Duration{}
-		r.triedAt = map[string]time.Time{}
-	}
+type keyTry struct {
+	at, next time.Time
+	wait     time.Duration
 }
 
 func (r *refreshBackoff) retain(keys map[string]bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for k := range r.next {
-		if !keys[k] {
-			delete(r.next, k)
-			delete(r.last, k)
-			delete(r.triedAt, k)
-		}
-	}
+	maps.DeleteFunc(r.tries, func(keyID string, _ keyTry) bool { return !keys[keyID] })
 }
 
 func (r *refreshBackoff) due(keyID string, marked bool, now time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if marked {
-		return !now.Before(r.next[keyID])
-	}
-	return !now.Before(r.next[keyID])
+	return marked || !now.Before(r.tries[keyID].next)
 }
 
-func (r *refreshBackoff) record(keyID string, failed, marked bool, now time.Time) {
+func (r *refreshBackoff) record(keyID string, failed bool, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.forgettable()
-	r.triedAt[keyID] = now
-	if !failed {
-		delete(r.next, keyID)
-		delete(r.last, keyID)
-		return
+	if r.tries == nil {
+		r.tries = map[string]keyTry{}
 	}
-	d := refreshTripleBackoff
-	if marked {
-		r.last[keyID] = d
-		r.next[keyID] = now.Add(d)
-		return
+	try := keyTry{at: now}
+	if failed {
+		try.wait = min(max(2*r.tries[keyID].wait, refreshTripleBackoff), refreshBackoffMax)
+		try.next = now.Add(try.wait)
 	}
-	if prev, ok := r.last[keyID]; ok {
-		d = prev * 2
-		if d > refreshBackoffMax {
-			d = refreshBackoffMax
-		}
-	}
-	r.last[keyID] = d
-	r.next[keyID] = now.Add(d)
+	r.tries[keyID] = try
 }
 
 func (r *refreshBackoff) lastActivity(keyID string, keyAt int64) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if t, ok := r.triedAt[keyID]; ok {
-		if keyAt == 0 || t.Unix() > keyAt {
-			return t
-		}
+	if at := r.tries[keyID].at; at.Unix() > keyAt {
+		return at
 	}
 	return time.Unix(keyAt, 0)
 }
@@ -223,23 +195,9 @@ func (b *Broker) askVerdictChunk(ctx context.Context, wg *sync.WaitGroup, sem ch
 		if a.Err != nil {
 			continue
 		}
-		v := a.Verdict
-		p := chunk[i]
-		if v.AccountID == "" && v.Scopes == nil {
-			v.AccountID = p.account
-		}
-		if v.PrincipalID == "" {
-			v.PrincipalID = p.principal
-		}
-		if v.KeyID == "" {
-			v.KeyID = p.key
-		}
-		id, ok := verdictAccountID(v)
-		if !ok {
-			continue
-		}
-		tvs = append(tvs, TripleVerdict{AccountID: id, PrincipalID: v.PrincipalID, KeyID: v.KeyID,
-			Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(id, v), Scopes: v.Scopes,
+		p, v := chunk[i], a.Verdict
+		tvs = append(tvs, TripleVerdict{AccountID: p.account, PrincipalID: p.principal, KeyID: p.key,
+			Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(p.account, v), Scopes: v.Scopes,
 			RefreshedAt: begun, WrittenAt: b.Now().Unix(), Cursor: v.Cursor})
 	}
 	if err := b.Store.SetTripleVerdicts(ctx, tvs); err != nil {
@@ -268,8 +226,8 @@ func (b *Broker) refreshKeys(ctx context.Context, payers []payer, now time.Time)
 	due := make([]payer, 0, len(payers))
 	oldest := int64(0)
 	for _, p := range payers {
-		if p.refreshedAt > 0 && (oldest == 0 || p.refreshedAt < oldest) {
-			oldest = p.refreshedAt
+		if p.keyAt > 0 && (oldest == 0 || p.keyAt < oldest) {
+			oldest = p.keyAt
 		}
 		if p.markedAt > 0 {
 			if b.refreshBackoff.due(p.key, true, now) {
@@ -294,26 +252,24 @@ func (b *Broker) refreshKeys(ctx context.Context, payers []payer, now time.Time)
 	b.readPayers(ctx, append(marked, due...), func(p payer, err error) {
 		mu.Lock()
 		defer mu.Unlock()
-		switch err.(type) {
-		case nil:
+		var panicked payerPanic
+		switch {
+		case err == nil:
 			read++
-			b.refreshBackoff.record(p.key, false, p.markedAt > 0, now)
-		case payerPanic:
+		case errors.As(err, &panicked):
 			failed++
 			zap.L().Error("a payer refresh worker panicked",
-				zap.String("account", p.account), zap.String("key", p.key))
+				zap.String("account", p.account), zap.String("key", p.key), zap.Any("panic", panicked.v))
 			b.alertNow(alert.KindWorkerPanic, "a payer refresh worker panicked; the payer keeps its backoff",
-				map[string]any{"worker": "payer_refresh", "payer": p.account + "/" + p.key})
-			b.refreshBackoff.record(p.key, true, p.markedAt > 0, now)
+				map[string]any{"worker": "payer_refresh", "payer": p.account + "/" + p.key, "panic": fmt.Sprint(panicked.v)})
+		case ctx.Err() != nil:
+			return
 		default:
-			if ctx.Err() != nil {
-				return
-			}
 			failed++
 			zap.L().Warn("payer refresh failed; backed off",
-				zap.String("account", p.account), zap.String("key", p.key))
-			b.refreshBackoff.record(p.key, true, p.markedAt > 0, now)
+				zap.String("account", p.account), zap.String("key", p.key), zap.Error(err))
 		}
+		b.refreshBackoff.record(p.key, err != nil, now)
 	})
 	oldestAge := int64(0)
 	if oldest > 0 {
