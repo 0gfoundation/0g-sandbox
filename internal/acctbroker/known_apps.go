@@ -117,7 +117,7 @@ func (book *identityBook) markFailed(appID string, err error, at time.Time) {
 	book.mu.Lock()
 	defer book.mu.Unlock()
 	book.failed[appID] = at
-	book.failedErr[appID] = fmt.Errorf("%w: %v", errLookupTimedOut, err)
+	book.failedErr[appID] = fmt.Errorf("%w: %w", errLookupTimedOut, err)
 }
 
 func (book *identityBook) coolingDown(appID string, now time.Time) bool {
@@ -319,7 +319,7 @@ func (b *Broker) knownApp(ctx context.Context, appID string) (*resolvedApp, erro
 	cached, cachedOK := b.resolverCache[appID]
 	call, running := b.resolverCalls[appID]
 	if cachedOK && cached.expiresAt.After(now) {
-		if cached.expiresAt.Sub(now) < resolveBackgroundSlack && !running {
+		if cached.expiresAt.Sub(now) < resolveBackgroundSlack && !running && !book.coolingDown(appID, now) {
 			b.startResolveLookupLocked(appID)
 		}
 		b.resolverMu.Unlock()

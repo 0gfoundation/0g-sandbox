@@ -203,13 +203,22 @@ func TestAScanThatDoesNotAnswerIsNotARefusal(t *testing.T) {
 	f.app(t, "registered", common.HexToAddress("0x"+strings.Repeat("66", 20)))
 	scan := &scanSaysNo{err: errors.New("no answer")}
 	f.br.Resolver = scan
+	now := time.Now()
+	f.br.Now = func() time.Time { return now }
 	for i := 0; i < 2; i++ {
 		if code, _ := f.post(t, "registered", "https://registered.example"); code != http.StatusServiceUnavailable {
 			t.Fatalf("a scan that does not answer: %d", code)
 		}
 	}
+	if n := scan.calls.Load(); n != 1 {
+		t.Fatalf("the second check-in within five seconds asked the scan again: %d", n)
+	}
+	now = now.Add(5 * time.Second)
+	if code, _ := f.post(t, "registered", "https://registered.example"); code != http.StatusServiceUnavailable {
+		t.Fatalf("a scan that does not answer after the rest: %d", code)
+	}
 	if n := scan.calls.Load(); n != 2 {
-		t.Fatalf("the scan was asked %d times", n)
+		t.Fatalf("the scan was asked %d times in all, 2 expected", n)
 	}
 }
 
