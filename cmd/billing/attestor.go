@@ -22,6 +22,10 @@ import (
 // check's budget (Handler.isAdmin) and runs detached from every caller.
 const attestorLookupTimeout = 125 * time.Second
 
+// instanceReadLimit bounds one shared read of the registry: everybody who asks
+// meanwhile waits for it.
+var instanceReadLimit = 10 * time.Second
+
 type appInstanceReader interface {
 	GetAppInstance(context.Context, string) (uint64, common.Address, error)
 }
@@ -38,9 +42,12 @@ type discoveredIdentity struct {
 	chapter  uint64
 }
 
+// instanceWord is what the registry said about the app, and the second in which
+// it was asked.
 type instanceWord struct {
 	registeredAt uint64
 	owner        common.Address
+	asked        int64
 	err          error
 }
 
@@ -71,10 +78,8 @@ type attestorIdentity struct {
 	lastFailed time.Time
 	lastErr    error
 
-	instanceReads        singleflight.Group
-	instanceSecond       int64
-	instanceRegisteredAt uint64
-	instanceOwner        common.Address
+	instanceReads singleflight.Group
+	instance      instanceWord
 
 	knownSince    time.Time
 	knownLineDone bool
@@ -478,41 +483,52 @@ func (s *attestorIdentity) discover(ctx context.Context, minLease time.Duration,
 	}
 }
 
+// liveInstance asks the registry, one read at a time. An answer serves whoever
+// asks in the second in which its read began, and those who waited for it unless
+// they came in a later second: they ask once more. A read that failed serves only
+// those who waited for it.
 func (s *attestorIdentity) liveInstance(ctx context.Context) (uint64, common.Address, error) {
-	second := s.clock().Unix()
+	asked := s.clock().Unix()
+	for tries := 1; ; tries++ {
+		if word := s.instanceOf(asked); word != nil {
+			return word.registeredAt, word.owner, nil
+		}
+		flight := s.instanceReads.DoChan("instance", func() (any, error) {
+			now := s.clock().Unix()
+			if word := s.instanceOf(now); word != nil {
+				return *word, nil
+			}
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), instanceReadLimit)
+			defer cancel()
+			word := instanceWord{asked: now}
+			if word.registeredAt, word.owner, word.err = s.chain.GetAppInstance(readCtx, s.appID); word.err == nil {
+				s.mu.Lock()
+				s.instance = word
+				s.mu.Unlock()
+			}
+			return word, nil
+		})
+		select {
+		case result := <-flight:
+			word := result.Val.(instanceWord)
+			// The second one began after the question, whatever a clock that was set back says.
+			if word.err != nil || word.asked >= asked || tries > 1 {
+				return word.registeredAt, word.owner, word.err
+			}
+		case <-ctx.Done():
+			return 0, common.Address{}, ctx.Err()
+		}
+	}
+}
+
+func (s *attestorIdentity) instanceOf(second int64) *instanceWord {
 	s.mu.Lock()
-	if s.instanceSecond == second {
-		registeredAt, owner := s.instanceRegisteredAt, s.instanceOwner
-		s.mu.Unlock()
-		return registeredAt, owner, nil
+	defer s.mu.Unlock()
+	if s.instance.asked != second || s.instance == (instanceWord{}) {
+		return nil
 	}
-	s.mu.Unlock()
-	flight := s.instanceReads.DoChan("instance", func() (any, error) {
-		s.mu.Lock()
-		second := s.clock().Unix()
-		if s.instanceSecond == second {
-			registeredAt, owner := s.instanceRegisteredAt, s.instanceOwner
-			s.mu.Unlock()
-			return instanceWord{registeredAt: registeredAt, owner: owner}, nil
-		}
-		s.mu.Unlock()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attestorLookupTimeout)
-		defer cancel()
-		registeredAt, owner, err := s.chain.GetAppInstance(readCtx, s.appID)
-		if err == nil {
-			s.mu.Lock()
-			s.instanceRegisteredAt, s.instanceOwner, s.instanceSecond = registeredAt, owner, s.clock().Unix()
-			s.mu.Unlock()
-		}
-		return instanceWord{registeredAt: registeredAt, owner: owner, err: err}, nil
-	})
-	select {
-	case result := <-flight:
-		word := result.Val.(instanceWord)
-		return word.registeredAt, word.owner, word.err
-	case <-ctx.Done():
-		return 0, common.Address{}, ctx.Err()
-	}
+	word := s.instance
+	return &word
 }
 
 func (s *attestorIdentity) inCooldown() error {
