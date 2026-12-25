@@ -239,7 +239,7 @@ func TestR7bStartRefusesAKeyMarkedUnusable(t *testing.T) {
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	caller, addr := d11SecondKey(t, f, true)
-	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix()); err != nil {
+	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix(), 0); err != nil {
 		t.Fatal(err)
 	}
 	startPath := "/api/sandbox/" + orders[0].SandboxID + "/start"
@@ -318,6 +318,7 @@ func (s *l3Store) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
 func TestD1AnUnknownKeyEventCountsAsUnusable(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
+	d11Create(t, f)
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, ErrKeyUnknown
 	}
@@ -519,6 +520,9 @@ func TestCheckSaveStopsAtMovedVersion(t *testing.T) {
 
 func TestK1UnusableKeyStopsItsOpenOrders(t *testing.T) {
 	f := newK1Fixture(t)
+	if _, err := f.store.db.Exec(`UPDATE orders SET key_address='key-1' WHERE id='ord-key-1'`); err != nil {
+		t.Fatal(err)
+	}
 	if a := f.report(t, 1800000000-120, "key-1", "key-2"); a["sbx-key-1"].Verdict != "continue" {
 		t.Fatalf("baseline = %+v", a)
 	}

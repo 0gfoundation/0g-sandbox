@@ -62,33 +62,44 @@ func (r *refreshBackoff) record(k tripleKey, failed bool, now time.Time) {
 func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	now := b.Now()
 	cutoff := now.Add(-refreshOrderMinAge).Unix()
-	triples, err := b.Store.OpenOrderTriples(ctx, cutoff)
+	payers, err := b.Store.OpenOrderPayers(ctx, cutoff)
 	if err != nil {
 		return err
 	}
 	oldestAge := int64(0)
 	var oldest time.Time
-	due := make([]tripleKey, 0, len(triples))
-	unique := map[tripleKey]bool{}
-	for _, tv := range triples {
-		k := tripleKey{tv.AccountID, tv.PrincipalID, tv.KeyID}
-		if unique[k] {
+	due := make([]payer, 0, len(payers))
+	chosen := map[tripleKey]payer{}
+	for _, p := range payers {
+		k := tripleKey{p.account, p.principal, p.key}
+		if prev, seen := chosen[k]; !seen || (prev.address == "" && p.address != "") {
+			chosen[k] = p
+		}
+	}
+	if len(chosen) != len(due) {
+		due = due[:0]
+	}
+	due = make([]payer, 0, len(chosen))
+	unique := 0
+	for _, p := range payers {
+		k := tripleKey{p.account, p.principal, p.key}
+		if chosen[k] != p {
 			continue
 		}
-		unique[k] = true
-		if oldest.IsZero() || tv.RefreshedAt < oldest.Unix() {
-			oldest = time.Unix(tv.RefreshedAt, 0)
+		unique++
+		if oldest.IsZero() || p.refreshedAt < oldest.Unix() {
+			oldest = time.Unix(p.refreshedAt, 0)
 		}
 		if !b.refreshBackoff.due(k, now) {
 			continue
 		}
-		due = append(due, k)
+		due = append(due, p)
 	}
 	if !oldest.IsZero() {
 		oldestAge = int64(now.Sub(oldest).Seconds())
 	}
-	batchSize := len(unique)/5 + int(b.refreshDeficit.Load())
-	if len(unique)%5 > 0 {
+	batchSize := unique/5 + int(b.refreshDeficit.Load())
+	if unique%5 > 0 {
 		batchSize++
 	}
 	if batchSize < refreshMinBatch {
@@ -100,53 +111,56 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	} else {
 		deficitDelta = -int64(batchSize - len(due))
 	}
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, refreshMaxConcurrency)
+	seen := map[tripleKey]bool{}
+	for _, p := range due {
+		seen[tripleKey{p.account, p.principal, p.key}] = true
+	}
+	b.overdueMu.Lock()
+	for k, p := range b.overdue {
+		if !seen[k] {
+			seen[k] = true
+			due = append(due, p)
+		}
+	}
+	b.overdueMu.Unlock()
 	var mu sync.Mutex
 	failed := 0
 	read := 0
-	for _, k := range due {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(k tripleKey) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			defer func() {
-				if r := recover(); r != nil {
-					zap.L().Error("a triple refresh worker panicked",
-						zap.String("account", k.account), zap.String("key", k.key), zap.Any("panic", r))
-					b.alertNow(alert.KindWorkerPanic, "a triple refresh worker panicked; the triple keeps its backoff",
-						map[string]any{"worker": "triple_refresh", "triple": k.account + "/" + k.key, "panic": fmt.Sprint(r)})
-					b.refreshBackoff.record(k, true, now)
-					mu.Lock()
-					failed++
-					mu.Unlock()
-				}
-			}()
-			readCtx, cancel := context.WithTimeout(ctx, refreshReadDeadline)
-			defer cancel()
-			if err := b.refreshTriple(readCtx, k.account, k.principal, k.key); err != nil {
-				cut := ctx.Err() != nil
-				b.refreshBackoff.record(k, !cut, now)
-				mu.Lock()
-				if cut {
-					zap.L().Warn("triple refresh was cut off by the pass deadline",
-						zap.String("account", k.account), zap.String("key", k.key), zap.Error(err))
-				} else {
-					failed++
-					zap.L().Warn("triple refresh failed; backed off",
-						zap.String("account", k.account), zap.String("key", k.key), zap.Error(err))
-				}
-				mu.Unlock()
-				return
-			}
+	b.readPayers(ctx, due, func(p payer, err error) {
+		k := tripleKey{p.account, p.principal, p.key}
+		switch e := err.(type) {
+		case nil:
 			mu.Lock()
 			read++
 			mu.Unlock()
 			b.refreshBackoff.record(k, false, now)
-		}(k)
-	}
-	wg.Wait()
+			b.overdueMu.Lock()
+			delete(b.overdue, k)
+			b.overdueMu.Unlock()
+		case payerPanic:
+			zap.L().Error("a payer refresh worker panicked",
+				zap.String("account", p.account), zap.String("key", p.key), zap.Any("panic", e.v))
+			b.alertNow(alert.KindWorkerPanic, "a payer refresh worker panicked; the payer keeps its backoff",
+				map[string]any{"worker": "payer_refresh", "payer": p.account + "/" + p.key, "panic": fmt.Sprint(e.v)})
+			b.refreshBackoff.record(k, true, now)
+			mu.Lock()
+			failed++
+			mu.Unlock()
+		default:
+			cut := ctx.Err() != nil
+			b.refreshBackoff.record(k, !cut, now)
+			mu.Lock()
+			if cut {
+				zap.L().Warn("payer refresh was cut off by the pass deadline",
+					zap.String("account", p.account), zap.String("key", p.key), zap.Error(err))
+			} else {
+				failed++
+				zap.L().Warn("payer refresh failed; backed off",
+					zap.String("account", p.account), zap.String("key", p.key), zap.Error(err))
+			}
+			mu.Unlock()
+		}
+	})
 	zap.L().Info("open-order verdict refresh pass",
 		zap.Int("due", len(due)), zap.Int("read", read), zap.Int("failed", failed),
 		zap.Int64("oldest_age_secs", oldestAge))
@@ -155,8 +169,8 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	if next < 0 {
 		next = 0
 	}
-	if next > int64(len(unique)) {
-		next = int64(len(unique))
+	if next > int64(len(chosen)) {
+		next = int64(len(chosen))
 	}
 	b.refreshDeficit.Store(next)
 	return nil

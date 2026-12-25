@@ -317,10 +317,11 @@ type Broker struct {
 	listingFails        map[string]int
 	listingInFlight     sync.Map
 	reportLocks         sync.Map
-	feedStuckMu         sync.Mutex
-	feedStuckSince      map[string]time.Time
-	feedStuckAlerted    map[string]bool
-	feedApplied         map[string]bool
+	overdueMu           sync.Mutex
+	overdue             map[tripleKey]payer
+	feedFailsMu         sync.Mutex
+	feedFailingSince    time.Time
+	feedUnreachableAt   time.Time
 	heldAlertsMu        sync.Mutex
 	heldAlerts          map[string]int64
 	waitingAlertsMu     sync.Mutex

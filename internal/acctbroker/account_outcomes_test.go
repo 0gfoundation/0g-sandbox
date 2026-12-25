@@ -79,24 +79,27 @@ func TestRejectedAndCollisionNeverResent(t *testing.T) {
 }
 
 func TestFeedKindsRereadVerdictAndKey(t *testing.T) {
-	_, br, client, _ := newOutboxFixture(t, 0)
-	_, _, verdictsBefore := client.Counters()
+	store, br, client, _ := newOutboxFixture(t, 0)
+	payer := acctbroker.TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "0xabc", Serve: true, RefreshedAt: 1800000000}
+	if _, err := store.StartOrder(context.Background(), "ord-sbx-1", payer, "0xabc", false, 0); err != nil {
+		t.Fatal(err)
+	}
 	lookupBefore, _, _ := client.Counters()
 	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "0xabc", Type: "verdict", Reason: "over_budget"})
 	if err := br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	_, verdictsAfter, _ := client.Counters()
-	if verdictsAfter <= verdictsBefore {
-		t.Fatal("verdict event did not re-read the verdict")
+	lookupMid, _, _ := client.Counters()
+	if lookupMid <= lookupBefore {
+		t.Fatal("verdict event did not re-read the payer")
 	}
 	client.PushEvent(accountfake.FeedEvent{AccountID: "acc-1", KeyID: "0xabc", Type: "key", Reason: "rotated"})
 	if err := br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	lookupAfter, _, _ := client.Counters()
-	if lookupAfter <= lookupBefore {
-		t.Fatal("key event did not re-read the key")
+	if lookupAfter <= lookupMid {
+		t.Fatal("key event did not re-read the payer")
 	}
 }
 
