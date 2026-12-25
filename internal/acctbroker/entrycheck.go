@@ -73,6 +73,9 @@ func (b *Broker) readCode(ctx context.Context, l Listing) (*codeReading, error) 
 	case errors.Is(err, appcode.ErrTooMuch):
 		return &codeReading{at: now, why: appcode.ErrTooMuch.Error()}, nil
 	}
+	if errors.Is(err, ErrAppNotVerified) {
+		b.forgetAppIdentity(l.AppID)
+	}
 	if errors.Is(err, ErrAppNotVerified) || len(l.RunningCode.Nodes) == 0 || now-l.CodeReadAt >= int64(codeGrace/time.Second) {
 		return nil, err
 	}
@@ -174,6 +177,7 @@ func (b *Broker) afterCheck(l Listing, url string, f finding, fails int) CheckWr
 		w.Owner = f.owner
 		if l.Admission == AdmissionAdmitted && !strings.EqualFold(l.AdmissionOwner, f.owner) {
 			w.Admission = AdmissionPending
+			b.forgetAppIdentity(l.AppID)
 		}
 	}
 	if f.answered && url != "" {

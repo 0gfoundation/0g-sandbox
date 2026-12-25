@@ -436,11 +436,11 @@ func (t *teeResolver) Resolve(ctx context.Context, appID string) (common.Address
 
 func (t *teeResolver) lookUp(ctx context.Context, appID string) (*tee.AppIdentity, error) {
 	id, err := t.resolve(ctx, uint64(t.chainID), t.registry, appID)
-	if status.Code(err) == codes.NotFound {
-		t.last.Delete(appID)
-		return nil, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
-	}
 	if err != nil {
+		if status.Code(err) == codes.NotFound || errors.Is(err, tee.ErrNotVerified) {
+			t.last.Delete(appID)
+			return nil, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
+		}
 		return nil, err
 	}
 	t.last.Store(appID, id)

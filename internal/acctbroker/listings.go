@@ -74,6 +74,8 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 		b.resolverMu.Lock()
 		if err == nil {
 			b.resolverCache[appID] = entry
+		} else if notVerifiedWord(err) {
+			delete(b.resolverCache, appID)
 		}
 		delete(b.resolverCalls, appID)
 		call.err = err
@@ -132,6 +134,9 @@ func (b *Broker) ownerOf(ctx context.Context, appID string, maxAge time.Duration
 	defer done()
 	owner, err := b.OwnerReader.AppOwner(ctx, appID)
 	if err != nil {
+		if notVerifiedWord(err) {
+			b.forgetAppIdentity(appID)
+		}
 		return common.Address{}, err
 	}
 	b.ownerMu.Lock()
