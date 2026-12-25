@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -716,7 +717,8 @@ func TestTheRegistrationRefusalAlertsOnceAnHour(t *testing.T) {
 		accounthttp.RegisterRetryLate = oldLate
 	})
 	env := mockEnv(t)
-	env["ACCOUNT_URL"] = refusedRegistrationServer(t)
+	url, attempts := refusedRegistrationServer(t)
+	env["ACCOUNT_URL"] = url
 	getenv := withEnv(t, env)
 	core, _ := observer.New(zap.InfoLevel)
 	app, err := startupBroker(context.Background(), zap.New(core), getenv)
@@ -729,19 +731,24 @@ func TestTheRegistrationRefusalAlertsOnceAnHour(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	app.keepRegistered(ctx, zap.NewNop())
+	if atomic.LoadInt64(attempts) < 3 {
+		t.Fatalf("only %d registrations were tried", atomic.LoadInt64(attempts))
+	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	if rec.alerts == 0 {
-		t.Fatal("a refused registration alerted nobody")
+	if rec.alerts != 1 {
+		t.Fatalf("%d alerts came out of a hundred refused attempts", rec.alerts)
 	}
 }
 
-func refusedRegistrationServer(t *testing.T) string {
+func refusedRegistrationServer(t *testing.T) (string, *int64) {
 	t.Helper()
+	var attempts int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&attempts, 1)
 		w.WriteHeader(404)
 		w.Write([]byte(`{"error":{"code":"unknown_app","message":"who are you"}}`))
 	}))
 	t.Cleanup(srv.Close)
-	return srv.URL
+	return srv.URL, &attempts
 }
