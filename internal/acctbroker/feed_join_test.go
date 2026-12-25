@@ -34,7 +34,7 @@ func TestAVerdictThatCameWithAReportIsAsOldAsTheReport(t *testing.T) {
 	f.br.Accounts = &reportingClient{c, func(items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 		clock.advance(2 * time.Second)
 		newer := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Reason: "no_funds",
-			RefreshedAt: clock.Now().Unix(), WrittenAt: clock.Now().Unix() + 2, Cursor: 9}
+			RefreshedAt: clock.Now().Unix(), WrittenAt: clock.Now().Unix(), Cursor: 9}
 		if err := f.store.SetTripleVerdict(context.Background(), newer); err != nil {
 			t.Error(err)
 		}
