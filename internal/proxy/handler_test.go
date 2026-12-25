@@ -986,6 +986,50 @@ func TestStartGate_OpenSession_NoReservationTaken(t *testing.T) {
 	}
 }
 
+// A machine restart archives what ran and leaves its session open, with a clock
+// that stands still. Starting such a sandbox again must not owe the time it did
+// not run; one that ran all along (only billing was away) still owes it.
+func TestStart_TimeASandboxDidNotRunIsNotOwed(t *testing.T) {
+	for state, owed := range map[string]bool{"archived": false, "stopped": false, "started": true} {
+		t.Run(state, func(t *testing.T) {
+			rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+			ctx := context.Background()
+			behind := time.Now().Unix() - 3600
+			if err := billing.CreateSession(ctx, rdb, billing.Session{
+				SandboxID: "sb-1", Owner: "0xW", Provider: "0xPROV", NextVoucherAt: behind, PricePerSec: "100",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			srv, _ := mockDaytona(t, []daytona.Sandbox{{ID: "sb-1", CPU: 2, Memory: 4, State: state, Labels: map[string]string{"daytona-owner": "0xW"}}})
+			r := gin.New()
+			api := r.Group("/api", func(c *gin.Context) { c.Set("wallet_address", "0xW"); c.Next() })
+			NewHandler(daytona.NewClient(srv.URL, "test-key"), &mockBilling{}, &mockBalChecker{bal: big.NewInt(1000)}, nil, nil,
+				big.NewInt(100), big.NewInt(1), new(big.Int), new(big.Int), "0xPROV",
+				nil, "", rdb, zap.NewNop(), "", nil, nil, 60).Register(api)
+
+			before := time.Now().Unix()
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-1/start", nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("start: %d %s", w.Code, w.Body.String())
+			}
+			s, err := billing.GetSession(ctx, rdb, "sb-1")
+			if err != nil || s == nil {
+				t.Fatalf("session after the start: %v, %v", s, err)
+			}
+			if owed && s.NextVoucherAt != behind {
+				t.Errorf("clock moved from %d to %d; the time it ran while billing was away is given away", behind, s.NextVoucherAt)
+			}
+			if !owed && (s.NextVoucherAt < before || s.NextVoucherAt > time.Now().Unix()) {
+				t.Errorf("clock is %d s behind the start; the next tick charges the time it lay %s", before-s.NextVoucherAt, state)
+			}
+			if s.Owner != "0xW" || s.PricePerSec != "100" {
+				t.Errorf("session changed: %+v", s)
+			}
+		})
+	}
+}
+
 // Review #118 nit: pin that a snapshot create bills the SNAPSHOT's spec, not 0.
 // The gate resolves cpu/mem from GetSnapshot; OnCreate must receive them (the
 // response-echo behavior this PR's correctness leans on). A Daytona that stops

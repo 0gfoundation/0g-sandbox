@@ -778,8 +778,10 @@ func (h *Handler) handleStart(c *gin.Context) {
 
 	// Fetch sandbox spec once; used for both broker registration and balance check.
 	cpu, memGB := 0, 0
+	asleep := false
 	if sb, err := h.dtona.GetSandbox(c.Request.Context(), id); err == nil {
 		cpu, memGB = sb.CPU, sb.Memory
+		asleep = strings.EqualFold(sb.State, "stopped") || strings.EqualFold(sb.State, "archived")
 	}
 
 	// A start against an ALREADY-OPEN billing session (create-then-start with
@@ -791,6 +793,14 @@ func (h *Handler) handleStart(c *gin.Context) {
 	sessionOpen := false
 	if existing, gerr := billing.GetSession(c.Request.Context(), h.rdb, id); gerr == nil && existing != nil {
 		sessionOpen = true
+		// A stop closes the session. One that is open for a sandbox asleep was
+		// left by a machine restart, with a clock that stood still: without
+		// this the next tick would charge the whole time it did not run.
+		if asleep {
+			if err := billing.SkipUntil(c.Request.Context(), h.rdb, id, time.Now().Unix()); err != nil {
+				h.log.Error("start: move the billing clock of a sandbox that did not run", zap.String("id", id), zap.Error(err))
+			}
+		}
 	}
 
 	// Pre-check: reject if on-chain balance is below one voucher interval for this sandbox's spec.

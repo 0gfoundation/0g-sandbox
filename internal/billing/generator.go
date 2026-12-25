@@ -13,8 +13,8 @@ import (
 // session cannot outlive what it bills for. One call covers every session in
 // a tick, rather than a lookup per session.
 type BillableSandboxes interface {
-	// BillableSandboxIDs returns the set of sandbox ids that exist and are not
-	// in a terminal state. An error means "unknown", not "none".
+	// BillableSandboxIDs returns the set of sandbox ids that exist and may be
+	// running. An error means "unknown", not "none".
 	BillableSandboxIDs(ctx context.Context) (map[string]bool, error)
 	// ConfirmGone reports whether the runtime definitively has no such
 	// sandbox — a 404, not a lookup that failed. Anything short of proof must
@@ -86,13 +86,15 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 	// A failed lookup bills as before rather than skipping. Sandboxes run on
 	// the runners, so the control plane being unreachable does not stop the
 	// compute the user is getting — declining to bill through an outage would
-	// give it away. Unknown must not be read as gone.
+	// give it away. Unknown must not be read as gone. A backlog does wait for
+	// the list: it is mostly the time a restart took, when nothing ran.
 	var live map[string]bool
+	unknown := false
 	if billable != nil {
 		live, err = billable.BillableSandboxIDs(ctx)
 		if err != nil {
-			log.Warn("generator: sandbox list unavailable; billing every session this tick", zap.Error(err))
-			live = nil
+			log.Warn("generator: sandbox list unavailable; billing every session one period this tick", zap.Error(err))
+			live, unknown = nil, true
 		}
 	}
 
@@ -150,6 +152,9 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 		// only part of the backlog. Steady state is exactly one one-period
 		// voucher, same as before.
 		overdue := (now-s.NextVoucherAt)/h.voucherIntervalSec + 1
+		if unknown {
+			overdue = 1
+		}
 		periodStart := s.NextVoucherAt
 		for emitted := 0; overdue > 0 && emitted < catchupMaxVouchersPerTick; emitted++ {
 			chunk := overdue
