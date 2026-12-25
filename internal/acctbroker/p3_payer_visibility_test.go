@@ -52,20 +52,24 @@ func TestP3TheAccountViewHidesAnotherAccountMoney(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	for i, tc := range []struct {
-		role    string
-		account string
-		payer   string
-		want    any
+		role  string
+		payer string
+		want  any
 	}{
-		{"owner", "acc-1", "acc-1", float64(3000)},
-		{"owner", "acc-member", "acc-boss", float64(7000)},
-		{"admin", "acc-1", "acc-1", float64(7000)},
-		{"member", "acc-1", "acc-1", float64(7000)},
-		{"", "acc-1", "acc-1", float64(7000)},
+		{"owner", "self", float64(3000)},
+		{"owner", "acc-boss", float64(7000)},
+		{"admin", "self", float64(7000)},
+		{"member", "self", float64(7000)},
+		{"", "self", float64(7000)},
 	} {
-		k := p3AddKey(f, tc.account+fmt.Sprintf("-%d", i), tc.payer, tc.role,
-			Scope{Kind: "payer", ID: tc.payer, LeftMicros: left(3000)},
-			Scope{Kind: "account", ID: tc.account + fmt.Sprintf("-%d", i), LeftMicros: left(7000)})
+		account := fmt.Sprintf("acc-view-%d", i)
+		payer := account
+		if tc.payer != "self" {
+			payer = tc.payer
+		}
+		k := p3AddKey(f, account, payer, tc.role,
+			Scope{Kind: "payer", ID: payer, LeftMicros: left(3000)},
+			Scope{Kind: "account", ID: account, LeftMicros: left(7000)})
 		code, parsed := p3AccountView(f, k)
 		if code != http.StatusOK {
 			t.Errorf("%s/%s: view: %d %v", tc.role, tc.payer, code, parsed)
@@ -179,9 +183,11 @@ func TestP3TheAppViewHidesWhatItsKeyMayNotSee(t *testing.T) {
 	if parsed["serve"] != true || parsed["reason"] != "" {
 		t.Fatalf("the app view = %v", parsed)
 	}
-	for _, banned := range []string{"account_id", "key_address", "sponsored", "resets_at"} {
-		if _, has := parsed[banned]; has {
-			t.Fatalf("the app view names %s: %v", banned, parsed)
-		}
+	fields := map[string]bool{}
+	for name := range parsed {
+		fields[name] = true
+	}
+	if len(fields) != 3 || !fields["serve"] || !fields["reason"] || !fields["left_micros"] {
+		t.Fatalf("the app view is more than serve, reason and left_micros: %v", parsed)
 	}
 }
