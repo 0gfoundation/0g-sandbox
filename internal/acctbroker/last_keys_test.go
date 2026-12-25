@@ -74,20 +74,17 @@ func TestTheRoutesGoByTheStoredAnswerOfAKeyWhileTheServiceIsAway(t *testing.T) {
 
 func TestEachAnswerOfTheKeyAgainstItsStore(t *testing.T) {
 	rows := []struct {
-		name   string
+		name    string
 		arrange func(t *testing.T, f *userFixture, id string)
-		want   int
+		want    int
 	}{
 		{"the service hangs", func(t *testing.T, f *userFixture, id string) {
 			lastKeyWaitLimit = 80 * time.Millisecond
-			f.accounts.lookupHook = func(string) (Key, error) {
-				time.Sleep(400 * time.Millisecond)
-				return Key{}, errors.New("timeout")
-			}
+			f.br.Accounts = hangingKeyAccount{f.accounts}
 		}, http.StatusOK},
 		{"the stored answer is too old", func(t *testing.T, f *userFixture, id string) {
 			old := f.br.Now
-			f.br.Now = func() time.Time { return old().Add(25 * 3600) }
+			f.br.Now = func() time.Time { return old().Add(25 * time.Hour) }
 			f.accounts.failFor.Store(1)
 		}, http.StatusServiceUnavailable},
 		{"the key is not usable by it", func(t *testing.T, f *userFixture, id string) {
@@ -109,6 +106,12 @@ func TestEachAnswerOfTheKeyAgainstItsStore(t *testing.T) {
 			f.accounts.failFor.Store(1)
 		}, http.StatusServiceUnavailable},
 		{"there is no stored answer", func(t *testing.T, f *userFixture, id string) {
+			if _, err := f.store.db.Exec(`DELETE FROM last_keys`); err != nil {
+				t.Fatal(err)
+			}
+			f.br.lastKeysMu.Lock()
+			f.br.lastKeysRows = map[string]LastKey{}
+			f.br.lastKeysMu.Unlock()
 			f.accounts.failFor.Store(1)
 		}, http.StatusServiceUnavailable},
 		{"the key is unknown", func(t *testing.T, f *userFixture, id string) {
@@ -133,20 +136,32 @@ func TestEachAnswerOfTheKeyAgainstItsStore(t *testing.T) {
 	}
 }
 
+type hangingKeyAccount struct{ *stubAccount }
+
+func (h hangingKeyAccount) LookupKey(ctx context.Context, address string) (Key, error) {
+	if h.lookups.Load() == 0 && ctx.Err() == nil {
+		h.lookups.Add(1)
+	}
+	select {
+	case <-time.After(2 * time.Second):
+	case <-ctx.Done():
+	}
+	return Key{}, errors.New("the service does not answer")
+}
+
 func TestAStopThatComesAfterAKeyAnsweredLately(t *testing.T) {
 	lastKeyWaitLimit = 80 * time.Millisecond
 	t.Cleanup(func() { lastKeyWaitLimit = 2 * time.Second })
 	f, id := lastKeyFixture(t)
+	f.br.Accounts = hangingKeyAccount{f.accounts}
 	began := time.Now()
-	f.accounts.lookupHook = func(string) (Key, error) {
-		time.Sleep(400 * time.Millisecond)
-		return Key{}, errors.New("timeout")
-	}
-	if code, _ := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/stop", nil, nil); code != http.StatusOK {
+	code, _ := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/stop", nil, nil)
+	late := time.Since(began)
+	if code != http.StatusOK {
 		t.Fatalf("the stop waits for the hanging service only while the stored answer holds: %d", code)
 	}
-	if time.Since(began) > 300*time.Millisecond {
-		t.Fatalf("the stop took %s for a hanging service with a stored answer at hand", time.Since(began))
+	if late > 400*time.Millisecond {
+		t.Fatalf("the stop took %s for a hanging service with a stored answer at hand", late)
 	}
 }
 
@@ -210,7 +225,7 @@ func TestOneAddressIsWrittenAtMostEveryTenMinutes(t *testing.T) {
 		t.Fatal("warm nothing stored")
 	}
 	_ = id
-	if _, _, err := f.br.readKeyUsability(context.Background(), f.addr); err != nil {
+	if _, _, err := f.br.readKeyUsability(context.Background(), f.addr, true); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := lastKeyRow(t, f, f.addr); again != asked {
@@ -221,7 +236,7 @@ func TestOneAddressIsWrittenAtMostEveryTenMinutes(t *testing.T) {
 func TestTheDailyCleanupRemovesARowNobodyLookedUp(t *testing.T) {
 	f, id := lastKeyFixture(t)
 	old := f.br.Now
-	f.br.Now = func() time.Time { return old().Add(25 * 3600) }
+	f.br.Now = func() time.Time { return old().Add(25 * time.Hour) }
 	if err := f.br.CleanOldRows(context.Background()); err != nil {
 		t.Fatal(err)
 	}

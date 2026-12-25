@@ -113,17 +113,17 @@ type knownOutage struct {
 	srv      *httptest.Server
 	pin      string
 	url      string
-	prov2     *fakeProviderServer
-	prov2Srv  *httptest.Server
-	prov2Key  *ecdsa.PrivateKey
-	pin2      string
-	url2      string
+	prov2    *fakeProviderServer
+	prov2Srv *httptest.Server
+	prov2Key *ecdsa.PrivateKey
+	pin2     string
+	url2     string
 	provKey  *ecdsa.PrivateKey
 	userKey  *ecdsa.PrivateKey
 	userAddr string
 	accounts *stubAccount
 	clk      *knownClock
-	nonceSeq int
+	nonceSeq atomic.Int64
 	lease    time.Duration
 	userN    atomic.Int64
 	hitsMu   sync.Mutex
@@ -192,19 +192,19 @@ func newKnownOutage(t *testing.T) *knownOutage {
 	}
 	f.lease = 2 * time.Minute
 	br := &Broker{Store: store,
-		AppID:         "broker-1",
-		Key:           brokerKey,
-		SignerAddress: crypto.PubkeyToAddress(brokerKey.PublicKey),
-		Resolver:      f.res,
-		OwnerReader:   f.registry,
-		InfoClient:    f.info,
-		Accounts:      f.accounts,
-		Approved:      e2ApprovedList(t),
-		CodeReader:    f.code,
-		Now:           f.clk.Now,
-		userNonces:    newTestNonceStore(),
-		orderIDs:      func() string { return fmt.Sprintf("ord-kn-%d", orderSeq.Add(1)) },
-		resolverLease: f.lease,
+		AppID:              "broker-1",
+		Key:                brokerKey,
+		SignerAddress:      crypto.PubkeyToAddress(brokerKey.PublicKey),
+		Resolver:           f.res,
+		OwnerReader:        f.registry,
+		InfoClient:         f.info,
+		Accounts:           f.accounts,
+		Approved:           e2ApprovedList(t),
+		CodeReader:         f.code,
+		Now:                f.clk.Now,
+		userNonces:         newTestNonceStore(),
+		orderIDs:           func() string { return fmt.Sprintf("ord-kn-%d", orderSeq.Add(1)) },
+		resolverLease:      f.lease,
 		IdentityMaxAgeSecs: 86400}
 	br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	gw := NewGateway(brokerKey, "broker-1", true)
@@ -331,19 +331,19 @@ func (f *knownOutage) reopen() {
 	f.store = store
 	old := f.br
 	f.br = &Broker{Store: store,
-		AppID:         old.AppID,
-		Key:           old.Key,
-		SignerAddress: old.SignerAddress,
-		Resolver:      f.res,
-		OwnerReader:   f.registry,
-		InfoClient:    f.info,
-		Accounts:      f.accounts,
-		Approved:      old.Approved,
-		CodeReader:    f.code,
-		Now:           f.clk.Now,
-		userNonces:    newTestNonceStore(),
-		orderIDs:      old.orderIDs,
-		resolverLease: f.lease,
+		AppID:              old.AppID,
+		Key:                old.Key,
+		SignerAddress:      old.SignerAddress,
+		Resolver:           f.res,
+		OwnerReader:        f.registry,
+		InfoClient:         f.info,
+		Accounts:           f.accounts,
+		Approved:           old.Approved,
+		CodeReader:         f.code,
+		Now:                f.clk.Now,
+		userNonces:         newTestNonceStore(),
+		orderIDs:           old.orderIDs,
+		resolverLease:      f.lease,
 		IdentityMaxAgeSecs: old.IdentityMaxAgeSecs}
 	f.br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
 	gw := NewGateway(f.br.Key, f.br.AppID, true)
@@ -384,8 +384,7 @@ func (f *knownOutage) postReportFrom(appID, orderID string, key *ecdsa.PrivateKe
 }
 
 func (f *knownOutage) nonceSeqAfter() int {
-	f.nonceSeq++
-	return f.nonceSeq
+	return int(f.nonceSeq.Add(1))
 }
 
 func (f *knownOutage) signUser(t *testing.T, method, path string, body []byte) map[string]string {

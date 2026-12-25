@@ -828,9 +828,9 @@ func TestRuleASignedRequestStandsWithoutItsClient(t *testing.T) {
 func TestRuleAnAccountServiceThatHangsHoldsUpNoStopForLong(t *testing.T) {
 	f, g, _ := accFixture(t)
 	id := f.accCreate(t)
-	oldAnswer, oldLookup := stopAnswerLimit, keyLookupLimit
-	stopAnswerLimit, keyLookupLimit = 600*time.Millisecond, 300*time.Millisecond
-	defer func() { stopAnswerLimit, keyLookupLimit = oldAnswer, oldLookup }()
+	oldAnswer, oldLookup, oldLastKey := stopAnswerLimit, keyLookupLimit, lastKeyWaitLimit
+	stopAnswerLimit, keyLookupLimit, lastKeyWaitLimit = 600*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond
+	defer func() { stopAnswerLimit, keyLookupLimit, lastKeyWaitLimit = oldAnswer, oldLookup, oldLastKey }()
 	hang := make(chan struct{})
 	defer close(hang)
 	f.br.Accounts = &hangingLookups{AccountClient: f.accounts, hang: hang}
