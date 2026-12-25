@@ -584,6 +584,7 @@ var migrations = []string{
 	`ALTER TABLE key_states ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE key_states ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE key_states ADD COLUMN marked_at INTEGER NOT NULL DEFAULT 0`,
+	accountKindTable,
 }
 
 var entryListingColumns = []string{
