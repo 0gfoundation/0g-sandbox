@@ -197,6 +197,9 @@ func TestP1AFailingServiceLeavesTheStoredStateAsItWas(t *testing.T) {
 
 func TestP1AnOrderWithoutAWalletAsksItsVerdictByIds(t *testing.T) {
 	f, c := p1Fixture(t)
+	if _, err := f.store.db.Exec(`DELETE FROM triple_verdicts`); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -230,7 +230,16 @@ func (a *r7bVerdictAccount) Verdict(ctx context.Context, accountID, principalID,
 }
 
 func (a *r7bVerdictAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
-	return VerdictsOneByOne(ctx, a.Verdict, entries)
+	out := make([]VerdictAnswer, len(entries))
+	for i, e := range entries {
+		v, err := a.Verdict(ctx, e.AccountID, e.PrincipalID, e.KeyID)
+		if err != nil {
+			out[i].Err = err
+			continue
+		}
+		out[i].Verdict = v
+	}
+	return out, nil
 }
 
 func (c *r4FeedClient) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {

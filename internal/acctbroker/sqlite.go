@@ -2199,6 +2199,23 @@ func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) er
 	return s.putVerdict(ctx, s.db, tv)
 }
 
+func (s *SQLiteStore) SetTripleVerdicts(ctx context.Context, tvs []TripleVerdict) error {
+	if len(tvs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, tv := range tvs {
+		if err := s.putVerdict(ctx, tx, tv); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 type sqlExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }

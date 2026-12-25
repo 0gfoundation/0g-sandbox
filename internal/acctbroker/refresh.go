@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -18,6 +19,12 @@ const (
 	refreshMaxConcurrency = 8
 	refreshMinBatch       = 8
 	refreshReadDeadline   = 5 * time.Second
+)
+
+const (
+	verdictRefreshAge  = 4 * time.Minute
+	verdictCallTime    = 10 * time.Second
+	verdictCallsAtOnce = 4
 )
 
 type tripleKey struct {
@@ -84,15 +91,131 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	payers = onePerTriple(payers)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		b.askStaleVerdicts(ctx, payers, now)
+	}()
+	go func() {
+		defer wg.Done()
+		b.refreshKeys(ctx, payers, now)
+	}()
+	wg.Wait()
+	return nil
+}
+
+func (b *Broker) askStaleVerdicts(ctx context.Context, payers []payer, now time.Time) {
+	stale := int64(verdictRefreshAge / time.Second)
+	want := make([]payer, 0, len(payers))
+	for _, p := range payers {
+		if p.refreshedAt == 0 || now.Unix()-p.refreshedAt > stale {
+			want = append(want, p)
+		}
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, verdictCallsAtOnce)
+	for start := 0; start < len(want); start += VerdictsAtOnce {
+		end := min(start+VerdictsAtOnce, len(want))
+		chunk := want[start:end]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b.askVerdictChunk(ctx, &wg, sem, chunk, now)
+		}()
+	}
+	wg.Wait()
+}
+
+// askVerdictChunk asks a verdict call and stores all of its answers in one transaction. A call the service refuses as
+// it stands is asked again at once in two halves, down to a single entry; any other error leaves its payers for the
+// next pass; an entry's own error leaves what is stored about that payer.
+func (b *Broker) askVerdictChunk(ctx context.Context, wg *sync.WaitGroup, sem chan struct{}, chunk []payer, now time.Time) {
+	defer func() {
+		if r := recover(); r != nil {
+			zap.L().Error("a verdict call worker panicked",
+				zap.Int("payers", len(chunk)), zap.Any("panic", r))
+			b.alertNow(alert.KindWorkerPanic, "a verdict call worker panicked; its payers are asked again in the next pass",
+				map[string]any{"worker": "verdict_call", "payers": len(chunk), "panic": fmt.Sprint(r)})
+		}
+	}()
+	if ctx.Err() != nil {
+		return
+	}
+	sem <- struct{}{}
+	defer func() { <-sem }()
+	callCtx, cancel := context.WithTimeout(ctx, verdictCallTime)
+	defer cancel()
+	begun := b.Now().Unix()
+	entries := make([]VerdictEntry, len(chunk))
+	for i, p := range chunk {
+		entries[i] = VerdictEntry{AccountID: p.account, PrincipalID: p.principal, KeyID: p.key}
+	}
+	answers, err := b.Accounts.Verdicts(callCtx, entries)
+	cancel()
+	if err != nil {
+		if errors.Is(err, ErrRefused) && len(chunk) > 1 {
+			mid := len(chunk) / 2
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				b.askVerdictChunk(ctx, wg, sem, chunk[:mid], now)
+			}()
+			go func() {
+				defer wg.Done()
+				b.askVerdictChunk(ctx, wg, sem, chunk[mid:], now)
+			}()
+			return
+		}
+		if ctx.Err() == nil {
+			zap.L().Warn("a verdict call failed; its payers are asked again in the next pass", zap.Int("payers", len(chunk)), zap.Error(err))
+		}
+		return
+	}
+	if len(answers) != len(entries) {
+		zap.L().Warn("the account service answered a verdict call without one answer per entry",
+			zap.Int("entries", len(entries)), zap.Int("answers", len(answers)))
+		return
+	}
+	tvs := make([]TripleVerdict, 0, len(answers))
+	for i, a := range answers {
+		if a.Err != nil {
+			continue
+		}
+		v := a.Verdict
+		p := chunk[i]
+		if v.AccountID == "" && v.Scopes == nil {
+			v.AccountID = p.account
+		}
+		if v.PrincipalID == "" {
+			v.PrincipalID = p.principal
+		}
+		if v.KeyID == "" {
+			v.KeyID = p.key
+		}
+		id, ok := verdictAccountID(v)
+		if !ok {
+			continue
+		}
+		tvs = append(tvs, TripleVerdict{AccountID: id, PrincipalID: v.PrincipalID, KeyID: v.KeyID,
+			Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(id, v), Scopes: v.Scopes,
+			RefreshedAt: begun, WrittenAt: b.Now().Unix(), Cursor: v.Cursor})
+	}
+	if err := b.Store.SetTripleVerdicts(ctx, tvs); err != nil {
+		zap.L().Warn("could not store the answers of a verdict call", zap.Error(err))
+	}
+}
+
+func (b *Broker) refreshKeys(ctx context.Context, payers []payer, now time.Time) {
 	oldestAge := int64(0)
 	var oldest time.Time
-	payers = onePerTriple(payers)
 	due := make([]payer, 0, len(payers))
 	for _, p := range payers {
 		if oldest.IsZero() || p.refreshedAt < oldest.Unix() {
 			oldest = time.Unix(p.refreshedAt, 0)
 		}
-		if b.refreshBackoff.due(tripleKey{p.account, p.principal, p.key}, now) {
+		if p.address != "" && b.refreshBackoff.due(tripleKey{p.account, p.principal, p.key}, now) {
 			due = append(due, p)
 		}
 	}
@@ -169,5 +292,4 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 		next = int64(len(payers))
 	}
 	b.refreshDeficit.Store(next)
-	return nil
 }

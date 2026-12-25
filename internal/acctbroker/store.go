@@ -412,6 +412,7 @@ type Store interface {
 	ResendUsage(ctx context.Context, since int64) (int64, error)
 	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
+	SetTripleVerdicts(ctx context.Context, tvs []TripleVerdict) error
 	AccountSpendSince(ctx context.Context, accountID, sinceDay string) (map[string]int64, error)
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error

@@ -212,6 +212,9 @@ func TestN3ARefusedCallIsAskedAgainInHalvesAndAnEntryErrorLeavesTheStored(t *tes
 	bad := "acc-00004"
 	clock := &clockBox{t: time.Unix(now, 0)}
 	c := n3ClientFor(0)
+	c.singleVerdict = func(ctx context.Context) (Verdict, error) {
+		return Verdict{}, errors.New("connection refused")
+	}
 	c.verdictFn = func(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
 		hasBad := false
 		for _, e := range entries {
