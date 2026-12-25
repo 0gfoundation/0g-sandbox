@@ -125,6 +125,44 @@ func TestGenerator_BillsWhenSandboxListUnavailable(t *testing.T) {
 	}
 }
 
+// After a restart the first listing often fails, and every session is behind by
+// the time the machine was down. Until the runtime says what ran, one period a
+// tick is charged, not that whole time.
+func TestGenerator_BacklogWaitsForTheSandboxList(t *testing.T) {
+	rdb, h, sig := phantomFixture(t, "sb-ran", "sb-archived")
+	ctx := context.Background()
+	behind := time.Now().Unix() - 3600
+	clock := func(id string) int64 {
+		t.Helper()
+		s, err := GetSession(ctx, rdb, id)
+		if err != nil || s == nil {
+			t.Fatalf("session of %s: %v, %v", id, s, err)
+		}
+		return s.NextVoucherAt
+	}
+	for _, id := range []string{"sb-ran", "sb-archived"} {
+		if err := UpdateNextVoucherAt(ctx, rdb, id, behind); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	skips := map[string]int{}
+	runGeneration(ctx, rdb, h, &staticBillable{err: errors.New("connection refused")}, nil, skips, zap.NewNop())
+	for _, id := range []string{"sb-ran", "sb-archived"} {
+		if got := clock(id) - behind; got != 60 || sig.billed(id) != 1 {
+			t.Errorf("%s: %d s charged in %d vouchers while nobody knew whether it ran, want one period", id, got, sig.billed(id))
+		}
+	}
+
+	runGeneration(ctx, rdb, h, &staticBillable{live: map[string]bool{"sb-ran": true}}, nil, skips, zap.NewNop())
+	if got := clock("sb-archived") - behind; got != 60 {
+		t.Errorf("sb-archived: %d s charged; it did not run", got)
+	}
+	if got := clock("sb-ran"); got <= time.Now().Unix() {
+		t.Errorf("sb-ran: the rest is not charged once the list shows it running (clock %d s behind)", time.Now().Unix()-got)
+	}
+}
+
 // No gate configured keeps the previous behaviour exactly.
 func TestGenerator_NilGateBillsEverySession(t *testing.T) {
 	rdb, h, sig := phantomFixture(t, "sb-one", "sb-two")

@@ -49,6 +49,20 @@ func UpdateNextVoucherAt(ctx context.Context, rdb *redis.Client, sandboxID strin
 	return rdb.HSet(ctx, sessionKey(sandboxID), "next_voucher_at", t).Err()
 }
 
+var skipUntilScript = redis.NewScript(`
+local at = redis.call('HGET', KEYS[1], 'next_voucher_at')
+if at and tonumber(at) < tonumber(ARGV[1]) then
+  redis.call('HSET', KEYS[1], 'next_voucher_at', ARGV[1])
+end
+return 0`)
+
+// SkipUntil lets a session owe nothing for the time before t. It never moves
+// the next charge back, so what is paid is not charged twice, and it leaves a
+// session that was closed meanwhile closed.
+func SkipUntil(ctx context.Context, rdb *redis.Client, sandboxID string, t int64) error {
+	return skipUntilScript.Run(ctx, rdb, []string{sessionKey(sandboxID)}, t).Err()
+}
+
 func DeleteSession(ctx context.Context, rdb *redis.Client, sandboxID string) error {
 	return rdb.Del(ctx, sessionKey(sandboxID)).Err()
 }

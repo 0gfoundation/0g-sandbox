@@ -218,3 +218,28 @@ func TestScanAllSessions_AfterDelete(t *testing.T) {
 		t.Fatalf("expected only sb-B, got %+v", got)
 	}
 }
+
+// What lies before the given moment is not owed; what is paid already stays
+// paid, and a session that was closed meanwhile stays closed.
+func TestSkipUntil(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	ctx := context.Background()
+	if err := CreateSession(ctx, rdb, Session{SandboxID: "sb-1", Owner: "0xAAA", Provider: "0xPROV", NextVoucherAt: 1000, PricePerSec: "7"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ to, want int64 }{{5000, 5000}, {4000, 5000}, {5000, 5000}} {
+		if err := SkipUntil(ctx, rdb, "sb-1", step.to); err != nil {
+			t.Fatal(err)
+		}
+		s, err := GetSession(ctx, rdb, "sb-1")
+		if err != nil || s == nil || s.NextVoucherAt != step.want || s.Owner != "0xAAA" || s.PricePerSec != "7" {
+			t.Fatalf("after SkipUntil(%d): %+v, %v; want the clock at %d", step.to, s, err, step.want)
+		}
+	}
+	if err := SkipUntil(ctx, rdb, "sb-closed", 5000); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := GetSession(ctx, rdb, "sb-closed"); err != nil || s != nil {
+		t.Errorf("a closed session came back: %+v, %v", s, err)
+	}
+}
