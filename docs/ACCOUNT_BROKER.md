@@ -2,7 +2,7 @@
 
 `cmd/acctbroker` is the account broker: users holding a 0G Account signed key ask it for sandboxes; it picks a listed provider, places the sandbox there, checks the usage each provider reports and bills the 0G Account service. Providers are third parties and are not trusted to compute money: the broker computes every amount from the rate it quoted.
 
-Until the account service can be reached, the implementation of `AccountClient` (`internal/acctbroker`) used in tests and local rigs is an in-process fake driven by a JSON file (`internal/acctbroker/accountfake`), refused on mainnet; `internal/acctbroker/accounthttp` speaks to the real service over its HTTP interface.
+It speaks to the 0G Account service at `ACCOUNT_URL` (`internal/acctbroker/accounthttp`). Tests, local rigs and a test network without that service use a stand-in driven by a JSON file instead (`ACCOUNT_FAKE_FILE`, `internal/acctbroker/accountfake`), which is refused on mainnet.
 
 ## For users
 
@@ -45,7 +45,7 @@ A required setting that is missing stops the start with a message that names it.
 
 ## The account service
 
-The broker asks the account service five things over HTTPS: which account, principal and key stand behind a wallet; a fresh verdict for the three of a start; whether a usage report was taken; the feed of changes; and whether an account's data may be reclaimed. Every call is signed by the broker's app signer and tried once, so the caller decides what to do when it fails.
+The broker asks the account service four things over HTTPS: which account, principal and key stand behind a wallet; whether payers may go on spending, up to a hundred of them in one call; what became of the charges it sends; and the feed of changes. Every call is signed by the broker's app signer and tried once, so the caller decides what to do when it fails.
 
 While the scan or the account service cannot be reached, what runs goes on. Usage reports, a list, a get, a stop, an archive, a delete and the way into a running sandbox go by what was verified last: an app's identity for `IDENTITY_MAX_AGE_SECS`, and a wallet's key for `ACCOUNT_STALE_SECS`. Every minute that arrives is written down and charged later. What begins something waits: a create, a start, a check-in, a new grant and the account view answer 503 until the service they need answers again. A definite no counts at once: an app that is not verified any more, or a wallet that has no key, is forgotten.
 
@@ -231,7 +231,7 @@ Answers to know about:
 
 ## User route errors
 
-Every error on a user route (`POST /api/sandbox`, `GET /api/sandbox`, `GET /api/sandbox/:id` and its start/stop/archive/delete actions) is JSON with an `error` text and `Content-Type: application/json`, never an empty body. The broker's own codes: `bad_request` (400, with the offending `field` for a refused create field or limit), `unauthorized` (401), `unknown_key` (403: the signature is good but the account service does not know the key), `key_not_usable` (403: it does not let the key use `sandbox` — suspended, expired or without the product), `verdict` (403, with its `reason`), `insufficient_balance` (403), `key_unusable` (403, the usability mark, when starting the order that carries it), `not_found` (404), `too_large` (413), `not_offered` (403: a route that the account route does not have), `provider_unreachable` (502), `internal_error` (500) and `account_unavailable` (503: the account service did not answer; only this is worth a retry).
+Every error on a user route (`POST /api/sandbox`, `GET /api/sandbox`, `GET /api/sandbox/:id` and its start/stop/archive/delete actions) is JSON with an `error` text and `Content-Type: application/json`, never an empty body. The broker's own codes: `bad_request` (400, with the offending `field` for a refused create field or limit), `unauthorized` (401), `unknown_key` (403: the signature is good but the account service does not know the key), `key_not_usable` (403: it does not let the key use `sandbox` — suspended, expired or without the product), `verdict` (403, with its `reason`), `insufficient_balance` (403), `key_unusable` (403, the usability mark, when starting the order that carries it), `not_found` (404), `too_large` (413), `not_offered` (403: a route that the account route does not have), `ordered_by_app` (409, a start, with the `app_id`: only the app that ordered the sandbox starts it), `provider_code_not_approved` (403, a start), `provider_unreachable` (502), `internal_error` (500), `busy` (429, with `Retry-After`), `registry_unavailable` (503, a new grant: its app cannot be read from the registry), `identity_unavailable` (503, a start: nobody can verify the provider at the moment; nothing was sent, the sandbox is as it was) and `account_unavailable` (503: the account service did not answer). The last four are worth a retry. What only a create answers stands under [Creates](#creates-the-request-and-where-the-size-comes-from), and what is about grants under [Grants](#grants-an-app-may-order-for-a-key).
 
 An error a provider answered keeps its status: `error` is the text of its `message` when it has one, otherwise of its `error` (Daytona puts "Bad Request" in `error` and the cause in `message`), at most 300 characters with control characters removed; an error answer that carries neither text is answered with `provider_error`. A field of the provider's answer that is not a sandbox field — `message`, `statusCode`, an honourable `error` in a 2xx answer that is not null — never reaches the user.
 
@@ -286,14 +286,13 @@ services:
       CHAIN_ID: "16602"
       RPC_URL: <chain RPC>
       TAPP_REGISTRY: <TappRegistry address>
-      ACCOUNT_FAKE_FILE: /etc/account/fake.json
+      ACCOUNT_URL: <the account service's root>
       APPROVED_CODE_FILE: /etc/broker/approved-code.json
       ADMIN_ADDRESSES: <wallets beside the app's owner, or empty>
       ALERT_WEBHOOK_URL: <webhook, or empty>
       PORT: "8443"
     volumes:
       - /run/tapp/tapp.sock:/run/tapp/tapp.sock
-      - ./account:/etc/account:ro
       - ./approved-code.json:/etc/broker/approved-code.json:ro
       - broker_data:/data
 
@@ -304,6 +303,8 @@ volumes:
 - **Group 0.** The tapp socket is `root:root 0660` and the image runs as `nobody`, which owns `/data`. Set no other `user`.
 - **The port serves the app's attested TLS certificate itself.** Callers pin the key that scan reports for the app, so no proxy that ends TLS may sit in front of it. A browser shows a warning, because no public authority signed the certificate; `TLS_CERT_FILE` gives it one that a browser knows, issued for the same key.
 - **`/data` is the only record** of open orders, locked prices and usage that is not charged yet. Put it on a disk with scheduled snapshots. After a restore everything since the snapshot is gone: usage that was confirmed in that time is not reported again, and the providers are told to stop the sandboxes created in that time, because the broker does not know their orders.
+- **A test network without the account service** sets `ACCOUNT_FAKE_FILE: /etc/account/fake.json` instead of `ACCOUNT_URL` and mounts `./account:/etc/account:ro`. Its database never serves the real service later: start with an empty one then.
+- **Copy the database before an update.** A release takes away columns that it no longer needs, and an older broker does not open a database that a newer one has opened: it ends at its start with `no such column`. Going back means the copy, and with it the loss of everything since, or a build of the old release that puts the columns back.
 - **One instance.** Two brokers under one app id place and charge from two databases that know nothing of each other. Replace a machine, never add one.
 
 ### First deployment, in order
@@ -321,4 +322,4 @@ A listed provider whose snapshot's `hourly_micros` rises by half or more from on
 
 The first row that applies is the state: `stopped` (an admin stopped it; no new orders, its reason is the note), `suspended` (the last check failed for good, or three times for a passing reason), `pending` (not admitted yet), `listed` (admitted, last check good; the only state that gets new orders). Stop, delete and the usage of open orders go on whatever the state is. No sandbox starts on a provider whose code was read and is not approved, 403 `provider_code_not_approved`, whatever the state is.
 
-A check runs at every check-in (not when the same address was checked less than 20 seconds ago), 10 minutes after the last one, every minute while failing, and once for every provider at the broker's start, before the port opens: identity, code, owner, `/api/info`, `/api/snapshots`, in this order. The approved releases stand in `APPROVED_CODE_FILE`; what the list does not approve is suspended at once. That includes an app whose measured starts take more than 256 KiB together: a restart of the same code adds nothing, and a start of the sandbox provider takes about 4 KB. Alerts: `listing_suspended` when a provider is suspended, `provider_waits` when a provider begins to wait for the admin (it says whether that is because the app has another owner now), `provider_other_app` when a machine of a provider started another app that was not there at the last reading, `provider_reports_refused` in the third minute of refused usage reports.
+A check runs at every check-in (not when the same address was checked less than 20 seconds ago), 10 minutes after the last one, every minute while failing, and once for every provider at the broker's start, before the port opens: identity, code, owner, `/api/info`, `/api/snapshots`, in this order. The approved releases stand in `APPROVED_CODE_FILE`; what the list does not approve is suspended at once. That includes an app whose measured starts take more than 256 KiB together: a restart of the same code adds nothing, and a start of the sandbox provider takes about 4 KB. Alerts: `listing_suspended` when a provider is suspended, `provider_waits` when a provider begins to wait for the admin (it says whether that is because the app has another owner now), `provider_other_app` when a machine of a provider started another app that was not there at the last reading, `provider_reports_refused` in the third minute of refused usage reports. The alerts about the account service and about charges are described in [The account service](#the-account-service) and [Storage](#storage).
