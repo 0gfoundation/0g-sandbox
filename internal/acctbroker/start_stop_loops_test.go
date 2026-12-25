@@ -318,6 +318,7 @@ func (s *l3Store) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
 func TestD1AnUnknownKeyEventCountsAsUnusable(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
+	d11Create(t, f)
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, ErrKeyUnknown
 	}

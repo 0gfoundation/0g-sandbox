@@ -568,6 +568,7 @@ func TestD1ARestoredKeyLiftsTheMarkOnASuspensionEvent(t *testing.T) {
 func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
+	d11Create(t, f)
 	cl := &clockBox{t: f.br.Now()}
 	f.br.Now = cl.Now
 	oldKey := f.accounts.keys[f.addr]

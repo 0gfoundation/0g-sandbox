@@ -487,6 +487,7 @@ func TestB11TheAccountServiceDownIsUnavailableOnEveryRoute(t *testing.T) {
 func TestD1ATransientReadErrorChangesNothing(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
+	d11Create(t, f)
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, context.DeadlineExceeded
 	}

@@ -102,6 +102,7 @@ type r5FeedClient struct {
 	keyFails     atomic.Bool
 	verdictCalls atomic.Int64
 	verdicts     map[string]Verdict
+	keys         map[string]Key
 }
 
 func ar4Get(t *testing.T, f *userFixture) (int, map[string]any) {
@@ -157,6 +158,9 @@ func (c *r4FeedClient) LookupKey(ctx context.Context, address string) (Key, erro
 func (c *r5FeedClient) LookupKey(ctx context.Context, address string) (Key, error) {
 	if c.keyFails.Load() {
 		return Key{}, errors.New("key lookup down")
+	}
+	if k, ok := c.keys[address]; ok {
+		return k, nil
 	}
 	return Key{AccountID: address, KeyID: address, Products: []string{"sandbox"}}, nil
 }
@@ -461,6 +465,7 @@ func r5FeedFixture(t *testing.T, events ...AccountEvent) (*usageFixture, *r5Feed
 	f := newUsageFixture(t)
 	client := &r5FeedClient{
 		events: events,
+		keys:   map[string]Key{},
 		verdicts: map[string]Verdict{
 			"acc-1/pr-1/key-1": {Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1"}}},
 		},
