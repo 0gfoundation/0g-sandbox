@@ -8,12 +8,12 @@ import (
 )
 
 func p4SetVerdict(f *userFixture, k *p3Key, serve bool, resetsAt int64, payerID string) {
-	v := f.accounts.verdicts[k.account+"/pr-3/"+k.addr]
+	v := f.accounts.verdicts[k.account+"/pr-3/"+k.id]
 	v.Serve = serve
 	v.ResetsAt = resetsAt
 	v.PayerID = payerID
 	v.Scopes = []Scope{{Kind: "payer", ID: payerID, LeftMicros: left(1_000_000_000)}, {Kind: "account", ID: k.account, LeftMicros: left(1_000_000_000)}}
-	f.accounts.verdicts[k.account+"/pr-3/"+k.addr] = v
+	f.accounts.verdicts[k.account+"/pr-3/"+k.id] = v
 }
 
 func TestP4TheAccountNamesItsWalletItsSponsorAndWhenItUnstops(t *testing.T) {
@@ -114,7 +114,7 @@ func TestP4AnAccountThatPaysForItselfAnswersAsBeforeAndTheThreeFields(t *testing
 	before := map[string]any{
 		"account_id":            "acc-view",
 		"principal_id":          "pr-3",
-		"key_id":                k.addr,
+		"key_id":                k.id,
 		"key_expires_at":        float64(0),
 		"serve":                 true,
 		"reason":                "",

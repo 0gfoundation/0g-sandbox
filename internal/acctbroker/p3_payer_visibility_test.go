@@ -14,6 +14,7 @@ import (
 type p3Key struct {
 	priv    *ecdsa.PrivateKey
 	addr    string
+	id      string
 	account string
 }
 
@@ -24,9 +25,10 @@ func p3AddKey(f *userFixture, account, payer, role string, scopes ...Scope) *p3K
 		f.t.Fatal(err)
 	}
 	addr := strings.ToLower(crypto.PubkeyToAddress(priv.PublicKey).Hex())
-	f.accounts.keys[addr] = Key{AccountID: account, PrincipalID: "pr-3", KeyID: addr, Products: []string{"sandbox"}, Role: role}
-	f.accounts.verdicts[account+"/pr-3/"+addr] = Verdict{Serve: true, AccountID: account, PrincipalID: "pr-3", KeyID: addr, PayerID: payer, Scopes: scopes}
-	return &p3Key{priv: priv, addr: addr, account: account}
+	id := "key-of-" + addr
+	f.accounts.keys[addr] = Key{AccountID: account, PrincipalID: "pr-3", KeyID: id, Products: []string{"sandbox"}, Role: role}
+	f.accounts.verdicts[account+"/pr-3/"+id] = Verdict{Serve: true, AccountID: account, PrincipalID: "pr-3", KeyID: id, PayerID: payer, Scopes: scopes}
+	return &p3Key{priv: priv, addr: addr, id: id, account: account}
 }
 
 func p3AccountView(f *userFixture, k *p3Key) (int, map[string]any) {
@@ -137,9 +139,9 @@ func TestP3TheStartRefusalOfAHiddenPayerHasTheNeedAlone(t *testing.T) {
 		t.Fatalf("member create: %d %v", code, parsed)
 	}
 	sbx, _ := parsed["id"].(string)
-	v := f.accounts.verdicts["acc-member/pr-3/"+member.addr]
+	v := f.accounts.verdicts["acc-member/pr-3/"+member.id]
 	v.Scopes[0].LeftMicros = left(cost - 1)
-	f.accounts.verdicts["acc-member/pr-3/"+member.addr] = v
+	f.accounts.verdicts["acc-member/pr-3/"+member.id] = v
 	hdrStop := f.signUserReq(t, http.MethodPost, "/api/sandbox/"+sbx+"/stop", nil, member.priv)
 	stopCode, stopBody := f.call(t, http.MethodPost, "/api/sandbox/"+sbx+"/stop", nil, hdrStop)
 	if stopCode != http.StatusOK {
