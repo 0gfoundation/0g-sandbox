@@ -3107,3 +3107,53 @@ func (s *SQLiteStore) capStopRunWindows(ctx context.Context, tx *sql.Tx, provide
 	}
 	return nil
 }
+
+const payerOrdersClause = `o.state IN (?, ?) AND (
+	EXISTS (SELECT 1 FROM triple_verdicts t
+		WHERE t.account_id=o.account_id AND t.principal_id=o.principal_id AND t.key_id=o.key_id AND t.payer_id=?)
+	OR (o.account_id=?
+		AND NOT EXISTS (SELECT 1 FROM triple_verdicts t
+			WHERE t.account_id=o.account_id AND t.principal_id=o.principal_id AND t.key_id=o.key_id AND t.payer_id!='')))`
+
+func (s *SQLiteStore) ListOrdersOfPayer(ctx context.Context, payerID string) ([]Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders o WHERE `+payerOrdersClause+` ORDER BY created_at`,
+		string(OrderPlacing), string(OrderOpen), payerID, payerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Order
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *o)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) NewestOrderWindowsOfPayer(ctx context.Context, payerID string) (map[OrderWindowKey]OrderWindow, error) {
+	rows, err := s.query(ctx, `SELECT o.provider_app_id, o.sandbox_id, w.window_start, w.run_secs,
+		EXISTS (SELECT 1 FROM usage_windows r WHERE r.provider_app_id = o.provider_app_id AND r.sandbox_id = o.sandbox_id AND r.run_secs > 0
+			AND r.window_start > MAX(o.started_at, o.created_at) - 60 AND r.window_start <= MAX(o.started_at, o.created_at) + ?)
+		FROM orders o JOIN usage_windows w
+		ON w.provider_app_id = o.provider_app_id AND w.sandbox_id = o.sandbox_id
+		WHERE `+payerOrdersClause+`
+		AND w.window_start = (SELECT MAX(x.window_start) FROM usage_windows x
+			WHERE x.provider_app_id = o.provider_app_id AND x.sandbox_id = o.sandbox_id)`,
+		comingUpSecs, string(OrderPlacing), string(OrderOpen), payerID, payerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[OrderWindowKey]OrderWindow{}
+	for rows.Next() {
+		var w OrderWindow
+		if err := rows.Scan(&w.ProviderAppID, &w.SandboxID, &w.WindowStart, &w.RunSecs, &w.RanSince); err != nil {
+			return nil, err
+		}
+		out[OrderWindowKey{ProviderAppID: w.ProviderAppID, SandboxID: w.SandboxID}] = w
+	}
+	return out, rows.Err()
+}
