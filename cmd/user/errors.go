@@ -49,7 +49,7 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		if answer.NeededMicros > 0 && answer.LeftMicros != nil {
 			sentence += fmt.Sprintf(": needs $%s, has $%s", microsToDollars(answer.NeededMicros), microsToDollars(*answer.LeftMicros))
 		} else if answer.NeededMicros > 0 {
-			sentence += fmt.Sprintf(": needs $%s", microsToDollars(answer.NeededMicros))
+			sentence = fmt.Sprintf("the account that pays has not enough money left: ten minutes of this sandbox need $%s", microsToDollars(answer.NeededMicros))
 		}
 		return sentence, answer.Error, true
 	case "bad_request":

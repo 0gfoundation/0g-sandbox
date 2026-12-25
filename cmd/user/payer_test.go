@@ -13,11 +13,11 @@ func TestUserErrorsNameTheAccountThatPaysAndWhenItGoesOn(t *testing.T) {
 	when := time.Unix(future, 0).Local().Format("2006-01-02 15:04")
 	for _, tc := range []struct{ code, body, says, notSays string }{
 		{"insufficient_balance", `{"error":"insufficient_balance","needed_micros":27620}`,
-			"the account's money does not cover ten minutes of this sandbox and of what it already runs: needs $0.0276",
-			"has"},
+			"the account that pays has not enough money left: ten minutes of this sandbox need $0.0276",
+			"has $"},
 		{"insufficient_balance", `{"error":"insufficient_balance","needed_micros":27620,"left_micros":null}`,
-			"the account's money does not cover ten minutes of this sandbox and of what it already runs: needs $0.0276",
-			"has"},
+			"the account that pays has not enough money left: ten minutes of this sandbox need $0.0276",
+			"has $"},
 		{"verdict", `{"error":"verdict","reason":"sponsor_cap","resets_at":` + strconv.FormatInt(future, 10) + `}`,
 			"the account may not run sandboxes now: sponsor_cap; it goes on by itself on " + when,
 			""},
@@ -104,17 +104,17 @@ func TestAccountOnBehalfKeepsItsLinesWithTheNewLeftRule(t *testing.T) {
 		missing []string
 	}{
 		"no limit set": {
-			answer: `{"serve":true,"reason":"","left_micros":null}`,
+			answer:  `{"serve":true,"reason":"","left_micros":null}`,
 			has:     []string{"May run sandboxes: yes\nLeft: no limit set\n"},
 			missing: []string{"Wallet:", "Paid by:", "Goes on by itself"},
 		},
 		"another account pays": {
-			answer: `{"serve":false,"reason":"sponsor_cap","left_micros":5000000,"sponsored":true}`,
+			answer:  `{"serve":false,"reason":"sponsor_cap","left_micros":5000000,"sponsored":true}`,
 			has:     []string{"May run sandboxes: no (sponsor_cap)\n"},
 			missing: []string{"Left:"},
 		},
 		"an older broker": {
-			answer: `{"serve":true,"reason":"","left_micros":5000000}`,
+			answer:  `{"serve":true,"reason":"","left_micros":5000000}`,
 			has:     []string{"May run sandboxes: yes\nLeft: $5.0000\n"},
 			missing: nil,
 		},
