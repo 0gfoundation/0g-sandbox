@@ -855,3 +855,35 @@ func TestAResentMinuteDoesNotCountForTheWaitingAlert(t *testing.T) {
 		t.Fatalf("the waiting alert counted %v minutes, want the 1 that was never sent again", again[0].details["minutes"])
 	}
 }
+
+func TestOldMinutesAreKeptAsLongAsTheServiceTakesThem(t *testing.T) {
+	r := newResendFixture(t)
+	r.br.MaxItemAge = 3 * 86400
+	r.br.UsageKeepDays = 1
+	now := r.br.Now().Unix()
+	ws := now - 2*86400
+	items := fmt.Sprintf(oneItemJSON, "sbx-old", ws, ws, ws+60, "sbx-old")
+	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
+		VALUES ('prov-1','sbx-old',?,'{}','{}',?,1,60,1,'[]')`, ws, items); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)
+		VALUES ('prov-1','sbx-old',?,'acc-1',?,?,?)`, ws, items, ws, ws+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.br.CleanOldRows(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var left int64
+	if err := r.store.db.QueryRow(`SELECT COUNT(*) FROM usage_windows WHERE window_start=?`, ws).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 1 {
+		t.Fatalf("a minute the account service still takes was kept for %d days only", r.br.UsageKeepDays)
+	}
+	n, err := r.store.ResendUsage(context.Background(), ws)
+	if err != nil || n != 1 {
+		t.Fatalf("the kept minute can be sent again: n=%d err=%v", n, err)
+	}
+}
