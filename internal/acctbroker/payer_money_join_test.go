@@ -43,12 +43,15 @@ func TestAPayerWithoutANameIsTheAccountItself(t *testing.T) {
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	cost := p2Cost10(f)
 	own := p2AddSponsoredMember(f, "acc-self", "", 2*cost-1)
+	key := f.accounts.keys[own.addr]
+	key.Role = "owner"
+	f.accounts.keys[own.addr] = key
 	if code, parsed := p2Create(f, own, "first"); code != http.StatusOK {
 		t.Fatalf("the first: %d %v", code, parsed)
 	}
 	code, parsed := p2Create(f, own, "second")
-	if code != http.StatusForbidden || parsed["error"] != "insufficient_balance" || parsed["needed_micros"] != float64(2*cost) {
-		t.Fatalf("the second: %d %v, want a refusal that counts both", code, parsed)
+	if code != http.StatusForbidden || parsed["error"] != "insufficient_balance" || parsed["needed_micros"] != float64(2*cost) || parsed["left_micros"] != float64(2*cost-1) {
+		t.Fatalf("the second: %d %v, want a refusal that counts both and tells the owner what is left", code, parsed)
 	}
 }
 
