@@ -454,3 +454,238 @@ func TestStartupPipesTheBrokerLogsToTheLogger(t *testing.T) {
 		t.Fatal("no line from internal/acctbroker reached the logger; the broker's own package logs are dropped")
 	}
 }
+
+func mockEnv(t *testing.T) map[string]string {
+	t.Helper()
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"BROKER_APP_ID":        "broker-1",
+		"DB_PATH":              filepath.Join(t.TempDir(), "db.sqlite"),
+		"MOCK_TEE":             "true",
+		"MOCK_APP_PRIVATE_KEY": hexOf(crypto.FromECDSA(key)),
+		"APP_SIGNERS":          "prov-1=0x0000000000000000000000000000000000000001",
+		"PORT":                 "0",
+	}
+}
+
+func TestStartupAccountURLOrFakeFile(t *testing.T) {
+	t.Run("neither", func(t *testing.T) {
+		env := mockEnv(t)
+		delete(env, "ACCOUNT_FAKE_FILE")
+		getenv := withEnv(t, env)
+		core, _ := observer.New(zap.InfoLevel)
+		_, err := startupBroker(context.Background(), zap.New(core), getenv)
+		if err == nil {
+			t.Fatal("startup without any account service passed")
+		}
+		if !strings.Contains(err.Error(), "ACCOUNT_URL") || !strings.Contains(err.Error(), "ACCOUNT_FAKE_FILE") {
+			t.Fatalf("the error does not name both settings: %v", err)
+		}
+	})
+	t.Run("both", func(t *testing.T) {
+		env := mockEnv(t)
+		env["ACCOUNT_FAKE_FILE"] = accountFakeFile(t)
+		env["ACCOUNT_URL"] = "https://account.example"
+		getenv := withEnv(t, env)
+		core, _ := observer.New(zap.InfoLevel)
+		_, err := startupBroker(context.Background(), zap.New(core), getenv)
+		if err == nil {
+			t.Fatal("startup with both passed")
+		}
+		if !strings.Contains(err.Error(), "ACCOUNT_URL") || !strings.Contains(err.Error(), "ACCOUNT_FAKE_FILE") {
+			t.Fatalf("the error does not name both settings: %v", err)
+		}
+	})
+	t.Run("the URL alone", func(t *testing.T) {
+		env := mockEnv(t)
+		env["ACCOUNT_URL"] = "https://account.example"
+		getenv := withEnv(t, env)
+		core, _ := observer.New(zap.InfoLevel)
+		app, err := startupBroker(context.Background(), zap.New(core), getenv)
+		if err != nil {
+			t.Fatalf("startup with ACCOUNT_URL alone: %v", err)
+		}
+		t.Cleanup(func() { app.CloseStores() })
+		if app.httpAccounts == nil {
+			t.Fatal("the broker started no account client")
+		}
+		if app.broker.MaxItemAge != 604800 || app.broker.AccountStaleSecs != 900 {
+			t.Fatalf("the defaults changed: %d %d", app.broker.MaxItemAge, app.broker.AccountStaleSecs)
+		}
+	})
+	t.Run("the fake file alone", func(t *testing.T) {
+		env := mockEnv(t)
+		env["ACCOUNT_FAKE_FILE"] = accountFakeFile(t)
+		getenv := withEnv(t, env)
+		core, _ := observer.New(zap.InfoLevel)
+		app, err := startupBroker(context.Background(), zap.New(core), getenv)
+		if err != nil {
+			t.Fatalf("startup with ACCOUNT_FAKE_FILE alone: %v", err)
+		}
+		t.Cleanup(func() { app.CloseStores() })
+		if app.httpAccounts != nil {
+			t.Fatal("the broker started an account client beside the fake file")
+		}
+	})
+	t.Run("http without mock tee", func(t *testing.T) {
+		env := mockEnv(t)
+		env["ACCOUNT_URL"] = "http://127.0.0.1:9090"
+		delete(env, "MOCK_TEE")
+		getenv := withEnv(t, env)
+		core, _ := observer.New(zap.InfoLevel)
+		_, err := startupBroker(context.Background(), zap.New(core), getenv)
+		if err == nil {
+			t.Fatal("startup with http:// in production passed")
+		}
+		if !strings.Contains(err.Error(), "ACCOUNT_URL") {
+			t.Fatalf("the error does not name ACCOUNT_URL: %v", err)
+		}
+	})
+	t.Run("http with mock tee", func(t *testing.T) {
+		env := mockEnv(t)
+		env["ACCOUNT_URL"] = "http://127.0.0.1:9090"
+		getenv := withEnv(t, env)
+		core, _ := observer.New(zap.InfoLevel)
+		app, err := startupBroker(context.Background(), zap.New(core), getenv)
+		if err != nil {
+			t.Fatalf("startup with http:// in mock mode: %v", err)
+		}
+		t.Cleanup(func() { app.CloseStores() })
+		if app.httpAccounts == nil {
+			t.Fatal("the broker started no account client")
+		}
+	})
+	t.Run("a URL the rule refuses", func(t *testing.T) {
+		env := mockEnv(t)
+		env["ACCOUNT_URL"] = "https://hunter:swordfish@account.example:8443/root?x=1"
+		getenv := withEnv(t, env)
+		core, _ := observer.New(zap.InfoLevel)
+		_, err := startupBroker(context.Background(), zap.New(core), getenv)
+		if err == nil {
+			t.Fatal("startup with a wrong ACCOUNT_URL passed")
+		}
+		for _, secret := range []string{"hunter", "swordfish", "account.example", "8443"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("the error names the URL's %q part: %v", secret, err)
+			}
+		}
+		if !strings.Contains(err.Error(), "ACCOUNT_URL") {
+			t.Fatalf("the error does not name ACCOUNT_URL: %v", err)
+		}
+	})
+}
+
+func TestStartupAccountSecondsSettings(t *testing.T) {
+	cases := []struct {
+		name  string
+		env   map[string]string
+		check func(t *testing.T, app *brokerApp)
+		err   string
+	}{
+		{name: "bad item age", err: "ACCOUNT_MAX_ITEM_AGE_SECS",
+			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "7.5"}},
+		{name: "item age below the range", err: "ACCOUNT_MAX_ITEM_AGE_SECS",
+			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "3599"}},
+		{name: "item age above the range", err: "ACCOUNT_MAX_ITEM_AGE_SECS",
+			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "2592001"}},
+		{name: "bad stale", err: "ACCOUNT_STALE_SECS",
+			env: map[string]string{"ACCOUNT_STALE_SECS": "soon"}},
+		{name: "stale below the range", err: "ACCOUNT_STALE_SECS",
+			env: map[string]string{"ACCOUNT_STALE_SECS": "599"}},
+		{name: "stale above the range", err: "ACCOUNT_STALE_SECS",
+			env: map[string]string{"ACCOUNT_STALE_SECS": "604801"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := mockEnv(t)
+			env["ACCOUNT_URL"] = "https://account.example"
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			getenv := withEnv(t, env)
+			core, _ := observer.New(zap.InfoLevel)
+			_, err := startupBroker(context.Background(), zap.New(core), getenv)
+			if err == nil {
+				t.Fatalf("startup passed, want an error naming %s", tc.err)
+			}
+			if !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("the error %q does not name %s", err.Error(), tc.err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		env   map[string]string
+		item  int64
+		stale int64
+	}{
+		{name: "both", item: 3600, stale: 604800,
+			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "3600", "ACCOUNT_STALE_SECS": "604800"}},
+		{name: "item age alone", item: 2592000, stale: 900,
+			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "2592000"}},
+		{name: "stale alone", item: 604800, stale: 600,
+			env: map[string]string{"ACCOUNT_STALE_SECS": "600"}},
+	} {
+		t.Run("sets "+tc.name, func(t *testing.T) {
+			env := mockEnv(t)
+			env["ACCOUNT_URL"] = "https://account.example"
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			getenv := withEnv(t, env)
+			core, _ := observer.New(zap.InfoLevel)
+			app, err := startupBroker(context.Background(), zap.New(core), getenv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { app.CloseStores() })
+			if app.broker.MaxItemAge != tc.item || app.broker.AccountStaleSecs != tc.stale {
+				t.Fatalf("the broker kept %d and %d", app.broker.MaxItemAge, app.broker.AccountStaleSecs)
+			}
+		})
+	}
+}
+
+func TestStartupMainnetTakesTheURLAndRefusesTheFakeFile(t *testing.T) {
+	fake, sock := startFakeTapp(t)
+	for _, tc := range []struct {
+		name    string
+		setEnv  func(e map[string]string)
+		wantErr string
+	}{
+		{"the fake file", func(e map[string]string) { e["ACCOUNT_FAKE_FILE"] = accountFakeFile(t) },
+			"ACCOUNT_FAKE_FILE"},
+		{"the URL", func(e map[string]string) { e["ACCOUNT_URL"] = "https://account.example" }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := prodEnv(sock, filepath.Join(t.TempDir(), "db.sqlite"), "")
+			delete(env, "ACCOUNT_FAKE_FILE")
+			env["CHAIN_ID"] = "16661"
+			env["APPROVED_CODE_FILE"] = approvedCodeFile(t)
+			tc.setEnv(env)
+			getenv := withEnv(t, env)
+			core, _ := observer.New(zap.InfoLevel)
+			app, err := startupBroker(context.Background(), zap.New(core), getenv)
+			if tc.wantErr != "" {
+				if _, err := app, err; err == nil {
+					t.Fatalf("mainnet startup passed with %s", tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("the error does not name %s: %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { app.CloseStores() })
+			if app.httpAccounts == nil {
+				t.Fatal("the broker started no account client")
+			}
+		})
+	}
+	_ = fake
+}
