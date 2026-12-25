@@ -24,7 +24,10 @@ func TestBrokerAppAuthResolver(t *testing.T) {
 	}
 
 	rdb := newTestRedis(t)
-	resolver := newAppAuthResolver(newAppIdentity("broker", 16602, "0x3333333333333333333333333333333333333333", "the-broker", "", rdb, chain, resolve))
+	identity := newAppIdentity("broker", 16602, "0x3333333333333333333333333333333333333333", "the-broker", "", rdb, chain, resolve)
+	clock := newMoveClock()
+	identity.now = clock.Now
+	resolver := newAppAuthResolver(identity)
 
 	gotSigner, pins, _, err := resolver.Resolve(ctx, "the-broker")
 	if err != nil || gotSigner != signer {
@@ -38,12 +41,14 @@ func TestBrokerAppAuthResolver(t *testing.T) {
 	}
 
 	chain.epoch = 200
+	clock.Move(2 * time.Second)
 	if _, _, _, err := resolver.Resolve(ctx, "the-broker"); err == nil {
 		t.Error("instance change must refuse")
 	}
 
 	chain.epoch = 100
 	chain.err = errors.New("rpc down")
+	clock.Move(2 * time.Second)
 	if _, _, _, err := resolver.Resolve(ctx, "the-broker"); err == nil {
 		t.Error("resolver error must refuse")
 	}

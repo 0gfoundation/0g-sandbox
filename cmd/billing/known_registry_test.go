@@ -14,13 +14,14 @@ import (
 
 func TestKnownRefusesAnAppThatTheRegistryNoLongerHas(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownGapFixture(t, signer)
+	identity, chain, lookup, clock := knownGapFixture(t, signer)
 	if _, err := identity.Current(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 	owner := chain.owner
 	chain.epoch, chain.owner = 0, common.Address{}
 	lookup.setErr(errors.New("tapp away"))
+	clock.Move(2 * time.Second)
 	expireCachedLease(t)
 	if known, err := identity.Known(context.Background()); known != nil || !errors.Is(err, tee.ErrNotVerified) {
 		t.Fatalf("an app that the registry no longer has must be refused: %v, %v", known, err)
@@ -58,7 +59,7 @@ func TestARegistryThatCannotBeReadTakesNothingAway(t *testing.T) {
 
 func TestALookupUnderWayBringsBackNothingThatTheRegistryRefused(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownGapFixture(t, signer)
+	identity, chain, lookup, clock := knownGapFixture(t, signer)
 	if _, err := identity.Current(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +68,7 @@ func TestALookupUnderWayBringsBackNothingThatTheRegistryRefused(t *testing.T) {
 	expireCachedLease(t)
 	owner := chain.owner
 	chain.epoch, chain.owner = 0, common.Address{}
+	clock.Move(2 * time.Second)
 	if known, err := identity.Known(context.Background()); known != nil || !errors.Is(err, tee.ErrNotVerified) {
 		t.Fatalf("an app that the registry no longer has must be refused: %v, %v", known, err)
 	}
@@ -77,11 +79,13 @@ func TestALookupUnderWayBringsBackNothingThatTheRegistryRefused(t *testing.T) {
 	waitForReturns(t, lookup, rets+1)
 	chain.err = errors.New("rpc down")
 	lookup.setErr(errors.New("tapp away"))
+	clock.Move(2 * time.Second)
 	expireCachedLease(t)
 	if known, err := identity.Known(context.Background()); known != nil || err == nil {
 		t.Fatalf("what the registry refused came back with a lookup that was under way: %v, %v", known, err)
 	}
 	chain.err, chain.epoch, chain.owner = nil, 100, owner
+	clock.Move(2 * time.Second)
 	if known, err := identity.Known(context.Background()); err != nil || known.Signer != signer {
 		t.Fatalf("the registry names it again, and the lookup is less than a day old: %v, %v", known, err)
 	}
@@ -89,11 +93,12 @@ func TestALookupUnderWayBringsBackNothingThatTheRegistryRefused(t *testing.T) {
 
 func TestTheRegistrysRefusalCostsNoNewLookup(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownGapFixture(t, signer)
+	identity, chain, lookup, clock := knownGapFixture(t, signer)
 	if _, err := identity.Current(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 	chain.epoch = 200
+	clock.Move(2 * time.Second)
 	for range 5 {
 		if _, err := identity.Current(context.Background(), 0); !errors.Is(err, tee.ErrNotVerified) {
 			t.Fatalf("another registration must be refused: %v", err)
@@ -106,7 +111,7 @@ func TestTheRegistrysRefusalCostsNoNewLookup(t *testing.T) {
 
 func TestAUseReadsTheRegistryOnceWhileTheIdentityIsCurrent(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, _, _ := knownGapFixture(t, signer)
+	identity, chain, _, clock := knownGapFixture(t, signer)
 	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +122,17 @@ func TestAUseReadsTheRegistryOnceWhileTheIdentityIsCurrent(t *testing.T) {
 		}
 	}
 	time.Sleep(20 * time.Millisecond)
+	if n := chain.calls.Load() - before; n != 0 {
+		t.Fatalf("five uses in one second read the registry %d times, want the one answer they share", n)
+	}
+	for range 5 {
+		clock.Move(2 * time.Second)
+		if _, err := identity.Known(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if n := chain.calls.Load() - before; n != 5 {
-		t.Fatalf("five uses read the registry %d times", n)
+		t.Fatalf("a use in each of five later seconds read the registry %d times, want 5", n)
 	}
 }
 
