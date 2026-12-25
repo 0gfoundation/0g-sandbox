@@ -45,6 +45,10 @@ func (c *p1Client) Verdict(ctx context.Context, accountID, principalID, keyID st
 	return c.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
+func (c *p1Client) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
+}
+
 func (c *p1Client) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	return nil, nil, nil
 }
@@ -175,7 +179,7 @@ func TestP1AWalletThatIsNowAnotherKeyMakesTheStoredKeyUnusable(t *testing.T) {
 func TestP1AFailingServiceLeavesTheStoredStateAsItWas(t *testing.T) {
 	f, c := p1Fixture(t)
 	p1Wallet(t, f, "ord-1", "0xwallet-a")
-	if err := f.store.SetKeyUsable(context.Background(), "key-1", true, 1700000000, 0); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true, BegunAt: 1700000000}); err != nil {
 		t.Fatal(err)
 	}
 	c.lookupFails = true

@@ -163,6 +163,20 @@ func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID stri
 	return c.verdictFor(accountID, principalID, keyID, c.now()), nil
 }
 
+func (c *Client) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry) ([]acctbroker.VerdictAnswer, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(entries) == 0 || len(entries) > acctbroker.VerdictsAtOnce {
+		return nil, acctbroker.ErrRefused
+	}
+	c.verdictCal++
+	out := make([]acctbroker.VerdictAnswer, len(entries))
+	for i, e := range entries {
+		out[i].Verdict = c.verdictFor(e.AccountID, e.PrincipalID, e.KeyID, c.now())
+	}
+	return out, nil
+}
+
 func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acctbroker.Verdict {
 	payer := accountID
 	if sponsor := c.sponsors[accountID]; sponsor != "" {

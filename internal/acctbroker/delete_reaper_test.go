@@ -248,6 +248,10 @@ func (a r7bPanicAccount) Verdict(ctx context.Context, accountID, principalID, ke
 	panic("account panic")
 }
 
+func (a r7bPanicAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (g *b9Gateway) payloads() []byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()

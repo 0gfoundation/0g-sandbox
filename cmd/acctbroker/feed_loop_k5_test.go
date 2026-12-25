@@ -30,6 +30,10 @@ func (h *k5HeldFeed) Verdict(ctx context.Context, accountID, principalID, keyID 
 	return acctbroker.Verdict{Serve: true}, nil
 }
 
+func (h *k5HeldFeed) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry) ([]acctbroker.VerdictAnswer, error) {
+	return verdictsOneByOne(ctx, h.Verdict, entries)
+}
+
 func (h *k5HeldFeed) ReportUsage(ctx context.Context, items []acctbroker.UsageItemReport) ([]acctbroker.ItemOutcome, []acctbroker.Verdict, error) {
 	return nil, nil, nil
 }

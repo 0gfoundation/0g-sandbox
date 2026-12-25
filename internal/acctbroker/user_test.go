@@ -56,6 +56,10 @@ func (s *stubAccount) Verdict(ctx context.Context, accountID, principalID, keyID
 	return s.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
+func (s *stubAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, s.Verdict, entries)
+}
+
 func (s *stubAccount) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	outcomes := make([]ItemOutcome, 0, len(items))
 	for _, it := range items {

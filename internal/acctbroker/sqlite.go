@@ -579,6 +579,11 @@ var migrations = []string{
 	`ALTER TABLE triple_verdicts ADD COLUMN payer_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE triple_verdicts ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE key_states ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE triple_verdicts ADD COLUMN scopes TEXT NOT NULL DEFAULT '[]'`,
+	`ALTER TABLE triple_verdicts ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE key_states ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE key_states ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE key_states ADD COLUMN marked_at INTEGER NOT NULL DEFAULT 0`,
 }
 
 var entryListingColumns = []string{
@@ -1583,18 +1588,13 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer Trip
 			return nil, err
 		}
 	}
-	s.queries.Add(2)
+	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, key_address=?, started_at=?, updated_at=?,
 		stop_asked_at=0, stop_confirmed_at=0, stop_reason='' WHERE id=?`,
 		payer.PrincipalID, payer.KeyID, address, now, now, orderID); err != nil {
 		return nil, wrapUnique(err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at,cursor)
-		VALUES (?,?,?,?,?,?,?,?)
-		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
-		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, refreshed_at=excluded.refreshed_at, cursor=excluded.cursor
-		WHERE NOT (excluded.cursor < triple_verdicts.cursor AND excluded.refreshed_at <= triple_verdicts.refreshed_at)`,
-		payer.AccountID, payer.PrincipalID, payer.KeyID, boolInt(payer.Serve), payer.Reason, payer.PayerID, payer.RefreshedAt, payer.Cursor); err != nil {
+	if err := s.putVerdict(ctx, tx, payer); err != nil {
 		return nil, err
 	}
 	return before, tx.Commit()
@@ -2196,12 +2196,31 @@ func (s *SQLiteStore) AccountSpendSince(ctx context.Context, accountID, sinceDay
 }
 
 func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) error {
-	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at,cursor)
-		VALUES (?,?,?,?,?,?,?,?)
+	return s.putVerdict(ctx, s.db, tv)
+}
+
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// putVerdict is the one way a verdict gets into the database, in a transaction of the caller or by itself. An older answer
+// does not replace a newer one.
+func (s *SQLiteStore) putVerdict(ctx context.Context, q sqlExecer, tv TripleVerdict) error {
+	scopes := []byte("[]")
+	if len(tv.Scopes) > 0 {
+		var err error
+		if scopes, err = json.Marshal(tv.Scopes); err != nil {
+			return err
+		}
+	}
+	s.queries.Add(1)
+	_, err := q.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,scopes,refreshed_at,written_at,cursor)
+		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
-		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, refreshed_at=excluded.refreshed_at, cursor=excluded.cursor
+		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, scopes=excluded.scopes,
+		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor
 		WHERE NOT (excluded.cursor < triple_verdicts.cursor AND excluded.refreshed_at <= triple_verdicts.refreshed_at)`,
-		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.PayerID, tv.RefreshedAt, tv.Cursor)
+		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.PayerID, string(scopes), tv.RefreshedAt, tv.WrittenAt, tv.Cursor)
 	return err
 }
 
@@ -2211,17 +2230,21 @@ func scanTripleVerdicts(rows *sql.Rows) ([]TripleVerdict, error) {
 	for rows.Next() {
 		tv := TripleVerdict{}
 		var serve int64
-		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &serve, &tv.Reason, &tv.PayerID, &tv.RefreshedAt, &tv.Cursor); err != nil {
+		var scopes string
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &serve, &tv.Reason, &tv.PayerID, &scopes, &tv.RefreshedAt, &tv.WrittenAt, &tv.Cursor); err != nil {
 			return nil, err
 		}
 		tv.Serve = serve != 0
+		if err := json.Unmarshal([]byte(scopes), &tv.Scopes); err != nil {
+			return nil, err
+		}
 		out = append(out, tv)
 	}
 	return out, rows.Err()
 }
 
 func (s *SQLiteStore) TripleVerdicts(ctx context.Context) ([]TripleVerdict, error) {
-	rows, err := s.query(ctx, `SELECT account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at,cursor FROM triple_verdicts`)
+	rows, err := s.query(ctx, `SELECT account_id,principal_id,key_id,serve,reason,payer_id,scopes,refreshed_at,written_at,cursor FROM triple_verdicts`)
 	if err != nil {
 		return nil, err
 	}
@@ -2373,12 +2396,13 @@ func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
 	return err
 }
 
-func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool, begunAt int64, cursor int64) error {
-	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,refreshed_at,cursor)
-		VALUES (?,?,?,?)
-		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at, cursor=excluded.cursor
+func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
+	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
+		VALUES (?,?,?,?,?,?)
+		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, expires_at=excluded.expires_at,
+		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor
 		WHERE NOT (excluded.cursor < key_states.cursor AND excluded.refreshed_at <= key_states.refreshed_at)`,
-		keyID, boolInt(usable), begunAt, cursor)
+		k.KeyID, boolInt(k.Usable), k.ExpiresAt, k.BegunAt, k.WrittenAt, k.Cursor)
 	return err
 }
 
@@ -2706,13 +2730,13 @@ func (s *SQLiteStore) UsageSnapshot(ctx context.Context, providerAppID string, w
 	FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3))
 UNION ALL SELECT 2, sandbox_id, window_start, item_json, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
 	FROM usage_windows WHERE provider_app_id=?1 AND window_start=?2
-UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reason, tv.refreshed_at, tv.payer_id, tv.scopes, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
 	FROM triple_verdicts tv WHERE (tv.account_id, tv.principal_id, tv.key_id) IN
 		(SELECT account_id, principal_id, key_id FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3)))
 UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
 	FROM listings WHERE app_id=?1
-UNION ALL SELECT 5, key_id, usable, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
-	FROM key_states WHERE usable=0 AND key_id IN (SELECT key_id FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3)))
+UNION ALL SELECT 5, key_id, usable, expires_at, marked_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+	FROM key_states WHERE key_id IN (SELECT key_id FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3)))
 UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
 	FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id IN (SELECT value FROM json_each(?4)) AND item_closed=1
 UNION ALL SELECT 7, order_id, counts_from, ended_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
@@ -2723,7 +2747,7 @@ UNION ALL SELECT 7, order_id, counts_from, ended_at, NULL,NULL,NULL,NULL,NULL,NU
 	}
 	defer rows.Close()
 	snap := &snapshot{orders: map[string]*Order{}, windows: map[string]StoredWindow{}, triples: map[[3]string]storedTriple{},
-		keyUnusable: map[string]bool{}, closedAccepted: map[string]bool{}, stops: map[string][]timeSpan{}}
+		keys: map[string]storedKey{}, closedAccepted: map[string]bool{}, stops: map[string][]timeSpan{}}
 	for rows.Next() {
 		var tag int64
 		var pad [21]any
@@ -2766,16 +2790,21 @@ UNION ALL SELECT 7, order_id, counts_from, ended_at, NULL,NULL,NULL,NULL,NULL,NU
 			snap.windows[w.SandboxID] = w
 		case 3:
 			key := [3]string{anyToString(pad[0]), anyToString(pad[1]), anyToString(pad[2])}
-			snap.triples[key] = storedTriple{
+			t := storedTriple{
 				serve:       anyToInt(pad[3]) != 0,
 				reason:      anyToString(pad[4]),
 				refreshedAt: anyToInt(pad[5]),
+				payerID:     anyToString(pad[6]),
 			}
+			if err := json.Unmarshal([]byte(anyToString(pad[7])), &t.scopes); err != nil {
+				return nil, err
+			}
+			snap.triples[key] = t
 		case 4:
 			first := anyToInt(pad[1])
 			snap.firstListedAt = &first
 		case 5:
-			snap.keyUnusable[anyToString(pad[0])] = true
+			snap.keys[anyToString(pad[0])] = storedKey{usable: anyToInt(pad[1]) != 0, expiresAt: anyToInt(pad[2]), markedAt: anyToInt(pad[3])}
 		case 6:
 			snap.closedAccepted[anyToString(pad[0])] = true
 		case 7:

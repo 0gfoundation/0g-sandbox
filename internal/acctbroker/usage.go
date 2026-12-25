@@ -28,6 +28,14 @@ type storedTriple struct {
 	serve       bool
 	reason      string
 	refreshedAt int64
+	payerID     string // the sponsor, "" while the account pays for itself
+	scopes      []Scope
+}
+
+type storedKey struct {
+	usable    bool
+	expiresAt int64 // 0: never
+	markedAt  int64 // since when something about it has to be read again; 0: nothing
 }
 
 const windowGraceSecs = 120
@@ -44,7 +52,7 @@ type snapshot struct {
 	orders         map[string]*Order // by id
 	windows        map[string]StoredWindow
 	triples        map[[3]string]storedTriple
-	keyUnusable    map[string]bool
+	keys           map[string]storedKey // by key id; none when nothing was stored yet
 	closedAccepted map[string]bool
 	stops          map[string][]timeSpan // by order: the stops that a start has ended
 	firstListedAt  *int64
@@ -304,7 +312,7 @@ func (b *Broker) tripleAnswer(snap *snapshot, order *Order, now int64) ItemAnswe
 	if !st.serve {
 		return ItemAnswer{Verdict: "stop", Reason: st.reason}
 	}
-	if snap.keyUnusable[order.KeyID] {
+	if key, known := snap.keys[order.KeyID]; known && !key.usable {
 		return ItemAnswer{Verdict: "stop", Reason: "key_unusable"}
 	}
 	return ItemAnswer{Verdict: "continue"}

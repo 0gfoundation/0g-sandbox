@@ -102,6 +102,10 @@ func (silentClient) Verdict(ctx context.Context, _, _, _ string) (Verdict, error
 	return Verdict{}, ctx.Err()
 }
 
+func (a silentClient) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func TestTheFeedsPlaceDoesNotWaitForPayersThatCannotBeRead(t *testing.T) {
 	old := feedReadBudget
 	feedReadBudget = 50 * time.Millisecond

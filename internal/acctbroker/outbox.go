@@ -43,7 +43,8 @@ func (b *Broker) readTripleVerdict(ctx context.Context, accountID, principalID, 
 	}
 	return b.Store.SetTripleVerdict(ctx, TripleVerdict{
 		AccountID: accountID, PrincipalID: principalID, KeyID: keyID,
-		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(accountID, v), RefreshedAt: begun, Cursor: v.Cursor,
+		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(accountID, v), Scopes: v.Scopes,
+		RefreshedAt: begun, WrittenAt: b.Now().Unix(), Cursor: v.Cursor,
 	})
 }
 
@@ -56,15 +57,15 @@ func (b *Broker) readPayer(ctx context.Context, p payer) error {
 	defer cancel()
 	key, err := b.Accounts.LookupKey(lookup, p.address)
 	if errors.Is(err, ErrKeyUnknown) {
-		return b.Store.SetKeyUsable(ctx, p.key, false, begun, 0)
+		return b.Store.SetKeyState(ctx, KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix()})
 	}
 	if err != nil {
 		return err
 	}
 	if key.KeyID != p.key || key.AccountID != p.account || key.PrincipalID != p.principal {
-		return b.Store.SetKeyUsable(ctx, p.key, false, begun, key.Cursor)
+		return b.Store.SetKeyState(ctx, KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix(), Cursor: key.Cursor})
 	}
-	if err := b.Store.SetKeyUsable(ctx, p.key, keyUsableNow(key, b.Now().Unix()), begun, key.Cursor); err != nil {
+	if err := b.Store.SetKeyState(ctx, b.stateOf(key, begun)); err != nil {
 		return fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
 	}
 	if key.Verdict == nil {
@@ -73,8 +74,14 @@ func (b *Broker) readPayer(ctx context.Context, p payer) error {
 	v := *key.Verdict
 	return b.Store.SetTripleVerdict(ctx, TripleVerdict{
 		AccountID: p.account, PrincipalID: p.principal, KeyID: p.key,
-		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(p.account, v), RefreshedAt: begun, Cursor: key.Cursor,
+		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(p.account, v), Scopes: v.Scopes,
+		RefreshedAt: begun, WrittenAt: b.Now().Unix(), Cursor: key.Cursor,
 	})
+}
+
+func (b *Broker) stateOf(key Key, begun int64) KeyState {
+	now := b.Now().Unix()
+	return KeyState{KeyID: key.KeyID, Usable: keyUsableNow(key, now), ExpiresAt: key.ExpiresAt, BegunAt: begun, WrittenAt: now, Cursor: key.Cursor}
 }
 
 // verdictOf asks while somebody waits for the answer. A lookup that brought a
@@ -98,8 +105,8 @@ func (b *Broker) readKeyUsability(ctx context.Context, address string) (key Key,
 	if err != nil {
 		return key, begun, err
 	}
-	usable := keyUsableNow(key, b.Now().Unix())
-	if usable {
+	state := b.stateOf(key, begun)
+	if state.Usable {
 		marked, err := b.Store.KeyUnusable(ctx, key.KeyID)
 		if err != nil {
 			return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
@@ -108,7 +115,7 @@ func (b *Broker) readKeyUsability(ctx context.Context, address string) (key Key,
 			return key, begun, nil
 		}
 	}
-	if err := b.Store.SetKeyUsable(ctx, key.KeyID, usable, begun, key.Cursor); err != nil {
+	if err := b.Store.SetKeyState(ctx, state); err != nil {
 		return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
 	}
 	return key, begun, nil
@@ -168,7 +175,9 @@ func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verd
 			tv.Serve = v.Serve
 			tv.Reason = v.Reason
 			tv.PayerID = sponsorOf(id, v)
+			tv.Scopes = v.Scopes
 			tv.RefreshedAt = begun
+			tv.WrittenAt = b.Now().Unix()
 			tv.Cursor = v.Cursor
 			if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
 				zap.L().Warn("could not cache the verdict a report returned", zap.Error(err))
@@ -305,14 +314,14 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 		return call, err
 	}
 	triples := []TripleVerdict{}
-	seenTriple := map[TripleVerdict]bool{}
+	seenTriple := map[tripleKey]bool{}
 	for i := range batch {
 		for j := range batch[i].Items {
 			it := batch[i].Items[j]
-			tv := TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID}
-			if !seenTriple[tv] {
-				seenTriple[tv] = true
-				triples = append(triples, tv)
+			k := tripleKey{it.AccountID, it.PrincipalID, it.KeyID}
+			if !seenTriple[k] {
+				seenTriple[k] = true
+				triples = append(triples, TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID})
 			}
 		}
 	}

@@ -73,6 +73,10 @@ func (c *recordingAccount) Verdict(ctx context.Context, accountID, principalID, 
 	return acctbroker.Verdict{}, nil
 }
 
+func (c *recordingAccount) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry) ([]acctbroker.VerdictAnswer, error) {
+	return acctbroker.VerdictsOneByOne(ctx, c.Verdict, entries)
+}
+
 func (c *recordingAccount) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountEvent, string, error) {
 	return nil, "", nil
 }

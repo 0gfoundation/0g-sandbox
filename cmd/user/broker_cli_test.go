@@ -34,6 +34,10 @@ func (a *cliAccounts) Verdict(ctx context.Context, accountID, principalID, keyID
 	return acctbroker.Verdict{Serve: true}, nil
 }
 
+func (a *cliAccounts) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry) ([]acctbroker.VerdictAnswer, error) {
+	return verdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (a *cliAccounts) ReportUsage(ctx context.Context, items []acctbroker.UsageItemReport) ([]acctbroker.ItemOutcome, []acctbroker.Verdict, error) {
 	return nil, nil, nil
 }

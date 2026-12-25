@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestP3SetTripleVerdictGuardsAgainstALateAnswer(t *testing.T) {
 	if err := f.store.SetTripleVerdict(context.Background(), late(999, 4)); err != nil {
 		t.Fatal(err)
 	}
-	if got := p3TripleRow(t, f); got != seed {
+	if got := p3TripleRow(t, f); !reflect.DeepEqual(got, seed) {
 		t.Fatalf("a smaller cursor begun before the stored one changed the row: %+v", got)
 	}
 	if err := f.store.SetTripleVerdict(context.Background(), late(1001, 4)); err != nil {
@@ -75,30 +76,30 @@ func TestP3SetTripleVerdictGuardsAgainstALateAnswer(t *testing.T) {
 	}
 }
 
-func TestP3SetKeyUsableGuardsAgainstALateAnswer(t *testing.T) {
+func TestP3SetKeyStateGuardsAgainstALateAnswer(t *testing.T) {
 	f, _ := p1Fixture(t)
-	if err := f.store.SetKeyUsable(context.Background(), "key-1", true, 1000, 5); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true, BegunAt: 1000, Cursor: 5}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetKeyUsable(context.Background(), "key-1", false, 999, 4); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", BegunAt: 999, Cursor: 4}); err != nil {
 		t.Fatal(err)
 	}
 	if usable, refreshedAt, cursor := p3KeyRow(t, f); usable != 1 || refreshedAt != 1000 || cursor != 5 {
 		t.Fatalf("a smaller cursor begun before the stored one changed the key: usable=%d refreshed=%d cursor=%d", usable, refreshedAt, cursor)
 	}
-	if err := f.store.SetKeyUsable(context.Background(), "key-1", false, 1001, 4); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", BegunAt: 1001, Cursor: 4}); err != nil {
 		t.Fatal(err)
 	}
 	if usable, refreshedAt, cursor := p3KeyRow(t, f); usable != 0 || refreshedAt != 1001 || cursor != 4 {
 		t.Fatalf("a smaller cursor begun later did not replace the key: usable=%d refreshed=%d cursor=%d", usable, refreshedAt, cursor)
 	}
-	if err := f.store.SetKeyUsable(context.Background(), "key-1", true, 998, 4); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true, BegunAt: 998, Cursor: 4}); err != nil {
 		t.Fatal(err)
 	}
 	if usable, refreshedAt, _ := p3KeyRow(t, f); usable != 1 || refreshedAt != 998 {
 		t.Fatalf("an equal cursor begun earlier did not replace the key: usable=%d refreshed=%d", usable, refreshedAt)
 	}
-	if err := f.store.SetKeyUsable(context.Background(), "key-1", false, 997, 6); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", BegunAt: 997, Cursor: 6}); err != nil {
 		t.Fatal(err)
 	}
 	if usable, _, cursor := p3KeyRow(t, f); usable != 0 || cursor != 6 {
@@ -118,7 +119,7 @@ func TestP3StartOrderGuardsItsVerdictAgainstALateAnswer(t *testing.T) {
 	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0, payer.RefreshedAt); err != nil {
 		t.Fatal(err)
 	}
-	if got := p3TripleRow(t, f); got != seed {
+	if got := p3TripleRow(t, f); !reflect.DeepEqual(got, seed) {
 		t.Fatalf("a start whose answer was older changed the verdict: %+v", got)
 	}
 	payer.RefreshedAt = 1001
@@ -147,7 +148,7 @@ func TestP3ReportVerdictsTakeTheTimeTheReportWasSent(t *testing.T) {
 	triples := []TripleVerdict{{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1"}}
 	v := Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, Cursor: 4}
 	f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{v}, triples, 999)
-	if got := p3TripleRow(t, f); got != seed {
+	if got := p3TripleRow(t, f); !reflect.DeepEqual(got, seed) {
 		t.Fatalf("a report verdict with an older cursor and begun earlier changed the row: %+v", got)
 	}
 	f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{v}, triples, 1001)
@@ -187,6 +188,10 @@ func (c *k3HeldClient) LookupKey(ctx context.Context, address string) (Key, erro
 
 func (c *k3HeldClient) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	return Verdict{AccountID: accountID, PrincipalID: principalID, KeyID: keyID, Serve: true}, nil
+}
+
+func (c *k3HeldClient) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
 }
 
 func (c *k3HeldClient) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {

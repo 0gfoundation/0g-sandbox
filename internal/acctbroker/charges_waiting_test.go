@@ -30,6 +30,10 @@ func (a *m2Accounts) Verdict(_ context.Context, accountID, principalID, keyID st
 		Scopes: []Scope{{Kind: "account", ID: accountID}}}, nil
 }
 
+func (a *m2Accounts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (a *m2Accounts) ReportUsage(_ context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

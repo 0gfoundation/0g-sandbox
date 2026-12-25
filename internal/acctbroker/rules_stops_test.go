@@ -884,6 +884,10 @@ func (hangingVerdicts) Verdict(ctx context.Context, _, _, _ string) (Verdict, er
 	return Verdict{}, ctx.Err()
 }
 
+func (a hangingVerdicts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 type hangingLookups struct {
 	AccountClient
 	hang chan struct{}
@@ -939,6 +943,10 @@ type slowVerdict struct {
 func (s slowVerdict) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	s.take()
 	return s.AccountClient.Verdict(ctx, accountID, principalID, keyID)
+}
+
+func (s slowVerdict) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, s.Verdict, entries)
 }
 
 func TestRuleTheMinuteOfACreateBeginsWithTheRequest(t *testing.T) {

@@ -454,6 +454,10 @@ func (a *feedAccount) Verdict(ctx context.Context, accountID, principalID, keyID
 	return a.stubAccount.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
+func (a *feedAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (f *k1Fixture) report(t *testing.T, windowStart int64, keys ...string) map[string]ItemAnswer {
 	t.Helper()
 	items := make([]map[string]any, 0, len(keys))
@@ -567,7 +571,7 @@ func TestR5AppliedFeedEventsAreNotAppliedAgainNextPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.keys["0xwallet-kf"] = Key{AccountID: "acc-3", PrincipalID: "pr-3", KeyID: "key-fail", Products: []string{"sandbox"}}
-	if err := f.store.SetKeyUsable(context.Background(), "key-fail", false, 0, 0); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-fail"}); err != nil {
 		t.Fatal(err)
 	}
 	client.keyFails.Store(true)

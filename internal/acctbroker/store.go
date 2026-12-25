@@ -284,9 +284,21 @@ type TripleVerdict struct {
 	KeyID       string
 	Serve       bool
 	Reason      string
-	PayerID     string // the sponsor whose account pays, "" while the account pays for itself
-	RefreshedAt int64
-	Cursor      int64 // of the account service's feed, read before the answer this was taken from
+	PayerID     string  // the sponsor whose account pays, "" while the account pays for itself
+	Scopes      []Scope // what each bound has left, as of the answer
+	RefreshedAt int64   // when the call of the answer began
+	WrittenAt   int64   // when it is stored
+	Cursor      int64   // of the account service's feed, read before the answer this was taken from
+}
+
+// KeyState is what the account service last said about a key.
+type KeyState struct {
+	KeyID     string
+	Usable    bool
+	ExpiresAt int64 // 0: never
+	BegunAt   int64 // when the call of the answer began
+	WrittenAt int64 // when it is stored
+	Cursor    int64 // as in TripleVerdict; 0 when the answer had none
 }
 
 func (t TripleVerdict) sameTriple(o TripleVerdict) bool {
@@ -414,7 +426,7 @@ type Store interface {
 	FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error)
 	OpenOrdersFor(ctx context.Context, orderer, forKey string) ([]Order, error)
 	OpenOrderPayers(ctx context.Context, openedBefore int64) ([]payer, error)
-	SetKeyUsable(ctx context.Context, keyID string, usable bool, begunAt int64, cursor int64) error
+	SetKeyState(ctx context.Context, state KeyState) error
 	KeyUnusable(ctx context.Context, keyID string) (bool, error)
 	FeedCursor(ctx context.Context) (string, error)
 	SetFeedCursor(ctx context.Context, cursor string) error

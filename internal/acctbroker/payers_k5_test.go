@@ -25,6 +25,10 @@ func (c *k5Client) Verdict(ctx context.Context, accountID, principalID, keyID st
 	return c.p1.Verdict(ctx, accountID, principalID, keyID)
 }
 
+func (c *k5Client) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
+}
+
 func (c *k5Client) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	return nil, nil, nil
 }

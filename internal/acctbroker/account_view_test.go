@@ -218,11 +218,19 @@ func (a *r5RecordingAccount) Verdict(ctx context.Context, accountID, principalID
 		Scopes: []Scope{{Kind: "account", ID: accountID}}}, nil
 }
 
+func (a *r5RecordingAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (a *r7bVerdictAccount) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	if a.failKeys[keyID] {
 		return Verdict{}, errors.New("account down for this key")
 	}
 	return Verdict{Serve: true}, nil
+}
+
+func (a *r7bVerdictAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
 }
 
 func (c *r4FeedClient) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
@@ -233,9 +241,17 @@ func (c *r4FeedClient) Verdict(ctx context.Context, accountID, principalID, keyI
 	return c.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
+func (c *r4FeedClient) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
+}
+
 func (c *r5FeedClient) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	c.verdictCalls.Add(1)
 	return c.verdicts[accountID+"/"+principalID+"/"+keyID], nil
+}
+
+func (c *r5FeedClient) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
 }
 
 func (a *l1Accounts) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
@@ -244,14 +260,26 @@ func (a *l1Accounts) Verdict(ctx context.Context, accountID, principalID, keyID 
 		Scopes: []Scope{{Kind: "account", ID: accountID, LeftMicros: &left}}}, nil
 }
 
+func (a *l1Accounts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (s *m1Service) Verdict(context.Context, string, string, string) (Verdict, error) {
 	return Verdict{Serve: true}, nil
+}
+
+func (s *m1Service) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, s.Verdict, entries)
 }
 
 func (h *r4HangingAccounts) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	h.calls.Add(1)
 	<-make(chan struct{})
 	return Verdict{}, nil
+}
+
+func (h *r4HangingAccounts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, h.Verdict, entries)
 }
 
 func TestAR4VerdictNoNamesItsReason(t *testing.T) {

@@ -34,6 +34,10 @@ func (a *r4P6Account) Verdict(ctx context.Context, accountID, principalID, keyID
 	return a.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
+func (a *r4P6Account) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 type l3Gateway struct {
 	mu     sync.Mutex
 	calls  []l3Call
@@ -210,6 +214,10 @@ func (a *r4P7Account) Verdict(ctx context.Context, accountID, principalID, keyID
 		Scopes: []Scope{{Kind: "account", ID: accountID}}}, nil
 }
 
+func (a *r4P7Account) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (a *r4P7Account) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -244,6 +252,10 @@ func (a *r4FanoutAccount) LookupKey(ctx context.Context, address string) (Key, e
 func (a *r4FanoutAccount) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	a.calls = append(a.calls, [3]string{accountID, principalID, keyID})
 	return Verdict{Serve: true}, nil
+}
+
+func (a *r4FanoutAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
 }
 
 func (a *r4FanoutAccount) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
@@ -298,7 +310,7 @@ func TestD11StartByAnotherUsableKeyOfTheAccountMovesTheOrder(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	order := d11Create(t, f)
-	if err := f.store.SetKeyUsable(context.Background(), order.KeyID, false, f.br.Now().Unix(), 0); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: order.KeyID, BegunAt: f.br.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
 	caller, addr := d11SecondKey(t, f, true)

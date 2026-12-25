@@ -57,6 +57,10 @@ func (a *m3Accounts) Verdict(ctx context.Context, accountID, principalID, keyID 
 	return a.stub.Verdict(ctx, accountID, principalID, keyID)
 }
 
+func (a *m3Accounts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (a *m3Accounts) Feed(ctx context.Context, cursor string) ([]AccountEvent, string, error) {
 	return a.stub.Feed(ctx, cursor)
 }
