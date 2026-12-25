@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -88,5 +89,45 @@ func TestAnAnswerThatSettlesNothingStillSaysWhatIsLeft(t *testing.T) {
 	}
 	if got := leftOfPayer(t, f); got != 777 {
 		t.Fatalf("the payer has %d left, want the 777 of the answer", got)
+	}
+}
+
+type answersPerKey struct {
+	*w2UsageClient
+	verdicts []Verdict
+}
+
+func (c answersPerKey) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
+	outcomes, _, err := c.w2UsageClient.ReportUsage(ctx, items)
+	return outcomes, c.verdicts, err
+}
+
+func TestEachKeyOfACallKeepsItsOwnAnswer(t *testing.T) {
+	f := newUsageFixture(t)
+	wall := &clockBox{t: time.Unix(1800000000, 0)}
+	f.br.Now = wall.Now
+	if err := f.store.CreateOrder(context.Background(), openOrder("ord-9", "prov-1", "sbx-9", "acc-1", "pr-1", "key-9")); err != nil {
+		t.Fatal(err)
+	}
+	f.br.Accounts = answersPerKey{&w2UsageClient{}, []Verdict{
+		{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true},
+		{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-9", Reason: "key_budget"},
+	}}
+	first := wall.Now().Unix() - 180
+	w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", first, 60)
+	w2Report(t, f.br, "sbx-9", "ord-9", "acc-1", "pr-1", "key-9", first, 60)
+	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := f.store.TripleVerdicts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, tv := range stored {
+		got[tv.KeyID] = fmt.Sprint(tv.Serve, " ", tv.Reason)
+	}
+	if got["key-1"] != "true " || got["key-9"] != "false key_budget" {
+		t.Fatalf("one call named two keys, stored are %v", got)
 	}
 }
