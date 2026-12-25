@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -422,5 +423,194 @@ func TestW3TheEndBetweenTheCallAndTheWriteLosesNothing(t *testing.T) {
 	}
 	if spent := w3Spend(t, f, "acc-1"); spent != m2Total(items) {
 		t.Fatalf("the crash settled the minute twice: the spend holds %d, want %d", spent, m2Total(items))
+	}
+}
+
+func w3EmptyRow(t *testing.T, f *usageFixture, ws int64) {
+	t.Helper()
+	if _, err := f.store.db.Exec(`INSERT INTO account_outbox
+		(provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
+		VALUES ('prov-1','sbx-empty',?,'acc-1','pr-1','key-1',0,'[]',?)`, ws, ws); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestW3ARowWithoutItemsIsSettledWithoutACall(t *testing.T) {
+	f, client, _ := newWaitingFixture(t)
+	ws := f.br.Now().Unix() - 120
+	w3EmptyRow(t, f, ws)
+	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	var sent int64
+	if err := f.store.db.QueryRow(`SELECT sent_at FROM account_outbox WHERE sandbox_id='sbx-empty' AND window_start=?`, ws).Scan(&sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent == 0 {
+		t.Fatal("a row without items waits for a call that never needs to be made")
+	}
+	if calls := len(client.calls); calls != 0 {
+		t.Fatalf("the row without items made %d calls", calls)
+	}
+	wsLater := f.br.Now().Unix() - 60
+	w3EmptyRow(t, f, ws+60)
+	m2Report(t, f.br, wsLater, 60)
+	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.db.QueryRow(`SELECT sent_at FROM account_outbox WHERE sandbox_id=? AND window_start=?`, "sbx-empty", ws+60).Scan(&sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent == 0 {
+		t.Fatal("beside a normal minute the row without items was not settled either")
+	}
+}
+
+type w3ShortAnswerClient struct {
+	inner *m2Accounts
+	miss  map[string]bool
+	mu    sync.Mutex
+}
+
+func (c *w3ShortAnswerClient) LookupKey(context.Context, string) (Key, error) {
+	return Key{}, ErrKeyUnknown
+}
+func (c *w3ShortAnswerClient) Verdict(_ context.Context, acc, pr, key string) (Verdict, error) {
+	return Verdict{AccountID: acc, PrincipalID: pr, KeyID: key, Serve: true,
+		Scopes: []Scope{{Kind: "account", ID: acc}}}, nil
+}
+func (c *w3ShortAnswerClient) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
+}
+func (c *w3ShortAnswerClient) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
+	c.mu.Lock()
+	miss := map[string]bool{}
+	for k := range c.miss {
+		miss[k] = true
+	}
+	c.mu.Unlock()
+	var sent []UsageItemReport
+	for _, it := range items {
+		if miss[it.EventID] {
+			continue
+		}
+		sent = append(sent, it)
+	}
+	kept, _, err := c.inner.ReportUsage(ctx, sent)
+	if err != nil {
+		return nil, nil, err
+	}
+	byID := map[string]ItemOutcome{}
+	for _, oc := range kept {
+		byID[oc.EventID] = oc
+	}
+	out := []ItemOutcome{}
+	for _, it := range items {
+		if miss[it.EventID] {
+			continue
+		}
+		out = append(out, byID[it.EventID])
+	}
+	return out, nil, nil
+}
+func (c *w3ShortAnswerClient) Feed(context.Context, string) ([]AccountEvent, string, error) {
+	return nil, "", nil
+}
+func (c *w3ShortAnswerClient) ReclaimCheck(context.Context, string) (bool, error) { return false, nil }
+
+func TestW3AnItemWithoutAnOutcomeStaysWaitingBesideTheOthers(t *testing.T) {
+	f, _, rec := newWaitingFixture(t)
+	clock := &clockBox{t: time.Unix(1800000000, 0)}
+	f.br.Now = clock.Now
+	f.br.MaxItemAge = 7 * 86400
+	client := &w3ShortAnswerClient{inner: newM2Accounts(0)}
+	f.br.Accounts = client
+	ws := clock.Now().Unix() - 120
+	items := m2Report(t, f.br, ws, 60)
+	bySKU := m2ItemsBySKU(items)
+	client.mu.Lock()
+	client.miss = map[string]bool{bySKU["disk"].EventID: true}
+	client.mu.Unlock()
+	refused := map[string]string{bySKU["cpu"].EventID: "bad_item"}
+	f2 := newM2Accounts(0)
+	_ = f2
+	client.inner.mu.Lock()
+	for k, v := range refused {
+		client.inner.refused[k] = v
+	}
+	client.inner.mu.Unlock()
+	for range 5 {
+		if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := w3SentCount(client.inner, bySKU["mem"].EventID); n != 1 {
+		t.Fatalf("the mem item of the unanswered minute went out %d times in five passes, want once", n)
+	}
+	if n := len(rec.ofKind("acct_item_rejected")); n != 1 {
+		t.Fatalf("the refused cpu raised %d alerts in five passes, want one", n)
+	}
+	if _, _, kept := w3Row(t, f, ws); len(kept) != 1 || kept[0].SKU != "disk" {
+		t.Fatalf("the row keeps %+v, want only the item that has no outcome", kept)
+	}
+	client.mu.Lock()
+	client.miss = map[string]bool{}
+	client.mu.Unlock()
+	clock.advance(10 * time.Minute)
+	for range 3 {
+		if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sent, _, _ := w3Row(t, f, ws); sent == 0 {
+		t.Fatal("after the outcome comes the minute is not settled")
+	}
+	var minutes, micros int64
+	if err := f.store.db.QueryRow(`SELECT minutes, account_micros FROM usage_days`).Scan(&minutes, &micros); err == sql.ErrNoRows {
+		t.Log("no clean happened")
+	}
+}
+
+func TestW3AMinuteWhoseItemsWereTakenInTwoCallsCountsAsCharged(t *testing.T) {
+	f, client, _ := newWaitingFixture(t)
+	clock := &clockBox{t: time.Unix(1800000000, 0)}
+	f.br.Now = clock.Now
+	f.br.MaxItemAge = 7 * 86400
+	ws := clock.Now().Unix() - 120
+	items := m2Report(t, f.br, ws, 60)
+	bySKU := m2ItemsBySKU(items)
+	client.ForceRefusal(bySKU["disk"].EventID, "unknown_sku")
+	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	var charged int64
+	f.store.db.QueryRow(`SELECT charged FROM usage_windows WHERE window_start=?`, ws).Scan(&charged)
+	if charged != 0 {
+		t.Fatalf("the minute that still waits counts as charged=%d", charged)
+	}
+	client.ForceRefusal(bySKU["disk"].EventID, "bad_item")
+	clock.advance(10 * time.Minute)
+	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	f.store.db.QueryRow(`SELECT charged FROM usage_windows WHERE window_start=?`, ws).Scan(&charged)
+	if charged != 1 {
+		t.Fatalf("a minute whose cpu was taken in the first call and whose disk was refused in the second counts as charged=%d, the taken part is lost", charged)
+	}
+}
+
+func TestW3AMinuteSettledInOneCallCarriesNoListOfTakenItems(t *testing.T) {
+	f, _, _ := newWaitingFixture(t)
+	ws := f.br.Now().Unix() - 120
+	m2Report(t, f.br, ws, 60)
+	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	var taken []byte
+	if err := f.store.db.QueryRow(`SELECT taken_items FROM usage_windows WHERE window_start=?`, ws).Scan(&taken); err != nil {
+		t.Fatal(err)
+	}
+	if string(taken) != "[]" {
+		t.Fatalf("a minute settled in one call carries %s of taken items for nothing", taken)
 	}
 }

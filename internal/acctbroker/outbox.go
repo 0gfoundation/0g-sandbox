@@ -357,8 +357,8 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 					zap.String("provider", entry.ProviderAppID),
 					zap.String("sandbox", entry.SandboxID),
 					zap.Int64("window_start", entry.WindowStart))
-				answered = false
-				break
+				waiting = true
+				continue
 			}
 			switch oc.Outcome {
 			case "applied", "duplicate":
@@ -370,8 +370,8 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
 			case "rejected", "event_id_collision":
 				if reasonWaitsOverThere(oc.Reason) && !tooOldFor(entry) {
-					b.alertItemsWaiting(entry.AccountID, it.EventID, oc.Reason)
 					waiting = true
+					b.alertItemsWaiting(entry.AccountID, it.EventID, oc.Reason)
 					continue
 				}
 				if reasonWaitsOverThere(oc.Reason) {
@@ -392,7 +392,7 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 			default:
 				zap.L().Warn("account returned an unknown outcome",
 					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
-				answered = false
+				waiting = true
 			}
 		}
 		if !answered {

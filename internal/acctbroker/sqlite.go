@@ -608,6 +608,8 @@ var migrations = []string{
 	`ALTER TABLE key_states ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE key_states ADD COLUMN marked_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE account_outbox ADD COLUMN next_try_at INTEGER NOT NULL DEFAULT 0`,
+	`DROP INDEX IF EXISTS account_outbox_waiting`,
+	`CREATE INDEX IF NOT EXISTS account_outbox_waiting ON account_outbox(account_id, window_start, seq, next_try_at) WHERE sent_at=0 AND never_resend=0`,
 }
 
 var entryListingColumns = []string{
@@ -2068,9 +2070,11 @@ func (s *SQLiteStore) PendingOutbox(ctx context.Context, limit int) ([]OutboxEnt
 	return s.scanPendingOutbox(rows)
 }
 
+const pendingOutboxAccountsQuery = `SELECT account_id, COALESCE(MIN(CASE WHEN window_start>=? THEN window_start END),0), MIN(window_start)<?
+	FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND next_try_at<=? AND account_id != '' GROUP BY account_id`
+
 func (s *SQLiteStore) PendingOutboxAccounts(ctx context.Context, taken, now int64) ([]AccountBacklog, error) {
-	rows, err := s.query(ctx, `SELECT account_id, COALESCE(MIN(CASE WHEN window_start>=? THEN window_start END),0), MIN(window_start)<?
-		FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND next_try_at<=? AND account_id != '' GROUP BY account_id`, taken, taken, now)
+	rows, err := s.query(ctx, pendingOutboxAccountsQuery, taken, taken, now)
 	if err != nil {
 		return nil, err
 	}
@@ -2442,32 +2446,42 @@ func (s *SQLiteStore) mergeOutcomesTx(ctx context.Context, tx *sql.Tx, provider,
 		refusedSet[id] = true
 		refusedIDs = append(refusedIDs, id)
 	}
+	recordTaken := len(taken) > 0 || res.TryAgain > 0
 	takenSet := map[string]bool{}
 	for i := range taken {
 		takenSet[taken[i].E] = true
 	}
-	for _, id := range res.TakenIDs {
-		if takenSet[id] {
-			continue
+	if recordTaken {
+		for _, id := range res.TakenIDs {
+			if takenSet[id] {
+				continue
+			}
+			takenSet[id] = true
+			taken = append(taken, takenItem{E: id, T: now})
 		}
-		takenSet[id] = true
-		taken = append(taken, takenItem{E: id, T: now})
 	}
-	if res.Sent {
+	if res.TryAgain == 0 && (res.Sent || len(taken) > 0) {
 		charged = 1
 	}
 	refusedOut, err := json.Marshal(refusedIDs)
 	if err != nil {
 		return false, err
 	}
-	takenOut, err := json.Marshal(taken)
-	if err != nil {
-		return false, err
+	var takenOut any
+	if recordTaken {
+		takenOut, err = json.Marshal(taken)
+		if err != nil {
+			return false, err
+		}
+	}
+	var takenAt any
+	if len(taken) > 0 || len(res.TakenIDs) > 0 {
+		takenAt = now
 	}
 	s.queries.Add(1)
-	_, err = tx.ExecContext(ctx, `UPDATE usage_windows SET charged=?, refused_items=?, taken_items=?, taken_at=MAX(taken_at,?)
+	_, err = tx.ExecContext(ctx, `UPDATE usage_windows SET charged=?, refused_items=?, taken_items=COALESCE(?,taken_items), taken_at=MAX(taken_at,COALESCE(?,taken_at))
 		WHERE provider_app_id=? AND sandbox_id=? AND window_start=?`,
-		charged, refusedOut, takenOut, now, provider, sandbox, window)
+		charged, refusedOut, takenOut, takenAt, provider, sandbox, window)
 	return len(refusedIDs) > 0, err
 }
 

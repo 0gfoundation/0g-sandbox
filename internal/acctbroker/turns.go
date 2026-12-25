@@ -310,9 +310,9 @@ func (b *Broker) reportNext(ctx context.Context, account *waitingAccount, limit 
 				zap.String("account", account.id), zap.Int("windows", len(batch)), zap.Error(err))
 			return turnEnd{err: err, more: call.end == callFailed && len(batch) > 1}
 		}
-		for _, seq := range empty {
-			call.results = append(call.results, OutboxResult{Seq: seq, Sent: true})
-		}
+	}
+	for _, seq := range empty {
+		call.results = append(call.results, OutboxResult{Seq: seq, Sent: true})
 	}
 	if len(call.results) > 0 {
 		writeCtx, cancel := context.WithTimeout(context.Background(), drainWriteTimeout)
