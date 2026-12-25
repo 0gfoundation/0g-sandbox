@@ -369,6 +369,44 @@ owner and the node's TappRegistry state (active/stake).
 
 ---
 
+## Registry disk cleanup (automatic)
+
+The internal registry (`registry:6000`) stores a full copy of every sandbox
+backup and used to keep them forever until the volume filled. The registry
+service now runs `docker/sandbox/registry/serve.sh` instead of its own
+entrypoint; it serves the registry as before and cleans the volume every
+`REGISTRY_CLEANUP_HOURS` hours — by default once a day, 24 hours after the
+last finished cleanup, not at a fixed time of day:
+
+- Only `daytona/backup-<sandbox-id>` repositories are pruned: the newest
+  `REGISTRY_KEEP_BACKUPS` (default 2) backups of each sandbox stay, older
+  backup tags and their data are removed, then `registry garbage-collect`
+  reclaims the space. Snapshots, imported images and untagged manifests are
+  never touched.
+- Reads keep working during the cleanup; writes are refused for the seconds
+  it takes. A runner with the repair of 0g-sandbox#168 repeats such an
+  upload for up to 15 minutes; an older runner lets that backup fail, the
+  next stop makes a new one.
+- Settings in `docker/sandbox/.env`: `REGISTRY_CLEANUP_HOURS` (default 24,
+  `0` disables cleaning) and `REGISTRY_KEEP_BACKUPS` (default 2).
+
+What the log lines mean (`docker compose logs registry`):
+
+- `cleanup: starting` — the cleanup begins (after uploads went quiet).
+- `cleanup: done tags_removed=N gb_freed=K writes_offline=Xs volume_used=…%
+  volume_free=… next_in=24h` — finished: tags removed, space freed, how long
+  writes were refused, how full the volume is, when the next one runs.
+- `cleanup: skipping <repo>: …` — a repository that looked odd (a tag that is
+  no timestamp, or an incomplete newest backup) was left completely alone.
+- `cleanup: failed after Xs: …` — something went wrong; the registry is back
+  to normal and the cleanup is retried an hour later. No data was lost.
+
+`POST /api/registry/gc` (billing API) is complementary: it removes unused
+*derived tags* from snapshot/import repositories; the data those tags used is
+only reclaimed at the next registry cleanup.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
