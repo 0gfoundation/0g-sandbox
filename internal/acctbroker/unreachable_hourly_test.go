@@ -119,6 +119,10 @@ func TestAFeedThatFailsAgainWithinTheHourIsNotToldAgain(t *testing.T) {
 	f.set(true, true)
 	f.follow(t)
 	f.minute(t, 1)
+	f.minute(t, 4)
+	if n := f.told(); n != 0 {
+		t.Fatalf("a feed that has failed for four minutes: %d alerts, want none yet", n)
+	}
 	f.minute(t, 7)
 	if n := f.told(); n != 1 {
 		t.Fatalf("a feed that has failed for six minutes: %d alerts, want 1", n)
@@ -134,6 +138,14 @@ func TestAFeedThatFailsAgainWithinTheHourIsNotToldAgain(t *testing.T) {
 	f.minute(t, 68)
 	if n := f.told(); n != 2 {
 		t.Fatalf("an hour after the first: %d alerts, want 2", n)
+	}
+	f.set(true, false)
+	f.minute(t, 69)
+	f.set(true, true)
+	f.minute(t, 130)
+	f.minute(t, 133)
+	if n := f.told(); n != 2 {
+		t.Fatalf("it has failed for three minutes once more: %d alerts, want 2", n)
 	}
 }
 

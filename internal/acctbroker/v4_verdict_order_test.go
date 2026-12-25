@@ -99,7 +99,7 @@ func TestV4TheOldestVerdictIsAskedForFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-" + id, Usable: true,
-			BegunAt: base - 10 - int64(withVerdict-1-i), WrittenAt: base - 10 - int64(withVerdict-1-i)}); err != nil {
+			BegunAt: base - 10 - int64(i), WrittenAt: base - 10 - int64(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,4 +181,23 @@ func TestWhoeverGivesUpTakesTheAnswerFromNobody(t *testing.T) {
 		t.Fatalf("whoever still waited heard %d %v", w.registeredAt, w.err)
 	}
 	registry.none(t, "one read serves both")
+}
+
+func TestWhoeverComesJustAfterAnAnswerReadsNothingMore(t *testing.T) {
+	identity, registry, clock := handRegistryFixture(t)
+	var looks atomic.Int64
+	identity.now = func() time.Time {
+		now := clock.Now()
+		if looks.Add(1) == 2 { // it has found nothing kept and is about to ask for itself
+			identity.mu.Lock()
+			identity.instance = instanceWord{registeredAt: 100, asked: now.Unix()}
+			identity.mu.Unlock()
+		}
+		return now
+	}
+	got := ask(identity)
+	registry.none(t, "an answer of this second had arrived meanwhile")
+	if w := hear(t, got, "whoever came just after an answer"); w.registeredAt != 100 {
+		t.Fatalf("whoever came just after an answer heard %d", w.registeredAt)
+	}
 }
