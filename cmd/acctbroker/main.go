@@ -283,6 +283,13 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	if (fakePath == "") == (accountURL == "") {
 		return nil, errors.New("exactly one of ACCOUNT_URL and ACCOUNT_FAKE_FILE is required")
 	}
+	accountKind := acctbroker.AccountKindService
+	if fakePath != "" {
+		accountKind = acctbroker.AccountKindStandIn
+	}
+	if err = store.SettleAccountKind(ctx, dbPath, accountKind); err != nil {
+		return nil, err
+	}
 	usageKeepDays, err := parseUsageKeepDays(envOrFunc(getenv, "USAGE_KEEP_DAYS", "30"))
 	if err != nil {
 		return nil, err

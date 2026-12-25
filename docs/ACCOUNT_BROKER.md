@@ -22,8 +22,8 @@ Everything the program reads.
 | `CHAIN_ID` | chain of the registry | `16602` | `16661` is mainnet |
 | `RPC_URL` | chain RPC, only read: who owns a provider's app (`TappRegistry.getAppInfo`) | — | required |
 | `TAPP_REGISTRY` | TappRegistry contract, where the owner of a provider's app stands | — | required |
-| `ACCOUNT_URL` | the account service's root, `https://host[:port]`, with no path, query, fragment or user; plain `http://` only while `MOCK_TEE` is set. Exactly one of this and `ACCOUNT_FAKE_FILE` must be set | — | required |
-| `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below); required while the real account service is not used, and exactly one of this and `ACCOUNT_URL` must be set | — | refused on mainnet |
+| `ACCOUNT_URL` | the account service's root, `https://host[:port]`, with no path, query, fragment or user; plain `http://` only while `MOCK_TEE` is set. Exactly one of this and `ACCOUNT_FAKE_FILE` must be set. The database is bound to one kind of account service, and a `DB_PATH` once used with the stand-in — also one from before this rule that has orders — is refused with a message that says to point `DB_PATH` at a new file | — | required |
+| `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below); required while the real account service is not used, and exactly one of this and `ACCOUNT_URL` must be set. The database is bound to one kind of account service, and a `DB_PATH` that belongs to the real one is refused with a message that says to point `DB_PATH` at a new file, or set `ACCOUNT_URL` | — | refused on mainnet |
 | `ACCOUNT_MAX_ITEM_AGE_SECS` | how old a usage item may be when the account service looks at it; a whole number from 3600 to 2592000 | `604800` | choose it with the service's operator |
 | `ACCOUNT_STALE_SECS` | how old a stored verdict may be before it answers `stop` with `account_unreachable`; a whole number from 600 to 604800 | `900` | |
 | `DB_PATH` | the SQLite file | `./acctbroker.db`; `/data/acctbroker.db` in the image | on a volume |
