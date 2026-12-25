@@ -94,7 +94,7 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 		payerOrders, payerWindows, payerLoaded = orders, windows, payerID
 		return nil
 	}
-	sums := &waitingSums{ctx: ctx, seen: map[waitKey]int64{}}
+	sums := &waitingSums{ctx: ctx}
 	for i := range verdict.Scopes {
 		sc := &verdict.Scopes[i]
 		if sc.LeftMicros == nil {
@@ -114,6 +114,9 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 			orders, windows = accountOrders, accountWindows
 		}
 		waiting := b.waitingOf(sums, sc.Kind, waitingScopeID(sc.Kind, sc.ID, verdict.PayerID, accountID))
+		if sums.err != nil {
+			return coverResult{Err: sums.err}
+		}
 		left := max(*sc.LeftMicros-waiting, 0)
 		needed := newCost
 		exact := true

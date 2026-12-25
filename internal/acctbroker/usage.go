@@ -181,7 +181,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 	answers := map[string]ItemAnswer{}
 	billed := []AccountItem{}
 	capAlerted := map[string]bool{}
-	sums := &waitingSums{ctx: ctx, seen: map[waitKey]int64{}}
+	sums := &waitingSums{ctx: ctx}
 	var newWindows []windowRow
 	for i := range report.Items {
 		item := report.Items[i]
@@ -191,6 +191,9 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		}
 		order := findOrder(snap, providerAppID, &item)
 		answer, billable := b.judge(sums, snap, order, &item, report.WindowStart, now)
+		if sums.err != nil {
+			return http.StatusInternalServerError, nil, nil, nil, sums.err
+		}
 		answers[item.SandboxID] = answer
 		if stored, ok := snap.windows[item.SandboxID]; ok {
 			// Billed once, and answered as things stand now: what was started since must not be stopped.
@@ -354,25 +357,67 @@ func (b *Broker) tripleAnswer(sums *waitingSums, snap *snapshot, order *Order, n
 type waitKey struct{ kind, id string }
 
 type waitingSums struct {
-	ctx  context.Context
-	seen map[waitKey]int64
+	ctx    context.Context
+	groups []WaitingCharge
+	loaded bool
+	byKey  map[waitKey]int64
+	err    error
+}
+
+func (b *Broker) waitingLoad(sums *waitingSums) {
+	if sums.loaded {
+		return
+	}
+	sums.loaded = true
+	groups, err := b.Store.WaitingChargesByTriple(sums.ctx)
+	if err != nil {
+		sums.err = err
+		return
+	}
+	sums.groups = groups
 }
 
 func (b *Broker) waitingOf(sums *waitingSums, kind, id string) int64 {
 	if id == "" || sums == nil {
 		return 0
 	}
+	if !sums.loaded {
+		b.waitingLoad(sums)
+	}
+	if sums.err != nil {
+		return 0
+	}
+	if sums.byKey == nil {
+		sums.byKey = map[waitKey]int64{}
+	}
 	k := waitKey{kind, id}
-	if v, ok := sums.seen[k]; ok {
+	if v, ok := sums.byKey[k]; ok {
 		return v
 	}
-	v, err := b.Store.WaitingChargesOf(sums.ctx, kind, id)
-	if err != nil {
-		zap.L().Warn("could not add up the charges that wait", zap.String("scope_kind", kind), zap.Error(err))
-		v = 0
+	total := int64(0)
+	for i := range sums.groups {
+		g := &sums.groups[i]
+		switch kind {
+		case "payer":
+			if g.PayerID == id {
+				total += g.Micros
+			}
+		case "sponsorship", "account":
+			if g.AccountID == id {
+				total += g.Micros
+			}
+		case "principal":
+			if g.PrincipalID == id {
+				total += g.Micros
+			}
+		case "key":
+			if g.KeyID == id {
+				total += g.Micros
+			}
+		}
 	}
-	sums.seen[k] = v
-	return v
+	sums.byKey[k] = total
+	return total
 }
 
 func waitingScopeID(kind, scopeID, payerID, accountID string) string {

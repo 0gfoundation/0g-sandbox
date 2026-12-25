@@ -327,6 +327,14 @@ type AccountBacklog struct {
 	TooOld    bool  // has minutes that are not taken any more
 }
 
+type WaitingCharge struct {
+	AccountID   string
+	PrincipalID string
+	KeyID       string
+	PayerID     string
+	Micros      int64
+}
+
 type SentOutbox struct {
 	Seq        int64
 	RefusedIDs []string
@@ -411,7 +419,7 @@ type Store interface {
 	MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error
 	ResendUsage(ctx context.Context, since int64) (int64, error)
 	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
-	WaitingChargesOf(ctx context.Context, kind, id string) (int64, error)
+	WaitingChargesByTriple(ctx context.Context) ([]WaitingCharge, error)
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
 	AccountSpendSince(ctx context.Context, accountID, sinceDay string) (map[string]int64, error)
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)

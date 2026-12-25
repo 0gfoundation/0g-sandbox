@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -452,38 +451,28 @@ func TestW2TheWaitingSumRunsOnItsOwnIndexAndTheStoreKnowsIt(t *testing.T) {
 		t.Fatal("there is no index account_outbox_wait_sums over the rows that wait")
 	}
 	rows.Close()
-	m := reflect.ValueOf(f.store).MethodByName("WaitingChargesOf")
-	if !m.IsValid() {
-		t.Fatal("the store has no WaitingChargesOf")
+	groups, err := f.store.WaitingChargesByTriple(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	out := m.Call([]reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf("account"), reflect.ValueOf("acc-1")})
-	if !out[1].IsNil() {
-		t.Fatalf("WaitingChargesOf failed: %v", out[1])
+	if len(groups) != 0 {
+		t.Fatalf("an empty table groups to %d charges, want none", len(groups))
 	}
-	if out[0].Int() != 0 {
-		t.Fatalf("an empty table sums to %d, want 0", out[0].Int())
+	steps := p2Plan(t, f, waitingChargesGrouped)
+	covered := false
+	for _, step := range steps {
+		if strings.Contains(step, "account_outbox_wait_sums") && strings.Contains(step, "COVERING INDEX") {
+			covered = true
+		}
+		if strings.Contains(step, "items_json") {
+			t.Errorf("the sum reads items_json: %s", step)
+		}
+		if strings.Contains(step, "SCAN account_outbox AS o") && !strings.Contains(step, "COVERING") {
+			t.Errorf("the sum reads the table itself: %s", step)
+		}
 	}
-	for _, kind := range []string{"payer", "account", "principal", "key"} {
-		query, args, ok := waitingChargesQuery(kind, "acc-1")
-		if !ok {
-			t.Fatalf("%s: no statement", kind)
-		}
-		steps := p2Plan(t, f, query, args...)
-		covered := false
-		for _, step := range steps {
-			if strings.Contains(step, "account_outbox_wait_sums") && strings.Contains(step, "COVERING INDEX") {
-				covered = true
-			}
-			if strings.Contains(step, "items_json") {
-				t.Errorf("%s: the sum reads items_json: %s", kind, step)
-			}
-			if strings.Contains(step, "SCAN account_outbox") && !strings.Contains(step, "COVERING") {
-				t.Errorf("%s: the sum reads the table itself: %s", kind, step)
-			}
-		}
-		if !covered {
-			t.Errorf("%s: the sum does not run on its covering index: %v", kind, steps)
-		}
+	if !covered {
+		t.Errorf("the sum does not run on its covering index: %v", steps)
 	}
 }
 
@@ -678,8 +667,8 @@ type w2FailingSumsStore struct {
 	*SQLiteStore
 }
 
-func (s *w2FailingSumsStore) WaitingChargesOf(ctx context.Context, kind, id string) (int64, error) {
-	return 0, errors.New("the sums can not be read")
+func (s *w2FailingSumsStore) WaitingChargesByTriple(ctx context.Context) ([]WaitingCharge, error) {
+	return nil, errors.New("the sums can not be read")
 }
 
 func TestW2ASumThatCannotBeReadStopsTheReport(t *testing.T) {

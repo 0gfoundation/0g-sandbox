@@ -741,50 +741,29 @@ func (s *SQLiteStore) addWaitingChargeColumns() error {
 	return err
 }
 
-const waitingChargesSelect = `SELECT COALESCE(SUM(o.micros),0) FROM account_outbox AS o INDEXED BY account_outbox_wait_sums
-	WHERE o.sent_at=0 AND o.never_resend=0 AND o.resend=0 AND `
+const waitingChargesGrouped = `SELECT o.account_id, o.principal_id, o.key_id,
+	COALESCE(NULLIF(t.payer_id,''), o.account_id), SUM(o.micros)
+	FROM account_outbox AS o INDEXED BY account_outbox_wait_sums
+	LEFT JOIN triple_verdicts t
+	ON t.account_id=o.account_id AND t.principal_id=o.principal_id AND t.key_id=o.key_id
+	WHERE o.sent_at=0 AND o.never_resend=0 AND o.resend=0
+	GROUP BY o.account_id, o.principal_id, o.key_id, COALESCE(NULLIF(t.payer_id,''), o.account_id)`
 
-func waitingChargesQuery(kind, id string) (string, []any, bool) {
-	query := waitingChargesSelect
-	switch kind {
-	case "payer":
-		query += `(o.account_id IN (SELECT t.account_id FROM triple_verdicts t WHERE t.payer_id=?)
-			OR (o.account_id=? AND o.account_id NOT IN (SELECT t.account_id FROM triple_verdicts t WHERE t.payer_id<>'')))`
-		return query, []any{id, id}, true
-	case "sponsorship", "account":
-		query += `o.account_id=?`
-		return query, []any{id}, true
-	case "principal":
-		query += `o.principal_id=?`
-		return query, []any{id}, true
-	case "key":
-		query += `o.key_id=?`
-		return query, []any{id}, true
-	}
-	return "", nil, false
-}
-
-func (s *SQLiteStore) WaitingChargesOf(ctx context.Context, kind, id string) (int64, error) {
-	if id == "" {
-		return 0, nil
-	}
-	query, args, ok := waitingChargesQuery(kind, id)
-	if !ok {
-		return 0, nil
-	}
-	rows, err := s.query(ctx, query, args...)
+func (s *SQLiteStore) WaitingChargesByTriple(ctx context.Context) ([]WaitingCharge, error) {
+	rows, err := s.query(ctx, waitingChargesGrouped)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer rows.Close()
-	if !rows.Next() {
-		return 0, rows.Err()
+	var out []WaitingCharge
+	for rows.Next() {
+		var w WaitingCharge
+		if err := rows.Scan(&w.AccountID, &w.PrincipalID, &w.KeyID, &w.PayerID, &w.Micros); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
 	}
-	var micros int64
-	if err := rows.Scan(&micros); err != nil {
-		return 0, err
-	}
-	return micros, rows.Err()
+	return out, rows.Err()
 }
 
 const accountSpendTable = `CREATE TABLE account_spend (
