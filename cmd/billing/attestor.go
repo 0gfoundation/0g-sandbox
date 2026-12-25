@@ -60,10 +60,20 @@ type attestorIdentity struct {
 	remembered *rememberedIdentity
 	lastFailed time.Time
 
+	knownSince    time.Time
+	knownLineDone bool
+	knownAlertAt  time.Time
+	knownErr      string
+
 	now             func() time.Time
 	knownMaxAge     time.Duration
 	knownWaitLimit  time.Duration
 	knownRetryLimit time.Duration
+	lineAfter       time.Duration
+	alertAfter      time.Duration
+	alertEvery      time.Duration
+	log             *zap.Logger
+	alerter         alert.Alerter
 }
 
 // newAttestorIdentity takes authorized, the normalized ATTESTOR_INSTANCE, or
@@ -79,6 +89,7 @@ func newAppIdentity(role string, chainID uint64, registry, appID, authorized str
 		chainID: chainID, registry: registry, appID: appID, authorized: authorized, rdb: rdb, chain: chain, resolve: resolve,
 		key: fmt.Sprintf("identity:%s:%d:%s:%s:instance", role, chainID, strings.ToLower(registry), appID),
 		now: time.Now, knownWaitLimit: 2 * time.Second, knownRetryLimit: 5 * time.Second,
+		lineAfter: time.Minute, alertAfter: time.Hour, alertEvery: time.Hour,
 	}
 }
 
@@ -274,7 +285,45 @@ func (s *attestorIdentity) serveRemembered(ctx context.Context, remaining time.D
 			return nil, err
 		}
 	}
+	s.noteKnownServe(ctx, rem, cause)
 	return rem.identity, nil
+}
+
+func (s *attestorIdentity) noteKnownServe(ctx context.Context, rem *rememberedIdentity, cause error) {
+	now := s.clock()
+	s.mu.Lock()
+	if cause != nil {
+		s.knownErr = cause.Error()
+	}
+	if s.knownSince.IsZero() {
+		s.knownSince = now
+	}
+	age := now.Sub(s.knownSince)
+	log, alerter := s.log, s.alerter
+	lineAfter, alertAfter, alertEvery, maxAge := s.lineAfter, s.alertAfter, s.alertEvery, s.knownMaxAge
+	appID := s.appID
+	emitLine := false
+	if log != nil && !s.knownLineDone && age >= lineAfter {
+		s.knownLineDone = true
+		emitLine = true
+	}
+	emitAlert := false
+	if alerter != nil && age >= alertAfter && !now.Before(s.knownAlertAt) {
+		s.knownAlertAt = now.Add(alertEvery)
+		emitAlert = true
+	}
+	lastErr := s.knownErr
+	s.mu.Unlock()
+	if emitLine {
+		log.Warn("the provider begins to go by the last verified identity",
+			zap.String("app", appID), zap.String("error", lastErr))
+	}
+	if emitAlert {
+		alerter.Notify(ctx, alert.KindIdentityUnverified, alert.SeverityWarning,
+			"the broker's identity has gone unverified for longer than an hour",
+			map[string]any{"app": appID, "last_error": lastErr,
+				"day_over_at": rem.verifiedAt.Add(maxAge).Unix()})
+	}
 }
 
 func (s *attestorIdentity) checkRememberedInstance(ctx context.Context, rem *rememberedIdentity) error {
@@ -330,8 +379,28 @@ func (s *attestorIdentity) clock() time.Time {
 
 func (s *attestorIdentity) rememberVerified(identity *tee.AppIdentity, instance string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.remembered = &rememberedIdentity{identity: identity, instance: instance, verifiedAt: s.clock()}
+	s.mu.Unlock()
+	s.noteKnownEnd()
+}
+
+func (s *attestorIdentity) noteKnownEnd() {
+	now := s.clock()
+	s.mu.Lock()
+	if s.knownSince.IsZero() {
+		s.mu.Unlock()
+		return
+	}
+	since, lineDone, log, appID := s.knownSince, s.knownLineDone, s.log, s.appID
+	s.knownSince = time.Time{}
+	s.knownLineDone = false
+	s.knownAlertAt = time.Time{}
+	s.knownErr = ""
+	s.mu.Unlock()
+	if lineDone && log != nil {
+		log.Warn("the episode of the last verified identity ends",
+			zap.String("app", appID), zap.Duration("lasted", now.Sub(since)))
+	}
 }
 
 func (s *attestorIdentity) forgetRemembered() {

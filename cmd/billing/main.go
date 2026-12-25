@@ -584,6 +584,9 @@ func main() {
 			if err := brokerIdentity.storeAuthorized(ctx); err != nil {
 				log.Fatal("failed to store BROKER_INSTANCE", zap.Error(err))
 			}
+			brokerIdentity.knownMaxAge = time.Duration(cfg.Account.IdentityMaxAgeSecs) * time.Second
+			brokerIdentity.log = log.Named("acctidentity")
+			brokerIdentity.alerter = alerter
 			brokerAuth = newAppAuthResolver(brokerIdentity)
 			brokerKnownAuth = brokerIdentity.KnownAppAuthResolver()
 		}
