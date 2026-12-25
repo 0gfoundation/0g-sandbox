@@ -1,6 +1,10 @@
 package accounthttp
 
-import "github.com/0gfoundation/0g-sandbox/internal/acctbroker"
+import (
+	"fmt"
+
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
+)
 
 type wireScope struct {
 	ID         string `json:"id"`
@@ -27,6 +31,11 @@ type wireVerdict struct {
 	Scopes      *wireScopes `json:"scopes"`
 	Error       string      `json:"error,omitempty"`
 }
+
+var errUnknownVerdict = fmt.Errorf("%w: a verdict that is neither serve nor stop", ErrMalformedAnswer)
+
+// known: a word nobody here knows stops no sandbox.
+func (v wireVerdict) known() bool { return v.Verdict == "serve" || v.Verdict == "stop" }
 
 type wireEntry struct {
 	AccountID   string `json:"account_id"`

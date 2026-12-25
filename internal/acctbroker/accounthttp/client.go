@@ -10,15 +10,28 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 )
 
-const DefaultMaxAnswerBytes = 16 << 20
+const (
+	DefaultMaxAnswerBytes = 16 << 20
+	connectLimit          = 10 * time.Second
+)
+
+// One HTTP/2 connection carries every call. When it dies without a word (a gateway that forgot it), each call on it would
+// wait to its end, until the system gives the connection up a quarter of an hour later: a silent connection is asked for a
+// sign of life and given up without one.
+var (
+	pingAfter = 10 * time.Second
+	pingLimit = 5 * time.Second
+)
 
 var (
 	ErrMalformedAnswer = errors.New("accounthttp: the account service's answer is malformed")
@@ -80,6 +93,9 @@ func New(cfg Config) (*Client, error) {
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
 		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout: connectLimit,
+		DialContext:         (&net.Dialer{Timeout: connectLimit, KeepAlive: 15 * time.Second}).DialContext,
+		HTTP2:               &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingLimit, WriteByteTimeout: pingAfter},
 	}
 	c := &Client{
 		scheme:    u.Scheme,
@@ -163,10 +179,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	gen := c.generation.Load()
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return errCallEnded
-		}
-		return errNoAnswer
+		return lost(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -178,7 +191,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, min(c.maxAnswer, math.MaxInt64-1)+1))
 	if err != nil {
-		return fmt.Errorf("%w: %s %s answered a cut-off body", ErrMalformedAnswer, method, path)
+		return lost(ctx, err)
 	}
 	if int64(len(data)) > c.maxAnswer {
 		return fmt.Errorf("%w: %s %s answered over %d bytes", ErrMalformedAnswer, method, path, c.maxAnswer)
@@ -187,6 +200,23 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		return fmt.Errorf("%w: %s %s answered another shape", ErrMalformedAnswer, method, path)
 	}
 	return nil
+}
+
+// lost says why a call got no answer, or only a part of one, and names no address.
+func lost(ctx context.Context, err error) error {
+	var name *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case ctx.Err() != nil:
+		return errCallEnded
+	case errors.As(err, &name):
+		return fmt.Errorf("%w: its name is not known", errNoAnswer)
+	case errors.As(err, &certificate):
+		return fmt.Errorf("%w: its certificate is not trusted", errNoAnswer)
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return fmt.Errorf("%w: the connection was refused", errNoAnswer)
+	}
+	return errNoAnswer
 }
 
 func (c *Client) requestReregistration() {

@@ -80,9 +80,11 @@ func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemRe
 	for i, o := range a.Outcomes {
 		outcomes[i] = acctbroker.ItemOutcome{EventID: o.EventID, Outcome: o.Outcome, Reason: o.Reason}
 	}
-	verdicts := make([]acctbroker.Verdict, len(a.Verdicts))
-	for i, v := range a.Verdicts {
-		verdicts[i] = mapVerdict(v, a.Cursor)
+	verdicts := make([]acctbroker.Verdict, 0, len(a.Verdicts))
+	for _, v := range a.Verdicts {
+		if v.Error == "" && v.known() {
+			verdicts = append(verdicts, mapVerdict(v, a.Cursor))
+		}
 	}
 	return outcomes, verdicts, nil
 }

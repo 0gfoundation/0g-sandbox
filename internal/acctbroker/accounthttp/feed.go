@@ -24,14 +24,6 @@ type wireSuspension struct {
 	AccountID string `json:"account_id"`
 }
 
-type GoneCursor struct {
-	Head string
-}
-
-func (g *GoneCursor) Error() string {
-	return "accounthttp: the feed goes on from cursor " + g.Head
-}
-
 func (c *Client) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountEvent, string, error) {
 	after := int64(0)
 	if cursor != "" {
@@ -51,7 +43,8 @@ func (c *Client) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountE
 	}
 	err := c.call(ctx, http.MethodGet, "/v1/feed", query, nil, &a)
 	if err != nil {
-		return nil, "", goneError(err)
+		head, err := goneFrom(err)
+		return nil, head, err
 	}
 	if a.Cursor == nil {
 		return nil, "", fmt.Errorf("%w: the feed answered no cursor", ErrMalformedAnswer)
@@ -102,17 +95,16 @@ func (c *Client) ReclaimCheck(ctx context.Context, accountID string) (bool, erro
 	return false, fmt.Errorf("%w: the reclaim check answered %q", ErrMalformedAnswer, a.Reclaim)
 }
 
-func goneError(err error) error {
+func goneFrom(err error) (string, error) {
 	var se *statusError
 	if !errors.As(err, &se) || se.Status != http.StatusGone {
-		return err
+		return "", err
 	}
 	var head struct {
 		Head *int64 `json:"head"`
 	}
 	if json.Unmarshal(se.body, &head) != nil || head.Head == nil {
-		return se
+		return "", se
 	}
-	return fmt.Errorf("%w: %w", acctbroker.ErrFeedGone,
-		&GoneCursor{Head: strconv.FormatInt(*head.Head, 10)})
+	return strconv.FormatInt(*head.Head, 10), fmt.Errorf("%w: %w", acctbroker.ErrFeedGone, se)
 }

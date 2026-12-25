@@ -14,6 +14,7 @@ var (
 	RegisterRetrySoon = 30 * time.Second
 	RegisterRetryLate = 5 * time.Minute
 	ReregisterEvery   = time.Minute
+	registerLimit     = 15 * time.Second
 )
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
@@ -81,26 +82,29 @@ func (c *Client) registerOnce(ctx context.Context, alert func(status int, code, 
 		AppSigner string   `json:"app_signer"`
 		Scopes    []string `json:"scopes"`
 	}
-	err := c.call(ctx, http.MethodPost, "/v1/apps:register", nil, body, &a)
+	limited, cancel := context.WithTimeout(ctx, registerLimit)
+	defer cancel()
+	err := c.call(limited, http.MethodPost, "/v1/apps:register", nil, body, &a)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, false
 		}
 		var se *statusError
-		if errors.As(err, &se) {
-			switch {
-			case se.Status == http.StatusForbidden && se.Code == "not_attested",
-				se.Status == http.StatusTooManyRequests,
-				se.Status == http.StatusServiceUnavailable,
-				se.Status >= 500:
+		switch {
+		case errors.As(err, &se):
+			if se.Status >= 500 || se.Status == http.StatusTooManyRequests ||
+				se.Status == http.StatusForbidden && se.Code == "not_attested" {
 				return RegisterRetrySoon, false
-			case se.Status >= 400 && se.Status < 500:
-				if alert != nil {
-					alert(se.Status, se.Code, se.Message)
-				}
-				return RegisterRetryLate, false
 			}
-			return RegisterRetrySoon, false
+			if alert != nil {
+				alert(se.Status, se.Code, se.Message)
+			}
+			return RegisterRetryLate, false
+		case errors.Is(err, ErrMalformedAnswer):
+			if alert != nil {
+				alert(200, "", "what answers at ACCOUNT_URL is not the account service")
+			}
+			return RegisterRetryLate, false
 		}
 		return RegisterRetrySoon, false
 	}

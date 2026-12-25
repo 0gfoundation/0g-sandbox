@@ -117,13 +117,12 @@ func TestFeedGoneCarriesTheHead(t *testing.T) {
 		w.Write(answer(t, "gone.json"))
 	})
 	c := newTestClient(t, srv.URL, key)
-	_, _, err := c.Feed(context.Background(), "100")
+	events, next, err := c.Feed(context.Background(), "100")
 	if !errors.Is(err, acctbroker.ErrFeedGone) {
 		t.Fatalf("a gone feed came back as %v", err)
 	}
-	var gone *GoneCursor
-	if !errors.As(err, &gone) || gone.Head != "4700" {
-		t.Fatalf("the gone cursor is %v", err)
+	if next != "4700" || len(events) != 0 {
+		t.Fatalf("the feed goes on from %q with %d events, want the head and none", next, len(events))
 	}
 }
 
@@ -134,16 +133,15 @@ func TestAGoneWithoutAHeadIsAnOrdinaryError(t *testing.T) {
 		w.Write([]byte(`{"error":{"code":"cursor_gone","message":"no head here"}}`))
 	})
 	c := newTestClient(t, srv.URL, key)
-	_, _, err := c.Feed(context.Background(), "100")
+	_, next, err := c.Feed(context.Background(), "100")
 	if err == nil {
 		t.Fatal("a bare 410 passed")
 	}
 	if errors.Is(err, acctbroker.ErrFeedGone) {
 		t.Fatalf("a 410 without a head was told as a gone cursor: %v", err)
 	}
-	var gone *GoneCursor
-	if errors.As(err, &gone) {
-		t.Fatalf("a 410 without a head carried a cursor: %v", err)
+	if next != "" {
+		t.Fatalf("a 410 without a head carried the cursor %q", next)
 	}
 }
 

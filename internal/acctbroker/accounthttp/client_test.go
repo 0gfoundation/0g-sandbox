@@ -263,7 +263,7 @@ func TestFailureTextsCarryNoAddressOrSignature(t *testing.T) {
 func TestAnAnswerOverTheBoundIsMalformed(t *testing.T) {
 	key := testKey(t)
 	srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
-		w.Write([]byte(strings.Repeat("x", 32)))
+		w.Write([]byte("[]" + strings.Repeat(" ", 30)))
 	})
 	c := newTestClient(t, srv.URL, key)
 	c.maxAnswer = 16

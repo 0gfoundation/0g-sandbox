@@ -46,9 +46,14 @@ A required setting that is missing stops the start with a message that names it.
 
 The broker asks the account service five things over HTTPS: which account, principal and key stand behind a wallet; a fresh verdict for the three of a start; whether a usage report was taken; the feed of changes; and whether an account's data may be reclaimed. Every call is signed by the broker's app signer and tried once, so the caller decides what to do when it fails.
 
-The broker registers itself at its start with its app id, and again whenever a call is answered as if it were unknown. Until the registration is answered, and whenever the service cannot be reached, requests that need it are answered as during an outage: 503 `account_unavailable`, nothing else changes. Two alerts come out of this. `account_registration_refused` means the service answered the registration with something other than "not yet" for an hour: the service's operator has to look at its answer, which the alert carries with its status, code and message — usually the broker's app id is unknown there, or its key is registered for another app. `account_unreachable` means no call has succeeded for five minutes: check the URL and the service itself. Neither is raised more than once an hour.
+The broker registers itself at its start with its app id, and again when a call is answered as if nobody knew it. It listens at once. Until the registration is answered, and whenever the service cannot be reached, requests that need it are answered as during an outage, 503 `account_unavailable`, and sandboxes that run go on for as long as `ACCOUNT_STALE_SECS` allows.
 
-Whoever operates the account service has to know the broker's app id, and register its product `sandbox` with the scopes `lookup` and `usage` for it. The product carries three charges, and the broker reports quantities only, never money: cpu by 1000 cpu-seconds, memory by 1000 GB-seconds, and disk by 1000 GB-minutes as a recurring charge while the sandbox exists. The rates are the provider's own and the broker's rate quotation carries them; the account service computes every amount from them.
+Two alerts belong here, each at most once an hour:
+
+- `account_registration_refused`: the service refused the registration, with the status, code and message of its answer; the broker tries again every 5 minutes. Usually its app id is not known there, its key is registered for another app, or what answers at `ACCOUNT_URL` is not the account service. "Not yet" is no refusal: while the scan has not seen the broker's node (403 `not_attested`) and during an outage it tries again every 30 seconds and tells nobody.
+- `account_unreachable`: no call has succeeded for five minutes. Look at the URL and at the service.
+
+Whoever operates the account service gives the broker's app id a product `sandbox` with the scopes `lookup` and `usage` and three charges: `cpu` per 1000 cpu-seconds, `mem` per 1000 GB-seconds and `disk` per 1000 GB-minutes, which goes on while a sandbox is stopped. An item carries the quantity, the provider's rate and the amount the broker computed from them; the service computes the amount again and refuses an item where the two differ.
 
 ## Routes
 

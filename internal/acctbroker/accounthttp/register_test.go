@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,13 +73,17 @@ func TestKeepRegisteredAlertsOnRefusedAnswers(t *testing.T) {
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			key := testKey(t)
-			var alerts int64
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var asked atomic.Int64
 			srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
+				if asked.Add(1) > 3 {
+					cancel()
+				}
 				respondError(w, tc.status, tc.code, "no")
 			})
 			c := newTestClient(t, srv.URL, key)
-			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-			defer cancel()
+			var alerts int64
 			c.KeepRegistered(ctx, func(status int, code, message string) {
 				alerts++
 				if status != tc.status || code != tc.code || message != "no" {
@@ -97,23 +102,30 @@ func TestKeepRegisteredAlertsOnRefusedAnswers(t *testing.T) {
 
 func TestALookupAnswered401RegistersAgain(t *testing.T) {
 	shortRegistrationWaits(t)
+	ReregisterEvery = 500 * time.Millisecond
 	key := testKey(t)
-	var registrations int64
+	var registrations atomic.Int64
 	srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		if r.URL.Path == "/v1/apps:register" {
-			registrations++
+			registrations.Add(1)
 			w.Write(registerAnswer(t, key))
 			return
 		}
 		respondError(w, 401, "invalid_credential", "register first")
 	})
 	c := newTestClient(t, srv.URL, key)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	go c.KeepRegistered(ctx, func(status int, code, message string) {
-		t.Errorf("nobody expected an alert: %d %s %s", status, code, message)
-	})
-	waitFor(t, time.Second, func() bool { return registrations == 1 })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	registered := make(chan struct{}, 8)
+	c.OnRegistered = func(string, []string) { registered <- struct{}{} }
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		c.KeepRegistered(ctx, func(status int, code, message string) {
+			t.Errorf("nobody expected an alert: %d %s %s", status, code, message)
+		})
+	}()
+	defer func() { cancel(); <-ended }()
+	<-registered
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
@@ -123,9 +135,9 @@ func TestALookupAnswered401RegistersAgain(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	waitFor(t, time.Second, func() bool { return registrations >= 2 })
+	<-registered
 	time.Sleep(50 * time.Millisecond)
-	if n := registrations; n != 2 {
+	if n := registrations.Load(); n != 2 {
 		t.Fatalf("twenty refused lookups led to %d registrations, want one more", n)
 	}
 }
@@ -154,9 +166,9 @@ func TestKeepRegisteredAlertsOnABadAnswer(t *testing.T) {
 				w.Write([]byte(answer))
 			})
 			c := newTestClient(t, srv.URL, key)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			c.KeepRegistered(ctx, func(status int, code, message string) { alerts++ })
+			c.KeepRegistered(ctx, func(status int, code, message string) { alerts++; cancel() })
 			if alerts == 0 {
 				t.Fatal("a bad registration answer alerted nobody")
 			}
@@ -196,13 +208,93 @@ func TestKeepRegisteredEndsWithItsContext(t *testing.T) {
 	}
 }
 
-func waitFor(t *testing.T, d time.Duration, ok func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if ok() {
+func TestARegistrationNobodyAnswersIsTriedAgain(t *testing.T) {
+	shortRegistrationWaits(t)
+	old := registerLimit
+	registerLimit = 50 * time.Millisecond
+	t.Cleanup(func() { registerLimit = old })
+	key := testKey(t)
+	var asked atomic.Int64
+	srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if asked.Add(1) == 1 {
+			<-r.Context().Done()
 			return
 		}
-		time.Sleep(2 * time.Millisecond)
+		w.Write(registerAnswer(t, key))
+	})
+	c := newTestClient(t, srv.URL, key)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c.OnRegistered = func(string, []string) { cancel() }
+	c.KeepRegistered(ctx, func(status int, code, message string) {
+		t.Errorf("a call without an answer alerted: %d %s %s", status, code, message)
+	})
+	if ctx.Err() != context.Canceled {
+		t.Fatalf("the broker is not registered after %d tries", asked.Load())
+	}
+}
+
+func TestAnotherServerAtTheAddressAlerts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"a page", 200, "<html>welcome</html>"},
+		{"a redirect", 302, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortRegistrationWaits(t)
+			key := testKey(t)
+			srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
+				w.Header().Set("Location", "https://elsewhere.example/")
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			})
+			c := newTestClient(t, srv.URL, key)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			told := 0
+			c.KeepRegistered(ctx, func(status int, code, message string) {
+				told = status
+				cancel()
+			})
+			if told != tc.status {
+				t.Fatalf("the alert names the status %d, want %d", told, tc.status)
+			}
+		})
+	}
+}
+
+func TestCallsThatKeepBeingRefusedRegisterOnceInAWhile(t *testing.T) {
+	shortRegistrationWaits(t)
+	ReregisterEvery = 200 * time.Millisecond
+	key := testKey(t)
+	var registrations atomic.Int64
+	srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if r.URL.Path == "/v1/apps:register" {
+			registrations.Add(1)
+			w.Write(registerAnswer(t, key))
+			return
+		}
+		respondError(w, 401, "invalid_credential", "register first")
+	})
+	c := newTestClient(t, srv.URL, key)
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		c.KeepRegistered(ctx, nil)
+	}()
+	start, calls := time.Now(), 0
+	for time.Since(start) < time.Second {
+		c.LookupKey(ctx, mixedCaseWallet)
+		calls++
+	}
+	most := 2 + int64(time.Since(start)/ReregisterEvery)
+	cancel()
+	<-ended
+	if n := registrations.Load(); n < 2 || n > most {
+		t.Fatalf("%d refused calls led to %d registrations, want 2 to %d", calls, n, most)
 	}
 }

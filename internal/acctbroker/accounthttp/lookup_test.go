@@ -230,11 +230,16 @@ func TestVerdictOfOneEntry(t *testing.T) {
 func TestVerdictOfSomebodyElseIsAnError(t *testing.T) {
 	key := testKey(t)
 	srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
-		w.Write(answer(t, "verdicts.json"))
+		w.Write([]byte(`{"verdicts":[{"account_id":"a","principal_id":"p","key_id":"k","verdict":"serve","payer_id":"a"}],"cursor":1}`))
 	})
 	c := newTestClient(t, srv.URL, key)
-	if _, err := c.Verdict(context.Background(), "other-account", keyPrincipalID, keyKeyID); err == nil {
-		t.Fatal("a verdict for another entry passed")
+	if v, err := c.Verdict(context.Background(), "a", "p", "k"); err != nil || !v.Serve {
+		t.Fatalf("the verdict that was asked for came back as %+v, %v", v, err)
+	}
+	for _, asked := range [][3]string{{"b", "p", "k"}, {"a", "q", "k"}, {"a", "p", "l"}} {
+		if v, err := c.Verdict(context.Background(), asked[0], asked[1], asked[2]); !errors.Is(err, ErrMalformedAnswer) {
+			t.Errorf("asked for %v, the verdict for another entry came back as %+v, %v", asked, v, err)
+		}
 	}
 }
 

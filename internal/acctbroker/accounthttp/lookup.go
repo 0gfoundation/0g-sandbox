@@ -50,6 +50,9 @@ func (c *Client) LookupKey(ctx context.Context, address string) (acctbroker.Key,
 		Cursor:      a.Cursor,
 	}
 	if a.Verdict != nil && a.Verdict.Error == "" {
+		if !a.Verdict.known() {
+			return acctbroker.Key{}, errUnknownVerdict
+		}
 		v := mapVerdict(*a.Verdict, a.Cursor)
 		out.Verdict = &v
 	}
@@ -79,6 +82,9 @@ func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID stri
 	if v.Error != "" {
 		return acctbroker.Verdict{}, fmt.Errorf("accounthttp: the account service answered %s for the entry",
 			v.Error)
+	}
+	if !v.known() {
+		return acctbroker.Verdict{}, errUnknownVerdict
 	}
 	return mapVerdict(v, a.Cursor), nil
 }
