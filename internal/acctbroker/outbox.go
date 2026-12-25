@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 	"time"
 
@@ -224,72 +223,6 @@ func keyUsableNow(k Key, now int64) bool {
 		}
 	}
 	return hasSandbox && !k.Suspended && (k.ExpiresAt == 0 || k.ExpiresAt > now)
-}
-
-const feedStuckAfter = 10 * time.Minute
-
-func feedEventID(cursor string, index int) string {
-	return cursor + "#" + strconv.Itoa(index)
-}
-
-func (b *Broker) noteFeedStuck(eventID string, t time.Time) time.Time {
-	b.feedStuckMu.Lock()
-	defer b.feedStuckMu.Unlock()
-	if b.feedStuckSince == nil {
-		b.feedStuckSince = map[string]time.Time{}
-	}
-	first, ok := b.feedStuckSince[eventID]
-	if !ok {
-		b.feedStuckSince[eventID] = t
-		return t
-	}
-	return first
-}
-
-func (b *Broker) alertStuckOnce(eventID string, ev AccountEvent, applyErr error) bool {
-	b.feedStuckMu.Lock()
-	if b.feedStuckAlerted == nil {
-		b.feedStuckAlerted = map[string]bool{}
-	}
-	already := b.feedStuckAlerted[eventID]
-	if !already {
-		b.feedStuckAlerted[eventID] = true
-	}
-	b.feedStuckMu.Unlock()
-	if !already {
-		b.alertNow(alert.KindFeedEventStuck, "a feed event has been stuck for ten minutes; skipped",
-			map[string]any{"event": eventID, "type": ev.Type, "account": ev.AccountID, "key": ev.KeyID, "error": applyErr.Error()})
-	}
-	return already
-}
-
-func (b *Broker) feedEventHandled(eventID string) bool {
-	b.feedStuckMu.Lock()
-	defer b.feedStuckMu.Unlock()
-	if b.feedApplied == nil {
-		return false
-	}
-	return b.feedApplied[eventID]
-}
-
-func (b *Broker) markFeedHandled(eventID string) {
-	b.feedStuckMu.Lock()
-	defer b.feedStuckMu.Unlock()
-	if b.feedApplied == nil {
-		b.feedApplied = map[string]bool{}
-	}
-	b.feedApplied[eventID] = true
-}
-
-func (b *Broker) clearFeedStuck(prefix string, n int) {
-	b.feedStuckMu.Lock()
-	defer b.feedStuckMu.Unlock()
-	for i := 0; i < n; i++ {
-		id := feedEventID(prefix, i)
-		delete(b.feedStuckSince, id)
-		delete(b.feedStuckAlerted, id)
-		delete(b.feedApplied, id)
-	}
 }
 
 func (b *Broker) PollFeed(ctx context.Context) error {

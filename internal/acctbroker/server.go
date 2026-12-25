@@ -322,10 +322,6 @@ type Broker struct {
 	feedFailsMu         sync.Mutex
 	feedFailingSince    time.Time
 	feedUnreachableAt   time.Time
-	feedStuckMu         sync.Mutex
-	feedStuckSince      map[string]time.Time
-	feedStuckAlerted    map[string]bool
-	feedApplied         map[string]bool
 	heldAlertsMu        sync.Mutex
 	heldAlerts          map[string]int64
 	waitingAlertsMu     sync.Mutex
