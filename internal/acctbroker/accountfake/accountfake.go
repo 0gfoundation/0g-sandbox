@@ -32,8 +32,11 @@ type FeedEvent struct {
 	Reason      string `json:"reason"`
 }
 
-var (
-	ErrUnknownAccount = errors.New("accountfake: unknown account")
+var ErrUnknownAccount = errors.New("accountfake: unknown account")
+
+const (
+	daySecs          = 86400
+	maxClockSkewSecs = 60
 )
 
 type feedEvent struct {
@@ -167,7 +170,7 @@ func NewFromAt(f File, now func() int64) *Client {
 		maxItemMic:  f.MaxItemMicros,
 		skus:        skus,
 		nextSeq:     nextSeq,
-		pushed:      make(chan struct{}, 1),
+		pushed:      make(chan struct{}),
 	}
 }
 
@@ -330,17 +333,14 @@ func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemRe
 			reason = "unknown_sku"
 		case it.AmountMicros < 0 || it.RateMicros < 0:
 			outcome = "rejected"
-			reason = "negative_amount"
+			reason = "bad_item"
 		case !checkArithmetic(it.QuantityMicros, it.RateMicros, it.AmountMicros):
 			outcome = "rejected"
-			reason = "arithmetic"
-		case c.maxItemAge > 0 && it.WindowStart < now-c.maxItemAge:
-			outcome = "rejected"
-			reason = "too_old"
-		case it.WindowEnd > now:
+			reason = "amount_mismatch"
+		case it.WindowEnd > now+maxClockSkewSecs:
 			outcome = "rejected"
 			reason = "in_future"
-		case crossesUTCDay(it.WindowStart, it.WindowEnd):
+		case it.WindowEnd > it.WindowStart && it.WindowStart/daySecs != (it.WindowEnd-1)/daySecs:
 			outcome = "rejected"
 			reason = "crosses_day"
 		case len(it.EventID) > 154:
@@ -357,6 +357,9 @@ func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemRe
 				reason = "seen"
 			case applied:
 				outcome = "event_id_collision"
+			case c.maxItemAge > 0 && it.WindowEnd < now-c.maxItemAge:
+				outcome = "rejected"
+				reason = "too_old"
 			default:
 				c.applied[lower(it.EventID)] = fp
 				payer := it.AccountID
@@ -399,12 +402,8 @@ func validSku(sku string) bool {
 	return true
 }
 
-func crossesUTCDay(start, end int64) bool {
-	return time.Unix(start, 0).UTC().YearDay() != time.Unix(end, 0).UTC().YearDay() ||
-		time.Unix(start, 0).UTC().Year() != time.Unix(end, 0).UTC().Year()
-}
-
 func (c *Client) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountEvent, string, error) {
+	var timer *time.Timer
 	for {
 		c.mu.Lock()
 		place, err := strconv.ParseInt(cursor, 10, 64)
@@ -430,20 +429,20 @@ func (c *Client) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountE
 				KeyID: ev.KeyID, Type: ev.Type, Reason: ev.Reason})
 		}
 		next := strconv.FormatInt(head, 10)
-		wait := c.feedWait
+		wait, pushed := c.feedWait, c.pushed
+		c.mu.Unlock()
 		if wait <= 0 || len(out) > 0 {
-			c.mu.Unlock()
 			return out, next, nil
 		}
-		c.mu.Unlock()
-		timer := time.NewTimer(wait)
+		if timer == nil {
+			timer = time.NewTimer(wait)
+			defer timer.Stop()
+		}
 		select {
-		case <-c.pushed:
-			timer.Stop()
+		case <-pushed:
 		case <-timer.C:
 			return nil, next, nil
 		case <-ctx.Done():
-			timer.Stop()
 			return nil, next, ctx.Err()
 		}
 	}
@@ -484,12 +483,8 @@ func (c *Client) PushEvent(ev FeedEvent) {
 	defer c.mu.Unlock()
 	c.nextSeq++
 	c.events = append(c.events, feedEvent{FeedEvent: ev, seq: c.nextSeq})
-	select {
-	case <-c.pushed:
-	default:
-		close(c.pushed)
-		c.pushed = make(chan struct{}, 1)
-	}
+	close(c.pushed)
+	c.pushed = make(chan struct{})
 }
 
 func (c *Client) SetStopKey(keyID, reason string) {
