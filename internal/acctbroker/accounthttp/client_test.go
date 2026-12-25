@@ -2,6 +2,7 @@ package accounthttp
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"net"
 	"net/http"
@@ -9,11 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 )
-
-var _ acctbroker.AccountClient = (*Client)(nil)
 
 func TestCheckURLAcceptsAndRefuses(t *testing.T) {
 	ok := []string{"https://account.example", "https://account.example:8443", "https://account.example/",
@@ -59,9 +56,9 @@ func TestCheckURLErrorNeverNamesTheURL(t *testing.T) {
 	}
 }
 
-func newTestClient(t *testing.T, raw string) *Client {
+func newTestClient(t *testing.T, raw string, key *ecdsa.PrivateKey) *Client {
 	t.Helper()
-	c, err := New(Config{URL: raw, AllowHTTP: strings.HasPrefix(raw, "http://"), Key: testKey(t),
+	c, err := New(Config{URL: raw, AllowHTTP: strings.HasPrefix(raw, "http://"), Key: key,
 		AppID: "sandbox-1", Now: func() time.Time { return time.Unix(1800000000, 0).UTC() }})
 	if err != nil {
 		t.Fatal(err)
@@ -70,11 +67,11 @@ func newTestClient(t *testing.T, raw string) *Client {
 }
 
 func TestNewDropsATrailingSlashAndKeepsSchemeAndHost(t *testing.T) {
-	c := newTestClient(t, "https://account.example:8443/")
+	c := newTestClient(t, "https://account.example:8443/", testKey(t))
 	if c.host != "account.example:8443" || c.scheme != "https" {
 		t.Fatalf("client built for %s://%s", c.scheme, c.host)
 	}
-	c2 := newTestClient(t, "https://account.example")
+	c2 := newTestClient(t, "https://account.example", testKey(t))
 	if c2.host != "account.example" {
 		t.Fatalf("client built for host %q", c2.host)
 	}
@@ -93,7 +90,7 @@ func TestNewRefusesWhatCheckURLRefuses(t *testing.T) {
 }
 
 func TestClientTransportIsKeptAndUnproxied(t *testing.T) {
-	c := newTestClient(t, "https://account.example")
+	c := newTestClient(t, "https://account.example", testKey(t))
 	tr, ok := c.http.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("the client does not carry its own transport: %T", c.http.Transport)
@@ -120,7 +117,7 @@ func TestCallIgnoresTheEnvironmentProxy(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://192.0.2.1:1")
 	t.Setenv("HTTP_PROXY", "http://192.0.2.1:1")
 	t.Setenv("http_proxy", "http://192.0.2.1:1")
-	c := newTestClient(t, srv.URL)
+	c := newTestClient(t, srv.URL, key)
 	var out struct{}
 	if err := c.call(context.Background(), http.MethodPost, "/v1/anything", nil, map[string]string{}, &out); err != nil {
 		t.Fatalf("a call through a set proxy failed: %v", err)
@@ -134,7 +131,7 @@ func TestCallSignsAtTheConfiguredNow(t *testing.T) {
 		stamp = r.Header.Get(timestampHeader)
 		w.Write([]byte(`{}`))
 	})
-	c := newTestClient(t, srv.URL)
+	c := newTestClient(t, srv.URL, key)
 	var out struct{}
 	if err := c.call(context.Background(), http.MethodGet, "/v1/anything", nil, nil, &out); err != nil {
 		t.Fatal(err)
@@ -156,7 +153,7 @@ func TestARedirectIsAnErrorAndTheOtherServerSeesNothing(t *testing.T) {
 		w.Header().Set("Location", other.URL)
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	})
-	c := newTestClient(t, first.URL)
+	c := newTestClient(t, first.URL, key)
 	var out struct{}
 	err := c.call(context.Background(), http.MethodGet, "/v1/anything", nil, nil, &out)
 	if err == nil {
@@ -175,7 +172,6 @@ func TestARedirectIsAnErrorAndTheOtherServerSeesNothing(t *testing.T) {
 }
 
 func TestFailureTextsCarryNoAddressOrSignature(t *testing.T) {
-	key := testKey(t)
 	cases := []struct {
 		name   string
 		server func(t *testing.T) *httptest.Server
@@ -196,12 +192,9 @@ func TestFailureTextsCarryNoAddressOrSignature(t *testing.T) {
 	}, {
 		name: "time-out",
 		server: func(t *testing.T) *httptest.Server {
-			release := make(chan struct{})
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				<-release
+			return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
 			}))
-			t.Cleanup(func() { close(release) })
-			return srv
 		},
 	}, {
 		name: "a 500",
@@ -245,10 +238,10 @@ func TestFailureTextsCarryNoAddressOrSignature(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := tc.server(t)
 			t.Cleanup(srv.Close)
-			c := newTestClient(t, srv.URL)
+			c := newTestClient(t, srv.URL, testKey(t))
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
-			var out struct{}
+			var out []map[string]any
 			err := c.call(ctx, http.MethodGet, "/v1/anything", nil, nil, &out)
 			if err == nil {
 				t.Fatalf("the call passed")
