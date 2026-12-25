@@ -15,8 +15,8 @@ import (
 )
 
 func item(eventID string, qty, rate, amount int64, windowStart int64) acctbroker.UsageItemReport {
-	return acctbroker.UsageItemReport{EventID: eventID, AccountID: "acc-1", QuantityMicros: qty,
-		RateMicros: rate, AmountMicros: amount, WindowStart: windowStart}
+	return acctbroker.UsageItemReport{EventID: eventID, AccountID: "acc-1", SKU: "cpu",
+		WindowStart: windowStart, WindowEnd: windowStart + 60, QuantityMicros: qty, RateMicros: rate, AmountMicros: amount}
 }
 
 func TestClientBehavesLikeAccount(t *testing.T) {
@@ -105,7 +105,7 @@ func TestClientRefusesOldAndLargeItems(t *testing.T) {
 		t.Fatalf("old item = %+v", outcomes[0])
 	}
 	outcomes, _, _ = c.ReportUsage(ctx, []acctbroker.UsageItemReport{item("ev-big", 100000, 100000, 10000, now-60)})
-	if outcomes[0].Outcome != "rejected" || outcomes[0].Reason != "too_large" {
+	if outcomes[0].Outcome != "rejected" || outcomes[0].Reason != "over_item_max" {
 		t.Fatalf("large item = %+v", outcomes[0])
 	}
 	outcomes, _, _ = c.ReportUsage(ctx, []acctbroker.UsageItemReport{item("ev-fresh", 1000, 100000, 100, now-60)})
@@ -136,17 +136,17 @@ func TestClientSuspendedAndExpiredKeys(t *testing.T) {
 		"0xsusp": {AccountID: "acc-1", PrincipalID: "pr-1", Products: []string{"sandbox"}, Suspended: true},
 		"0xexp":  {AccountID: "acc-2", PrincipalID: "pr-2", Products: []string{"sandbox"}, ExpiresAt: now - 1},
 		"0xfine": {AccountID: "acc-3", PrincipalID: "pr-3", Products: []string{"sandbox"}, ExpiresAt: now + 3600},
-	}, Balances: map[string]int64{"acc-3": 1}}, func() int64 { return now })
+	}, Balances: map[string]int64{"acc-1": 1000, "acc-2": 1000, "acc-3": 1}}, func() int64 { return now })
 	ctx := context.Background()
 	k, err := c.LookupKey(ctx, "0xsusp")
 	if err != nil || !k.Suspended {
 		t.Fatalf("suspended key = %+v %v", k, err)
 	}
-	if v, _ := c.Verdict(ctx, "acc-1", "pr-1", "0xsusp"); v.Serve || v.Reason != "key_suspended" {
-		t.Fatalf("suspended verdict = %+v", v)
+	if v, _ := c.Verdict(ctx, "acc-1", "pr-1", "0xsusp"); !v.Serve {
+		t.Fatalf("a suspended key keeps a serving verdict: %+v", v)
 	}
-	if v, _ := c.Verdict(ctx, "acc-2", "pr-2", "0xexp"); v.Serve || v.Reason != "key_expired" {
-		t.Fatalf("expired verdict = %+v", v)
+	if v, _ := c.Verdict(ctx, "acc-2", "pr-2", "0xexp"); !v.Serve {
+		t.Fatalf("an expired key keeps a serving verdict: %+v", v)
 	}
 	if v, _ := c.Verdict(ctx, "acc-3", "pr-3", "0xfine"); !v.Serve {
 		t.Fatalf("valid verdict = %+v", v)
@@ -161,7 +161,7 @@ func TestClientEmitsFourFeedKinds(t *testing.T) {
 	c.PushEvent(FeedEvent{AccountID: "acc-2", Type: "account", Reason: "resumed"})
 	ctx := context.Background()
 	events, cursor, err := c.Feed(ctx, "")
-	if err != nil || len(events) != 4 || cursor != "3" {
+	if err != nil || len(events) != 4 || cursor != "4" {
 		t.Fatalf("feed = %v %s %v", events, cursor, err)
 	}
 	kinds := map[string]bool{}
@@ -309,14 +309,14 @@ func TestReportUsageNamesTheRefusalReasonsAsTheServiceDoes(t *testing.T) {
 		t.Fatalf("a window that spans two days: %+v", outcomes[0])
 	}
 	longID := good
-	longID.EventID = "e" + strings.Repeat("v", 154)
+	longID.EventID = "e" + strings.Repeat("v", 153)
 	if outcomes, _, _ := c.ReportUsage(ctx, []acctbroker.UsageItemReport{longID}); outcomes[0].Outcome != "applied" {
 		t.Fatalf("154 bytes of event id: %+v", outcomes[0])
 	}
-	longID.EventID = "e" + strings.Repeat("v", 155) + "x"
+	longID.EventID = "e" + strings.Repeat("v", 154) + "x"
 	if outcomes, _, _ := c.ReportUsage(ctx, []acctbroker.UsageItemReport{longID}); outcomes[0].Outcome != "rejected" ||
 		outcomes[0].Reason != "event_id_too_long" {
-		t.Fatalf("155 bytes of event id: %+v", outcomes[0])
+		t.Fatalf("more than 154 bytes of event id: %+v", outcomes[0])
 	}
 }
 
@@ -336,7 +336,7 @@ func TestReportUsageTellsTheCollisionFromTheRepeat(t *testing.T) {
 		t.Fatalf("the repeat was charged: %d", bal)
 	}
 	again := acctbroker.UsageItemReport(first)
-	again.EventID, again.AmountMicros = "EV-a", 100
+	again.EventID, again.QuantityMicros, again.AmountMicros = "EV-a", 2000, 200
 	if outcomes, _, _ := c.ReportUsage(ctx, []acctbroker.UsageItemReport{again}); outcomes[0].Outcome != "event_id_collision" {
 		t.Fatalf("other numbers under the same id, whatever the case: %+v", outcomes[0])
 	}
@@ -416,8 +416,11 @@ func TestARevokedOrExpiredKeyStillHasAServingVerdict(t *testing.T) {
 		t.Fatalf("a stopped key keeps its verdict: %+v", v)
 	}
 	key, err := c.LookupKey(ctx, "0xstop")
-	if err != nil || key.Suspended {
-		t.Fatalf("the lookup tells about the key: %+v %v", key, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !key.Suspended {
+		t.Fatalf("the lookup tells about the key: %+v", key)
 	}
 	if v, err := c.Verdict(ctx, "acc-2", "pr-2", "0xnobody"); err != nil {
 		t.Fatalf("the verdict says nothing about keys: %v", err)
@@ -496,12 +499,12 @@ func TestFeedCursorsGrowAndNeverStartAgain(t *testing.T) {
 		t.Fatalf("nothing new: %v %s %v", more, next, err)
 	}
 	keepLastEvents(t, c, 1)
-	_, gone, err := c.Feed(ctx, "")
-	if err != nil || gone != "3" {
-		t.Fatalf("after the drop the numbers do not start again: %s %v", gone, err)
+	_, again, err := c.Feed(ctx, "")
+	if !errors.Is(err, acctbroker.ErrFeedGone) || again != "3" {
+		t.Fatalf("from the start the dropped events are missed: %s %v", again, err)
 	}
 	c.PushEvent(FeedEvent{AccountID: "acc-1", Type: "account", Reason: "again"})
-	events, further, err := c.Feed(ctx, gone)
+	events, further, err := c.Feed(ctx, again)
 	if err != nil || len(events) != 1 || further != "4" {
 		t.Fatalf("the next event has a number no old one had: %v %s %v", events, further, err)
 	}
