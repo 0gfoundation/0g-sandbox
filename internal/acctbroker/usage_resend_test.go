@@ -26,6 +26,12 @@ import (
 
 const resendSandboxes = 100
 
+func seededItemSQL(prefix string, began int64) string {
+	return fmt.Sprintf(`%d+n.i*60, '{}', '{}',
+		'[{"event_id":"%s-'||o.sandbox_id||'-'||n.i||'","window_start":'||(%d+n.i*60)||',"window_end":'||(%d+n.i*60+60)||',"account_id":"acc-1","principal_id":"pr","key_id":"key","sku":"cpu","unit":"1000 cpu-seconds","quantity_micros":1000,"rate_micros":100,"amount_micros":100,"provider_micros":100,"provider_id":"prov-1","resource":"'||o.sandbox_id||'"}]'`,
+		began, prefix, began, began)
+}
+
 const resendBatchExpect = 500
 
 const oneItemJSON = `[{"event_id":"e-%s-%d","window_start":%d,"window_end":%d,"account_id":"acc-1","principal_id":"pr","key_id":"key","sku":"cpu","unit":"1000 cpu-seconds","quantity_micros":1000,"rate_micros":100,"amount_micros":100,"provider_micros":100,"provider_id":"prov-1","resource":"%s"}]`
@@ -114,6 +120,7 @@ func (a *m3Accounts) ForgetEverything() {
 		balances[acc] = micros
 	}
 	a.balances = balances
+	a.calls = nil
 }
 
 func (a *m3Accounts) Calls() [][]UsageItemReport {
@@ -141,6 +148,7 @@ func newResendFixture(t *testing.T) *resendFixture {
 	adminKey, _ := crypto.GenerateKey()
 	f.br.AdminAddresses = append(f.br.AdminAddresses, crypto.PubkeyToAddress(adminKey.PublicKey))
 	f.addListings()
+	f.br.OwnerReader = &fakeRegistry{owners: map[string]common.Address{"broker-1": f.ownerAddr}}
 	r := &resendFixture{userFixture: f, client: client, adminKey: adminKey}
 	if err := f.store.CreateOrder(context.Background(),
 		openOrder("ord-r3", "prov-1", "sbx-r3", "acc-1", "pr-1", f.addr)); err != nil {
@@ -182,7 +190,7 @@ func (r *resendFixture) adminResend(t *testing.T, key *ecdsa.PrivateKey, body []
 		"action":      http.MethodPost + ":" + path,
 		"body_sha256": appauth.BodySum(body),
 		"expires_at":  r.br.Now().Add(5 * time.Minute).Unix(),
-		"nonce":       fmt.Sprintf("%064d", r.nonces.Add(1)),
+		"nonce":       fmt.Sprintf("resend-%061d", r.nonces.Add(1)),
 		"payload":     map[string]any{},
 		"provider":    strings.ToLower(r.br.SignerAddress.Hex()),
 	}
@@ -283,13 +291,19 @@ func TestResendAfterTheServiceWasRestoredFromABackup(t *testing.T) {
 	if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	r.reportMinute(t, now-60)
-	r.br.Now = func() time.Time { return time.Unix(now+32*86400, 0) }
+	r.br.MaxItemAge = 3600
+	r.br.UsageKeepDays = 1
+	oldWS := now - 2*86400
+	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
+		VALUES ('prov-1','sbx-old',?,'{}','{}',?,1,60,1,'[]')`, oldWS,
+		fmt.Sprintf(oneItemJSON, "sbx-old", oldWS, oldWS, oldWS+60, "sbx-old")); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.br.CleanOldRows(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	r.br.Now = func() time.Time { return time.Unix(now, 0) }
-	spent := r.spentOfMonth(t)
+	days, spent := r.dayTotals(t), r.spentOfMonth(t)
 	balanceAfterCharge := r.client.Balance("acc-1")
 	r.client.ForgetEverything()
 
@@ -323,8 +337,12 @@ func TestResendAfterTheServiceWasRestoredFromABackup(t *testing.T) {
 	if got := r.spentOfMonth(t); got != spent {
 		t.Fatalf("the month's spend changed by the resend: %d, want %d", got, spent)
 	}
-	if got := r.dayTotals(t); got["prov-1/acc-1/minutes"] != 3 || got["prov-1/acc-1/micros"] != charged {
-		t.Fatalf("the day totals changed by the resend: %v", got)
+	got := r.dayTotals(t)
+	if got["prov-1/acc-1/minutes"] != days["prov-1/acc-1/minutes"] || got["prov-1/acc-1/micros"] != days["prov-1/acc-1/micros"] {
+		t.Fatalf("the day totals changed by the resend: %v want %v", got, days)
+	}
+	if _, err := r.store.db.Exec(`DELETE FROM usage_days`); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -356,12 +374,6 @@ func TestResendBringsAMinuteBackWithoutItsRefusedItem(t *testing.T) {
 	if _, err := r.store.db.Exec(`DELETE FROM account_outbox WHERE provider_app_id='prov-1' AND sandbox_id='sbx-r3' AND window_start=?`, refusedWS); err != nil {
 		t.Fatal(err)
 	}
-	r.reportMinute(t, now-60)
-	r.br.Now = func() time.Time { return time.Unix(now+32*86400, 0) }
-	if err := r.br.CleanOldRows(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	r.br.Now = func() time.Time { return time.Unix(now, 0) }
 	days, spent := r.dayTotals(t), r.spentOfMonth(t)
 	balanceAfterCharge := r.client.Balance("acc-1")
 	r.client.ForgetEverything()
@@ -418,12 +430,6 @@ func TestResendToAServiceThatForgotNothingChangesNothing(t *testing.T) {
 	if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	r.reportMinute(t, now-60)
-	r.br.Now = func() time.Time { return time.Unix(now+32*86400, 0) }
-	if err := r.br.CleanOldRows(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	r.br.Now = func() time.Time { return time.Unix(now, 0) }
 	days, spent := r.dayTotals(t), r.spentOfMonth(t)
 	balanceAfterCharge := r.client.Balance("acc-1")
 
@@ -464,15 +470,9 @@ func TestAResendAnsweredTooOldChangesNothing(t *testing.T) {
 	if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	r.reportMinute(t, now-60)
-	r.br.Now = func() time.Time { return time.Unix(now+32*86400, 0) }
-	if err := r.br.CleanOldRows(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	r.br.Now = func() time.Time { return time.Unix(now, 0) }
 	days, spent := r.dayTotals(t), r.spentOfMonth(t)
 	r.client.maxAge = 60
-	r.client.now = r.br.Now().Unix
+	r.client.now = func() int64 { return r.br.Now().Unix() }
 	r.client.ForgetEverything()
 
 	rec := r.adminResend(t, r.adminKey, []byte(fmt.Sprintf(`{"since":%d,"reason":"restored from a backup"}`, ws)))
@@ -650,6 +650,8 @@ func newResendScaleStore(t *testing.T, oldMinutes, youngMinutes int) *resendStor
 		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
 	t.Cleanup(func() { db.Close() })
 	s := &SQLiteStore{db: db}
 	if err := s.Migrate(); err != nil {
@@ -668,9 +670,7 @@ func newResendScaleStore(t *testing.T, oldMinutes, youngMinutes int) *resendStor
 			SELECT 'o-'||i, 'prov-1', 'sbx-'||i, 'acc-1', 'pr', 'key', 2, 4, 10, 100, 100, 100, 'open', 1, 1 FROM n`, resendSandboxes},
 		{`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
 			INSERT INTO usage_windows (provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-			SELECT o.provider_app_id, o.sandbox_id, 1700000000+n.i*60, '{}', '{}',
-			'[{"event_id":"e-'||o.sandbox_id||'-'||n.i||'","window_start":1700000000+n.i*60,"window_end":1700000000+n.i*60+60,"account_id":"acc-1","principal_id":"pr","key_id":"key","sku":"cpu","unit":"1000 cpu-seconds","quantity_micros":1000,"rate_micros":100,"amount_micros":100,"provider_micros":100,"provider_id":"prov-1","resource":"'||o.sandbox_id||'"}]',
-			1, 60, 1, '[]' FROM n, orders o`, oldMinutes / resendSandboxes},
+			SELECT o.provider_app_id, o.sandbox_id, ` + seededItemSQL("e", 1700000000) + `, 1, 60, 1, '[]' FROM n, orders o`, oldMinutes / resendSandboxes},
 	} {
 		if fill.n > 0 {
 			if _, err := tx.Exec(fill.stmt, fill.n); err != nil {
@@ -680,9 +680,7 @@ func newResendScaleStore(t *testing.T, oldMinutes, youngMinutes int) *resendStor
 	}
 	if _, err := tx.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
 		INSERT INTO usage_windows (provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-		SELECT o.provider_app_id, o.sandbox_id, 1750000000+n.i*60, '{}', '{}',
-		'[{"event_id":"y-'||o.sandbox_id||'-'||n.i||'","window_start":1750000000+n.i*60,"window_end":1750000000+n.i*60+60,"account_id":"acc-1","principal_id":"pr","key_id":"key","sku":"cpu","unit":"1000 cpu-seconds","quantity_micros":1000,"rate_micros":100,"amount_micros":100,"provider_micros":100,"provider_id":"prov-1","resource":"'||o.sandbox_id||'"}]',
-		1, 60, 1, '[]' FROM n, orders o`, youngMinutes/resendSandboxes); err != nil {
+		SELECT o.provider_app_id, o.sandbox_id, `+seededItemSQL("y", 1750000000)+`, 1, 60, 1, '[]' FROM n, orders o`, youngMinutes/resendSandboxes); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)
@@ -716,7 +714,7 @@ func (s *resendStore) postResend(t *testing.T, br *Broker, key *ecdsa.PrivateKey
 		"action":      "POST:/v1/admin/usage/resend",
 		"body_sha256": appauth.BodySum(body),
 		"expires_at":  br.Now().Add(5 * time.Minute).Unix(),
-		"nonce":       fmt.Sprintf("%064d", noncesForResend.Add(1)),
+		"nonce":       fmt.Sprintf("resend-%061d", noncesForResend.Add(1)),
 		"payload":     map[string]any{},
 		"provider":    strings.ToLower(br.SignerAddress.Hex()),
 	}
@@ -804,5 +802,56 @@ func TestAResendBatchHoldsTheDatabaseBriefly(t *testing.T) {
 	}
 	if best > 200*time.Millisecond {
 		t.Fatalf("the longest transaction of a resend batch: %s, want at most 200ms", best)
+	}
+}
+
+func TestAResentMinuteDoesNotCountForTheWaitingAlert(t *testing.T) {
+	r := newResendFixture(t)
+	rec := &recordingAlerter{}
+	r.br.SetAlerter(rec)
+	r.br.MaxItemAge = 7200
+	now := r.br.Now().Unix()
+	ws := now - 7100
+	items := fmt.Sprintf(oneItemJSON, "sbx-a", ws, ws, ws+60, "sbx-a")
+	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
+		VALUES ('prov-1','sbx-a',?,'{}','{}',?,1,60,1,'[]')`, ws, items); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)
+		VALUES ('prov-1','sbx-a',?,'acc-1',?,?,?)`, ws, items, ws, ws+1); err != nil {
+		t.Fatal(err)
+	}
+	plainItems := fmt.Sprintf(oneItemJSON, "sbx-b", ws, ws, ws+60, "sbx-b")
+	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
+		VALUES ('prov-1','sbx-b',?,'{}','{}',?,1,60,0,'[]')`, ws, plainItems); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
+		VALUES ('prov-1','sbx-b',?,'acc-1',?,?)`, ws, plainItems, ws); err != nil {
+		t.Fatal(err)
+	}
+	r.client.failing = true
+	if err := r.br.DrainOutbox(context.Background(), 100); err == nil {
+		t.Fatal("a drain with a failing service must fail")
+	}
+	first := rec.ofKind(KindAccountChargesWaiting)
+	if len(first) != 1 {
+		t.Fatalf("the waiting minute of an ordinary report raised %d alerts, want 1", len(first))
+	}
+	r.br.Now = func() time.Time { return time.Unix(now+10800, 0) }
+	if _, err := r.store.ResendUsage(context.Background(), ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.br.DrainOutbox(context.Background(), 100); err == nil {
+		t.Fatal("a drain with a failing service must fail")
+	}
+	again := rec.ofKind(KindAccountChargesWaiting)[1:]
+	if len(again) != 1 {
+		t.Fatalf("after the resend there were %d new alerts, want 1", len(again))
+	}
+	if minutes, _ := again[0].details["minutes"].(int64); minutes != 1 {
+		t.Fatalf("the waiting alert counted %v minutes, want the 1 that was never sent again", again[0].details["minutes"])
 	}
 }
