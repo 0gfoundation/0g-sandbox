@@ -1,6 +1,9 @@
 package acctbroker
 
-import "context"
+import (
+	"cmp"
+	"context"
+)
 
 func (b *Broker) lockAccount(accountID string) (unlock func()) {
 	unlock, _ = b.acctLocks.Lock(context.Background(), accountID)
@@ -97,7 +100,7 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 		var orders []Order
 		var windows map[OrderWindowKey]OrderWindow
 		if sc.Kind == "payer" {
-			if err := loadPayer(sc.ID); err != nil {
+			if err := loadPayer(payerOf(verdict, *sc, accountID)); err != nil {
 				return coverResult{Err: err}
 			}
 			orders, windows = payerOrders, payerWindows
@@ -146,13 +149,18 @@ func payerLockName(payerID string) string {
 	return "payer:" + payerID
 }
 
-func verdictPayerWithLimit(v Verdict) string {
+func verdictPayerWithLimit(v Verdict, accountID string) string {
 	for i := range v.Scopes {
 		if v.Scopes[i].Kind == "payer" && v.Scopes[i].LeftMicros != nil {
-			return v.Scopes[i].ID
+			return payerOf(v, v.Scopes[i], accountID)
 		}
 	}
 	return ""
+}
+
+// An answer that names nobody means that the account pays for itself.
+func payerOf(v Verdict, sc Scope, accountID string) string {
+	return cmp.Or(sc.ID, v.PayerID, accountID)
 }
 
 func insufficientBalanceBody(res coverResult) []byte {
