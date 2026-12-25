@@ -94,7 +94,7 @@ func TestReportUsageSendsExactlyTheFieldsAndTakesTheOutcomes(t *testing.T) {
 		first.AccountID != keyAccountID || first.PrincipalID != keyPrincipalID || first.KeyID != keyKeyID ||
 		first.SKU != "cpu" || first.Unit != "cpu-seconds" || first.QuantityMicros != 1000 ||
 		first.RateMicros != 2000 || first.AmountMicros != 2000 || first.ProviderID != "prov-1" ||
-		first.ProviderMicros != 2000 || first.Resource != 0 {
+		first.ProviderMicros != 2000 || first.Resource != "" {
 		t.Fatalf("the first item went out as %+v", first)
 	}
 	wantOutcomes := []struct {
@@ -149,7 +149,18 @@ func TestReportUsageRefusesMoreThanAThousandBeforeSending(t *testing.T) {
 	var calls int
 	srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		calls++
-		w.Write([]byte(`{"outcomes":[],"verdicts":[],"cursor":1}`))
+		var req struct {
+			Items []struct {
+				EventID string `json:"event_id"`
+			} `json:"items"`
+		}
+		json.Unmarshal(body, &req)
+		raw, _ := json.Marshal(struct {
+			Outcomes []map[string]string `json:"outcomes"`
+			Verdicts []any               `json:"verdicts"`
+			Cursor   int64               `json:"cursor"`
+		}{repeatApplied(req.Items), []any{}, 1})
+		w.Write(raw)
 	})
 	c := newTestClient(t, srv.URL, key)
 	items := make([]acctbroker.UsageItemReport, 1001)
@@ -206,3 +217,13 @@ func TestReportUsageRefusesAMiscountedAnswer(t *testing.T) {
 }
 
 func bytesReader(b []byte) *bytes.Reader { return bytes.NewReader(b) }
+
+func repeatApplied(items []struct {
+	EventID string `json:"event_id"`
+}) []map[string]string {
+	out := make([]map[string]string, len(items))
+	for i, it := range items {
+		out[i] = map[string]string{"event_id": it.EventID, "outcome": "applied"}
+	}
+	return out
+}
