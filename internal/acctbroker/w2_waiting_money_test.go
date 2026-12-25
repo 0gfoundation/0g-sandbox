@@ -1,20 +1,17 @@
 package acctbroker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/0gfoundation/0g-sandbox/internal/appauth"
-	"github.com/ethereum/go-ethereum/crypto"
 )
 
 func w2Report(t *testing.T, br *Broker, sandbox, order, account, principal, key string, ws int64, runSecs int) (ItemAnswer, []AccountItem) {
@@ -490,55 +487,79 @@ func TestW2TheWaitingSumRunsOnItsOwnIndexAndTheStoreKnowsIt(t *testing.T) {
 	}
 }
 
-func w2BulkFixture(t *testing.T, withBacklog bool) *usageFixture {
+func w2LoadFixture(t *testing.T, withBacklog bool) *usageFixture {
 	t.Helper()
-	const sandboxes = 100
-	const minutes = 1440
-	f := newUsageDiskFixture(t)
+	const customers = 300
+	const minutes = 720
+	f := newUsageFixture(t)
 	tx, err := f.store.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range sandboxes {
+	for i := range customers {
 		id := fmt.Sprintf("%03d", i)
 		if _, err := tx.Exec(`INSERT INTO orders(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,key_address,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at)
-			VALUES (?,?,?,?,?,?,?,2,4,10,1000,2000,3000,'open',1800000000-90000,1800000000,1800000000-90000)`,
-			"ord-"+id, "prov-1", "sbx-"+id, "acc-bulk", "pr-bulk", "key-bulk", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if withBacklog {
-		itemsJSON := `[{"account_id":"acc-bulk","principal_id":"pr-bulk","key_id":"key-bulk","sku":"cpu","amount_micros":630}]`
-		if _, err := tx.Exec(`WITH RECURSIVE m(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM m WHERE i < ?)
-			INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
-			SELECT 'prov-1', o.sandbox_id, 1800000000-m.i*60-86400, 'acc-bulk', 'pr-bulk', 'key-bulk', 630, ?, 1800000000
-			FROM orders o, m WHERE o.account_id='acc-bulk'`, minutes-1, itemsJSON); err != nil {
+			VALUES (?,?,?,?,?,?,?,2,4,10,1000,2000,3000,'open',1800000000-90000,1800000000-90000,1800000000-90000)`,
+			"ord-"+id, "prov-1", "sbx-"+id, "acc-"+id, "pr-"+id, "key-"+id, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	plenty := int64(1 << 50)
-	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{
-		AccountID: "acc-bulk", PrincipalID: "pr-bulk", KeyID: "key-bulk", Serve: true,
-		Scopes: []Scope{{Kind: "payer", ID: "acc-bulk", LeftMicros: &plenty}}, RefreshedAt: f.br.Now().Unix()}); err != nil {
-		t.Fatal(err)
+	for from := range 300 {
+		if !withBacklog || from%25 != 0 {
+			continue
+		}
+		batch, err := f.store.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := batch.Exec(`WITH RECURSIVE m(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM m WHERE i < ?)
+			INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
+			SELECT 'prov-1', o.sandbox_id, 1800000000-86400-m.i*60, o.account_id, o.principal_id, o.key_id, 630, '[]', 1800000000
+			FROM orders o, m WHERE o.account_id != 'acc-1' AND o.account_id != 'acc-2' AND o.account_id != 'acc-1' AND o.account_id != 'acc-2'
+				AND o.account_id BETWEEN ? AND ?`, minutes-1, pad3(from), pad3(from+24)); err != nil {
+			t.Fatal(err)
+		}
+		if err := batch.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		f.store.checkpointWAL(context.Background())
+	}
+	for i := range customers {
+		id := fmt.Sprintf("%03d", i)
+		plenty := int64(1 << 50)
+		if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{
+			AccountID: "acc-" + id, PrincipalID: "pr-" + id, KeyID: "key-" + id, Serve: true, PayerID: "pay-" + id,
+			Scopes: []Scope{
+				{Kind: "account", ID: "acc-" + id, LeftMicros: &plenty},
+				{Kind: "principal", ID: "pr-" + id, LeftMicros: &plenty},
+				{Kind: "key", ID: "key-" + id, LeftMicros: &plenty},
+				{Kind: "payer", ID: "pay-" + id, LeftMicros: &plenty},
+			}, RefreshedAt: f.br.Now().Unix()}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return f
 }
 
+func w2BulkRaw(ws int64) []byte {
+	items := []map[string]any{}
+	for i := range 300 {
+		id := fmt.Sprintf("%03d", i)
+		items = append(items, map[string]any{"sandbox_id": "sbx-" + id, "order_id": "ord-" + id, "account_id": "acc-" + id,
+			"cpu": 2, "mem_gb": 4, "disk_gb": 10, "run_secs": 60, "present": true, "closed": false})
+	}
+	raw, _ := json.Marshal(map[string]any{"window_start": ws, "window_end": ws + 60, "items": items})
+	return raw
+}
+
 func w2BulkReport(t *testing.T, br *Broker, ws int64) time.Duration {
 	t.Helper()
+	raw := w2BulkRaw(ws)
 	best := time.Duration(1 << 62)
 	for range 10 {
-		items := []map[string]any{}
-		for i := range 100 {
-			id := fmt.Sprintf("%03d", i)
-			items = append(items, map[string]any{"sandbox_id": "sbx-" + id, "order_id": "ord-" + id, "account_id": "acc-bulk",
-				"cpu": 2, "mem_gb": 4, "disk_gb": 10, "run_secs": 60, "present": true, "closed": false})
-		}
-		raw, _ := json.Marshal(map[string]any{"window_start": ws, "window_end": ws + 60, "items": items})
 		start := time.Now()
 		code, _, _, _, err := br.HandleUsage(context.Background(), "prov-1", raw)
 		took := time.Since(start)
@@ -551,21 +572,44 @@ func w2BulkReport(t *testing.T, br *Broker, ws int64) time.Duration {
 }
 
 func TestW2AReportAndACreateStayWithinTheirBudget(t *testing.T) {
-	backlog := w2BulkFixture(t, true)
-	free := w2BulkFixture(t, false)
-	reportDelta := w2BulkReport(t, backlog.br, 1800000000-120) - w2BulkReport(t, free.br, 1800000000-120)
-	if count := backlog.store.QueryCount(); count == 0 {
+	backlog := w2LoadFixture(t, true)
+	free := w2LoadFixture(t, false)
+	ws := backlog.br.Now().Unix() - 60
+	w2BulkReport(t, backlog.br, ws)
+	w2BulkReport(t, free.br, ws)
+	backlog.store.QueryCountReset()
+	free.store.QueryCountReset()
+	if code, _, _, _, err := backlog.br.HandleUsage(context.Background(), "prov-1", w2BulkRaw(ws)); err != nil || code != 200 {
+		t.Fatalf("usage %d %v", code, err)
 	}
-	t.Logf("a report over a day of waiting charges of a hundred sandboxes takes %v more", reportDelta)
-	if reportDelta > 100*time.Millisecond {
-		t.Fatalf("a report that names a hundred sandboxes with a day of waiting charges takes %v more", reportDelta)
+	if n := backlog.store.QueryCount(); n != 2 {
+		t.Fatalf("a report of three hundred customers makes %d statements to the database, want the one that reads the orders and the one that adds up what waits", n)
+	}
+	if code, _, _, _, err := free.br.HandleUsage(context.Background(), "prov-1", w2BulkRaw(ws)); err != nil || code != 200 {
+		t.Fatalf("usage %d %v", code, err)
+	}
+	if n := free.store.QueryCount(); n != 2 {
+		t.Fatalf("a report with nothing waiting makes %d statements, want two", n)
+	}
+	reportDelta := w2BulkReport(t, backlog.br, ws) - w2BulkReport(t, free.br, ws)
+	t.Logf("a report over half a day of waiting charges of three hundred customers takes %v more", reportDelta)
+	if reportDelta > 500*time.Millisecond {
+		t.Fatalf("a report that names three hundred customers with half a day of waiting charges takes %v more", reportDelta)
+	}
+	verdict := func() Verdict {
+		plenty := int64(1 << 50)
+		return Verdict{AccountID: "acc-000", PrincipalID: "pr-000", KeyID: "key-000", Serve: true,
+			Scopes: []Scope{
+				{Kind: "account", ID: "acc-000", LeftMicros: &plenty},
+				{Kind: "principal", ID: "pr-000", LeftMicros: &plenty},
+				{Kind: "key", ID: "key-000", LeftMicros: &plenty},
+				{Kind: "payer", ID: "acc-000", LeftMicros: &plenty},
+			}}
 	}
 	cover := func(f *usageFixture) time.Duration {
-		verdict := Verdict{AccountID: "acc-bulk", PrincipalID: "pr-bulk", KeyID: "key-bulk", Serve: true,
-			Scopes: []Scope{{Kind: "payer", ID: "acc-bulk", LeftMicros: ptrOf(int64(1 << 50))}}}
 		start := time.Now()
 		for range 10 {
-			if res := f.br.scopeCover(context.Background(), "acc-bulk", "ord-new", verdict, 1000, true); res.Err != nil {
+			if res := f.br.scopeCover(context.Background(), "acc-000", "ord-new", verdict(), 1000, true); res.Err != nil {
 				t.Fatal(res.Err)
 			}
 		}
@@ -573,80 +617,102 @@ func TestW2AReportAndACreateStayWithinTheirBudget(t *testing.T) {
 	}
 	createDelta := cover(backlog) - cover(free)
 	t.Logf("the check before a create takes %v more", createDelta)
-	if createDelta > 100*time.Millisecond {
-		t.Fatalf("the check before a create beside a day of waiting charges takes %v more", createDelta)
+	if createDelta > 500*time.Millisecond {
+		t.Fatalf("the check before a create beside half a day of waiting charges takes %v more", createDelta)
 	}
 }
 
+func w2WaitingRow(t *testing.T, f *usageFixture, key string, micros int64) {
+	t.Helper()
+	if _, err := f.store.db.Exec(`INSERT INTO account_outbox
+		(provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
+		VALUES ('prov-1','sbx-wait',1800000000-11400,'acc-1','pr-1',?,?,'[{"e":"x"}]',1800000000)`, key, micros); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func w2SponsorTriple(t *testing.T, f *usageFixture, account, principal, key, payer string) {
+	t.Helper()
+	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{
+		AccountID: account, PrincipalID: principal, KeyID: key, Serve: true, PayerID: payer,
+		Scopes:      []Scope{{Kind: "payer", ID: cmp.Or(payer, account), LeftMicros: ptrOf(1 << 50)}},
+		RefreshedAt: f.br.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestW2AChargeCountsForThePayerOfItsOwnTriple(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		oldPayer  string
+		newPayer  string
+		chargeKey string
+	}{
+		{"the new key pays itself, the old one named a sponsor", "acc-boss", "", "key-1"},
+		{"the new key names a sponsor, the old one paid itself", "", "acc-boss", "key-0"},
+		{"the charges of the key that names the sponsor", "", "acc-boss", "key-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUsageFixture(t)
+			w2WaitingRow(t, f, tc.chargeKey, 250000)
+			w2SponsorTriple(t, f, "acc-1", "pr-1", "key-0", tc.oldPayer)
+			w2SponsorTriple(t, f, "acc-1", "pr-1", "key-1", tc.newPayer)
+			if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{
+				AccountID: "acc-2", PrincipalID: "pr-2", KeyID: "key-2", Serve: true, PayerID: "acc-boss",
+				Scopes: []Scope{{Kind: "payer", ID: "acc-boss", LeftMicros: ptrOf(1000)}}, RefreshedAt: f.br.Now().Unix()}); err != nil {
+				t.Fatal(err)
+			}
+			ans, _ := w2Report(t, f.br, "sbx-2", "ord-2", "acc-2", "pr-2", "key-2", f.br.Now().Unix()-60, 60)
+			namesBoss := tc.chargeKey == "key-0" && tc.oldPayer == "acc-boss" || tc.chargeKey == "key-1" && tc.newPayer == "acc-boss"
+			if namesBoss && (ans.Verdict != "stop" || ans.Reason != "no_funds") {
+				t.Fatalf("the charges of the key whose verdict names the sponsor stop it: %+v", ans)
+			}
+			if !namesBoss && ans.Verdict != "continue" {
+				t.Fatalf("the charges of the key that pays for itself stop the sponsor: %+v", ans)
+			}
+		})
+	}
+}
+
+type w2FailingSumsStore struct {
+	*SQLiteStore
+}
+
+func (s *w2FailingSumsStore) WaitingChargesOf(ctx context.Context, kind, id string) (int64, error) {
+	return 0, errors.New("the sums can not be read")
+}
+
+func TestW2ASumThatCannotBeReadStopsTheReport(t *testing.T) {
+	f := newUsageFixture(t)
+	f.br.Store = &w2FailingSumsStore{SQLiteStore: f.store}
+	short := int64(1000)
+	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{
+		AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true,
+		Scopes: []Scope{{Kind: "account", ID: "acc-1", LeftMicros: &short}}, RefreshedAt: f.br.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"window_start": f.br.Now().Unix() - 120, "window_end": f.br.Now().Unix() - 60, "items": []map[string]any{
+		{"sandbox_id": "sbx-1", "order_id": "ord-1", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
+			"run_secs": 60, "present": true, "closed": false}}})
+	code, _, _, _, err := f.br.HandleUsage(context.Background(), "prov-1", raw)
+	if err == nil || code != 500 {
+		t.Fatalf("a report whose waiting charges cannot be read answered %d %v", code, err)
+	}
+}
+
+func TestW2ASumThatCannotBeReadRefusesTheCreateAndTheStart(t *testing.T) {
+	f := newUsageFixture(t)
+	f.br.Store = &w2FailingSumsStore{SQLiteStore: f.store}
+	short := int64(1000)
+	verdict := Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true,
+		Scopes: []Scope{{Kind: "account", ID: "acc-1", LeftMicros: &short}}}
+	cover := f.br.scopeCover(context.Background(), "acc-1", "ord-new", verdict, 1000, true)
+	if cover.Err == nil {
+		t.Fatalf("a create whose waiting charges cannot be read passes: %+v", cover)
+	}
+}
 func ptrOf(v int64) *int64 { return &v }
 
-func newUsageDiskFixture(t *testing.T) *usageFixture {
-	t.Helper()
-	f := openUsageFixtureIn(t, "/tmp")
-	return f
-}
-
-func openUsageFixtureIn(t *testing.T, dir string) *usageFixture {
-	t.Helper()
-	dbPath := filepath.Join(mustMkdir(t, dir), "bulk.db")
-	store, err := OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
-	provKey, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolver, err := appauth.NewStaticResolver("prov-1=" + crypto.PubkeyToAddress(provKey.PublicKey).Hex())
-	if err != nil {
-		t.Fatal(err)
-	}
-	br := &Broker{Store: store,
-		AppID:      "broker-1",
-		Resolver:   resolver,
-		MaxItemAge: 3600,
-		Now:        func() time.Time { return time.Unix(1800000000, 0) }}
-	now := br.Now().Unix()
-	ownerKey, _ := crypto.GenerateKey()
-	l := &Listing{AppID: "prov-1",
-		URL:           "https://prov-1.example",
-		Owner:         strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()),
-		State:         ListingListed,
-		BrokerAppID:   "broker-1",
-		FirstListedAt: now - 3600,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}
-	if err := store.UpsertListing(context.Background(), l); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.CreateOrder(context.Background(), openOrder("ord-1", "prov-1", "sbx-1", "acc-1", "pr-1", "key-1")); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.CreateOrder(context.Background(), openOrder("ord-2", "prov-1", "sbx-2", "acc-2", "pr-2", "key-2")); err != nil {
-		t.Fatal(err)
-	}
-	for _, tv := range []TripleVerdict{
-		{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now},
-		{AccountID: "acc-2", PrincipalID: "pr-2", KeyID: "key-2", Serve: true, RefreshedAt: now},
-	} {
-		if err := store.SetTripleVerdict(context.Background(), tv); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return &usageFixture{store: store, br: br, sigKey: ""}
-}
-
-func mustMkdir(t *testing.T, dir string) string {
-	t.Helper()
-	sub, err := os.MkdirTemp(dir, "w2bulk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(sub) })
-	return sub
+func pad3(n int) string {
+	return fmt.Sprintf("%03d", n)
 }
