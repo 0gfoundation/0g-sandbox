@@ -46,7 +46,7 @@ A required setting that is missing stops the start with a message that names it.
 
 The broker asks the account service five things over HTTPS: which account, principal and key stand behind a wallet; a fresh verdict for the three of a start; whether a usage report was taken; the feed of changes; and whether an account's data may be reclaimed. Every call is signed by the broker's app signer and tried once, so the caller decides what to do when it fails.
 
-The broker registers itself at its start with its app id, and again when a call is answered as if nobody knew it. It listens at once. Until the registration is answered, and whenever the service cannot be reached, requests that need it are answered as during an outage, 503 `account_unavailable`, and sandboxes that run go on for as long as `ACCOUNT_STALE_SECS` allows.
+The broker registers itself at its start with its app id, and again when a call is answered as if nobody knew it. It listens at once. Until the registration is answered, and whenever the service cannot be reached, requests that need it are answered as during an outage, 503 `account_unavailable`, and sandboxes that run go on for as long as `ACCOUNT_STALE_SECS` allows. The log says why it is not registered yet (`not registered with the account service yet`), once for each reason and then every ten minutes.
 
 Two alerts belong here, each at most once an hour:
 

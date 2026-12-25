@@ -452,6 +452,7 @@ var (
 	listingRefreshEvery    = 10 * time.Minute
 	listingRetryEvery      = time.Minute
 	registrationAlertEvery = time.Hour
+	registrationLogEvery   = 10 * time.Minute
 )
 
 func parseAccountSeconds(setting, raw string, min, max int64) (int64, error) {
@@ -467,7 +468,17 @@ func (a *brokerApp) keepRegistered(ctx context.Context, log *zap.Logger) {
 		return
 	}
 	c := a.httpAccounts
+	var waitsFor string
+	var saidAt time.Time
+	c.OnWaiting = func(err error, again time.Duration) {
+		if err.Error() == waitsFor && time.Since(saidAt) < registrationLogEvery {
+			return
+		}
+		waitsFor, saidAt = err.Error(), time.Now()
+		log.Warn("not registered with the account service yet", zap.Error(err), zap.Duration("again_in", again))
+	}
 	c.OnRegistered = func(product string, scopes []string) {
+		waitsFor = ""
 		log.Info("registered with the account service", zap.String("product", product),
 			zap.Strings("scopes", scopes))
 	}
