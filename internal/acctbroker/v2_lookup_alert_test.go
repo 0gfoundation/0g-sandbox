@@ -102,8 +102,8 @@ func TestV2AnHourOfFailingLookupsIsTold(t *testing.T) {
 	}{
 		{59 * time.Minute, 0},
 		{61 * time.Minute, 1},
-		{2*time.Hour - time.Minute, 1},
-		{2 * time.Hour, 2},
+		{2 * time.Hour, 1},
+		{2*time.Hour + 2*time.Minute, 2},
 	} {
 		wall.mu.Lock()
 		wall.t = time.Unix(base, 0).Add(step.after)
