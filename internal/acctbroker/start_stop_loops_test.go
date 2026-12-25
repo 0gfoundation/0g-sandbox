@@ -239,7 +239,7 @@ func TestR7bStartRefusesAKeyMarkedUnusable(t *testing.T) {
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	caller, addr := d11SecondKey(t, f, true)
-	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix()); err != nil {
+	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix(), 0); err != nil {
 		t.Fatal(err)
 	}
 	startPath := "/api/sandbox/" + orders[0].SandboxID + "/start"

@@ -1575,11 +1575,12 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer Trip
 		payer.PrincipalID, payer.KeyID, address, now, now, orderID); err != nil {
 		return nil, wrapUnique(err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at)
-		VALUES (?,?,?,?,?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at,cursor)
+		VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
-		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, refreshed_at=excluded.refreshed_at`,
-		payer.AccountID, payer.PrincipalID, payer.KeyID, boolInt(payer.Serve), payer.Reason, payer.PayerID, payer.RefreshedAt); err != nil {
+		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, refreshed_at=excluded.refreshed_at, cursor=excluded.cursor
+		WHERE NOT (excluded.cursor < triple_verdicts.cursor AND excluded.refreshed_at <= triple_verdicts.refreshed_at)`,
+		payer.AccountID, payer.PrincipalID, payer.KeyID, boolInt(payer.Serve), payer.Reason, payer.PayerID, payer.RefreshedAt, payer.Cursor); err != nil {
 		return nil, err
 	}
 	return before, tx.Commit()
@@ -2060,11 +2061,12 @@ func (s *SQLiteStore) AccountSpendSince(ctx context.Context, accountID, sinceDay
 }
 
 func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) error {
-	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at)
-		VALUES (?,?,?,?,?,?,?)
+	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at,cursor)
+		VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
-		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, refreshed_at=excluded.refreshed_at`,
-		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.PayerID, tv.RefreshedAt)
+		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, refreshed_at=excluded.refreshed_at, cursor=excluded.cursor
+		WHERE NOT (excluded.cursor < triple_verdicts.cursor AND excluded.refreshed_at <= triple_verdicts.refreshed_at)`,
+		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.PayerID, tv.RefreshedAt, tv.Cursor)
 	return err
 }
 
@@ -2272,12 +2274,12 @@ func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
 	return err
 }
 
-func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error {
-	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,refreshed_at)
-		VALUES (?,?,?)
-		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at
-		WHERE key_states.refreshed_at <= excluded.refreshed_at`,
-		keyID, boolInt(usable), readAt)
+func (s *SQLiteStore) SetKeyUsable(ctx context.Context, keyID string, usable bool, begunAt int64, cursor int64) error {
+	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,refreshed_at,cursor)
+		VALUES (?,?,?,?)
+		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, refreshed_at=excluded.refreshed_at, cursor=excluded.cursor
+		WHERE NOT (excluded.cursor < key_states.cursor AND excluded.refreshed_at <= key_states.refreshed_at)`,
+		keyID, boolInt(usable), begunAt, cursor)
 	return err
 }
 

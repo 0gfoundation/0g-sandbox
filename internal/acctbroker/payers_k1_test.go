@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
 
 type p1Client struct {
+	mu             sync.Mutex
 	lookups        []string
+	answered       []string
 	lookupFails    bool
 	lookupDeadline time.Time
 	verdictCalls   int
@@ -33,7 +36,10 @@ func (c *p1Client) LookupKey(ctx context.Context, address string) (Key, error) {
 }
 
 func (c *p1Client) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.verdictCalls++
+	c.answered = append(c.answered, accountID+"/"+principalID+"/"+keyID)
 	return c.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
@@ -167,7 +173,7 @@ func TestP1AWalletThatIsNowAnotherKeyMakesTheStoredKeyUnusable(t *testing.T) {
 func TestP1AFailingServiceLeavesTheStoredStateAsItWas(t *testing.T) {
 	f, c := p1Fixture(t)
 	p1Wallet(t, f, "ord-1", "0xwallet-a")
-	if err := f.store.SetKeyUsable(context.Background(), "key-1", true, 1700000000); err != nil {
+	if err := f.store.SetKeyUsable(context.Background(), "key-1", true, 1700000000, 0); err != nil {
 		t.Fatal(err)
 	}
 	c.lookupFails = true

@@ -554,7 +554,7 @@ func TestR5AppliedFeedEventsAreNotAppliedAgainNextPoll(t *testing.T) {
 		AccountEvent{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Type: "verdict"},
 		AccountEvent{KeyID: "key-fail", Type: "key"},
 	)
-	if err := f.store.SetKeyUsable(context.Background(), "key-fail", false, 0); err != nil {
+	if err := f.store.SetKeyUsable(context.Background(), "key-fail", false, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	client.keyFails.Store(true)

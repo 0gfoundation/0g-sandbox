@@ -576,10 +576,13 @@ func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		if reads.Add(1) == 1 {
 			<-releaseOld
-			return oldKey, nil
+			k := oldKey
+			k.Cursor = 4
+			return k, nil
 		}
 		k := oldKey
 		k.Suspended = true
+		k.Cursor = 5
 		return k, nil
 	}
 	oldDone := make(chan error, 1)

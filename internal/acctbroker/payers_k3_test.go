@@ -23,6 +23,7 @@ func p3TripleRow(t *testing.T, f *usageFixture) TripleVerdict {
 	if err := rows.Scan(&serve, &tv.Reason, &tv.RefreshedAt, &tv.Cursor); err != nil {
 		t.Fatal(err)
 	}
+	tv.AccountID, tv.PrincipalID, tv.KeyID = "acc-1", "pr-1", "key-1"
 	tv.Serve = serve != 0
 	return tv
 }
@@ -169,11 +170,11 @@ func (c *k3HeldClient) LookupKey(ctx context.Context, address string) (Key, erro
 			return Key{}, ctx.Err()
 		}
 		v := Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, Cursor: 1}
-		return Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
+		return Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Cursor: 1,
 			Products: []string{"sandbox"}, Verdict: &v}, nil
 	}
 	v := Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: false, Reason: "no_funds", Cursor: 2}
-	return Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
+	return Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Cursor: 2,
 		Products: []string{"sandbox"}, Verdict: &v}, nil
 }
 
