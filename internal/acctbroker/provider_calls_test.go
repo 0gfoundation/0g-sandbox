@@ -76,7 +76,9 @@ func TestPinnedGatewayRefusesHTTPTarget(t *testing.T) {
 	defer srv.Close()
 	key, _ := crypto.GenerateKey()
 	gw := NewGateway(key, "broker-1", true)
-	gw.SetPinSource(func(ctx context.Context, appID, method, pathAndQuery string) ([]string, error) { return []string{"00"}, nil })
+	gw.SetPinSource(func(ctx context.Context, appID, method, pathAndQuery string) ([]string, error) {
+		return []string{"00"}, nil
+	})
 	l := &Listing{AppID: "prov-1",
 		URL: srv.URL}
 	if _, _, err := gw.Forward(context.Background(), l, http.MethodGet, "/api/sandbox", nil, nil); err == nil {
@@ -90,7 +92,9 @@ func TestPinnedGatewayRefusesPrivateTarget(t *testing.T) {
 	key, _ := crypto.GenerateKey()
 	goodPin := pinOf(t, tlsSrv.Certificate())
 	gw := NewGateway(key, "broker-1", true)
-	gw.SetPinSource(func(ctx context.Context, appID, method, pathAndQuery string) ([]string, error) { return []string{goodPin}, nil })
+	gw.SetPinSource(func(ctx context.Context, appID, method, pathAndQuery string) ([]string, error) {
+		return []string{goodPin}, nil
+	})
 	literal := &Listing{AppID: "prov-1",
 		URL: tlsSrv.URL}
 	_, _, err := gw.Forward(context.Background(), literal, http.MethodGet, "/api/sandbox", nil, nil)

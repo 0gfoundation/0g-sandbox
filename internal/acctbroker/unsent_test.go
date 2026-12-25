@@ -22,7 +22,9 @@ func TestEveryFailureBeforeARequestLeavesTheBrokerIsUnsent(t *testing.T) {
 	}{
 		{"a url that is not https", "http://p.example", "POST", good},
 		{"no pin source", "https://p.example", "POST", nil},
-		{"the identity lookup failed", "https://p.example", "POST", func(context.Context, string, string, string) ([]string, error) { return nil, errors.New("scan is down") }},
+		{"the identity lookup failed", "https://p.example", "POST", func(context.Context, string, string, string) ([]string, error) {
+			return nil, errors.New("scan is down")
+		}},
 		{"the identity lookup timed out", "https://p.example", "POST", func(context.Context, string, string, string) ([]string, error) { return nil, errLookupTimedOut }},
 		{"no pins", "https://p.example", "POST", func(context.Context, string, string, string) ([]string, error) { return nil, nil }},
 		{"a pin that is not a hash", "https://p.example", "POST", good},

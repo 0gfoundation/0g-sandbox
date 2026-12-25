@@ -65,7 +65,7 @@ func TestTeeResolverForgetsItsLastWordWhenTheAppIsANo(t *testing.T) {
 func TestWhoeverFindsANotVerifiedWordForgetsTheIdentity(t *testing.T) {
 	notVerified := fmt.Errorf("%w: the word about the app", ErrAppNotVerified)
 	rows := []struct {
-		name   string
+		name    string
 		arrange func(f *knownOutage)
 		trigger func(f *knownOutage)
 	}{
