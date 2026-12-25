@@ -57,6 +57,7 @@ type Client struct {
 	maxAnswer int64
 
 	OnRegistered func(product string, scopes []string)
+	OnWaiting    func(err error, again time.Duration)
 	rereg        chan struct{}
 	generation   atomic.Uint64
 }

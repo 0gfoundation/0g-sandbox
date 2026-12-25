@@ -33,17 +33,20 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 
 func (c *Client) KeepRegistered(ctx context.Context, alert func(status int, code, message string)) {
 	for ctx.Err() == nil {
-		wait, ok := c.registerOnce(ctx, alert)
+		wait, err := c.registerOnce(ctx, alert)
 		now := time.Now()
 		if ctx.Err() != nil {
 			return
 		}
-		if ok {
+		if err == nil {
 			c.wantReregistration()
 			if !c.awaitReregistration(ctx, now.Add(ReregisterEvery)) {
 				return
 			}
 			continue
+		}
+		if c.OnWaiting != nil {
+			c.OnWaiting(err, wait)
 		}
 		if !sleepCtx(ctx, wait) {
 			return
@@ -71,7 +74,7 @@ func (c *Client) awaitReregistration(ctx context.Context, eligible time.Time) bo
 }
 
 func (c *Client) registerOnce(ctx context.Context, alert func(status int, code, message string)) (
-	time.Duration, bool) {
+	time.Duration, error) {
 	body := struct {
 		AppID string `json:"app_id"`
 	}{AppID: c.appID}
@@ -87,26 +90,26 @@ func (c *Client) registerOnce(ctx context.Context, alert func(status int, code, 
 	err := c.call(limited, http.MethodPost, "/v1/apps:register", nil, body, &a)
 	if err != nil {
 		if ctx.Err() != nil {
-			return 0, false
+			return 0, err
 		}
 		var se *statusError
 		switch {
 		case errors.As(err, &se):
 			if se.Status >= 500 || se.Status == http.StatusTooManyRequests ||
 				se.Status == http.StatusForbidden && se.Code == "not_attested" {
-				return RegisterRetrySoon, false
+				return RegisterRetrySoon, err
 			}
 			if alert != nil {
 				alert(se.Status, se.Code, se.Message)
 			}
-			return RegisterRetryLate, false
+			return RegisterRetryLate, err
 		case errors.Is(err, ErrMalformedAnswer):
 			if alert != nil {
 				alert(200, "", "what answers at ACCOUNT_URL is not the account service")
 			}
-			return RegisterRetryLate, false
+			return RegisterRetryLate, err
 		}
-		return RegisterRetrySoon, false
+		return RegisterRetrySoon, err
 	}
 	own := strings.ToLower(crypto.PubkeyToAddress(c.key.PublicKey).Hex())
 	hasLookup, hasUsage := false, false
@@ -118,26 +121,24 @@ func (c *Client) registerOnce(ctx context.Context, alert func(status int, code, 
 			hasUsage = true
 		}
 	}
+	wrong := ""
 	switch {
 	case !strings.EqualFold(strings.TrimPrefix(a.AppSigner, "0x"), strings.TrimPrefix(own, "0x")):
-		if alert != nil {
-			alert(200, "", "the account service's answer names another app signer")
-		}
-		return RegisterRetryLate, false
+		wrong = "the account service's answer names another app signer"
 	case !hasLookup:
-		if alert != nil {
-			alert(200, "", "the account service's answer lacks the lookup scope")
-		}
-		return RegisterRetryLate, false
+		wrong = "the account service's answer lacks the lookup scope"
 	case !hasUsage:
+		wrong = "the account service's answer lacks the usage scope"
+	}
+	if wrong != "" {
 		if alert != nil {
-			alert(200, "", "the account service's answer lacks the usage scope")
+			alert(200, "", wrong)
 		}
-		return RegisterRetryLate, false
+		return RegisterRetryLate, errors.New(wrong)
 	}
 	c.generation.Add(1)
 	if c.OnRegistered != nil {
 		c.OnRegistered(a.Product, a.Scopes)
 	}
-	return 0, true
+	return 0, nil
 }

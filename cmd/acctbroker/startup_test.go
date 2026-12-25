@@ -752,3 +752,51 @@ func refusedRegistrationServer(t *testing.T) (string, *int64) {
 	t.Cleanup(srv.Close)
 	return srv.URL, &attempts
 }
+
+func TestWhyTheBrokerIsNotRegisteredYetIsInTheLogOnce(t *testing.T) {
+	oldSoon := accounthttp.RegisterRetrySoon
+	accounthttp.RegisterRetrySoon = time.Millisecond
+	t.Cleanup(func() { accounthttp.RegisterRetrySoon = oldSoon })
+	env := mockEnv(t)
+	var asked atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked.Add(1) <= 20 {
+			w.WriteHeader(403)
+			w.Write([]byte(`{"error":{"code":"not_attested","message":"the scan has not seen it"}}`))
+			return
+		}
+		w.WriteHeader(503)
+		w.Write([]byte(`{"error":{"code":"tappscan_unavailable","message":"no scan"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	env["ACCOUNT_URL"] = srv.URL
+	app, err := startupBroker(context.Background(), zap.NewNop(), withEnv(t, env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.CloseStores() })
+	core, logs := observer.New(zap.InfoLevel)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		app.keepRegistered(ctx, zap.New(core))
+		close(done)
+	}()
+	for begun := time.Now(); asked.Load() < 40 && time.Since(begun) < 10*time.Second; {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	var said []string
+	for _, l := range logs.FilterMessage("not registered with the account service yet").All() {
+		said = append(said, fmt.Sprint(l.ContextMap()["error"]))
+	}
+	if len(said) != 2 || !strings.Contains(said[0], "not_attested") || !strings.Contains(said[1], "tappscan_unavailable") {
+		t.Fatalf("after %d tries the log says %q, want each reason once", asked.Load(), said)
+	}
+	for _, l := range said {
+		if strings.Contains(l, strings.TrimPrefix(srv.URL, "http://")) {
+			t.Fatalf("the log names the address: %s", l)
+		}
+	}
+}
