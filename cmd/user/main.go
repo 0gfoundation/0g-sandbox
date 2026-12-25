@@ -689,6 +689,9 @@ func runAccount(args []string) {
 	var answer struct {
 		AccountID   string `json:"account_id"`
 		PrincipalID string `json:"principal_id"`
+		KeyAddress  string `json:"key_address"`
+		Sponsored   bool   `json:"sponsored"`
+		ResetsAt    int64  `json:"resets_at"`
 		Serve       bool   `json:"serve"`
 		Reason      string `json:"reason"`
 		Left        *int64 `json:"left_micros"`
@@ -705,7 +708,7 @@ func runAccount(args []string) {
 	if err := json.Unmarshal(respBody, &answer); err != nil {
 		fatalf("the broker's answer cannot be read: %v", err)
 	}
-	left := "unknown"
+	left := "no limit set"
 	if answer.Left != nil {
 		left = "$" + microsToDollars(*answer.Left)
 	}
@@ -716,11 +719,24 @@ func runAccount(args []string) {
 		} else {
 			fmt.Printf("May run sandboxes: no (%s)\n", answer.Reason)
 		}
-		fmt.Printf("Left: %s\n", left)
+		if !answer.Sponsored {
+			fmt.Printf("Left: %s\n", left)
+		}
 		return
 	}
 	fmt.Printf("Account %s, principal %s\n", answer.AccountID, answer.PrincipalID)
-	fmt.Printf("Left: %s\n", left)
+	if answer.KeyAddress != "" {
+		fmt.Printf("Wallet: %s\n", answer.KeyAddress)
+	}
+	if answer.Sponsored {
+		fmt.Println("Paid by: another 0G account")
+	}
+	if answer.ResetsAt != 0 {
+		fmt.Printf("Goes on by itself: %s\n", time.Unix(answer.ResetsAt, 0).Local().Format("2006-01-02 15:04"))
+	}
+	if !answer.Sponsored {
+		fmt.Printf("Left: %s\n", left)
+	}
 	fmt.Printf("Running: $%s per hour\n", microsToDollars(answer.Running))
 	fmt.Printf("Spent today: $%s\n", microsToDollars(answer.Spent.TodayMicros))
 	fmt.Printf("Spent this month: $%s\n", microsToDollars(answer.Spent.MonthMicros))
