@@ -398,6 +398,22 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	)`,
+	`CREATE TABLE IF NOT EXISTS last_keys (
+		address TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL,
+		principal_id TEXT NOT NULL,
+		key_id TEXT NOT NULL,
+		role TEXT NOT NULL DEFAULT '',
+		usable INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL,
+		asked_at INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS app_identities (
+		app_id TEXT PRIMARY KEY,
+		signer TEXT NOT NULL,
+		tls_pins TEXT NOT NULL,
+		verified_at INTEGER NOT NULL
+	)`,
 	`CREATE TABLE IF NOT EXISTS listing_nonces (
 		nonce TEXT PRIMARY KEY,
 		expires_at INTEGER NOT NULL

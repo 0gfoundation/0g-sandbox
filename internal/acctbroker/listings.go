@@ -35,7 +35,7 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 		call = b.startResolveLookupLocked(appID)
 	}
 	b.resolverMu.Unlock()
-	return b.waitResolveCall(appID, call)
+	return b.waitResolveCall(appID, call, resolveWaitLimit)
 }
 
 // resolveAnew looks an app up again although the last answer still holds.
@@ -46,7 +46,7 @@ func (b *Broker) resolveAnew(appID string) (*resolvedApp, error) {
 		call = b.startResolveLookupLocked(appID)
 	}
 	b.resolverMu.Unlock()
-	return b.waitResolveCall(appID, call)
+	return b.waitResolveCall(appID, call, resolveWaitLimit)
 }
 
 func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
@@ -72,20 +72,40 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 			}
 		}
 		b.resolverMu.Lock()
+		withdrawn := call.void
+		if withdrawn && err == nil {
+			err = fmt.Errorf("%w: the app was withdrawn while it was looked up", ErrAppNotVerified)
+		}
+		var due bool
 		if err == nil {
 			b.resolverCache[appID] = entry
+			due = b.takeIdentity(appID, entry, b.Now())
+		} else if notVerifiedWord(err) {
+			delete(b.resolverCache, appID)
 		}
 		delete(b.resolverCalls, appID)
 		call.err = err
 		call.resolved = entry
 		b.resolverMu.Unlock()
 		close(call.done)
+		if err != nil {
+			if notVerifiedWord(err) && !withdrawn {
+				b.forgetAppIdentity(appID)
+			} else if !notVerifiedWord(err) {
+				b.identityBook().markFailed(appID, err, b.Now())
+			}
+		} else {
+			b.endServe(appID, b.Now())
+			if due {
+				b.flushIdentityRow(appID)
+			}
+		}
 	}()
 	return call
 }
 
-func (b *Broker) waitResolveCall(appID string, call *resolveCall) (*resolvedApp, error) {
-	timer := time.NewTimer(resolveWaitLimit)
+func (b *Broker) waitResolveCall(appID string, call *resolveCall, limit time.Duration) (*resolvedApp, error) {
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-call.done:
@@ -132,6 +152,9 @@ func (b *Broker) ownerOf(ctx context.Context, appID string, maxAge time.Duration
 	defer done()
 	owner, err := b.OwnerReader.AppOwner(ctx, appID)
 	if err != nil {
+		if notVerifiedWord(err) {
+			b.forgetAppIdentity(appID)
+		}
 		return common.Address{}, err
 	}
 	b.ownerMu.Lock()

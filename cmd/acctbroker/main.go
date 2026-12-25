@@ -323,6 +323,15 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 			return nil, err
 		}
 	}
+	var identityMaxAgeSecs int64
+	if raw := envOrFunc(getenv, "IDENTITY_MAX_AGE_SECS", ""); raw != "" {
+		identityMaxAgeSecs, err = parseAccountSeconds("IDENTITY_MAX_AGE_SECS", raw, 0, 604800)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		identityMaxAgeSecs = acctbroker.IdentityMaxAgeSecsDefault
+	}
 
 	alerter := alert.NewWebhook(envOrFunc(getenv, "ALERT_WEBHOOK_URL", ""), appID, nil, dedupWindow(), log)
 	loopAlerter = alerter
@@ -364,6 +373,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	if accountStaleSecs > 0 {
 		broker.AccountStaleSecs = accountStaleSecs
 	}
+	broker.IdentityMaxAgeSecs = identityMaxAgeSecs
 	broker.Approved = approved
 	broker.CodeReader = codeReader
 	broker.CodeUnchecked = mockTee
@@ -378,7 +388,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		broker.SetInsecureListings(true)
 	}
 	gateway := acctbroker.NewGateway(key, appID, !mockTee)
-	gateway.SetPinSource(broker.PinsFor)
+	gateway.SetPinSource(broker.PinsForRoute)
 	broker.SetGateway(gateway)
 	if err = broker.RejudgeStoredCode(ctx); err != nil {
 		return nil, err

@@ -66,14 +66,14 @@ func (s *n5CountingStore) SetKeyState(ctx context.Context, k KeyState) error {
 
 func TestN5ARequestThatOnlyLooksStoresTheExtendedKey(t *testing.T) {
 	f, clock, month := n5Fixture(t)
-	if key, _, err := f.br.readKeyUsability(context.Background(), f.addr); err != nil || !keyUsableNow(key, clock.at.Load()) {
+	if key, _, err := f.br.readKeyUsability(context.Background(), f.addr, true); err != nil || !keyUsableNow(key, clock.at.Load()) {
 		t.Fatalf("the extended key was not usable: %+v %v", key, err)
 	}
 	n5AssertStoredEnd(t, f, month)
 	s := &n5CountingStore{Store: f.br.Store}
 	f.br.Store = s
 	for range 100 {
-		if _, _, err := f.br.readKeyUsability(context.Background(), f.addr); err != nil {
+		if _, _, err := f.br.readKeyUsability(context.Background(), f.addr, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,7 +139,7 @@ func TestN5AMarkedKeyIsReadAgainByARequestThatFindsItWell(t *testing.T) {
 	}
 	s := &n5CountingStore{Store: f.br.Store}
 	f.br.Store = s
-	if _, _, err := f.br.readKeyUsability(context.Background(), f.addr); err != nil {
+	if _, _, err := f.br.readKeyUsability(context.Background(), f.addr, true); err != nil {
 		t.Fatal(err)
 	}
 	if writes := s.setKeyState.Load(); writes != 1 {
@@ -160,7 +160,7 @@ func TestN5AStoredKeyThatStillMatchesWritesNothing(t *testing.T) {
 	}
 	s := &n5CountingStore{Store: f.br.Store}
 	f.br.Store = s
-	if _, _, err := f.br.readKeyUsability(context.Background(), f.addr); err != nil {
+	if _, _, err := f.br.readKeyUsability(context.Background(), f.addr, true); err != nil {
 		t.Fatal(err)
 	}
 	if writes := s.setKeyState.Load(); writes != 0 {

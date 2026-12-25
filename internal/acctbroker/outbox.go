@@ -59,6 +59,7 @@ func (b *Broker) readPayer(ctx context.Context, p payer) error {
 	defer cancel()
 	key, err := b.Accounts.LookupKey(lookup, p.address)
 	if errors.Is(err, ErrKeyUnknown) {
+		b.forgetLastKey(p.address)
 		return b.Store.SetKeyState(ctx, KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix()})
 	}
 	if err != nil {
@@ -67,6 +68,7 @@ func (b *Broker) readPayer(ctx context.Context, p payer) error {
 	if key.KeyID != p.key || key.AccountID != p.account || key.PrincipalID != p.principal {
 		return b.Store.SetKeyState(ctx, KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix(), Cursor: key.Cursor})
 	}
+	b.keepLastKey(p.address, key, begun)
 	if err := b.Store.SetKeyState(ctx, b.stateOf(key, begun)); err != nil {
 		return fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
 	}
@@ -99,14 +101,18 @@ func (b *Broker) verdictOf(ctx context.Context, key Key) (Verdict, error) {
 
 var errKeyMarkUnwritten = errors.New("acctbroker: the key mark could not be stored")
 
-func (b *Broker) readKeyUsability(ctx context.Context, address string) (key Key, begun int64, err error) {
+func (b *Broker) readKeyUsability(ctx context.Context, address string, mayGoByStored bool) (key Key, begun int64, err error) {
 	begun = b.Now().Unix()
-	lookup, cancel := context.WithTimeout(ctx, keyLookupLimit)
+	lookup, cancel := context.WithTimeout(ctx, b.keyLookupLimitFor(address, mayGoByStored))
 	defer cancel()
 	key, err = b.Accounts.LookupKey(lookup, address)
 	if err != nil {
+		if errors.Is(err, ErrKeyUnknown) {
+			b.forgetLastKey(address)
+		}
 		return key, begun, err
 	}
+	b.keepLastKey(address, key, begun)
 	state := b.stateOf(key, begun)
 	stored, ok, err := b.Store.StoredKeyState(ctx, key.KeyID)
 	if err != nil {
@@ -467,6 +473,9 @@ func (b *Broker) CleanOldRows(ctx context.Context) error {
 	}
 	if age := b.MaxItemAge; age > 0 {
 		days = max(days, int((age+86399)/86400)+1)
+	}
+	if err := b.dropStaleLastKeys(ctx); err != nil {
+		return err
 	}
 	_, err := b.Store.CleanOldRows(ctx, days, b.Now().Unix())
 	return err

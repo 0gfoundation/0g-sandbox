@@ -273,16 +273,25 @@ func TestM15AnAccountsMinutesComeInTheirOrder(t *testing.T) {
 	}
 }
 
-func TestR4VerdictSixteenMinutesOldStopsWithAccountUnreachable(t *testing.T) {
+func TestR4VerdictADayOldStopsWithAccountUnreachable(t *testing.T) {
 	f, now := r4P3Fixture(t)
 	f.br.Accounts.(*stubAccount).failFor.Store(1)
-	seed := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now - 16*60}
+	seed := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now - 86400 - 60}
 	if err := f.store.SetTripleVerdict(context.Background(), seed); err != nil {
 		t.Fatal(err)
 	}
 	a := r4P3Report(t, f.br, now-60)
 	if a.Verdict != "stop" || a.Reason != "account_unreachable" {
-		t.Fatalf("16-minute-old cached verdict answered %s %q, want stop account_unreachable", a.Verdict, a.Reason)
+		t.Fatalf("a day old cached verdict answered %s %q, want stop account_unreachable", a.Verdict, a.Reason)
+	}
+	if still := (TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now - 86400 + 60}); still.Serve {
+		if err := f.store.SetTripleVerdict(context.Background(), still); err != nil {
+			t.Fatal(err)
+		}
+		fresh := r4P3Report(t, f.br, now-60)
+		if fresh.Verdict != "continue" {
+			t.Fatalf("23 h 59 min old cached verdict answered %s %q, want continue", fresh.Verdict, fresh.Reason)
+		}
 	}
 }
 
