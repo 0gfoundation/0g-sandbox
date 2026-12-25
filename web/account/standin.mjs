@@ -18,7 +18,7 @@ function fixtures() {
 // The broker names every rule, also those that left nobody out.
 const leftOut = (n) => ({ not_listed: 0, sealed: 0, sealed_only: 0, regions: 0, providers: 0, max_rate: 0, snapshot: 0, max_hourly: 0, ...n });
 
-export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'closed', 'refused', 'unanswered', 'silent', 'hostile'];
+export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'closed', 'refused', 'unanswered', 'silent', 'hostile', 'sponsored', 'resets'];
 export const WALLETS = ['user', 'admin', 'none', 'refuses', 'locked'];
 const keyOf = (who) => ethers.id(`stand-in ${who}`);
 export const addressOf = (who) => new ethers.Wallet(keyOf(who)).address.toLowerCase();
@@ -91,6 +91,17 @@ export function standin() {
   function world(scene) {
     if (scene === 'empty') return { ...state, listings: [], sandboxes: [], admin: { ...state.admin, providers: [] }, account: { ...state.account, open_orders: 0, running_hourly_micros: 0, left_micros: null, spent: { today_micros: 0, month_micros: 0 } } };
     if (scene === 'closed') return { ...state, account: { ...state.account, serve: false, reason: 'closed' } };
+    if (scene === 'sponsored') return {
+      ...state,
+      account: { ...state.account, key_address: addressOf('user'), sponsored: true, left_micros: null, resets_at: 0 },
+      sandboxes: state.sandboxes.map((s, i) => (i === 0 ? { ...s, state: 'stopped', stop_reason: 'sponsor_cap' } : s)),
+    };
+    if (scene === 'resets') {
+      const tomorrow = new Date();
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+      tomorrow.setUTCHours(0, 0, 0, 0);
+      return { ...state, account: { ...state.account, serve: false, reason: 'key_budget', resets_at: Math.floor(tomorrow.getTime() / 1000), key_address: addressOf('user') } };
+    }
     if (scene === 'many') return { ...state, listings: manyListings(state.listings[0]), sandboxes: Array.from({ length: 300 }, (_, i) => ({ ...state.sandboxes[i % state.sandboxes.length], id: `many-${i + 1}`, name: `job-${i + 1}` })) };
     if (scene === 'hostile') {
       const h = state.hostile;
@@ -191,6 +202,7 @@ export function standin() {
 
   function create(w, scene, body) {
     if (scene === 'closed') return [403, { error: 'verdict', reason: 'closed' }];
+    if (scene === 'sponsored') return [403, { error: 'insufficient_balance', needed_micros: 10000 }];
     if (scene === 'broke') return [403, { error: 'insufficient_balance', needed_micros: 13810, left_micros: 4200 }];
     if (scene === 'unanswered') return [504, { error: 'create_unanswered', provider_app_id: w.listings[0].app_id }];
     if (scene === 'refused') return [409, { error: 'no_provider', excluded: leftOut({ max_hourly: 2, sealed: 1 }) }];
