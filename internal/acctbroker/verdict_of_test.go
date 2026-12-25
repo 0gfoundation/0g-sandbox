@@ -27,6 +27,22 @@ func TestP1ALookupBringsTheVerdictACreateNeeds(t *testing.T) {
 	}
 }
 
+func TestAStopThatCameWithTheLookupIsNotAskedForAgain(t *testing.T) {
+	f := newUserFixture(t)
+	f.addListings()
+	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
+	p1KeyWithVerdict(f)
+	f.accounts.keys[f.addr].Verdict.Serve = false
+	f.accounts.keys[f.addr].Verdict.Reason = "no_funds"
+	code, body := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, nil), nil)
+	if code != http.StatusForbidden {
+		t.Fatalf("create: %d %s, want 403", code, body)
+	}
+	if verdicts := f.accounts.verdictCalls.Load(); verdicts != 0 {
+		t.Fatalf("a refused create cost %d verdict calls, want 0", verdicts)
+	}
+}
+
 func TestP1BLookupBringsTheVerdictAnAccountViewNeeds(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()

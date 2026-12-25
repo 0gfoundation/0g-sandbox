@@ -128,6 +128,13 @@ func TestP3StartOrderGuardsItsVerdictAgainstALateAnswer(t *testing.T) {
 	if got := p3TripleRow(t, f); got.Serve || got.Reason != "stop" {
 		t.Fatalf("a start whose call began later did not replace the verdict: %+v", got)
 	}
+	payer.Serve, payer.Reason, payer.RefreshedAt, payer.Cursor = true, "", 998, 6
+	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0, payer.RefreshedAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := p3TripleRow(t, f); !got.Serve || got.Cursor != 6 {
+		t.Fatalf("a start whose answer had seen more did not replace the verdict: %+v", got)
+	}
 }
 
 func TestP3ReportVerdictsTakeTheTimeTheReportWasSent(t *testing.T) {

@@ -170,3 +170,33 @@ func TestTheSameEventsAgainAndAgainDoNotSpin(t *testing.T) {
 		t.Fatalf("the feed was asked %d times in 300 ms", got)
 	}
 }
+
+type breakingStore struct {
+	Store
+	broken bool
+}
+
+func (s *breakingStore) OpenOrderPayers(ctx context.Context, before int64) ([]payer, error) {
+	if s.broken {
+		panic("the store broke")
+	}
+	return s.Store.OpenOrderPayers(ctx, before)
+}
+
+func TestAPanicWhileThePayersAreReadIsAnError(t *testing.T) {
+	f, _ := k5Fixture(t, func(context.Context, string) ([]AccountEvent, string, error) {
+		return []AccountEvent{k5Event}, "9", nil
+	})
+	store := &breakingStore{Store: f.br.Store, broken: true}
+	f.br.Store = store
+	if err := f.br.PollFeed(context.Background()); err == nil {
+		t.Fatal("a panic of the turn was not told")
+	}
+	if at := feedPlace(t, f.store); at != "" {
+		t.Fatalf("the place moved to %q although nobody was read", at)
+	}
+	store.broken = false
+	if err := f.br.PollFeed(context.Background()); err != nil || feedPlace(t, f.store) != "9" {
+		t.Fatalf("the next turn: %v, place %q", err, feedPlace(t, f.store))
+	}
+}
