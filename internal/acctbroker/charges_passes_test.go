@@ -83,7 +83,7 @@ func TestL1EChargesWaitingAlertAtMostOnceAnHour(t *testing.T) {
 	if err := br.DrainOutbox(context.Background(), 100); err == nil {
 		t.Fatal("the drain should surface the injected failure")
 	}
-	logLines := logs.FilterMessage("usage minutes wait for the account service past half their lifetime").All()
+	logLines := logs.FilterMessage("usage minutes have waited for the account service for more than a quarter of an hour").All()
 	if len(logLines) != 1 {
 		t.Fatalf("the waiting charges were logged %d times, want 1", len(logLines))
 	}

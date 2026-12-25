@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -197,12 +198,12 @@ func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verd
 
 const KindAccountChargesWaiting alert.Kind = "account_charges_waiting"
 
-var chargesWaitingAlertEvery = time.Hour
+var (
+	chargesWaitQuietly       = 15 * time.Minute
+	chargesWaitingAlertEvery = time.Hour
+)
 
 func (b *Broker) alertChargesWaiting(ctx context.Context) {
-	if b.MaxItemAge <= 0 {
-		return
-	}
 	// The pass may be over because the account service hangs, and that is when somebody has to hear of it.
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainWriteTimeout)
 	defer cancel()
@@ -211,7 +212,7 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 		zap.L().Warn("could not read the waiting charges", zap.Error(err))
 		return
 	}
-	if waiting.Minutes == 0 || waiting.Oldest > b.Now().Unix()-b.MaxItemAge/2 {
+	if waiting.Minutes == 0 || b.Now().Sub(time.Unix(waiting.Oldest, 0)) <= chargesWaitQuietly {
 		return
 	}
 	now := b.Now()
@@ -224,11 +225,11 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 	if !due {
 		return
 	}
-	zap.L().Error("usage minutes wait for the account service past half their lifetime",
+	zap.L().Error("usage minutes have waited for the account service for more than a quarter of an hour",
 		zap.Int64("accounts", waiting.Accounts), zap.Int64("minutes", waiting.Minutes),
 		zap.Int64("oldest_minute", waiting.Oldest))
 	b.alertNow(KindAccountChargesWaiting,
-		"usage minutes are older than half of the item age and still waiting for the account service",
+		"usage minutes have waited for the account service for more than a quarter of an hour",
 		map[string]any{"accounts": waiting.Accounts, "minutes": waiting.Minutes, "oldest_minute": waiting.Oldest})
 }
 
@@ -450,6 +451,7 @@ func (b *Broker) alertItemsWaiting(account, eventID, reason string) {
 	last, seen := b.waitingAlerts[reason]
 	due := !seen || now.Sub(last) >= itemsWaitingAlertEvery
 	if due {
+		maps.DeleteFunc(b.waitingAlerts, func(_ string, at time.Time) bool { return now.Sub(at) >= itemsWaitingAlertEvery })
 		b.waitingAlerts[reason] = now
 	}
 	b.waitingAlertsMu.Unlock()
@@ -470,6 +472,7 @@ func (b *Broker) alertHeldOnce(account string) {
 	last, seen := b.heldAlerts[account]
 	due := !seen || now-last >= int64(heldAlertEveryAccount/time.Second)
 	if due {
+		maps.DeleteFunc(b.heldAlerts, func(_ string, at int64) bool { return now-at >= int64(heldAlertEveryAccount/time.Second) })
 		b.heldAlerts[account] = now
 	}
 	b.heldAlertsMu.Unlock()
