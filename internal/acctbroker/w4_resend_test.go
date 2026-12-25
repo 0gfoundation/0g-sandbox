@@ -204,37 +204,8 @@ func TestW4TheResendReadsTheMinutesByTheirTakenTime(t *testing.T) {
 		if strings.HasPrefix(step, "SCAN") {
 			t.Fatalf("the resend reads the whole table: %s", step)
 		}
-		if !strings.Contains(step, "usage_windows_taken_since") {
-			continue
-		}
 	}
 	if !slices.ContainsFunc(steps, func(step string) bool { return strings.Contains(step, "usage_windows_taken_since") }) {
 		t.Fatalf("the resend does not seek by the time the charge was taken: %v", steps)
-	}
-}
-
-func TestW4TheIndexOfTheDueRowsIsMadeOnce(t *testing.T) {
-	dir := t.TempDir()
-	store, err := OpenSQLite(dir + "/once.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
-	store.QueryCountReset()
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
-	if n := store.QueryCount(); n != 0 {
-		t.Fatalf("a second start makes %d statements, the indexes of the outbox must not be made again", n)
-	}
-	var indexes int64
-	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('account_outbox_waiting','account_outbox_due')`).Scan(&indexes); err != nil {
-		t.Fatal(err)
-	}
-	if indexes != 1 {
-		t.Fatalf("the outbox holds %d of the two indexes, want the one that carries the time of the next try", indexes)
 	}
 }

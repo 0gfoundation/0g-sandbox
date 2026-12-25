@@ -421,10 +421,6 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	)`,
-	`CREATE TABLE IF NOT EXISTS listing_nonces (
-		nonce TEXT PRIMARY KEY,
-		expires_at INTEGER NOT NULL
-	)`,
 	`CREATE TABLE IF NOT EXISTS orders (
 		id TEXT PRIMARY KEY,
 		provider_app_id TEXT NOT NULL,
@@ -546,9 +542,7 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS usage_windows_minute ON usage_windows(provider_app_id, window_start)`,
 	`CREATE INDEX IF NOT EXISTS usage_windows_cleanable ON usage_windows(provider_app_id, window_start) WHERE item_closed=0`,
 	`CREATE INDEX IF NOT EXISTS usage_windows_item_closed ON usage_windows(provider_app_id, sandbox_id) WHERE item_closed=1`,
-	`CREATE INDEX IF NOT EXISTS usage_windows_resendable ON usage_windows(window_start)`,
 	`DROP INDEX IF EXISTS account_outbox_pending`,
-	`CREATE INDEX IF NOT EXISTS account_outbox_waiting ON account_outbox(account_id, window_start, seq) WHERE sent_at=0 AND never_resend=0`,
 	`CREATE INDEX IF NOT EXISTS orders_state ON orders(state, provider_app_id)`,
 	`CREATE INDEX IF NOT EXISTS provider_deletes_due ON provider_deletes(next_try_at) WHERE done=0 AND alerted=0`,
 	`CREATE TABLE IF NOT EXISTS usage_days (
@@ -608,6 +602,7 @@ var migrations = []string{
 	`ALTER TABLE key_states ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE key_states ADD COLUMN marked_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE account_outbox ADD COLUMN next_try_at INTEGER NOT NULL DEFAULT 0`,
+	`DROP INDEX IF EXISTS usage_windows_resendable`,
 	`DROP INDEX IF EXISTS account_outbox_waiting`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_due ON account_outbox(account_id, window_start, seq, next_try_at) WHERE sent_at=0 AND never_resend=0`,
 }
@@ -775,6 +770,8 @@ const waitingChargesGrouped = `SELECT o.account_id, o.principal_id, o.key_id,
 	WHERE o.sent_at=0 AND o.never_resend=0 AND o.resend=0
 	GROUP BY o.account_id, o.principal_id, o.key_id, COALESCE(NULLIF(t.payer_id,''), o.account_id)`
 
+const usageWindowsTakenIndex = `CREATE INDEX IF NOT EXISTS usage_windows_taken_since ON usage_windows(taken_at)`
+
 func (s *SQLiteStore) addTakenColumns() error {
 	present := map[string]bool{}
 	rows, err := s.db.Query(`SELECT name FROM pragma_table_info('usage_windows')`)
@@ -794,7 +791,8 @@ func (s *SQLiteStore) addTakenColumns() error {
 		return err
 	}
 	if present["taken_items"] {
-		return nil
+		_, err := s.db.Exec(usageWindowsTakenIndex)
+		return err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -804,6 +802,7 @@ func (s *SQLiteStore) addTakenColumns() error {
 	for _, m := range []string{
 		`ALTER TABLE usage_windows ADD COLUMN taken_items BLOB NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE usage_windows ADD COLUMN taken_at INTEGER NOT NULL DEFAULT 0`,
+		usageWindowsTakenIndex,
 	} {
 		if _, err := tx.Exec(m); err != nil {
 			return err
@@ -812,11 +811,7 @@ func (s *SQLiteStore) addTakenColumns() error {
 	if _, err := tx.Exec(`UPDATE usage_windows SET taken_at=window_start+60 WHERE charged=1`); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS usage_windows_taken_since ON usage_windows(taken_at)`)
-	return err
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) WaitingChargesByTriple(ctx context.Context) ([]WaitingCharge, error) {
@@ -2158,6 +2153,10 @@ func (s *SQLiteStore) resendPickRows(ctx context.Context, takenAt, row int64, li
 	return out, rows.Err()
 }
 
+// ResendUsage makes every minute wait again whose charge was taken at or after
+// since less resendSinceMargin, whenever it began, without the items that were
+// refused, in batches of one transaction each. A row that goes out again
+// already is left alone.
 func (s *SQLiteStore) ResendUsage(ctx context.Context, since int64) (int64, error) {
 	var total int64
 	takenAt, row := since-resendSinceMargin, int64(-1)
@@ -2181,6 +2180,8 @@ func (s *SQLiteStore) ResendUsage(ctx context.Context, since int64) (int64, erro
 	}
 }
 
+// resendWriteRows: a row whose minute still waits in part goes on being one
+// that waits, with the money that waits. Its settled items only come along.
 func (s *SQLiteStore) resendWriteRows(ctx context.Context, batch []resendPickRow) (int64, error) {
 	values := make([]string, 0, len(batch))
 	args := make([]any, 0, len(batch)*6)
@@ -2238,8 +2239,9 @@ func (s *SQLiteStore) resendWriteRows(ctx context.Context, batch []resendPickRow
 		VALUES `+strings.Join(values, ",")+
 		` ON CONFLICT(provider_app_id,sandbox_id,window_start) DO UPDATE SET
 		account_id=excluded.account_id, principal_id=excluded.principal_id, key_id=excluded.key_id,
-		micros=excluded.micros, items_json=excluded.items_json,
-		sent_at=0, never_resend=0, resend=1`, args...); err != nil {
+		micros=CASE WHEN sent_at=0 AND never_resend=0 AND resend=0 THEN micros ELSE excluded.micros END,
+		resend=NOT (sent_at=0 AND never_resend=0 AND resend=0),
+		items_json=excluded.items_json, next_try_at=0, sent_at=0, never_resend=0`, args...); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -2253,10 +2255,47 @@ type takenItem struct {
 	T int64  `json:"t"`
 }
 
-// r stands before one outbox row and what became of its items. The outcome of
-// its items settles each of them once: the refused ones are kept on their
-// window with their spend taken off, the taken ones are kept so they are not
-// sent again, and what waits goes out again at TryAgain.
+type outcomeRow struct {
+	seq               int64
+	provider, sandbox string
+	window            int64
+	items             []AccountItem
+	resend            bool
+}
+
+func (s *SQLiteStore) outcomeRows(ctx context.Context, tx *sql.Tx, results []OutboxResult) (map[int64]outcomeRow, error) {
+	seqs := make([]any, len(results))
+	for i, res := range results {
+		seqs[i] = res.Seq
+	}
+	s.queries.Add(1)
+	rows, err := tx.QueryContext(ctx, `SELECT seq, provider_app_id, sandbox_id, window_start, items_json, resend
+		FROM account_outbox WHERE seq IN (?`+strings.Repeat(",?", len(seqs)-1)+`)`, seqs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]outcomeRow{}
+	for rows.Next() {
+		var r outcomeRow
+		var itemsJSON []byte
+		if err := rows.Scan(&r.seq, &r.provider, &r.sandbox, &r.window, &itemsJSON, &r.resend); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(itemsJSON, &r.items); err != nil {
+			return nil, err
+		}
+		out[r.seq] = r
+	}
+	return out, rows.Err()
+}
+
+// MarkOutboxOutcomes keeps what became of the items of each row, in one
+// transaction. An item is settled once: a taken one is kept with its minute, a
+// refused one too and its spend comes off, and neither is in the row any more.
+// What is left in the row goes out again. An item that had been taken before
+// only came along because the service was restored: whatever the answer says
+// of it this time changes no total.
 func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, now int64) error {
 	if len(results) == 0 {
 		return nil
@@ -2266,227 +2305,177 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 		return err
 	}
 	defer tx.Rollback()
-	var sentSeqs, poisonSeqs, allSeqs []int64
-	for _, r := range results {
-		allSeqs = append(allSeqs, r.Seq)
-		if r.Sent {
-			sentSeqs = append(sentSeqs, r.Seq)
-		}
-		if r.Poisoned {
-			poisonSeqs = append(poisonSeqs, r.Seq)
-		}
-	}
-	inList := func(seqs []int64) (string, []any) {
-		ph := make([]string, len(seqs))
-		args := make([]any, len(seqs))
-		for i, v := range seqs {
-			ph[i] = "?"
-			args[i] = v
-		}
-		return strings.Join(ph, ","), args
-	}
-	if len(sentSeqs) > 0 {
-		ph, args := inList(sentSeqs)
-		s.queries.Add(1)
-		if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=? WHERE seq IN (`+ph+`)`,
-			append([]any{now}, args...)...); err != nil {
-			return err
-		}
-	}
-
-	if len(allSeqs) == 0 {
-		return tx.Commit()
-	}
-	ph, args := inList(allSeqs)
-	s.queries.Add(1)
-	rows, err := tx.QueryContext(ctx, `SELECT seq, provider_app_id, sandbox_id, window_start, items_json, resend
-		FROM account_outbox WHERE seq IN (`+ph+`)`, args...)
+	rows, err := s.outcomeRows(ctx, tx, results)
 	if err != nil {
 		return err
 	}
-	type outboxRow struct {
-		seq      int64
-		provider string
-		sandbox  string
-		window   int64
-		items    []AccountItem
-		resend   bool
-		hasJSON  bool
-	}
-	rowsByID := map[int64]*outboxRow{}
-	for rows.Next() {
-		var r outboxRow
-		var itemsJSON []byte
-		var resend int64
-		if err := rows.Scan(&r.seq, &r.provider, &r.sandbox, &r.window, &itemsJSON, &resend); err != nil {
-			rows.Close()
-			return err
-		}
-		r.resend = resend != 0
-		if len(itemsJSON) > 0 && string(itemsJSON) != "[]" && string(itemsJSON) != "null" {
-			if err := json.Unmarshal(itemsJSON, &r.items); err != nil {
-				rows.Close()
-				return err
-			}
-			r.hasJSON = true
-		}
-		rowsByID[r.seq] = &r
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	refusedSpend := map[int64]map[string]bool{}
-	refusedNow := map[int64]bool{}
-	var refusedSeqs []int64
+	spend := map[[2]string]int64{}
 	for _, res := range results {
-		row, ok := rowsByID[res.Seq]
+		row, ok := rows[res.Seq]
 		if !ok {
 			continue
 		}
-		if len(res.RefusedIDs) > 0 {
-			refusedSpend[res.Seq] = map[string]bool{}
-			for _, id := range res.RefusedIDs {
-				refusedSpend[res.Seq][id] = true
-			}
-			if res.TryAgain == 0 {
-				refusedNow[res.Seq] = true
-			}
-		}
-		if !row.resend && (res.Sent || len(res.TakenIDs) > 0 || len(res.RefusedIDs) > 0) {
-			refusedBefore, err := s.mergeOutcomesTx(ctx, tx, row.provider, row.sandbox, row.window, res, now)
-			if err != nil {
-				return err
-			}
-			if refusedBefore && res.TryAgain == 0 {
-				refusedNow[res.Seq] = true
-			}
-		}
-	}
-	for seq := range refusedNow {
-		refusedSeqs = append(refusedSeqs, seq)
-	}
-	if len(refusedSeqs) > 0 {
-		ph, args := inList(refusedSeqs)
-		s.queries.Add(1)
-		if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET never_resend=1 WHERE seq IN (`+ph+`)`, args...); err != nil {
-			return err
-		}
-	}
-	poisonedSeqs := map[int64]bool{}
-	for _, seq := range poisonSeqs {
-		poisonedSeqs[seq] = true
-	}
-	if err := s.takeSpendOfRefused(ctx, tx, refusedSpend, poisonedSeqs); err != nil {
-		return err
-	}
-	for _, res := range results {
-		row := rowsByID[res.Seq]
-		if row == nil || res.TryAgain == 0 || !row.hasJSON {
-			continue
-		}
-		took := map[string]bool{}
+		answered := map[string]bool{}
 		for _, id := range res.TakenIDs {
-			took[id] = true
+			answered[id] = true
 		}
 		for _, id := range res.RefusedIDs {
-			took[id] = true
+			answered[id] = true
 		}
-		kept := make([]AccountItem, 0, len(row.items))
-		var micros int64
+		var left []AccountItem
 		for _, it := range row.items {
-			if took[it.EventID] {
-				continue
+			if !answered[it.EventID] {
+				left = append(left, it)
 			}
-			kept = append(kept, it)
-			micros += it.AmountMicros
 		}
-		keptJSON, err := json.Marshal(kept)
+		m, err := s.mergeOutcomesTx(ctx, tx, row, res, len(left) > 0, now)
 		if err != nil {
 			return err
 		}
+		if len(left) > 0 {
+			var micros int64
+			for _, it := range left {
+				if row.resend || !m.takenBefore[it.EventID] {
+					micros += it.AmountMicros
+				}
+			}
+			leftJSON, err := json.Marshal(left)
+			if err != nil {
+				return err
+			}
+			s.queries.Add(1)
+			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET items_json=?, micros=?, next_try_at=? WHERE seq=?`,
+				leftJSON, micros, res.TryAgain, res.Seq); err != nil {
+				return err
+			}
+		} else {
+			sentAt := now
+			if m.anyRefused && !m.anyTaken {
+				sentAt = 0
+			}
+			s.queries.Add(1)
+			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=?, never_resend=? WHERE seq=?`,
+				sentAt, m.anyRefused, res.Seq); err != nil {
+				return err
+			}
+		}
+		if row.resend {
+			continue
+		}
+		day := time.Unix(row.window, 0).UTC().Format("2006-01-02")
+		for _, it := range row.items {
+			if m.refusedNow[it.EventID] {
+				spend[[2]string{it.AccountID, day}] -= it.AmountMicros
+			}
+		}
+	}
+	for _, k := range sortedSpendKeys(spend) {
 		s.queries.Add(1)
-		if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET items_json=?, micros=?, next_try_at=? WHERE seq=?`,
-			keptJSON, micros, res.TryAgain, res.Seq); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE account_spend SET micros=micros+? WHERE account_id=? AND day=?`,
+			spend[k], k[0], k[1]); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func (s *SQLiteStore) mergeOutcomesTx(ctx context.Context, tx *sql.Tx, provider, sandbox string, window int64, res OutboxResult, now int64) (bool, error) {
-	s.queries.Add(1)
-	wrow := tx.QueryRowContext(ctx, `SELECT charged, refused_items, taken_items FROM usage_windows
-		WHERE provider_app_id=? AND sandbox_id=? AND window_start=?`, provider, sandbox, window)
-	var charged int64
-	var refusedJSON, takenJSON []byte
-	if err := wrow.Scan(&charged, &refusedJSON, &takenJSON); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		return false, err
+type mergedOutcomes struct {
+	takenBefore map[string]bool // settled by an earlier answer
+	refusedNow  map[string]bool // refused for good by this one
+	anyTaken    bool
+	anyRefused  bool
+}
+
+func idsOf(raw []byte) ([]string, error) {
+	var ids []string
+	if len(raw) == 0 {
+		return nil, nil
 	}
-	refusedIDs := []string{}
-	if len(refusedJSON) > 0 && string(refusedJSON) != "[]" && string(refusedJSON) != "null" {
-		if err := json.Unmarshal(refusedJSON, &refusedIDs); err != nil {
-			return false, err
+	err := json.Unmarshal(raw, &ids)
+	return ids, err
+}
+
+// mergeOutcomesTx keeps the outcomes with the minute. more says that a part of
+// it still waits. A minute that only goes out again keeps when it was taken,
+// for the next time the service is restored, and nothing else.
+func (s *SQLiteStore) mergeOutcomesTx(ctx context.Context, tx *sql.Tx, row outcomeRow, res OutboxResult, more bool, now int64) (mergedOutcomes, error) {
+	m := mergedOutcomes{takenBefore: map[string]bool{}, refusedNow: map[string]bool{}}
+	if row.resend {
+		m.anyTaken, m.anyRefused = len(res.TakenIDs) > 0, len(res.RefusedIDs) > 0
+		if m.anyTaken {
+			s.queries.Add(1)
+			if _, err := tx.ExecContext(ctx, `UPDATE usage_windows SET taken_at=MAX(taken_at,?)
+				WHERE provider_app_id=? AND sandbox_id=? AND window_start=?`, now, row.provider, row.sandbox, row.window); err != nil {
+				return m, err
+			}
 		}
+		return m, nil
+	}
+	s.queries.Add(1)
+	var charged, takenAt int64
+	var refusedJSON, takenJSON []byte
+	err := tx.QueryRowContext(ctx, `SELECT charged, taken_at, refused_items, taken_items FROM usage_windows
+		WHERE provider_app_id=? AND sandbox_id=? AND window_start=?`, row.provider, row.sandbox, row.window).
+		Scan(&charged, &takenAt, &refusedJSON, &takenJSON)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return m, err
+	}
+	kept := err == nil
+	refused, err := idsOf(refusedJSON)
+	if err != nil {
+		return m, err
 	}
 	taken := []takenItem{}
-	if len(takenJSON) > 0 && string(takenJSON) != "[]" && string(takenJSON) != "null" {
+	if len(takenJSON) > 0 {
 		if err := json.Unmarshal(takenJSON, &taken); err != nil {
-			return false, err
+			return m, err
 		}
 	}
-	refusedSet := map[string]bool{}
-	for _, id := range refusedIDs {
-		refusedSet[id] = true
+	for _, it := range taken {
+		m.takenBefore[it.E] = true
+	}
+	known := map[string]bool{}
+	for _, id := range refused {
+		known[id] = true
 	}
 	for _, id := range res.RefusedIDs {
-		if refusedSet[id] {
+		if m.takenBefore[id] || known[id] {
 			continue
 		}
-		refusedSet[id] = true
-		refusedIDs = append(refusedIDs, id)
+		known[id], m.refusedNow[id] = true, true
+		refused = append(refused, id)
 	}
-	recordTaken := len(taken) > 0 || res.TryAgain > 0
-	takenSet := map[string]bool{}
-	for i := range taken {
-		takenSet[taken[i].E] = true
-	}
-	if recordTaken {
+	// A minute settled by one answer needs no list: all but the refused were taken.
+	if more || len(taken) > 0 {
 		for _, id := range res.TakenIDs {
-			if takenSet[id] {
-				continue
+			if !m.takenBefore[id] {
+				taken = append(taken, takenItem{E: id, T: now})
 			}
-			takenSet[id] = true
-			taken = append(taken, takenItem{E: id, T: now})
 		}
 	}
-	if res.TryAgain == 0 && (res.Sent || len(taken) > 0) {
+	if len(res.TakenIDs) > 0 {
+		takenAt = max(takenAt, now)
+	}
+	m.anyTaken, m.anyRefused = takenAt > 0, len(refused) > 0
+	if !kept {
+		return m, nil
+	}
+	if !more && m.anyTaken {
 		charged = 1
 	}
-	refusedOut, err := json.Marshal(refusedIDs)
+	refusedOut, err := json.Marshal(append([]string{}, refused...))
 	if err != nil {
-		return false, err
+		return m, err
 	}
-	var takenOut any
-	if recordTaken {
-		takenOut, err = json.Marshal(taken)
-		if err != nil {
-			return false, err
-		}
-	}
-	var takenAt any
-	if len(taken) > 0 || len(res.TakenIDs) > 0 {
-		takenAt = now
+	takenOut, err := json.Marshal(taken)
+	if err != nil {
+		return m, err
 	}
 	s.queries.Add(1)
-	_, err = tx.ExecContext(ctx, `UPDATE usage_windows SET charged=?, refused_items=?, taken_items=COALESCE(?,taken_items), taken_at=MAX(taken_at,COALESCE(?,taken_at))
+	_, err = tx.ExecContext(ctx, `UPDATE usage_windows SET charged=?, taken_at=?, refused_items=?, taken_items=?
 		WHERE provider_app_id=? AND sandbox_id=? AND window_start=?`,
-		charged, refusedOut, takenOut, takenAt, provider, sandbox, window)
-	return len(refusedIDs) > 0, err
+		charged, takenAt, refusedOut, takenOut, row.provider, row.sandbox, row.window)
+	return m, err
 }
 
 func (s *SQLiteStore) AccountSpendSince(ctx context.Context, accountID, sinceDay string) (map[string]int64, error) {
@@ -3269,79 +3258,6 @@ func (s *SQLiteStore) addSpendOfReport(ctx context.Context, tx *sql.Tx, provider
 		}
 	}
 	return s.upsertSpendTx(tx, spend)
-}
-
-// takeSpendOutAgain removes what the account refused, in the same write that
-// keeps the window. A window the whole of which the account refused loses all
-// of its items.
-func (s *SQLiteStore) takeSpendOfRefused(ctx context.Context, tx *sql.Tx, sent map[int64]map[string]bool, poisoned map[int64]bool) error {
-	if len(sent) == 0 && len(poisoned) == 0 {
-		return nil
-	}
-	seqs := make([]int64, 0, len(sent)+len(poisoned))
-	for seq := range sent {
-		seqs = append(seqs, seq)
-	}
-	for seq := range poisoned {
-		seqs = append(seqs, seq)
-	}
-	ph := make([]string, len(seqs))
-	args := make([]any, 0, len(seqs)+len(seqs))
-	for i, seq := range seqs {
-		ph[i] = "?"
-		args = append(args, seq)
-	}
-	s.queries.Add(1)
-	rows, err := tx.QueryContext(ctx, `SELECT seq, window_start, items_json FROM account_outbox WHERE seq IN (`+strings.Join(ph, ",")+`)
-		AND resend=0`, args...)
-	if err != nil {
-		return err
-	}
-	type refusedWindow struct {
-		seq     int64
-		window  int64
-		items   []AccountItem
-		balance map[string]bool
-	}
-	var found []refusedWindow
-	for rows.Next() {
-		var w refusedWindow
-		var itemsJSON []byte
-		if err := rows.Scan(&w.seq, &w.window, &itemsJSON); err != nil {
-			rows.Close()
-			return err
-		}
-		if len(itemsJSON) > 0 && string(itemsJSON) != "[]" && string(itemsJSON) != "null" {
-			if err := json.Unmarshal(itemsJSON, &w.items); err != nil {
-				rows.Close()
-				return err
-			}
-		}
-		w.balance = sent[w.seq]
-		found = append(found, w)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	spend := map[[2]string]int64{}
-	for _, w := range found {
-		day := time.Unix(w.window, 0).UTC().Format("2006-01-02")
-		for _, it := range w.items {
-			if w.balance == nil || w.balance[it.EventID] {
-				spend[[2]string{it.AccountID, day}] -= it.AmountMicros
-			}
-		}
-	}
-	for _, k := range sortedSpendKeys(spend) {
-		s.queries.Add(1)
-		if _, err := tx.ExecContext(ctx, `UPDATE account_spend SET micros=micros+? WHERE account_id=? AND day=?`,
-			spend[k], k[0], k[1]); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func sortedSpendKeys(m map[[2]string]int64) [][2]string {
