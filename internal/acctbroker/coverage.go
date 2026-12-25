@@ -8,11 +8,12 @@ func (b *Broker) lockAccount(accountID string) (unlock func()) {
 }
 
 type coverResult struct {
-	Short  bool
-	Exact  bool
-	Needed int64
-	Left   int64
-	Err    error
+	Short     bool
+	Exact     bool
+	Needed    int64
+	Left      int64
+	ShortKind string
+	Err       error
 }
 
 // A sandbox that is being created or restored reports minutes without a run
@@ -134,7 +135,7 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 			needed = sum
 		}
 		if !exact || *sc.LeftMicros < needed {
-			return coverResult{Short: true, Exact: exact, Needed: needed, Left: *sc.LeftMicros}
+			return coverResult{Short: true, Exact: exact, Needed: needed, Left: *sc.LeftMicros, ShortKind: sc.Kind}
 		}
 	}
 	return coverResult{}
@@ -155,18 +156,23 @@ func verdictPayerWithLimit(v Verdict) string {
 	return ""
 }
 
-func insufficientBalanceBody(res coverResult) []byte {
+func insufficientBalanceBody(key Key, verdict Verdict, res coverResult) []byte {
 	m := map[string]any{"error": "insufficient_balance"}
 	if res.Exact {
 		m["needed_micros"] = res.Needed
-		m["left_micros"] = res.Left
+		if res.ShortKind != "payer" || payerVisible(key, verdict) {
+			m["left_micros"] = res.Left
+		}
 	}
 	return writeJSON(0, m)
 }
 
-func insufficientBalanceExtra(res coverResult) map[string]any {
+func insufficientBalanceExtra(key Key, verdict Verdict, res coverResult) map[string]any {
 	if res.Exact {
-		return map[string]any{"needed_micros": res.Needed, "left_micros": res.Left}
+		if res.ShortKind != "payer" || payerVisible(key, verdict) {
+			return map[string]any{"needed_micros": res.Needed, "left_micros": res.Left}
+		}
+		return map[string]any{"needed_micros": res.Needed}
 	}
 	return nil
 }
