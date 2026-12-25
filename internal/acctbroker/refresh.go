@@ -21,7 +21,8 @@ const (
 	refreshReReadWindow   = 5 * time.Minute
 )
 
-const (
+// vars so that a test can shorten the pass's limits and watch what runs.
+var (
 	verdictRefreshAge  = 4 * time.Minute
 	verdictCallTime    = 10 * time.Second
 	verdictCallsAtOnce = 4
