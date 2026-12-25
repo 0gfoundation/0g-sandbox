@@ -2453,14 +2453,11 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 				sentAt = 0
 			}
 			s.queries.Add(1)
-			// The items of a settled row are kept with their minute as well.
-			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=?1, never_resend=?2, items_json=CASE WHEN ?2 THEN items_json ELSE '[]' END WHERE seq=?3`,
+			// The items of a settled row are kept with their minute.
+			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=?, never_resend=?, items_json='[]' WHERE seq=?`,
 				sentAt, m.anyRefused, res.Seq); err != nil {
 				return err
 			}
-		}
-		if row.resend {
-			continue
 		}
 		day := time.Unix(row.window, 0).UTC().Format("2006-01-02")
 		for _, it := range row.items {

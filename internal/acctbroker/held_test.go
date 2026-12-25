@@ -175,6 +175,12 @@ func TestAChargeHeldForGoodIsWrittenOffAtItsAge(t *testing.T) {
 	if client.calls != 1 {
 		t.Fatalf("a held charge went out %d times at once, want once and again ten minutes later", client.calls)
 	}
+	for after, want := range map[time.Duration]int{9 * time.Minute: 0, 11 * time.Minute: 1} {
+		line, err := f.store.PendingOutboxAccounts(context.Background(), 0, clock.Now().Add(after).Unix())
+		if err != nil || len(line) != want {
+			t.Fatalf("%s later %d accounts stand in the line (%v), want %d", after, len(line), err, want)
+		}
+	}
 	clock.advance(6 * 24 * time.Hour)
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)

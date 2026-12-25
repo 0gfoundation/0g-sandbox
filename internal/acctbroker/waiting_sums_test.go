@@ -14,6 +14,8 @@ import (
 const waitingSumsByHand = `SELECT account_id||'/'||principal_id||'/'||key_id, SUM(micros), COUNT(*) FROM account_outbox
 	WHERE sent_at=0 AND never_resend=0 AND resend=0 GROUP BY account_id, principal_id, key_id`
 
+const aWaitingRow = `SELECT seq FROM account_outbox WHERE sent_at=0 AND never_resend=0 AND resend=0 ORDER BY seq LIMIT 1`
+
 func waitingSumsOf(t *testing.T, s *SQLiteStore, query string) map[string]string {
 	t.Helper()
 	rows, err := s.db.Query(query)
@@ -98,7 +100,13 @@ func TestTheKeptSumsAreWhatTheWaitingRowsAddUpTo(t *testing.T) {
 		for step := range 120 {
 			clock.advance(time.Duration(30+rnd.Intn(90)) * time.Second)
 			did := ""
-			switch rnd.Intn(7) {
+			exec := func(query string) {
+				t.Helper()
+				if _, err := r.store.db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch rnd.Intn(10) {
 			case 0, 1, 2:
 				did = "a report"
 				ws := (clock.Now().Unix()/60 - 1) * 60
@@ -116,6 +124,18 @@ func TestTheKeptSumsAreWhatTheWaitingRowsAddUpTo(t *testing.T) {
 				did = "a jump of twenty minutes and a pass"
 				clock.advance(20 * time.Minute)
 				_ = r.br.DrainOutbox(context.Background(), 100)
+			case 7:
+				did = "a waiting row taken away"
+				exec(`DELETE FROM account_outbox WHERE seq=(` + aWaitingRow + `)`)
+			case 8:
+				did = "a waiting row under another key"
+				exec(`UPDATE account_outbox SET key_id='key-moved' WHERE seq=(` + aWaitingRow + `)`)
+			case 9:
+				did = "a resend of minutes whose rows were cleaned"
+				exec(`DELETE FROM account_outbox WHERE sent_at>0`)
+				if _, err := r.store.ResendUsage(context.Background(), start); err != nil {
+					t.Fatal(err)
+				}
 			}
 			seen[did] = true
 			wantKeptSums(t, r.store, fmt.Sprintf("%s (seed %d, step %d)", did, seed, step))
@@ -129,7 +149,7 @@ func TestTheKeptSumsAreWhatTheWaitingRowsAddUpTo(t *testing.T) {
 			}
 		}
 		wantKeptSums(t, r.store, "cleaning")
-		if len(seen) != 4 {
+		if len(seen) != 7 {
 			t.Fatalf("seed %d did only %v", seed, seen)
 		}
 	}
@@ -168,6 +188,9 @@ func TestTheSumsOfADatabaseFromBeforeThemAreMadeOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	forgetWaitingSums(t, store)
+	if _, err := store.db.Exec(`CREATE INDEX account_outbox_wait_sums ON account_outbox(account_id, principal_id, key_id, micros) WHERE sent_at=0`); err != nil {
+		t.Fatal(err)
+	}
 	put := func(sandbox string, window, micros, sent, never, resend int64) {
 		t.Helper()
 		if _, err := store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at,sent_at,never_resend,resend)
@@ -185,6 +208,10 @@ func TestTheSumsOfADatabaseFromBeforeThemAreMadeOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantKeptSums(t, store, fmt.Sprintf("start %d", start+1))
+	}
+	var old int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='account_outbox_wait_sums'`).Scan(&old); err != nil || old != 0 {
+		t.Fatalf("the index that the sums replace is still kept up (%d, %v)", old, err)
 	}
 	put("sbx-2", 60, 5, 0, 0, 0)
 	wantKeptSums(t, store, "a row after the migration")
@@ -288,5 +315,69 @@ func TestASettledRowKeepsNoSecondCopyOfItsItems(t *testing.T) {
 	}
 	if len(r.client.calls) != before+1 || len(r.client.calls[before]) != len(items) {
 		t.Fatalf("after a restore the minute went out with %d items in %d calls, want its %d in one", len(r.client.calls[len(r.client.calls)-1]), len(r.client.calls)-before, len(items))
+	}
+}
+
+func TestWhatWaitsGoesOnCountingAfterAResend(t *testing.T) {
+	r := newResendFixture(t)
+	clock := &clockBox{t: r.br.Now()}
+	r.br.Now = clock.Now
+	r.br.MaxItemAge = 7 * 86400
+	var disk AccountItem
+	for _, it := range r.reportMinute(t, clock.Now().Unix()-120) {
+		if it.SKU == "disk" {
+			disk = it
+		}
+	}
+	r.client.mu.Lock()
+	r.client.refused[disk.EventID] = "unknown_sku"
+	r.client.mu.Unlock()
+	drain := func() {
+		t.Helper()
+		if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits := func(when string, want int64) {
+		t.Helper()
+		if got := waitingOfAll(t, &usageFixture{store: r.store}); got != want {
+			t.Fatalf("%s %d micros count as waiting, want %d", when, got, want)
+		}
+	}
+	drain()
+	waits("with cpu and mem taken", disk.AmountMicros)
+	if n := r.resendSince(t, clock.Now().Unix()); n != 1 {
+		t.Fatalf("the resend took %d minutes, want 1", n)
+	}
+	waits("after the resend", disk.AmountMicros)
+	drain()
+	waits("with cpu and mem taken a second time", disk.AmountMicros)
+	r.client.mu.Lock()
+	delete(r.client.refused, disk.EventID)
+	r.client.mu.Unlock()
+	clock.advance(11 * time.Minute)
+	drain()
+	waits("with the disk taken", 0)
+	var taken string
+	if err := r.store.db.QueryRow(`SELECT CAST(taken_items AS TEXT) FROM usage_windows WHERE charged=1`).Scan(&taken); err != nil || !strings.Contains(taken, disk.EventID) {
+		t.Fatalf("the disk is not written down as charged: %s (%v)", taken, err)
+	}
+}
+
+func TestAnItemIsRefusedOnce(t *testing.T) {
+	r := newResendFixture(t)
+	items := r.reportMinute(t, r.br.Now().Unix()-120)
+	var seq int64
+	if err := r.store.db.QueryRow(`SELECT seq FROM account_outbox`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	before := r.spentOfMonth(t)
+	for range 2 {
+		if err := r.store.MarkOutboxOutcomes(context.Background(), []OutboxResult{{Seq: seq, RefusedIDs: []string{items[0].EventID}, TryAgain: 1}}, nil, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := r.spentOfMonth(t); got != before-items[0].AmountMicros {
+		t.Fatalf("the month holds %d after one item was refused twice, want %d less than %d", got, items[0].AmountMicros, before)
 	}
 }
