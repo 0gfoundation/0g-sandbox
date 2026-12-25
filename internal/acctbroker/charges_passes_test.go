@@ -195,12 +195,12 @@ func TestR7bClosedOrderBillsNoRunSecondsPastTheClose(t *testing.T) {
 		t.Fatalf("answer = %+v", answers[sbx])
 	}
 	for _, it := range items {
-		if it.SKU == "sandbox.cpu" {
+		if it.SKU == "cpu" {
 			if it.QuantityMicros != 2*30*1000 {
 				t.Fatalf("cpu billed quantity %d, want the 30 seconds before the close %d", it.QuantityMicros, 2*30*1000)
 			}
 		}
-		if it.SKU == "sandbox.mem" {
+		if it.SKU == "mem" {
 			if it.QuantityMicros != 4*30*1000 {
 				t.Fatalf("mem billed quantity %d, want the 30 seconds before the close", it.QuantityMicros)
 			}

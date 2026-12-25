@@ -201,7 +201,7 @@ func k1InsertWindow(t *testing.T, s *SQLiteStore, provider, sandbox, account str
 			AccountID:      account,
 			PrincipalID:    "pr",
 			KeyID:          "key",
-			SKU:            "sandbox.cpu",
+			SKU:            "cpu",
 			QuantityMicros: a[0],
 			RateMicros:     1,
 			AmountMicros:   a[0],
@@ -470,7 +470,7 @@ func TestL1KARefusedItemNamesItsAccount(t *testing.T) {
 	alerter := &l1Alerter{}
 	_, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alerter, clock)
 	for _, it := range l1ReportMinute(t, br, now-60, "acc-1", "acc-2") {
-		if it.SKU == "sandbox.disk" {
+		if it.SKU == "disk" {
 			svc.reject[it.EventID] = true
 		}
 	}

@@ -65,7 +65,7 @@ func m1RunWith(t *testing.T, minutes, atOnce, itemsPerCall int, accounts []*m1Ac
 					break
 				}
 				for i := 0; i < a.sandboxes; i++ {
-					for _, sku := range []string{"sandbox.cpu", "sandbox.mem", "sandbox.disk"} {
+					for _, sku := range []string{"cpu", "mem", "disk"} {
 						if !svc.known[eventID("prov-1", fmt.Sprintf("%s-%d", a.id, i), sku, ws)] {
 							svc.lost[a.id]++
 						}

@@ -51,6 +51,7 @@ const (
 	KindStuckOrderGiveUp          Kind = "stuck_order_give_up"
 	KindFeedEventStuck            Kind = "feed_event_stuck"
 	KindAccountItemHeld           Kind = "acct_item_held"
+	KindAccountItemsWaiting       Kind = "account_items_waiting"
 	KindIdempotencyConflict       Kind = "idempotency_conflict"
 	KindSandboxIdReused           Kind = "sandbox_id_reused"
 	KindInvalidSandboxID          Kind = "invalid_sandbox_id"

@@ -168,11 +168,11 @@ func (f *userFixture) accReport(t *testing.T, start int64, run map[string]int64)
 	mem := map[string]int64{}
 	for _, it := range billed {
 		switch it.SKU {
-		case "sandbox.cpu":
+		case "cpu":
 			secs[it.Resource] = it.QuantityMicros / 2000
-		case "sandbox.mem":
+		case "mem":
 			mem[it.Resource] = it.QuantityMicros / 4000
-		case "sandbox.disk":
+		case "disk":
 			disk[it.Resource] = it.QuantityMicros > 0
 		}
 	}

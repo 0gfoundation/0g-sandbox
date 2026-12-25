@@ -138,10 +138,10 @@ func TestStopCountsWhenProviderUnreachable(t *testing.T) {
 	if answers[sbx] != (ItemAnswer{Verdict: "stop", Reason: "stop_asked"}) {
 		t.Fatalf("the report of the stopped sandbox was answered %v", answers[sbx])
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 120000 {
+	if got := qtyOf(billed, "cpu"); got != 120000 {
 		t.Fatalf("cpu charged for the window before the stop = %d", got)
 	}
-	if got := qtyOf(billed, "sandbox.disk"); got != 10000 {
+	if got := qtyOf(billed, "disk"); got != 10000 {
 		t.Fatalf("disk charged for the window before the stop = %d", got)
 	}
 	clock.Store(stopTestT0 + 700)
@@ -153,10 +153,10 @@ func TestStopCountsWhenProviderUnreachable(t *testing.T) {
 		if answers[sbx] != (ItemAnswer{Verdict: "stop", Reason: "stop_asked"}) {
 			t.Fatalf("report %d answered %v", w, answers[sbx])
 		}
-		if got := qtyOf(billed, "sandbox.cpu"); got != 0 {
+		if got := qtyOf(billed, "cpu"); got != 0 {
 			t.Fatalf("run seconds charged after the stop, report %d: %d", w, got)
 		}
-		if got := qtyOf(billed, "sandbox.disk"); got != 10000 {
+		if got := qtyOf(billed, "disk"); got != 10000 {
 			t.Fatalf("disk after the stop, report %d: %d", w, got)
 		}
 	}
@@ -164,7 +164,7 @@ func TestStopCountsWhenProviderUnreachable(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("report over the cap: %d", code)
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 0 {
+	if got := qtyOf(billed, "cpu"); got != 0 {
 		t.Fatalf("run seconds over the cap = %d", got)
 	}
 	if rec.ofKind(alert.KindProviderIgnoresStop) < 1 {
@@ -214,7 +214,7 @@ func TestStopChargingInTheWindowItFallsIn(t *testing.T) {
 	}
 	byResource := map[string]int64{}
 	for _, it := range billed {
-		if it.SKU == "sandbox.cpu" {
+		if it.SKU == "cpu" {
 			byResource[it.Resource] += it.QuantityMicros
 		}
 	}
@@ -241,7 +241,7 @@ func TestStartAfterStopEndsIt(t *testing.T) {
 	if answers[sbx] != (ItemAnswer{Verdict: "continue"}) {
 		t.Fatalf("after a start in the same second the sandbox was answered %v", answers[sbx])
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 120000 {
+	if got := qtyOf(billed, "cpu"); got != 120000 {
 		t.Fatalf("run seconds after a start in the same second = %d", got)
 	}
 }
@@ -261,7 +261,7 @@ func TestAStopInTheSecondOfTheStartCounts(t *testing.T) {
 	if answers[sbx] != (ItemAnswer{Verdict: "stop", Reason: "stop_asked"}) {
 		t.Fatalf("a stop in the same second as the start answered %v", answers[sbx])
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 0 {
+	if got := qtyOf(billed, "cpu"); got != 0 {
 		t.Fatalf("the provider took the stop on in the second of the start; charged %d", got)
 	}
 }
@@ -282,7 +282,7 @@ func TestSecondStopKeepsTheFirstTime(t *testing.T) {
 	if answers[sbx] != (ItemAnswer{Verdict: "stop", Reason: "stop_asked"}) {
 		t.Fatalf("second stop answered %v", answers[sbx])
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 0 {
+	if got := qtyOf(billed, "cpu"); got != 0 {
 		t.Fatalf("the first stop's second must hold, not the second stop's; charged %d", got)
 	}
 }
@@ -304,7 +304,7 @@ func TestStopDuringARefusedStartStays(t *testing.T) {
 	if answers[sbx] != (ItemAnswer{Verdict: "stop", Reason: "stop_asked"}) {
 		t.Fatalf("after a refused start answered %v", answers[sbx])
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 0 {
+	if got := qtyOf(billed, "cpu"); got != 0 {
 		t.Fatalf("run seconds after a refused start = %d", got)
 	}
 }
@@ -447,7 +447,7 @@ func TestOrdersFromBeforeHaveNoStop(t *testing.T) {
 	if answers["sbx-old"] != (ItemAnswer{Verdict: "continue"}) {
 		t.Fatalf("an old order is answered %v", answers["sbx-old"])
 	}
-	if got := qtyOf(billed, "sandbox.cpu"); got != 120000 {
+	if got := qtyOf(billed, "cpu"); got != 120000 {
 		t.Fatalf("an old order's run seconds = %d", got)
 	}
 }

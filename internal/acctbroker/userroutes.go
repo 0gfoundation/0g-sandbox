@@ -26,6 +26,7 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/admin/providers", b.adminRoute(b.serveAdminProviders))
 	mux.HandleFunc("POST /v1/admin/providers/{app_id}/admit", b.adminRoute(b.serveAdmit))
 	mux.HandleFunc("POST /v1/admin/providers/{app_id}/stop", b.adminRoute(b.serveStop))
+	mux.HandleFunc("POST /v1/admin/usage/resend", b.adminRoute(b.serveUsageResend))
 	mux.HandleFunc("POST /v1/usage", b.serveUsageReport)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`ok`))
@@ -327,7 +328,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		if i > 0 && b.Now().After(uc.arrived.Add(moveOnUntil)) {
 			break
 		}
-		if fresh, err := b.Store.GetListing(ctx, cand.AppID); err != nil || fresh.State != ListingListed {
+		if fresh, err := b.Store.GetListing(ctx, cand.AppID); err != nil || fresh.State != ListingListed || !validAppIDForm(cand.AppID) {
 			tried = append(tried, createTry{ProviderAppID: cand.AppID, Error: "provider_not_listed"})
 			continue
 		}

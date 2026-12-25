@@ -323,6 +323,8 @@ type Broker struct {
 	feedApplied         map[string]bool
 	heldAlertsMu        sync.Mutex
 	heldAlerts          map[string]int64
+	waitingAlertsMu     sync.Mutex
+	waitingAlerts       map[string]time.Time
 	unansweredMu        sync.Mutex
 	imageMismatchMu     sync.Mutex
 	imageMismatchAt     map[string]int64

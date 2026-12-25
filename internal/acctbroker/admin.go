@@ -307,3 +307,30 @@ func (b *Broker) serveStop(w http.ResponseWriter, r *http.Request, admin string,
 func validStopReason(reason string) bool {
 	return strings.TrimSpace(reason) != "" && utf8.RuneCountInString(reason) <= longestReason && !strings.ContainsFunc(reason, unicode.IsControl)
 }
+
+// serveUsageResend makes the charged minutes since a moment wait again, for an
+// operator whose account service was restored from a backup.
+func (b *Broker) serveUsageResend(w http.ResponseWriter, r *http.Request, admin string, body []byte) {
+	var sub struct {
+		Since  int64  `json:"since"`
+		Reason string `json:"reason"`
+	}
+	if strictDecode(body, &sub) != nil || !validStopReason(sub.Reason) {
+		writeUserError(w, http.StatusBadRequest, "bad_request", map[string]any{"field": "reason"})
+		return
+	}
+	now := b.Now().Unix()
+	if sub.Since <= 0 || sub.Since > now || b.MaxItemAge > 0 && sub.Since < now-b.MaxItemAge {
+		writeUserError(w, http.StatusBadRequest, "bad_request", map[string]any{"field": "since"})
+		return
+	}
+	minutes, err := b.Store.ResendUsage(r.Context(), sub.Since)
+	zap.L().Info("usage sent again", zap.String("admin", admin), zap.String("reason", sub.Reason),
+		zap.Int64("since", sub.Since), zap.Int64("minutes", minutes))
+	if err != nil {
+		zap.L().Error("the resend came to an early end", zap.String("admin", admin), zap.Error(err))
+		writeUserError(w, http.StatusInternalServerError, "internal_error", map[string]any{"minutes": minutes})
+		return
+	}
+	w.Write(writeJSON(http.StatusOK, map[string]any{"minutes": minutes}))
+}
