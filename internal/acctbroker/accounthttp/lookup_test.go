@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -90,13 +91,26 @@ func TestLookupKeyAnswersEveryField(t *testing.T) {
 		t.Fatalf("the verdict has %d scopes: %+v", len(v.Scopes), v.Scopes)
 	}
 	for i, s := range v.Scopes {
-		if s != wantScopes[i] {
+		if s.Kind != wantScopes[i].Kind || s.ID != wantScopes[i].ID ||
+			!sameLeft(s.LeftMicros, wantScopes[i].LeftMicros) {
 			t.Fatalf("scope %d is %+v, want %+v", i, s, wantScopes[i])
 		}
 	}
 }
 
 func ptrInt64(n int64) *int64 { return &n }
+
+func sameLeft(a, b *int64) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	if a == nil {
+		return true
+	}
+	return *a == *b
+}
+
+func itoa64(n int64) string { return fmt.Sprintf("%d", n) }
 
 func TestLookupKeyRefusesWhatIsNoAddress(t *testing.T) {
 	key := testKey(t)
@@ -167,7 +181,13 @@ func TestVerdictOfOneEntry(t *testing.T) {
 			t.Errorf("the verdict went to %s", r.URL.Path)
 		}
 		json.Unmarshal(body, &sent)
-		w.Write(answer(t, "verdicts.json"))
+		var whole struct {
+			Verdicts []json.RawMessage `json:"verdicts"`
+			Cursor   int64             `json:"cursor"`
+		}
+		json.Unmarshal(answer(t, "verdicts.json"), &whole)
+		w.Write([]byte(`{"verdicts":[` + string(whole.Verdicts[0]) + `],"cursor":` +
+			itoa64(whole.Cursor) + `}`))
 	})
 	c := newTestClient(t, srv.URL, key)
 	v, err := c.Verdict(context.Background(), keyAccountID, keyPrincipalID, keyKeyID)
@@ -200,7 +220,8 @@ func TestVerdictOfOneEntry(t *testing.T) {
 		t.Fatalf("the verdict has %d scopes: %+v", len(v.Scopes), v.Scopes)
 	}
 	for i, s := range v.Scopes {
-		if s != wantScopes[i] {
+		if s.Kind != wantScopes[i].Kind || s.ID != wantScopes[i].ID ||
+			!sameLeft(s.LeftMicros, wantScopes[i].LeftMicros) {
 			t.Fatalf("scope %d is %+v, want %+v", i, s, wantScopes[i])
 		}
 	}
