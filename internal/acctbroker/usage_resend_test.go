@@ -808,8 +808,8 @@ func TestAResendBatchHoldsTheDatabaseBriefly(t *testing.T) {
 		}
 		best = min(best, time.Since(began))
 	}
-	if best > 200*time.Millisecond {
-		t.Fatalf("the longest transaction of a resend batch: %s, want at most 200ms", best)
+	if limit := 200 * time.Millisecond * raceSlowdown; best > limit {
+		t.Fatalf("the longest transaction of a resend batch: %s, want at most %s", best, limit)
 	}
 }
 

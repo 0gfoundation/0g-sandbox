@@ -99,6 +99,8 @@ func TestAnUnansweredCreateIsRepeatedOnlyToAProviderThatIsStillTrusted(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUserFixture(t)
+			clock := &clockBox{t: f.br.Now()}
+			f.br.Now = clock.Now
 			f.addListings()
 			gw := &silentGateway{}
 			f.br.ProviderGateway = gw
@@ -109,8 +111,7 @@ func TestAnUnansweredCreateIsRepeatedOnlyToAProviderThatIsStillTrusted(t *testin
 			}
 			tc.then(t, f)
 			gw.bodies = nil
-			later := f.br.Now().Add(200 * time.Second)
-			f.br.Now = func() time.Time { return later }
+			clock.advance(200 * time.Second)
 			if err := f.br.ReapPlacingOrders(context.Background()); err != nil {
 				t.Fatal(err)
 			}

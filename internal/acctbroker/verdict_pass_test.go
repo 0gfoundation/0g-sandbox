@@ -132,7 +132,7 @@ func TestN3OnePassRenewsTenThousandVerdicts(t *testing.T) {
 	clock := &clockBox{t: time.Unix(now, 0)}
 	c := n3ClientFor(5 * time.Millisecond)
 	br := n2Broker(store, c, clock)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second*raceSlowdown)
 	defer cancel()
 	done := make(chan bool)
 	go func() {
@@ -143,7 +143,7 @@ func TestN3OnePassRenewsTenThousandVerdicts(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(19 * time.Second):
+	case <-time.After(19 * time.Second * raceSlowdown):
 		t.Fatal("the pass did not end with its context")
 	}
 	var oldest int64
