@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -25,6 +26,14 @@ type appInstanceReader interface {
 	GetAppInstance(context.Context, string) (uint64, common.Address, error)
 }
 
+var errLookupCooldown = errors.New("attestor identity lookup is in its cooldown after a failure")
+
+type rememberedIdentity struct {
+	identity   *tee.AppIdentity
+	instance   string
+	verifiedAt time.Time
+}
+
 // attestorIdentity is the configured attestor app's identity as discovered
 // through the local tapp. Every use rechecks the live registration instance.
 //
@@ -45,9 +54,16 @@ type attestorIdentity struct {
 	// stored instance.
 	authorized string
 
-	lookups singleflight.Group
-	mu      sync.Mutex
-	cached  *tee.AppIdentity
+	lookups    singleflight.Group
+	mu         sync.Mutex
+	cached     *tee.AppIdentity
+	remembered *rememberedIdentity
+	lastFailed time.Time
+
+	now             func() time.Time
+	knownMaxAge     time.Duration
+	knownWaitLimit  time.Duration
+	knownRetryLimit time.Duration
 }
 
 // newAttestorIdentity takes authorized, the normalized ATTESTOR_INSTANCE, or
@@ -62,6 +78,7 @@ func newAppIdentity(role string, chainID uint64, registry, appID, authorized str
 	return &attestorIdentity{
 		chainID: chainID, registry: registry, appID: appID, authorized: authorized, rdb: rdb, chain: chain, resolve: resolve,
 		key: fmt.Sprintf("identity:%s:%d:%s:%s:instance", role, chainID, strings.ToLower(registry), appID),
+		now: time.Now, knownWaitLimit: 2 * time.Second, knownRetryLimit: 5 * time.Second,
 	}
 }
 
@@ -115,6 +132,25 @@ type appAuthResolver struct{ a *attestorIdentity }
 
 func newAppAuthResolver(a *attestorIdentity) appauth.Resolver { return appAuthResolver{a} }
 
+type knownAppAuthResolver struct{ a *attestorIdentity }
+
+func (s *attestorIdentity) KnownAppAuthResolver() appauth.Resolver { return knownAppAuthResolver{s} }
+
+func (r knownAppAuthResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
+	if appID != r.a.appID {
+		return common.Address{}, nil, time.Time{}, fmt.Errorf("appauth: resolver is scoped to %q", r.a.appID)
+	}
+	identity, err := r.a.Known(ctx)
+	if err != nil {
+		return common.Address{}, nil, time.Time{}, err
+	}
+	expires := r.a.clock()
+	if identity.ExpiresAt.After(expires) {
+		expires = identity.ExpiresAt
+	}
+	return identity.Signer, append([]string(nil), identity.TLSPins...), expires.Add(time.Minute), nil
+}
+
 func (r appAuthResolver) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
 	if appID != r.a.appID {
 		return common.Address{}, nil, time.Time{}, fmt.Errorf("appauth: resolver is scoped to %q", r.a.appID)
@@ -157,17 +193,27 @@ func (s *attestorIdentity) Current(ctx context.Context, minLease time.Duration) 
 	if err != nil {
 		return nil, err
 	}
-	current, owner, err := s.chain.GetAppInstance(ctx, s.appID)
+	instance, err := s.verifyInstance(ctx, identity)
 	if err != nil {
 		return nil, err
 	}
+	s.rememberVerified(identity, instance)
+	return identity, nil
+}
+
+func (s *attestorIdentity) verifyInstance(ctx context.Context, identity *tee.AppIdentity) (string, error) {
+	current, owner, err := s.chain.GetAppInstance(ctx, s.appID)
+	if err != nil {
+		return "", err
+	}
 	if current == 0 || owner == (common.Address{}) || current != identity.RegisteredAt {
-		return nil, tee.NotVerified(fmt.Errorf("attestor registration instance changed"))
+		s.forgetRemembered()
+		return "", tee.NotVerified(fmt.Errorf("attestor registration instance changed"))
 	}
 	instance := strconv.FormatUint(current, 10) + ":" + strings.ToLower(owner.Hex())
 	pinned, err := s.pinned(ctx, instance)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if pinned != instance {
 		// Both values are public registry data; the log names what to authorize
@@ -177,12 +223,131 @@ func (s *attestorIdentity) Current(ctx context.Context, minLease time.Duration) 
 		if s.authorized != "" {
 			source = "by ATTESTOR_INSTANCE"
 		}
-		return nil, tee.NotVerified(fmt.Errorf("attestor instance requires explicit re-authorization: live %s, authorized %s (%s)", instance, pinned, source))
+		s.forgetRemembered()
+		return "", tee.NotVerified(fmt.Errorf("attestor instance requires explicit re-authorization: live %s, authorized %s (%s)", instance, pinned, source))
 	}
 	if !time.Now().Before(identity.ExpiresAt) {
-		return nil, fmt.Errorf("attestor identity expired during authorization")
+		return "", fmt.Errorf("attestor identity expired during authorization")
 	}
+	return instance, nil
+}
+
+func (s *attestorIdentity) Known(ctx context.Context) (*tee.AppIdentity, error) {
+	if s.knownMaxAge <= 0 {
+		return s.Current(ctx, 0)
+	}
+	start := time.Now()
+	waitCtx, cancel := context.WithTimeout(ctx, s.knownWaitLimit)
+	defer cancel()
+	identity, err := s.currentKnown(waitCtx)
+	if err == nil {
+		return identity, nil
+	}
+	if errors.Is(err, tee.ErrNotVerified) {
+		return nil, err
+	}
+	return s.serveRemembered(ctx, s.knownWaitLimit-time.Since(start), err)
+}
+
+func (s *attestorIdentity) currentKnown(ctx context.Context) (*tee.AppIdentity, error) {
+	identity, err := s.discover(ctx, 0, true)
+	if err != nil {
+		return nil, err
+	}
+	instance, err := s.verifyInstance(ctx, identity)
+	if err != nil {
+		return nil, err
+	}
+	s.rememberVerified(identity, instance)
 	return identity, nil
+}
+
+func (s *attestorIdentity) serveRemembered(ctx context.Context, remaining time.Duration, cause error) (*tee.AppIdentity, error) {
+	rem := s.rememberedSnapshot()
+	if rem == nil || s.clock().Sub(rem.verifiedAt) > s.knownMaxAge {
+		return nil, cause
+	}
+	if remaining > 0 {
+		checkCtx, cancel := context.WithTimeout(ctx, remaining)
+		defer cancel()
+		if err := s.checkRememberedInstance(checkCtx, rem); err != nil {
+			return nil, err
+		}
+	}
+	return rem.identity, nil
+}
+
+func (s *attestorIdentity) checkRememberedInstance(ctx context.Context, rem *rememberedIdentity) error {
+	current, owner, err := s.chain.GetAppInstance(ctx, s.appID)
+	if err != nil {
+		return nil
+	}
+	if current == 0 || owner == (common.Address{}) {
+		s.forgetRemembered()
+		return tee.NotVerified(fmt.Errorf("attestor registration instance changed"))
+	}
+	instance := strconv.FormatUint(current, 10) + ":" + strings.ToLower(owner.Hex())
+	if instance != rem.instance {
+		allowed, err := s.allowedInstance(ctx, instance)
+		if err != nil {
+			return nil
+		}
+		if !allowed {
+			s.forgetRemembered()
+			return tee.NotVerified(fmt.Errorf("attestor instance requires explicit re-authorization: live %s, remembered %s (%s)", instance, rem.instance, s.authorizationSource()))
+		}
+	}
+	return nil
+}
+
+func (s *attestorIdentity) authorizationSource() string {
+	if s.authorized != "" {
+		return "by BROKER_INSTANCE or ATTESTOR_INSTANCE"
+	}
+	return "stored; the setting is not in the provider's environment"
+}
+
+func (s *attestorIdentity) allowedInstance(ctx context.Context, instance string) (bool, error) {
+	if s.authorized != "" {
+		return instance == s.authorized, nil
+	}
+	stored, err := s.rdb.Get(ctx, s.key).Result()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return instance == stored, nil
+}
+
+func (s *attestorIdentity) clock() time.Time {
+	if s.now == nil {
+		return time.Now()
+	}
+	return s.now()
+}
+
+func (s *attestorIdentity) rememberVerified(identity *tee.AppIdentity, instance string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.remembered = &rememberedIdentity{identity: identity, instance: instance, verifiedAt: s.clock()}
+}
+
+func (s *attestorIdentity) forgetRemembered() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.remembered = nil
+}
+
+func (s *attestorIdentity) rememberedSnapshot() *rememberedIdentity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.remembered == nil {
+		return nil
+	}
+	rem := *s.remembered
+	return &rem
 }
 
 // discovered shares one tapp lookup among concurrent callers instead of
@@ -190,8 +355,15 @@ func (s *attestorIdentity) Current(ctx context.Context, minLease time.Duration) 
 // by attestorLookupTimeout, so no caller's deadline or cancellation reaches
 // another; each caller waits only as long as its own context allows.
 func (s *attestorIdentity) discovered(ctx context.Context, minLease time.Duration) (*tee.AppIdentity, error) {
+	return s.discover(ctx, minLease, false)
+}
+
+func (s *attestorIdentity) discover(ctx context.Context, minLease time.Duration, cooldownGated bool) (*tee.AppIdentity, error) {
 	if cached := s.cachedFor(minLease); cached != nil {
 		return cached, nil
+	}
+	if cooldownGated && s.inCooldown() {
+		return nil, errLookupCooldown
 	}
 	lookup := s.lookups.DoChan("resolve", func() (any, error) {
 		// A lookup that finished since the check above already serves this caller.
@@ -202,13 +374,17 @@ func (s *attestorIdentity) discovered(ctx context.Context, minLease time.Duratio
 		defer cancel()
 		identity, err := s.resolve(lookupCtx, s.chainID, s.registry, s.appID)
 		if err != nil {
+			s.noteFailure(err)
 			return nil, err
 		}
 		if identity == nil || !time.Now().Before(identity.ExpiresAt) {
-			return nil, fmt.Errorf("attestor identity expired during discovery")
+			err := fmt.Errorf("attestor identity expired during discovery")
+			s.noteFailure(err)
+			return nil, err
 		}
 		s.mu.Lock()
 		s.cached = identity
+		s.lastFailed = time.Time{}
 		s.mu.Unlock()
 		return identity, nil
 	})
@@ -220,6 +396,21 @@ func (s *attestorIdentity) discovered(ctx context.Context, minLease time.Duratio
 		return result.Val.(*tee.AppIdentity), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+func (s *attestorIdentity) inCooldown() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.lastFailed.IsZero() && s.clock().Sub(s.lastFailed) < s.knownRetryLimit
+}
+
+func (s *attestorIdentity) noteFailure(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastFailed = s.clock()
+	if errors.Is(err, tee.ErrNotVerified) {
+		s.remembered = nil
 	}
 }
 
