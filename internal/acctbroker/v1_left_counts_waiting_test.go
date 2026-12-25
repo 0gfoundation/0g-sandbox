@@ -53,7 +53,7 @@ func TestV1TheAccountPageCountsWhatWaits(t *testing.T) {
 				payer = account
 			}
 			k := p3AddKey(f, account, payer, tc.role, tc.scopes...)
-			v1WaitingRow(t, f, "sbx-wait", account, "pr-3", k.addr, tc.waits)
+			v1WaitingRow(t, f, "sbx-wait", account, "pr-3", k.id, tc.waits)
 			code, parsed := p3AccountView(f, k)
 			if code != http.StatusOK {
 				t.Fatalf("the page: %d %v", code, parsed)
@@ -65,13 +65,28 @@ func TestV1TheAccountPageCountsWhatWaits(t *testing.T) {
 	}
 }
 
+func TestV1AKeysOwnLimitCountsOnlyWhatThatKeySpent(t *testing.T) {
+	f := newUserFixture(t)
+	f.addListings()
+	k := p3AddKey(f, "acc-key", "acc-key", "member")
+	v := f.accounts.verdicts["acc-key/pr-3/"+k.id]
+	v.Scopes = []Scope{{Kind: "key", ID: k.id, LeftMicros: left(500_000)}}
+	f.accounts.verdicts["acc-key/pr-3/"+k.id] = v
+	v1WaitingRow(t, f, "sbx-mine", "acc-key", "pr-3", k.id, 20_000)
+	v1WaitingRow(t, f, "sbx-other", "acc-key", "pr-3", "another-key", 70_000)
+	code, parsed := p3AccountView(f, k)
+	if code != http.StatusOK || parsed["left_micros"] != float64(480_000) {
+		t.Fatalf("the page: %d, left %v, want 480000: 20000 of this key wait and 70000 of another", code, parsed["left_micros"])
+	}
+}
+
 func TestV1ThePagesNumberEqualsTheRefusedCreatesLeft(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	k := p3AddKey(f, "acc-par", "acc-par", "owner",
 		Scope{Kind: "payer", ID: "acc-par", LeftMicros: left(630)})
-	v1WaitingRow(t, f, "sbx-par", "acc-par", "pr-3", k.addr, 600)
+	v1WaitingRow(t, f, "sbx-par", "acc-par", "pr-3", k.id, 600)
 	code, parsed := p3AccountView(f, k)
 	if code != http.StatusOK {
 		t.Fatalf("the page: %d %v", code, parsed)
@@ -128,9 +143,9 @@ func TestV1ThePageReadsTheSumsOnceMoreAndNothingElse(t *testing.T) {
 	f.store.QueryCountReset()
 	p3AccountView(f, k)
 	without := f.store.QueryCount()
-	v := f.accounts.verdicts["acc-q/pr-3/"+k.addr]
+	v := f.accounts.verdicts["acc-q/pr-3/"+k.id]
 	v.Scopes = []Scope{{Kind: "account", ID: "acc-q", LeftMicros: left(1000)}}
-	f.accounts.verdicts["acc-q/pr-3/"+k.addr] = v
+	f.accounts.verdicts["acc-q/pr-3/"+k.id] = v
 	f.store.QueryCountReset()
 	p3AccountView(f, k)
 	with := f.store.QueryCount()
