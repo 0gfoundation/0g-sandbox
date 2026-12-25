@@ -243,6 +243,7 @@ func TestP5FiveMinutesOfFailuresAlertAccountUnreachableOnceAnHour(t *testing.T) 
 	f, _ := k5Fixture(t, func(ctx context.Context, cursor string) ([]AccountEvent, string, error) {
 		return nil, "", errors.New("feed down")
 	})
+	f.br.Now = func() time.Time { return time.Now() }
 	f.br.SetAlerter(rec)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
