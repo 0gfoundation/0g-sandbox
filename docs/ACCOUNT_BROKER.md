@@ -25,7 +25,7 @@ Everything the program reads.
 | `ACCOUNT_URL` | the account service's root, `https://host[:port]`, with no path, query, fragment or user; plain `http://` only while `MOCK_TEE` is set. Exactly one of this and `ACCOUNT_FAKE_FILE` must be set | — | required |
 | `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below); required while the real account service is not used, and exactly one of this and `ACCOUNT_URL` must be set | — | refused on mainnet |
 | `ACCOUNT_MAX_ITEM_AGE_SECS` | how old a usage item may be when the account service looks at it; a whole number from 3600 to 2592000 | `604800` | choose it with the service's operator |
-| `ACCOUNT_STALE_SECS` | how old a stored verdict may be before it answers `stop` with `account_unreachable`; a whole number from 600 to 604800 | `900` | |
+| `ACCOUNT_STALE_SECS` | how old a stored verdict may be before it answers `stop` with `account_unreachable`; a whole number from 600 to 604800 | `86400` | one day: what runs goes on through an outage and is answered for a while after it |
 | `DB_PATH` | the SQLite file | `./acctbroker.db`; `/data/acctbroker.db` in the image | on a volume |
 | `PORT` | the port the program listens on | `8080` | serves TLS |
 | `ALERT_WEBHOOK_URL` | webhook for alerts | empty: alerts are only logged | recommended |
@@ -51,7 +51,7 @@ The broker registers itself at its start with its app id, and again when a call 
 Two alerts belong here, each at most once an hour:
 
 - `account_registration_refused`: the service refused the registration, with the status, code and message of its answer; the broker tries again every 5 minutes. Usually its app id is not known there, its key is registered for another app, or what answers at `ACCOUNT_URL` is not the account service. "Not yet" is no refusal: while the scan has not seen the broker's node (403 `not_attested`) and during an outage it tries again every 30 seconds and tells nobody.
-- `account_unreachable`: the feed of changes has failed for five minutes, with since when and the last error. Look at the URL and at the service.
+- `account_unreachable`: the feed of changes has failed for five minutes, with since when, the last error, and when the first sandbox will be stopped for it: the oldest stored verdict of an open order plus `ACCOUNT_STALE_SECS`. Look at the URL and at the service.
 
 Whoever operates the account service gives the broker's app id a product `sandbox` with the scopes `lookup` and `usage` and three charges: `cpu` per 1000 cpu-seconds, `mem` per 1000 GB-seconds and `disk` per 1000 GB-minutes, which goes on while a sandbox is stopped. An item carries the quantity, the provider's rate and the amount the broker computed from them; the service computes the amount again and refuses an item where the two differ.
 

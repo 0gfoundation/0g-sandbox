@@ -378,7 +378,7 @@ func (b *Broker) SetAlerter(a alert.Alerter) {
 
 const (
 	MaxItemAgeDefault       = 7 * 86400
-	AccountStaleSecsDefault = 15 * 60
+	AccountStaleSecsDefault = 86400
 )
 
 func NewBroker(store Store, appID string, resolver appauth.Resolver, owners OwnerReader, info InfoClient, accounts AccountClient, now func() time.Time) *Broker {

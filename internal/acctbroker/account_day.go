@@ -1,0 +1,42 @@
+package acctbroker
+
+import (
+	"context"
+	"database/sql"
+	"time"
+)
+
+type firstStopOfOpenOrders interface {
+	FirstStopOfOpenOrders(ctx context.Context, stale int64) (orderID string, firstStopAt int64, ok bool)
+}
+
+func (b *Broker) firstStopForTheAlert(ctx context.Context) (map[string]any, bool) {
+	st, ok := b.Store.(firstStopOfOpenOrders)
+	if !ok {
+		return nil, false
+	}
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	orderID, firstStopAt, found := st.FirstStopOfOpenOrders(lookup, b.accountStaleSecs())
+	if !found {
+		return nil, false
+	}
+	return map[string]any{"first_order": orderID, "first_stop_at": firstStopAt}, true
+}
+
+func (s *SQLiteStore) FirstStopOfOpenOrders(ctx context.Context, stale int64) (string, int64, bool) {
+	s.queries.Add(1)
+	var orderID string
+	var refreshed int64
+	err := s.db.QueryRowContext(ctx, `SELECT o.id, t.refreshed_at FROM orders o
+		JOIN triple_verdicts t ON t.account_id = o.account_id AND t.principal_id = o.principal_id AND t.key_id = o.key_id
+		WHERE o.state = ?
+		ORDER BY t.refreshed_at LIMIT 1`, string(OrderOpen)).Scan(&orderID, &refreshed)
+	if err == sql.ErrNoRows {
+		return "", 0, false
+	}
+	if err != nil {
+		return "", 0, false
+	}
+	return orderID, refreshed + stale, true
+}
