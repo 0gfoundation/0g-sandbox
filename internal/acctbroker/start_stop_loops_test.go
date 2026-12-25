@@ -308,11 +308,11 @@ func TestB5EmptyHeartbeatBeforeTheFirstListingIs200(t *testing.T) {
 	}
 }
 
-func (s *l3Store) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
+func (s *l3Store) KeyUnusable(ctx context.Context, keyID string, now int64) (bool, error) {
 	if s.keyUnusable != nil {
 		return s.keyUnusable()
 	}
-	return s.SQLiteStore.KeyUnusable(ctx, keyID)
+	return s.SQLiteStore.KeyUnusable(ctx, keyID, 1800000000)
 }
 
 func TestD1AnUnknownKeyEventCountsAsUnusable(t *testing.T) {
@@ -322,10 +322,10 @@ func TestD1AnUnknownKeyEventCountsAsUnusable(t *testing.T) {
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, ErrKeyUnknown
 	}
-	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}); err != nil {
 		t.Fatal(err)
 	}
-	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
+	unusable, err := f.store.KeyUnusable(context.Background(), f.addr, 1800000000)
 	if err != nil {
 		t.Fatal(err)
 	}

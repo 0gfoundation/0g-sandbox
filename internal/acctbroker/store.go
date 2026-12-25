@@ -299,6 +299,7 @@ type KeyState struct {
 	BegunAt   int64 // when the call of the answer began
 	WrittenAt int64 // when it is stored
 	Cursor    int64 // as in TripleVerdict; 0 when the answer had none
+	MarkedAt  int64 // set while the key has to be read again; only read, never set, by writers
 }
 
 func (t TripleVerdict) sameTriple(o TripleVerdict) bool {
@@ -412,6 +413,7 @@ type Store interface {
 	ResendUsage(ctx context.Context, since int64) (int64, error)
 	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
+	SetTripleVerdicts(ctx context.Context, tvs []TripleVerdict) error
 	AccountSpendSince(ctx context.Context, accountID, sinceDay string) (map[string]int64, error)
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error
@@ -425,11 +427,13 @@ type Store interface {
 	GranteeKnown(ctx context.Context, grantee string) (bool, error)
 	FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error)
 	OpenOrdersFor(ctx context.Context, orderer, forKey string) ([]Order, error)
-	OpenOrderPayers(ctx context.Context, openedBefore int64) ([]payer, error)
+	OpenOrderPayers(ctx context.Context) ([]payer, error)
 	SetKeyState(ctx context.Context, state KeyState) error
-	KeyUnusable(ctx context.Context, keyID string) (bool, error)
+	StoredKeyState(ctx context.Context, keyID string) (KeyState, bool, error)
+	KeyUnusable(ctx context.Context, keyID string, now int64) (bool, error)
 	FeedCursor(ctx context.Context) (string, error)
 	SetFeedCursor(ctx context.Context, cursor string) error
+	MoveFeedCursor(ctx context.Context, place, next string, at int64, lost bool, events []AccountEvent) ([]payer, error)
 	CleanOldRows(ctx context.Context, usageKeepDays int, now int64) (int64, error)
 }
 

@@ -2199,12 +2199,31 @@ func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) er
 	return s.putVerdict(ctx, s.db, tv)
 }
 
+func (s *SQLiteStore) SetTripleVerdicts(ctx context.Context, tvs []TripleVerdict) error {
+	if len(tvs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, tv := range tvs {
+		if err := s.putVerdict(ctx, tx, tv); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 type sqlExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// putVerdict is the one way a verdict gets into the database, in a transaction of the caller or by itself. An older answer
-// does not replace a newer one.
+// putVerdict is the one way a verdict gets into the database, in a transaction of the caller or by itself. An answer does
+// not replace a newer one: only one whose call began after the stored one was written, otherwise the larger cursor and,
+// with equal cursors, the later beginning; with equal beginnings the one that arrives replaces. An answer thrown away
+// leaves the stored one and marks the key when only one of the two has a cursor.
 func (s *SQLiteStore) putVerdict(ctx context.Context, q sqlExecer, tv TripleVerdict) error {
 	scopes := []byte("[]")
 	if len(tv.Scopes) > 0 {
@@ -2214,14 +2233,42 @@ func (s *SQLiteStore) putVerdict(ctx context.Context, q sqlExecer, tv TripleVerd
 		}
 	}
 	s.queries.Add(1)
-	_, err := q.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,scopes,refreshed_at,written_at,cursor)
+	res, err := q.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,scopes,refreshed_at,written_at,cursor)
 		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
 		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, scopes=excluded.scopes,
 		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor
-		WHERE NOT (excluded.cursor < triple_verdicts.cursor AND excluded.refreshed_at <= triple_verdicts.refreshed_at)`,
+		WHERE `+newestAnswerReplaces(`triple_verdicts`),
 		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.PayerID, string(scopes), tv.RefreshedAt, tv.WrittenAt, tv.Cursor)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return s.markThrownAway(ctx, q, tv.WrittenAt, tv.KeyID,
+			`SELECT 1 FROM triple_verdicts tv WHERE tv.account_id=? AND tv.principal_id=? AND tv.key_id=? AND (tv.cursor=0) != (?=0)`,
+			tv.AccountID, tv.PrincipalID, tv.KeyID, tv.Cursor)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) markThrownAway(ctx context.Context, q sqlExecer, at int64, keyID, existsQuery string, args ...any) error {
+	if keyID == "" {
+		return nil
+	}
+	markArgs := append([]any{at, keyID}, args...)
+	_, err := q.ExecContext(ctx, `UPDATE key_states SET marked_at=max(marked_at, ?1) WHERE key_id=?2 AND EXISTS(`+existsQuery+`)`, markArgs...)
 	return err
+}
+
+// newestAnswerReplaces is the one condition, in SQL, that decides whether an answer replaces the stored one. Both
+// tables carry it: refreshed_at is when the call of the answer began, written_at when it was stored, cursor the place of
+// the feed the answer was read before. An answer whose call began after the stored one was written replaces it; two that
+// were under way at the same time are decided by their cursors, and only when both have one.
+func newestAnswerReplaces(table string) string {
+	return `excluded.refreshed_at > ` + table + `.written_at
+		OR ((excluded.cursor != 0) = (` + table + `.cursor != 0) AND
+			(excluded.cursor > ` + table + `.cursor
+			OR (excluded.cursor = ` + table + `.cursor AND excluded.refreshed_at >= ` + table + `.refreshed_at)))`
 }
 
 func scanTripleVerdicts(rows *sql.Rows) ([]TripleVerdict, error) {
@@ -2350,15 +2397,16 @@ func (s *SQLiteStore) PendingDeleteForAccount(ctx context.Context, accountID, sa
 }
 
 const openOrderPayersQuery = `SELECT o.account_id, o.principal_id, o.key_id, o.key_address,
-		COALESCE(tv.refreshed_at, 0)
+		COALESCE(tv.refreshed_at, 0), COALESCE(ks.refreshed_at, 0), COALESCE(ks.marked_at, 0)
 		FROM orders o
 		LEFT JOIN triple_verdicts tv
 		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
-		WHERE o.state=? AND o.opened_at<=?
-		ORDER BY COALESCE(tv.refreshed_at, 0) ASC`
+		LEFT JOIN key_states ks ON ks.key_id = o.key_id
+		WHERE o.state IN (?,?)
+		ORDER BY COALESCE(ks.refreshed_at, 0) ASC`
 
-func (s *SQLiteStore) OpenOrderPayers(ctx context.Context, openedBefore int64) ([]payer, error) {
-	rows, err := s.query(ctx, openOrderPayersQuery, string(OrderOpen), openedBefore)
+func (s *SQLiteStore) OpenOrderPayers(ctx context.Context) ([]payer, error) {
+	rows, err := s.query(ctx, openOrderPayersQuery, string(OrderPlacing), string(OrderOpen))
 	if err != nil {
 		return nil, err
 	}
@@ -2366,7 +2414,7 @@ func (s *SQLiteStore) OpenOrderPayers(ctx context.Context, openedBefore int64) (
 	var out []payer
 	for rows.Next() {
 		var p payer
-		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt); err != nil {
+		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt, &p.keyAt, &p.markedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -2396,30 +2444,118 @@ func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
 	return err
 }
 
-func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
-	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
-		VALUES (?,?,?,?,?,?)
-		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, expires_at=excluded.expires_at,
-		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor
-		WHERE NOT (excluded.cursor < key_states.cursor AND excluded.refreshed_at <= key_states.refreshed_at)`,
-		k.KeyID, boolInt(k.Usable), k.ExpiresAt, k.BegunAt, k.WrittenAt, k.Cursor)
-	return err
+const payersOfOrdersQuery = `SELECT o.account_id, o.principal_id, o.key_id, o.key_address
+	FROM orders o WHERE o.state IN (?,?)
+	ORDER BY o.id`
+
+const markKeySQL = `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor,marked_at)
+	VALUES (?,1,0,0,0,0,?)
+	ON CONFLICT(key_id) DO UPDATE SET marked_at=max(key_states.marked_at, excluded.marked_at)`
+
+// MoveFeedCursor is the feed's one transaction: the place moves and the keys the events name are
+// marked so that a payer whose reading fails is read again even after a restart. After the place was
+// lost every key of an order that is placing or open counts as never looked up; nobody is marked.
+func (s *SQLiteStore) MoveFeedCursor(ctx context.Context, place, next string, at int64, lost bool, events []AccountEvent) ([]payer, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	s.queries.Add(1)
+	rows, err := tx.QueryContext(ctx, payersOfOrdersQuery, string(OrderPlacing), string(OrderOpen))
+	if err != nil {
+		return nil, err
+	}
+	var named []payer
+	for rows.Next() {
+		var p payer
+		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if lost || slices.ContainsFunc(events, func(ev AccountEvent) bool { return eventNamesPayer(ev, p) }) {
+			named = append(named, p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if lost {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE key_states SET refreshed_at=0 WHERE key_id IN
+			(SELECT o.key_id FROM orders o WHERE o.state IN (?,?))`, string(OrderPlacing), string(OrderOpen)); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, p := range named {
+			if p.key == "" {
+				continue
+			}
+			s.queries.Add(1)
+			if _, err := tx.ExecContext(ctx, markKeySQL, p.key, at); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if next != "" && next != place {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO feed_state(id,cursor) VALUES (1,?)
+			ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor`, next); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return onePerTriple(named), nil
 }
 
-func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
-	rows, err := s.query(ctx, `SELECT usable FROM key_states WHERE key_id=?`, keyID)
+func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
+	res, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
+		VALUES (?,?,?,?,?,?)
+		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, expires_at=excluded.expires_at,
+		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor,
+		marked_at=CASE WHEN excluded.refreshed_at >= key_states.marked_at THEN 0 ELSE key_states.marked_at END
+		WHERE `+newestAnswerReplaces(`key_states`),
+		k.KeyID, boolInt(k.Usable), k.ExpiresAt, k.BegunAt, k.WrittenAt, k.Cursor)
 	if err != nil {
-		return false, err
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return s.markThrownAway(ctx, s.db, k.WrittenAt, k.KeyID,
+			`SELECT 1 FROM key_states ks WHERE ks.key_id=? AND (ks.cursor=0) != (?=0)`, k.KeyID, k.Cursor)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) StoredKeyState(ctx context.Context, keyID string) (KeyState, bool, error) {
+	rows, err := s.query(ctx, `SELECT usable, expires_at, refreshed_at, written_at, cursor, marked_at
+		FROM key_states WHERE key_id=?`, keyID)
+	if err != nil {
+		return KeyState{}, false, err
 	}
 	defer rows.Close()
 	if !rows.Next() {
-		return false, rows.Err()
+		return KeyState{}, false, rows.Err()
 	}
+	var k KeyState
 	var usable int64
-	if err := rows.Scan(&usable); err != nil {
+	if err := rows.Scan(&usable, &k.ExpiresAt, &k.BegunAt, &k.WrittenAt, &k.Cursor, &k.MarkedAt); err != nil {
+		return KeyState{}, false, err
+	}
+	k.KeyID, k.Usable = keyID, usable != 0
+	return k, true, rows.Err()
+}
+
+// KeyUnusable reads the stored state: from its end on a stored key counts as unusable, without anybody being asked.
+func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string, now int64) (bool, error) {
+	stored, ok, err := s.StoredKeyState(ctx, keyID)
+	if err != nil || !ok {
 		return false, err
 	}
-	return usable == 0, rows.Err()
+	return !stored.Usable || (stored.ExpiresAt != 0 && stored.ExpiresAt <= now), nil
 }
 
 func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error {

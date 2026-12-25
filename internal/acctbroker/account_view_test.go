@@ -230,7 +230,16 @@ func (a *r7bVerdictAccount) Verdict(ctx context.Context, accountID, principalID,
 }
 
 func (a *r7bVerdictAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
-	return VerdictsOneByOne(ctx, a.Verdict, entries)
+	out := make([]VerdictAnswer, len(entries))
+	for i, e := range entries {
+		v, err := a.Verdict(ctx, e.AccountID, e.PrincipalID, e.KeyID)
+		if err != nil {
+			out[i].Err = err
+			continue
+		}
+		out[i].Verdict = v
+	}
+	return out, nil
 }
 
 func (c *r4FeedClient) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
@@ -566,7 +575,7 @@ func TestD1ARestoredKeyLiftsTheMarkOnAKeyEvent(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	order := d1SuspendThenMark(t, f)
-	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+order.SandboxID+"/start", nil, nil); code != http.StatusOK {
@@ -582,7 +591,7 @@ func TestD1ARestoredKeyLiftsTheMarkOnASuspensionEvent(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	order := d1SuspendThenMark(t, f)
-	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "suspension", AccountID: "acc-1"}}, false); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "suspension", AccountID: "acc-1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+order.SandboxID+"/start", nil, nil); code != http.StatusOK {
@@ -616,7 +625,7 @@ func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 	}
 	oldDone := make(chan error, 1)
 	go func() {
-		oldDone <- f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false)
+		oldDone <- f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}})
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for reads.Load() < 1 && time.Now().Before(deadline) {
@@ -626,14 +635,14 @@ func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 		t.Fatal("the older read never started")
 	}
 	cl.advance(time.Second)
-	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}); err != nil {
 		t.Fatal(err)
 	}
 	close(releaseOld)
 	if err := <-oldDone; err != nil {
 		t.Fatal(err)
 	}
-	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
+	unusable, err := f.store.KeyUnusable(context.Background(), f.addr, 1800000000)
 	if err != nil {
 		t.Fatal(err)
 	}

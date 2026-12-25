@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
@@ -65,11 +64,20 @@ func (b *Broker) feedTurn(ctx context.Context, tracked TurnTracker) (moved bool,
 		defer tracked.End()
 	}
 	if lost || len(answer.events) > 0 {
-		if err := b.readNamedPayers(ctx, answer.events, lost); err != nil {
+		named, err := b.Store.MoveFeedCursor(ctx, place, answer.next, b.Now().Unix(), lost, answer.events)
+		if err != nil {
 			return false, err
 		}
+		readCtx, cancel := context.WithTimeout(ctx, feedReadBudget)
+		b.readPayers(readCtx, named, func(p payer, err error) {
+			if err != nil {
+				zap.L().Warn("the feed could not read a named payer",
+					zap.String("account", p.account), zap.String("key", p.key), zap.Error(err))
+			}
+		})
+		cancel()
+		return answer.next != place, nil
 	}
-	// Who could not be read is asked by the next pass: the place waits for nobody.
 	if answer.next == "" || answer.next == place {
 		return false, nil
 	}
@@ -96,30 +104,6 @@ func (b *Broker) askFeed(ctx context.Context, place string) feedAnswer {
 	case <-ctx.Done():
 		return feedAnswer{err: ctx.Err()}
 	}
-}
-
-func (b *Broker) readNamedPayers(ctx context.Context, events []AccountEvent, everybody bool) error {
-	ctx, cancel := context.WithTimeout(ctx, feedReadBudget)
-	defer cancel()
-	payers, err := b.Store.OpenOrderPayers(ctx, b.Now().Unix())
-	if err != nil {
-		return err
-	}
-	named := slices.DeleteFunc(onePerTriple(payers), func(p payer) bool {
-		return !everybody && !slices.ContainsFunc(events, func(ev AccountEvent) bool { return eventNamesPayer(ev, p) })
-	})
-	b.readPayers(ctx, named, func(p payer, err error) {
-		if err == nil {
-			return
-		}
-		b.overdueMu.Lock()
-		defer b.overdueMu.Unlock()
-		if b.overdue == nil {
-			b.overdue = map[tripleKey]payer{}
-		}
-		b.overdue[tripleKey{p.account, p.principal, p.key}] = p
-	})
-	return nil
 }
 
 func eventNamesPayer(ev AccountEvent, p payer) bool {

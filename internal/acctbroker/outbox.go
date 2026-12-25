@@ -34,6 +34,8 @@ func sponsorOf(accountID string, v Verdict) string {
 type payer struct {
 	account, principal, key, address string
 	refreshedAt                      int64
+	keyAt                            int64
+	markedAt                         int64
 }
 
 func (b *Broker) readTripleVerdict(ctx context.Context, accountID, principalID, keyID string, begun int64) error {
@@ -106,14 +108,15 @@ func (b *Broker) readKeyUsability(ctx context.Context, address string) (key Key,
 		return key, begun, err
 	}
 	state := b.stateOf(key, begun)
-	if state.Usable {
-		marked, err := b.Store.KeyUnusable(ctx, key.KeyID)
-		if err != nil {
-			return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
-		}
-		if !marked {
-			return key, begun, nil
-		}
+	stored, ok, err := b.Store.StoredKeyState(ctx, key.KeyID)
+	if err != nil {
+		return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+	}
+	if ok && stored.Usable == state.Usable && stored.ExpiresAt == state.ExpiresAt && stored.MarkedAt == 0 {
+		return key, begun, nil
+	}
+	if !ok && state.Usable {
+		return key, begun, nil
 	}
 	if err := b.Store.SetKeyState(ctx, state); err != nil {
 		return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)

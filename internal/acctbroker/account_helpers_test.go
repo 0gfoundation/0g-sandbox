@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"go.uber.org/zap"
 	"net/http"
 	"sync/atomic"
 )
@@ -76,7 +77,7 @@ func d1SuspendThenMark(t *testing.T, f *userFixture) *Order {
 	if sCode != http.StatusForbidden {
 		t.Fatalf("a suspended key must be refused: %d", sCode)
 	}
-	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
+	unusable, err := f.store.KeyUnusable(context.Background(), f.addr, 1800000000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -644,4 +645,19 @@ func (h *r4HangingAccounts) ReclaimCheck(ctx context.Context, accountID string) 
 func m1Run(t *testing.T, minutes, atOnce int, accounts []*m1Account) *m1Service {
 	t.Helper()
 	return m1RunWith(t, minutes, atOnce, 200, accounts)
+}
+
+// handleAccountEvents marks the payers the events name, then reads them, as a feed turn does for its
+// events when the place does not move.
+func (b *Broker) handleAccountEvents(ctx context.Context, events []AccountEvent) error {
+	named, err := b.Store.MoveFeedCursor(ctx, "", "", b.Now().Unix(), false, events)
+	if err != nil {
+		return err
+	}
+	b.readPayers(ctx, named, func(p payer, err error) {
+		if err != nil {
+			zap.L().Warn("an event's payer could not be read", zap.String("key", p.key), zap.Error(err))
+		}
+	})
+	return nil
 }

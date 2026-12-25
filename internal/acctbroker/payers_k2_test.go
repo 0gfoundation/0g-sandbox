@@ -44,30 +44,32 @@ func TestP2AnOrderWithoutAStoredVerdictIsReadByTheNextPass(t *testing.T) {
 	}
 }
 
-func TestP2OpenPayersComeFromOrdersWithTheStoredTimeOrZero(t *testing.T) {
+func TestP2OpenPayersComeFromOrdersWithTheKeysOwnTimeOrZero(t *testing.T) {
 	f, _ := p1Fixture(t)
 	now := f.br.Now().Unix()
-	if _, err := f.store.db.Exec(`DELETE FROM triple_verdicts WHERE key_id='key-2'`); err != nil {
+	if _, err := f.store.db.Exec(`DELETE FROM key_states WHERE key_id='key-2'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.db.Exec(`UPDATE triple_verdicts SET refreshed_at=? WHERE key_id='key-1'`, now-500); err != nil {
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true,
+		BegunAt: now - 500, WrittenAt: now - 500}); err != nil {
 		t.Fatal(err)
 	}
-	payers, err := f.store.OpenOrderPayers(context.Background(), now-1000)
+	payers, err := f.store.OpenOrderPayers(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []payer{
-		{account: "acc-2", principal: "pr-2", key: "key-2", address: "", refreshedAt: 0},
-		{account: "acc-1", principal: "pr-1", key: "key-1", address: "", refreshedAt: now - 500},
+		{account: "acc-2", principal: "pr-2", key: "key-2", address: "", refreshedAt: now, keyAt: 0},
+		{account: "acc-1", principal: "pr-1", key: "key-1", address: "", refreshedAt: now, keyAt: now - 500},
 	}
 	if len(payers) != len(want) {
 		t.Fatalf("open payers = %v, want %v", payers, want)
 	}
-	for i := range want {
-		if payers[i] != want[i] {
-			t.Fatalf("open payer %d = %+v, want %+v", i, payers[i], want[i])
-		}
+	if payers[0].account != want[0].account || payers[0].keyAt != want[0].keyAt {
+		t.Fatalf("open payer 0 = %+v, want the never-looked-up one first", payers[0])
+	}
+	if payers[1].account != want[1].account || payers[1].keyAt != want[1].keyAt {
+		t.Fatalf("open payer 1 = %+v, want %+v", payers[1], want[1])
 	}
 }
 
@@ -87,7 +89,7 @@ func TestP2TheOpenPayerQueryUsesAnIndexAndSkipsClosedOrders(t *testing.T) {
 	if strings.Contains(joined, "SCAN orders") {
 		t.Fatalf("the open payer query scans the orders table:\n%s", joined)
 	}
-	payers, err := f.store.OpenOrderPayers(context.Background(), now-300)
+	payers, err := f.store.OpenOrderPayers(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

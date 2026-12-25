@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -310,14 +309,11 @@ type Broker struct {
 	orderIDs            func() string
 	insecureListings    bool
 	refreshBackoff      refreshBackoff
-	refreshDeficit      atomic.Int64
 	listingStateMu      sync.Mutex
 	listingFailMu       sync.Mutex
 	listingFails        map[string]int
 	listingInFlight     sync.Map
 	reportLocks         sync.Map
-	overdueMu           sync.Mutex
-	overdue             map[tripleKey]payer
 	heldAlertsMu        sync.Mutex
 	heldAlerts          map[string]int64
 	waitingAlertsMu     sync.Mutex

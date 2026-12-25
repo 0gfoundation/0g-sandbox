@@ -806,7 +806,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			writeUserError(w, http.StatusForbidden, "verdict", refusal)
 			return
 		}
-		if unusable, err := b.Store.KeyUnusable(r.Context(), uc.key.KeyID); err != nil {
+		if unusable, err := b.Store.KeyUnusable(r.Context(), uc.key.KeyID, b.Now().Unix()); err != nil {
 			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
 		} else if unusable {

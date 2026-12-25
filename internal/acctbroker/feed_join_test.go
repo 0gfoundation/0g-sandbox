@@ -33,7 +33,8 @@ func TestAVerdictThatCameWithAReportIsAsOldAsTheReport(t *testing.T) {
 	f.br.Now = clock.Now
 	f.br.Accounts = &reportingClient{c, func(items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 		clock.advance(2 * time.Second)
-		newer := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Reason: "no_funds", RefreshedAt: clock.Now().Unix(), Cursor: 9}
+		newer := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Reason: "no_funds",
+			RefreshedAt: clock.Now().Unix(), WrittenAt: clock.Now().Unix() + 2, Cursor: 9}
 		if err := f.store.SetTripleVerdict(context.Background(), newer); err != nil {
 			t.Error(err)
 		}
@@ -119,8 +120,8 @@ func TestTheFeedsPlaceDoesNotWaitForPayersThatCannotBeRead(t *testing.T) {
 	if place := feedPlace(t, f.store); place != "7" {
 		t.Fatalf("the place is %q: everybody would be read again for ever", place)
 	}
-	if _, later := f.br.overdue[tripleKey{"acc-1", "pr-1", "key-1"}]; !later {
-		t.Fatal("nobody reads the payer later")
+	if usable, refreshedAt, ok := p1KeyState(t, f, "key-1"); ok && (usable != 1 && refreshedAt != 0) {
+		t.Fatalf("a payer that could not be read counts as looked up: usable=%d refreshed=%d", usable, refreshedAt)
 	}
 }
 
@@ -130,7 +131,10 @@ func TestAPayerTheFeedCouldNotReadIsReadByTheNextPass(t *testing.T) {
 	t.Cleanup(func() { feedReadBudget = old })
 	f, c := k5Fixture(t, func(context.Context, string) ([]AccountEvent, string, error) { return nil, "7", ErrFeedGone })
 	p1Wallet(t, f, "ord-1", "0xwallet-a")
-	if _, err := f.store.db.Exec(`UPDATE orders SET opened_at=? WHERE id='ord-1'`, f.br.Now().Unix()); err != nil {
+	if _, err := f.store.db.Exec(`UPDATE orders SET opened_at=? WHERE id='ord-1'`, f.br.Now().Unix()-600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.Exec(`UPDATE triple_verdicts SET refreshed_at=? WHERE key_id='key-2'`, f.br.Now().Unix()-600); err != nil {
 		t.Fatal(err)
 	}
 	f.br.Accounts = silentClient{c}
@@ -138,14 +142,12 @@ func TestAPayerTheFeedCouldNotReadIsReadByTheNextPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.br.Accounts = c
-	for _, want := range []int{1, 0} {
-		before := len(c.p1.lookups)
-		if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if got := len(c.p1.lookups) - before; got != want {
-			t.Fatalf("a pass looked up %d payers, want %d", got, want)
-		}
+	before := len(c.p1.lookups)
+	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(c.p1.lookups) - before; got != 1 {
+		t.Fatalf("the next pass looked up %d payers, want the one the feed could not read (all=%v)", got, c.p1.lookups)
 	}
 }
 
@@ -205,11 +207,11 @@ type breakingStore struct {
 	broken bool
 }
 
-func (s *breakingStore) OpenOrderPayers(ctx context.Context, before int64) ([]payer, error) {
+func (s *breakingStore) MoveFeedCursor(ctx context.Context, place, next string, at int64, lost bool, events []AccountEvent) ([]payer, error) {
 	if s.broken {
 		panic("the store broke")
 	}
-	return s.Store.OpenOrderPayers(ctx, before)
+	return s.Store.MoveFeedCursor(ctx, place, next, at, lost, events)
 }
 
 func TestAPanicWhileThePayersAreReadIsAnError(t *testing.T) {
