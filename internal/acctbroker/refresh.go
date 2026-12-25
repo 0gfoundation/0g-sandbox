@@ -138,14 +138,24 @@ func (b *Broker) askStaleVerdicts(ctx context.Context, payers []payer, now time.
 			want = append(want, p)
 		}
 	}
+	// the missing ones first, then the oldest verdict: with more payers than
+	// a pass can ask for, a young key must not keep an old verdict waiting.
+	sort.SliceStable(want, func(i, j int) bool {
+		if (want[i].refreshedAt == 0) != (want[j].refreshedAt == 0) {
+			return want[i].refreshedAt == 0
+		}
+		return want[i].refreshedAt < want[j].refreshedAt
+	})
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, verdictCallsAtOnce)
 	for start := 0; start < len(want); start += VerdictsAtOnce {
 		end := min(start+VerdictsAtOnce, len(want))
 		chunk := want[start:end]
+		sem <- struct{}{}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() { <-sem }()
 			b.askVerdictChunk(ctx, &wg, sem, chunk, now)
 		}()
 	}
@@ -167,8 +177,6 @@ func (b *Broker) askVerdictChunk(ctx context.Context, wg *sync.WaitGroup, sem ch
 	if ctx.Err() != nil {
 		return
 	}
-	sem <- struct{}{}
-	defer func() { <-sem }()
 	callCtx, cancel := context.WithTimeout(ctx, verdictCallTime)
 	defer cancel()
 	begun := b.Now().Unix()
@@ -181,15 +189,17 @@ func (b *Broker) askVerdictChunk(ctx context.Context, wg *sync.WaitGroup, sem ch
 	if err != nil {
 		if errors.Is(err, ErrRefused) && len(chunk) > 1 {
 			mid := len(chunk) / 2
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				b.askVerdictChunk(ctx, wg, sem, chunk[:mid], now)
-			}()
-			go func() {
-				defer wg.Done()
-				b.askVerdictChunk(ctx, wg, sem, chunk[mid:], now)
-			}()
+			half := func(part []payer) {
+				sem <- struct{}{}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-sem }()
+					b.askVerdictChunk(ctx, wg, sem, part, now)
+				}()
+			}
+			half(chunk[:mid])
+			half(chunk[mid:])
 			return
 		}
 		if ctx.Err() == nil {
