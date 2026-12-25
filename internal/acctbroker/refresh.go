@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	verdictStaleSecs      = 15 * 60
 	refreshOrderMinAge    = 5 * time.Minute
 	refreshReReadWindow   = 5 * time.Minute
 	refreshTripleBackoff  = time.Minute

@@ -139,6 +139,7 @@ type Order struct {
 	AccountID     string
 	PrincipalID   string
 	KeyID         string
+	KeyAddress    string // the wallet that is this key, lower case
 	CPU           int64
 	MemGB         int64
 	DiskGB        int64
@@ -283,7 +284,9 @@ type TripleVerdict struct {
 	KeyID       string
 	Serve       bool
 	Reason      string
+	PayerID     string // the sponsor whose account pays, "" while the account pays for itself
 	RefreshedAt int64
+	Cursor      int64 // of the account service's feed, read before the answer this was taken from
 }
 
 func (t TripleVerdict) sameTriple(o TripleVerdict) bool {
@@ -376,7 +379,7 @@ type Store interface {
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
 	StopPresses(ctx context.Context, sandboxID string) (map[string]int64, error)
-	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, byItsApp bool, stopPresses int64) (before *Order, err error)
+	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses int64) (before *Order, err error)
 	UndoStart(ctx context.Context, before *Order, now int64) error
 	AskStop(ctx context.Context, orderID string, now int64) (nth int64, err error)
 	ConfirmStop(ctx context.Context, orderID string, nth, answeredAt int64) error

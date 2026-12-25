@@ -323,7 +323,7 @@ func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start boo
 			refused = &userRefusal{status: http.StatusForbidden, code: "payer_moved"}
 		}
 	default:
-		uc = &userContext{address: order.KeyID, orderer: caller, granteeApp: order.OrderedByApp, forKey: order.ForKey,
+		uc = &userContext{address: order.KeyAddress, orderer: caller, granteeApp: order.OrderedByApp, forKey: order.ForKey,
 			key: Key{AccountID: order.AccountID, PrincipalID: order.PrincipalID, KeyID: order.KeyID}}
 	}
 	if refused != nil {

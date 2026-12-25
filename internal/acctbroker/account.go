@@ -3,35 +3,47 @@ package acctbroker
 import (
 	"context"
 	"errors"
-	"time"
 )
 
-var ErrKeyUnknown = errors.New("acctbroker: key not found")
+var (
+	// ErrKeyUnknown: the account service knows no such wallet for this product.
+	ErrKeyUnknown = errors.New("acctbroker: key not found")
+	// ErrFeedGone: the feed does not go back to the cursor any more. It comes with the cursor to go on from; what
+	// happened before that one is told nowhere, so what is stored has to be read again.
+	ErrFeedGone = errors.New("acctbroker: the feed does not go back to the cursor")
+)
 
+// Key is a wallet that pays from an account. The ids are the account service's own; none of them is the wallet's address.
 type Key struct {
 	AccountID   string
 	PrincipalID string
 	KeyID       string
-	Kind        string
+	Role        string // its principal's in the account: owner, admin, billing or member; empty for a service
 	Products    []string
 	ExpiresAt   int64
-	Suspended   bool
-	Cursor      string
+	Suspended   bool     // revoked or expired, or its principal or account is not active
+	Cursor      int64    // of the feed, read before this answer
+	Verdict     *Verdict // as the same answer brought it; nil when it brought none
 }
 
+// Scope is one bound of a verdict: the paying account's money, a sponsor's limit, or the budget of an account, a principal
+// or a key.
 type Scope struct {
-	Kind       string
+	Kind       string // payer, sponsorship, account, principal or key
 	ID         string
-	LeftMicros *int64
+	LeftMicros *int64 // nil: no limit
 }
 
 type Verdict struct {
-	Serve       bool
-	Reason      string
-	Scopes      []Scope
-	Cursor      string
+	AccountID   string
 	PrincipalID string
 	KeyID       string
+	Serve       bool
+	Reason      string
+	ResetsAt    int64  // when a stop ends by itself; 0 when it does not
+	PayerID     string // the account that pays: the key's own or its sponsor's; empty means the key's own
+	Scopes      []Scope
+	Cursor      int64 // of the feed, read before this answer
 }
 
 type UsageItemReport struct {
@@ -81,5 +93,3 @@ func (v Verdict) LeftMicros(scopeKind, scopeID string) *int64 {
 	}
 	return nil
 }
-
-var _ = time.Time{}

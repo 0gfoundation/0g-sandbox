@@ -16,6 +16,8 @@ import (
 type KeyEntry struct {
 	AccountID   string   `json:"account_id"`
 	PrincipalID string   `json:"principal_id"`
+	KeyID       string   `json:"key_id"` // the wallet's address when left out
+	Role        string   `json:"role"`   // owner when left out
 	Products    []string `json:"products"`
 	ExpiresAt   int64    `json:"expires_at"`
 	Suspended   bool     `json:"suspended"`
@@ -34,6 +36,7 @@ type File struct {
 	Balances       map[string]int64    `json:"balances"`
 	Stopped        map[string]string   `json:"stopped"`
 	StoppedKeys    map[string]string   `json:"stopped_keys"`
+	Sponsors       map[string]string   `json:"sponsors"` // the account that pays for another one
 	Reclaim        map[string]bool     `json:"reclaim"`
 	FailReports    int                 `json:"fail_report_calls"`
 	FeedEvents     []FeedEvent         `json:"feed_events"`
@@ -48,6 +51,7 @@ type Client struct {
 	balances    map[string]int64
 	stopped     map[string]string
 	stoppedKeys map[string]string
+	sponsors    map[string]string
 	reclaim     map[string]bool
 	fail        int
 	events      []FeedEvent
@@ -102,7 +106,17 @@ func NewFromAt(f File, now func() int64) *Client {
 	}
 	keys := map[string]KeyEntry{}
 	for k, v := range f.Keys {
+		if v.KeyID == "" {
+			v.KeyID = lower(k)
+		}
+		if v.Role == "" {
+			v.Role = "owner"
+		}
 		keys[lower(k)] = v
+	}
+	sponsors := map[string]string{}
+	for k, v := range f.Sponsors {
+		sponsors[k] = v
 	}
 	return &Client{
 		now:         now,
@@ -110,6 +124,7 @@ func NewFromAt(f File, now func() int64) *Client {
 		balances:    balances,
 		stopped:     stopped,
 		stoppedKeys: stoppedKeys,
+		sponsors:    sponsors,
 		reclaim:     map[string]bool{},
 		fail:        f.FailReports,
 		events:      f.FeedEvents,
@@ -128,13 +143,16 @@ func (c *Client) LookupKey(ctx context.Context, address string) (acctbroker.Key,
 	if !ok {
 		return acctbroker.Key{}, acctbroker.ErrKeyUnknown
 	}
+	verdict := c.verdictFor(entry.AccountID, entry.PrincipalID, entry.KeyID, c.now())
 	return acctbroker.Key{
 		AccountID:   entry.AccountID,
 		PrincipalID: entry.PrincipalID,
-		KeyID:       lower(address),
+		KeyID:       entry.KeyID,
+		Role:        entry.Role,
 		Products:    entry.Products,
 		ExpiresAt:   entry.ExpiresAt,
 		Suspended:   entry.Suspended,
+		Verdict:     &verdict,
 	}, nil
 }
 
@@ -146,8 +164,12 @@ func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID stri
 }
 
 func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acctbroker.Verdict {
-	v := acctbroker.Verdict{Serve: true, PrincipalID: principalID, KeyID: keyID,
-		Scopes: []acctbroker.Scope{{Kind: "account", ID: accountID}}}
+	payer := accountID
+	if sponsor := c.sponsors[accountID]; sponsor != "" {
+		payer = sponsor
+	}
+	v := acctbroker.Verdict{Serve: true, AccountID: accountID, PrincipalID: principalID, KeyID: keyID, PayerID: payer,
+		Scopes: []acctbroker.Scope{{Kind: "payer", ID: payer}, {Kind: "account", ID: accountID}}}
 	if reason, stopped := c.stopped[accountID]; stopped {
 		v.Serve = false
 		v.Reason = reason
@@ -157,7 +179,7 @@ func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acc
 			v.Serve = false
 			v.Reason = reason
 		}
-		if key, ok := c.keys[lower(keyID)]; ok {
+		if key, ok := c.keyByID(keyID); ok {
 			switch {
 			case key.Suspended:
 				v.Serve = false
@@ -168,7 +190,7 @@ func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acc
 			}
 		}
 	}
-	left := c.balances[accountID]
+	left := c.balances[payer]
 	if left <= 0 {
 		left = 0
 		if v.Serve {
@@ -178,6 +200,15 @@ func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acc
 	}
 	v.Scopes[0].LeftMicros = &left
 	return v
+}
+
+func (c *Client) keyByID(keyID string) (KeyEntry, bool) {
+	for _, entry := range c.keys {
+		if entry.KeyID == keyID || lower(entry.KeyID) == lower(keyID) {
+			return entry, true
+		}
+	}
+	return KeyEntry{}, false
 }
 
 func checkArithmetic(quantityMicros, rateMicros, amountMicros int64) bool {
@@ -250,7 +281,11 @@ func (c *Client) ReportUsage(ctx context.Context, items []acctbroker.UsageItemRe
 			reason = "seen"
 		default:
 			c.applied[it.EventID] = true
-			c.balances[it.AccountID] -= it.AmountMicros
+			payer := it.AccountID
+			if sponsor := c.sponsors[payer]; sponsor != "" {
+				payer = sponsor
+			}
+			c.balances[payer] -= it.AmountMicros
 		}
 		if outcome == "held" {
 			c.applied[it.EventID] = true
@@ -327,6 +362,17 @@ func (c *Client) SetStopped(accountID string, stopped bool, reason string) {
 	} else {
 		delete(c.stopped, accountID)
 	}
+}
+
+// SetSponsor lets another account pay for this one, "" ends it.
+func (c *Client) SetSponsor(accountID, sponsorID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sponsorID == "" {
+		delete(c.sponsors, accountID)
+		return
+	}
+	c.sponsors[accountID] = sponsorID
 }
 
 func (c *Client) ForceOutcome(eventID, outcome string) {

@@ -291,7 +291,8 @@ type Broker struct {
 	Accounts            AccountClient
 	Alerter             alert.Alerter
 	PassDeadline        time.Duration
-	MaxItemAge          int64
+	MaxItemAge          int64 // seconds the account service takes a usage item for
+	AccountStaleSecs    int64 // seconds a stored verdict is believed for
 	UsageKeepDays       int
 	Now                 func() time.Time
 	Key                 *ecdsa.PrivateKey
@@ -369,6 +370,11 @@ func (b *Broker) SetAlerter(a alert.Alerter) {
 	b.Alerter = a
 }
 
+const (
+	MaxItemAgeDefault       = 7 * 86400
+	AccountStaleSecsDefault = 15 * 60
+)
+
 func NewBroker(store Store, appID string, resolver appauth.Resolver, owners OwnerReader, info InfoClient, accounts AccountClient, now func() time.Time) *Broker {
 	return &Broker{
 		Store: store, AppID: appID,
@@ -376,7 +382,7 @@ func NewBroker(store Store, appID string, resolver appauth.Resolver, owners Owne
 		OwnerReader:        owners,
 		InfoClient:         info,
 		Accounts:           accounts,
-		MaxItemAge:         3600,
+		MaxItemAge:         MaxItemAgeDefault,
 		ReportItemsPerCall: 200,
 		Now:                now,
 		resolverCache:      map[string]resolvedApp{},

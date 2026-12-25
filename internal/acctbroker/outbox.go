@@ -12,12 +12,23 @@ import (
 )
 
 func verdictAccountID(v Verdict) (string, bool) {
+	if v.AccountID != "" {
+		return v.AccountID, true
+	}
 	for i := range v.Scopes {
 		if v.Scopes[i].Kind == "account" {
 			return v.Scopes[i].ID, true
 		}
 	}
 	return "", false
+}
+
+// sponsorOf is the account that pays when it is not the key's own.
+func sponsorOf(accountID string, v Verdict) string {
+	if v.PayerID == accountID {
+		return ""
+	}
+	return v.PayerID
 }
 
 func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyID string) error {
@@ -36,7 +47,7 @@ func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyI
 	}
 	return b.Store.SetTripleVerdict(ctx, TripleVerdict{
 		AccountID: accountID, PrincipalID: principalID, KeyID: keyID,
-		Serve: v.Serve, Reason: v.Reason, RefreshedAt: b.Now().Unix(),
+		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(accountID, v), RefreshedAt: b.Now().Unix(),
 	})
 }
 
@@ -282,6 +293,7 @@ func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verd
 			}
 			tv.Serve = v.Serve
 			tv.Reason = v.Reason
+			tv.PayerID = sponsorOf(id, v)
 			tv.RefreshedAt = now
 			if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
 				zap.L().Warn("could not cache the verdict a report returned", zap.Error(err))

@@ -282,10 +282,17 @@ func orderIDIf(o *Order, reason string) string {
 	return o.ID
 }
 
+func (b *Broker) accountStaleSecs() int64 {
+	if b.AccountStaleSecs > 0 {
+		return b.AccountStaleSecs
+	}
+	return AccountStaleSecsDefault
+}
+
 func (b *Broker) tripleAnswer(snap *snapshot, order *Order, now int64) ItemAnswer {
 	key := [3]string{order.AccountID, order.PrincipalID, order.KeyID}
 	st, ok := snap.triples[key]
-	if !ok || now-st.refreshedAt > verdictStaleSecs {
+	if !ok || now-st.refreshedAt > b.accountStaleSecs() {
 		return ItemAnswer{Verdict: "stop", Reason: "account_unreachable"}
 	}
 	if !st.serve {

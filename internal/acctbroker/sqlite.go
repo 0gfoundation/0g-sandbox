@@ -574,6 +574,9 @@ var migrations = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS order_stops_of_order ON order_stops(order_id, ended_at)`,
 	`ALTER TABLE orders ADD COLUMN stop_presses INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE triple_verdicts ADD COLUMN payer_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE triple_verdicts ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE key_states ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0`,
 }
 
 var entryListingColumns = []string{
@@ -637,6 +640,26 @@ func (s *SQLiteStore) addChargedColumn() error {
 	if _, err := tx.Exec(`UPDATE usage_windows SET charged=1 WHERE EXISTS
 		(SELECT 1 FROM account_outbox o WHERE o.provider_app_id=usage_windows.provider_app_id
 			AND o.sandbox_id=usage_windows.sandbox_id AND o.window_start=usage_windows.window_start AND o.sent_at>0)`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// addKeyAddressColumn takes the wallet of an order from its key id, which was
+// the wallet's address in the versions before the column.
+func (s *SQLiteStore) addKeyAddressColumn() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`ALTER TABLE orders ADD COLUMN key_address TEXT NOT NULL DEFAULT ''`); err != nil {
+		if strings.Contains(err.Error(), "duplicate column name") {
+			return nil
+		}
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE orders SET key_address=lower(key_id) WHERE length(key_id)=42 AND key_id LIKE '0x%'`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -787,6 +810,9 @@ func (s *SQLiteStore) Migrate() error {
 		}
 	}
 	if err := s.addChargedColumn(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := s.addKeyAddressColumn(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addRefusedItemsColumn(); err != nil {
@@ -1315,7 +1341,7 @@ func (s *SQLiteStore) eachListing(ctx context.Context, cols string, visit func(L
 	return rows.Err()
 }
 
-const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at,ordered_by,ordered_by_app,for_key,stop_asked_at,stop_confirmed_at,stop_reason,stop_presses`
+const orderCols = `id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,closed_at,stop_count,started_at,ordered_by,ordered_by_app,for_key,stop_asked_at,stop_confirmed_at,stop_reason,stop_presses,key_address`
 
 func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 	o := &Order{}
@@ -1323,7 +1349,7 @@ func scanOrder(row interface{ Scan(...any) error }) (*Order, error) {
 		&o.CPU, &o.MemGB, &o.DiskGB,
 		&o.Rate.CPUKSecMicros, &o.Rate.MemGBKSecMicros, &o.Rate.DiskGBKMinMicros,
 		&o.State, &o.CreatedAt, &o.UpdatedAt, &o.OpenedAt, &o.ClosedAt, &o.StopCount, &o.StartedAt,
-		&o.OrderedBy, &o.OrderedByApp, &o.ForKey, &o.StopAskedAt, &o.StopConfirmedAt, &o.StopReason, &o.StopPresses)
+		&o.OrderedBy, &o.OrderedByApp, &o.ForKey, &o.StopAskedAt, &o.StopConfirmedAt, &o.StopReason, &o.StopPresses, &o.KeyAddress)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -1377,11 +1403,11 @@ func (s *SQLiteStore) CreateOrder(ctx context.Context, o *Order) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
-		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,ordered_by,ordered_by_app,for_key)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,ordered_by,ordered_by_app,for_key,key_address)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, o.ProviderAppID, o.SandboxID, o.AccountID, o.PrincipalID, o.KeyID, o.CPU, o.MemGB, o.DiskGB,
 		o.Rate.CPUKSecMicros, o.Rate.MemGBKSecMicros, o.Rate.DiskGBKMinMicros,
-		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt, o.OrderedBy, o.OrderedByApp, o.ForKey); err != nil {
+		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt, o.OrderedBy, o.OrderedByApp, o.ForKey, o.KeyAddress); err != nil {
 		return wrapUnique(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1402,11 +1428,11 @@ func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now i
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
-		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,ordered_by,ordered_by_app,for_key)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,ordered_by,ordered_by_app,for_key,key_address)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, o.ProviderAppID, o.SandboxID, o.AccountID, o.PrincipalID, o.KeyID, o.CPU, o.MemGB, o.DiskGB,
 		o.Rate.CPUKSecMicros, o.Rate.MemGBKSecMicros, o.Rate.DiskGBKMinMicros,
-		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt, o.OrderedBy, o.OrderedByApp, o.ForKey); err != nil {
+		string(o.State), o.CreatedAt, o.UpdatedAt, o.OpenedAt, o.OrderedBy, o.OrderedByApp, o.ForKey, o.KeyAddress); err != nil {
 		return wrapUnique(err)
 	}
 	s.queries.Add(1)
@@ -1510,10 +1536,10 @@ func (s *SQLiteStore) StopPresses(ctx context.Context, sandboxID string) (map[st
 }
 
 // StartOrder writes a start down and returns the order as it found it, nil when
-// it is not open. byItsApp: the app that placed the order starts it, through the
+// it is not open. address is the payer's wallet. byItsApp: the app that placed the order starts it, through the
 // grant of the key it ordered for. stopPresses is what StopPresses said when the
 // start came in: ErrStoppedSince when a stop has come in after it.
-func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, byItsApp bool, stopPresses int64) (before *Order, err error) {
+func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses int64) (before *Order, err error) {
 	now := payer.RefreshedAt
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1543,16 +1569,16 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer Trip
 		}
 	}
 	s.queries.Add(2)
-	if _, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, started_at=?, updated_at=?,
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?, key_id=?, key_address=?, started_at=?, updated_at=?,
 		stop_asked_at=0, stop_confirmed_at=0, stop_reason='' WHERE id=?`,
-		payer.PrincipalID, payer.KeyID, now, now, orderID); err != nil {
+		payer.PrincipalID, payer.KeyID, address, now, now, orderID); err != nil {
 		return nil, wrapUnique(err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
-		VALUES (?,?,?,?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at)
+		VALUES (?,?,?,?,?,?,?)
 		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
-		serve=excluded.serve, reason=excluded.reason, refreshed_at=excluded.refreshed_at`,
-		payer.AccountID, payer.PrincipalID, payer.KeyID, boolInt(payer.Serve), payer.Reason, payer.RefreshedAt); err != nil {
+		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, refreshed_at=excluded.refreshed_at`,
+		payer.AccountID, payer.PrincipalID, payer.KeyID, boolInt(payer.Serve), payer.Reason, payer.PayerID, payer.RefreshedAt); err != nil {
 		return nil, err
 	}
 	return before, tx.Commit()
@@ -1564,13 +1590,14 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer Trip
 // stays the last one: no report was answered "stop" while it was under way, so
 // what ran meanwhile is not free.
 func (s *SQLiteStore) UndoStart(ctx context.Context, before *Order, now int64) error {
-	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?2, key_id=?3, updated_at=?5,
+	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?2, key_id=?3, key_address=?9, updated_at=?5,
 		started_at=CASE WHEN ?6>0 OR stop_asked_at>0 THEN started_at ELSE ?4 END,
 		stop_asked_at=CASE WHEN ?6>0 THEN ?6 ELSE stop_asked_at END,
 		stop_confirmed_at=CASE WHEN ?7>0 THEN ?7 ELSE stop_confirmed_at END,
 		stop_reason=CASE WHEN stop_reason='' THEN ?8 ELSE stop_reason END
 		WHERE id=?1`,
-		before.ID, before.PrincipalID, before.KeyID, before.StartedAt, now, before.StopAskedAt, before.StopConfirmedAt, before.StopReason)
+		before.ID, before.PrincipalID, before.KeyID, before.StartedAt, now, before.StopAskedAt, before.StopConfirmedAt, before.StopReason,
+		before.KeyAddress)
 	return err
 }
 
@@ -2032,11 +2059,11 @@ func (s *SQLiteStore) AccountSpendSince(ctx context.Context, accountID, sinceDay
 }
 
 func (s *SQLiteStore) SetTripleVerdict(ctx context.Context, tv TripleVerdict) error {
-	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,refreshed_at)
-		VALUES (?,?,?,?,?,?)
+	_, err := s.exec(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at)
+		VALUES (?,?,?,?,?,?,?)
 		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
-		serve=excluded.serve, reason=excluded.reason, refreshed_at=excluded.refreshed_at`,
-		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.RefreshedAt)
+		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, refreshed_at=excluded.refreshed_at`,
+		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.PayerID, tv.RefreshedAt)
 	return err
 }
 
@@ -2046,7 +2073,7 @@ func scanTripleVerdicts(rows *sql.Rows) ([]TripleVerdict, error) {
 	for rows.Next() {
 		tv := TripleVerdict{}
 		var serve int64
-		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &serve, &tv.Reason, &tv.RefreshedAt); err != nil {
+		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &serve, &tv.Reason, &tv.PayerID, &tv.RefreshedAt, &tv.Cursor); err != nil {
 			return nil, err
 		}
 		tv.Serve = serve != 0
@@ -2056,7 +2083,7 @@ func scanTripleVerdicts(rows *sql.Rows) ([]TripleVerdict, error) {
 }
 
 func (s *SQLiteStore) TripleVerdicts(ctx context.Context) ([]TripleVerdict, error) {
-	rows, err := s.query(ctx, `SELECT account_id,principal_id,key_id,serve,reason,refreshed_at FROM triple_verdicts`)
+	rows, err := s.query(ctx, `SELECT account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at,cursor FROM triple_verdicts`)
 	if err != nil {
 		return nil, err
 	}
