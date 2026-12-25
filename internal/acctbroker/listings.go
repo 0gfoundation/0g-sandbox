@@ -35,7 +35,7 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 		call = b.startResolveLookupLocked(appID)
 	}
 	b.resolverMu.Unlock()
-	return b.waitResolveCall(appID, call)
+	return b.waitResolveCall(appID, call, resolveWaitLimit)
 }
 
 // resolveAnew looks an app up again although the last answer still holds.
@@ -46,12 +46,13 @@ func (b *Broker) resolveAnew(appID string) (*resolvedApp, error) {
 		call = b.startResolveLookupLocked(appID)
 	}
 	b.resolverMu.Unlock()
-	return b.waitResolveCall(appID, call)
+	return b.waitResolveCall(appID, call, resolveWaitLimit)
 }
 
 func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 	call := &resolveCall{done: make(chan struct{})}
 	b.resolverCalls[appID] = call
+	gen := b.identityBook().generationOf(appID)
 	go func() {
 		lookupCtx, cancel := context.WithTimeout(context.Background(), resolveLookupLimit)
 		defer cancel()
@@ -72,9 +73,9 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 			}
 		}
 		b.resolverMu.Lock()
-		if err == nil {
+		if err == nil && b.identityBook().generationOf(appID) == gen {
 			b.resolverCache[appID] = entry
-		} else if notVerifiedWord(err) {
+		} else if notVerifiedWord(err) || (err == nil && b.identityBook().generationOf(appID) != gen) {
 			delete(b.resolverCache, appID)
 		}
 		delete(b.resolverCalls, appID)
@@ -82,12 +83,19 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 		call.resolved = entry
 		b.resolverMu.Unlock()
 		close(call.done)
+		if err == nil {
+			b.rememberIdentity(appID, entry, gen)
+		} else if notVerifiedWord(err) {
+			b.forgetAppIdentity(appID)
+		} else {
+			b.identityBook().markFailed(appID, err, b.Now())
+		}
 	}()
 	return call
 }
 
-func (b *Broker) waitResolveCall(appID string, call *resolveCall) (*resolvedApp, error) {
-	timer := time.NewTimer(resolveWaitLimit)
+func (b *Broker) waitResolveCall(appID string, call *resolveCall, limit time.Duration) (*resolvedApp, error) {
+	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
 	case <-call.done:

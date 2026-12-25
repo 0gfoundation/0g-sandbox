@@ -141,7 +141,7 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	known := func(appID string) bool { return b.takesReportsFrom(r.Context(), appID, true) }
-	view := &brokerAppView{b: b}
+	view := &brokerAppView{b: b, known: true}
 	providerAppID, body, err := b.verifyApp(w, r, usageBodyLimit, known, view)
 	if err == nil && !isEmptyReport(body) && !b.takesReportsFrom(r.Context(), providerAppID, false) {
 		err = appauth.ErrUntrustedApp
@@ -257,6 +257,7 @@ type brokerAppView struct {
 	b           *Broker
 	noLookup    bool
 	notVerified bool
+	known       bool
 }
 
 func (v *brokerAppView) refusal() int {
@@ -267,7 +268,13 @@ func (v *brokerAppView) refusal() int {
 }
 
 func (v *brokerAppView) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
-	resolved, err := v.b.resolveApp(ctx, appID)
+	var resolved *resolvedApp
+	var err error
+	if v.known {
+		resolved, err = v.b.knownApp(ctx, appID)
+	} else {
+		resolved, err = v.b.resolveApp(ctx, appID)
+	}
 	if err != nil {
 		v.notVerified = errors.Is(err, ErrAppNotVerified)
 		v.noLookup = !v.notVerified
@@ -293,6 +300,8 @@ type Broker struct {
 	MaxItemAge          int64 // seconds the account service takes a usage item for
 	AccountStaleSecs    int64 // seconds a stored verdict is believed for
 	IdentityMaxAgeSecs  int64 // seconds a verified identity still counts when no current one can be brought
+	identity     *identityBook
+	identityOnce sync.Once
 	UsageKeepDays       int
 	Now                 func() time.Time
 	Key                 *ecdsa.PrivateKey
