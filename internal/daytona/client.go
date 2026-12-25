@@ -103,7 +103,13 @@ func (c *Client) GetSandbox(ctx context.Context, id string) (*Sandbox, error) {
 		return nil, fmt.Errorf("daytona GetSandbox %s: status %d", id, resp.StatusCode)
 	}
 	var s Sandbox
-	return &s, json.NewDecoder(resp.Body).Decode(&s)
+	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+		return nil, err
+	}
+	if s.ID != "" && s.ID != id {
+		return nil, fmt.Errorf("daytona GetSandbox %s: that is a name, not an id: %w", id, ErrNotFound)
+	}
+	return &s, nil
 }
 
 // ListSandboxes returns every sandbox visible to the admin key. v0.189+
