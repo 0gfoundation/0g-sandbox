@@ -25,6 +25,7 @@ var (
 	ErrNotFound        = errors.New("acctbroker: not found")
 	ErrNoGrant         = errors.New("acctbroker: no live grant allows this")
 	ErrStoppedSince    = errors.New("acctbroker: a stop came in after this start")
+	ErrKeyUnusable     = errors.New("acctbroker: the key may not be used")
 )
 
 type SandboxTakenError struct{ OrderID string }
@@ -1655,7 +1656,7 @@ func (s *SQLiteStore) CreateOrder(ctx context.Context, o *Order) error {
 	return nil
 }
 
-func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error {
+func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte, keyState KeyState) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1664,6 +1665,19 @@ func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now i
 	if o.OrderedBy != "" {
 		if err := s.grantAllowsTx(ctx, tx, o.ForKey, o.OrderedBy, "create", now); err != nil {
 			return err
+		}
+	}
+	if keyState.KeyID != "" {
+		if err := s.storeKeyStateTx(ctx, tx, keyState, now); err != nil {
+			return err
+		}
+		var usable, expiresAt int64
+		if err := tx.QueryRowContext(ctx, `SELECT usable, expires_at FROM key_states WHERE key_id=?`, keyState.KeyID).
+			Scan(&usable, &expiresAt); err != nil {
+			return err
+		}
+		if usable == 0 || (expiresAt != 0 && expiresAt <= now) {
+			return ErrKeyUnusable
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
@@ -2926,6 +2940,24 @@ func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return s.markThrownAway(ctx, s.db, k.WrittenAt, k.KeyID,
+			`SELECT 1 FROM key_states ks WHERE ks.key_id=? AND (ks.cursor=0) != (?=0)`, k.KeyID, k.Cursor)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) storeKeyStateTx(ctx context.Context, tx *sql.Tx, k KeyState, now int64) error {
+	res, err := tx.ExecContext(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
+		VALUES (?,?,?,?,?,?)
+		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, expires_at=excluded.expires_at,
+		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor,
+		marked_at=CASE WHEN excluded.refreshed_at >= key_states.marked_at THEN 0 ELSE key_states.marked_at END
+		WHERE `+newestAnswerReplaces(`key_states`),
+		k.KeyID, boolInt(k.Usable), k.ExpiresAt, k.BegunAt, now, k.Cursor)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return s.markThrownAway(ctx, tx, now, k.KeyID,
 			`SELECT 1 FROM key_states ks WHERE ks.key_id=? AND (ks.cursor=0) != (?=0)`, k.KeyID, k.Cursor)
 	}
 	return nil

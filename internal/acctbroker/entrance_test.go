@@ -310,7 +310,7 @@ func TestOnlyAPostStarts(t *testing.T) {
 	ctx := context.Background()
 	order := &Order{ID: "ord-start", ProviderAppID: "prov-1", AccountID: "acc-1", PrincipalID: "pr-other", KeyID: "key-other",
 		CPU: 1, MemGB: 1, DiskGB: 1, Rate: f.prov1.rate, State: OrderPlacing, CreatedAt: f.br.Now().Unix(), UpdatedAt: f.br.Now().Unix()}
-	if err := f.store.PlaceOrder(ctx, order, 0, 0, []byte("{}"), []byte("{}")); err != nil {
+	if err := f.store.PlaceOrder(ctx, order, 0, 0, []byte("{}"), []byte("{}"), KeyState{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.store.SetOrderOpen(ctx, order.ID, "start", 1, 1, 1, f.prov1.rate, f.br.Now().Unix()); err != nil {
