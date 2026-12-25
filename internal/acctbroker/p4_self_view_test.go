@@ -1,6 +1,7 @@
 package acctbroker
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -104,36 +105,37 @@ func TestP4AStartRefusalNamesWhenItEndsByItself(t *testing.T) {
 func TestP4AnAccountThatPaysForItselfAnswersAsBeforeAndTheThreeFields(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
-	k := p3AddKey(f, "acc-view", "acc-view", "owner")
-	code, raw := func() (int, []byte) {
-		hdr := f.signUserReq(f.t, http.MethodGet, "/v1/account", nil, k.priv)
-		return f.call(f.t, http.MethodGet, "/v1/account", nil, hdr)
-	}()
+	k := p3AddKey(f, "acc-view", "acc-view", "owner", Scope{Kind: "account", ID: "acc-view", LeftMicros: left(1_000_000_000)})
+	hdr := f.signUserReq(t, http.MethodGet, "/v1/account", nil, k.priv)
+	code, raw := f.call(t, http.MethodGet, "/v1/account", nil, hdr)
 	if code != http.StatusOK {
 		t.Fatalf("view: %d %s", code, raw)
 	}
-	var parsed map[string]any
-	json.Unmarshal(raw, &parsed)
-	wantFields := map[string]bool{
-		"account_id": true, "principal_id": true, "key_id": true, "key_expires_at": true,
-		"serve": true, "reason": true, "left_micros": true, "open_orders": true,
-		"running_hourly_micros": true, "spent": true, "sandboxes": true,
-		"key_address": true, "sponsored": true, "resets_at": true,
+	before := map[string]any{
+		"account_id":            "acc-view",
+		"principal_id":          "pr-3",
+		"key_id":                k.addr,
+		"key_expires_at":        float64(0),
+		"serve":                 true,
+		"reason":                "",
+		"left_micros":           float64(1_000_000_000),
+		"open_orders":           float64(0),
+		"running_hourly_micros": float64(0),
+		"spent":                 map[string]any{"today_micros": float64(0), "month_micros": float64(0)},
+		"sandboxes":             []any{},
 	}
-	for field := range parsed {
-		if !wantFields[field] {
-			t.Errorf("the answer grew a field %q", field)
-		}
+	want := map[string]any{}
+	for field, value := range before {
+		want[field] = value
 	}
-	for field := range wantFields {
-		if _, has := parsed[field]; !has {
-			t.Errorf("the answer lost its field %q", field)
-		}
+	want["key_address"] = k.addr
+	want["sponsored"] = false
+	want["resets_at"] = float64(0)
+	expected, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if parsed["account_id"] != "acc-view" || parsed["principal_id"] != "pr-3" || parsed["key_id"] != k.addr {
-		t.Fatalf("identity = %v", parsed)
-	}
-	if parsed["open_orders"] != float64(0) || parsed["running_hourly_micros"] != float64(0) {
-		t.Fatalf("counts = %v", parsed)
+	if !bytes.Equal(raw, expected) {
+		t.Fatalf("an account that pays for itself changed its answer beyond the three new fields:\n%s\n%s", raw, expected)
 	}
 }
