@@ -126,7 +126,7 @@ func TestServeKnownRefusesNoIdentityOfAnApp(t *testing.T) {
 	if _, err := f.br.resolveAnew("prov-1"); err == nil {
 		t.Fatal("the outage did not fail the lookup")
 	}
-	resolved, err := f.br.serveKnown("prov-1", knownIdentity{}, f.br.Now())
+	resolved, err := f.br.serveKnown("prov-1", knownIdentity{}, nil, f.br.Now())
 	if resolved != nil && err == nil && len(resolved.tlsPins) == 0 {
 		t.Fatal("serveKnown answered with no identity at all after a no")
 	}

@@ -202,7 +202,7 @@ func TestAHundredAtOnceStartOneLookup(t *testing.T) {
 	f := newKnownOutage(t)
 	verified := f.warm(t)
 	f.clk.Set(verified.Add(f.lease + time.Second))
-	f.res.set("prov-1", scriptIdentity{signer: f.provSigner(), pins: []string{f.pin}, expires: f.br.Now().Add(time.Minute), delay: 150 * time.Millisecond})
+	f.res.set("prov-1", scriptIdentity{signer: f.provSigner(), pins: []string{f.pin}, expires: f.br.Now().Add(time.Hour), delay: 150 * time.Millisecond})
 	callsBefore := f.res.calls.Load()
 	var wg sync.WaitGroup
 	for i := range 100 {

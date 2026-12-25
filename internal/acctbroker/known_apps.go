@@ -328,16 +328,14 @@ func (b *Broker) knownApp(ctx context.Context, appID string) (*resolvedApp, erro
 		return &rc, nil
 	}
 	last, freshByLast := book.freshIdentityOf(appID, maxAge, now)
-	if freshByLast {
-		b.resolverMu.Unlock()
-		return b.serveKnown(appID, last, now)
-	}
 	if !running && !book.coolingDown(appID, now) {
 		call = b.startResolveLookupLocked(appID)
-		running = true
 	}
 	b.resolverMu.Unlock()
-	if !running {
+	if freshByLast {
+		return b.serveKnown(appID, last, call, now)
+	}
+	if call == nil {
 		if err := book.lastFailedErr(appID); err != nil {
 			return nil, err
 		}
@@ -353,21 +351,15 @@ func (book *identityBook) freshIdentityOf(appID string, maxAge time.Duration, no
 	return last, ok && now.Sub(last.verifiedAt) < maxAge
 }
 
-func (b *Broker) serveKnown(appID string, last knownIdentity, now time.Time) (*resolvedApp, error) {
+// serveKnown answers with the last identity unless the lookup that is under way,
+// if one is, ends within knownWaitLimit.
+func (b *Broker) serveKnown(appID string, last knownIdentity, call *resolveCall, now time.Time) (*resolvedApp, error) {
 	if last.signer == (common.Address{}) || len(last.pins) == 0 {
 		return nil, fmt.Errorf("%w: the broker has no identity of %s to go by", ErrAppNotVerified, appID)
 	}
 	book := b.identityBook()
 	served := resolvedApp{signer: last.signer, tlsPins: last.pins, expiresAt: last.verifiedAt.Add(b.identityMaxAge())}
-	b.resolverMu.Lock()
-	call, running := b.resolverCalls[appID]
-	cooldown := book.coolingDown(appID, now)
-	if !running && !cooldown {
-		call = b.startResolveLookupLocked(appID)
-		running = true
-	}
-	b.resolverMu.Unlock()
-	if !running {
+	if call == nil {
 		b.noteServing(appID, now, book.lastFailedErr(appID))
 		return &served, nil
 	}
