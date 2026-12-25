@@ -34,6 +34,7 @@ func sponsorOf(accountID string, v Verdict) string {
 type payer struct {
 	account, principal, key, address string
 	refreshedAt                      int64
+	markedAt                         int64
 }
 
 func (b *Broker) readTripleVerdict(ctx context.Context, accountID, principalID, keyID string, begun int64) error {

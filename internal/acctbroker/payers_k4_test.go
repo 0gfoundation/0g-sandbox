@@ -190,8 +190,8 @@ func TestP4AFailedPayerDoesNotHoldTheCursorAndIsTriedByTheNextPass(t *testing.T)
 	if got == "" {
 		t.Fatal("a payer that could not be read held the feed's cursor back")
 	}
-	if _, _, ok := p1KeyState(t, f, "key-1"); ok {
-		t.Fatal("a failed lookup wrote a key state")
+	if usable, _, ok := p1KeyState(t, f, "key-1"); ok && usable != 1 {
+		t.Fatalf("a failed lookup made the key unusable: usable=%d", usable)
 	}
 	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
 		t.Fatal(err)

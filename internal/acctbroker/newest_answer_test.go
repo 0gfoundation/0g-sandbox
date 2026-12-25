@@ -95,28 +95,31 @@ func TestNewestVerdictAnswerIsKept(t *testing.T) {
 }
 
 func TestNewestKeyAnswerIsKept(t *testing.T) {
+	seedCursor := func(cursor int64) KeyState {
+		return KeyState{KeyID: "key-1", Usable: true, BegunAt: 1000, WrittenAt: 1010, Cursor: cursor}
+	}
 	cases := []struct {
 		name   string
+		seed   KeyState
 		begun  int64
 		cursor int64
 		keep   bool
 	}{
-		{"begun after the stored was written replaces", 1011, 0, false},
-		{"begun after the stored was written replaces a smaller cursor too", 1011, 4, false},
-		{"a larger cursor replaces", 999, 6, false},
-		{"an equal cursor begun later replaces", 1001, 5, false},
-		{"an equal cursor in the same second replaces by arrival", 1000, 5, false},
-		{"a smaller cursor is thrown away", 999, 4, true},
-		{"begun in the same second as the writing does not replace", 1010, 4, true},
-		{"an equal cursor begun earlier is thrown away", 999, 5, true},
-		{"no cursor on either side, begun the same second, replaces by arrival", 1000, 0, false},
-		{"no cursor on either side, begun earlier, is thrown away", 999, 0, true},
+		{"begun after the stored was written replaces", seedCursor(5), 1011, 0, false},
+		{"begun after the stored was written replaces a smaller cursor too", seedCursor(5), 1011, 4, false},
+		{"a larger cursor replaces", seedCursor(5), 999, 6, false},
+		{"an equal cursor begun later replaces", seedCursor(5), 1001, 5, false},
+		{"an equal cursor in the same second replaces by arrival", seedCursor(5), 1000, 5, false},
+		{"a smaller cursor is thrown away", seedCursor(5), 999, 4, true},
+		{"begun in the same second as the writing does not replace", seedCursor(5), 1010, 4, true},
+		{"an equal cursor begun earlier is thrown away", seedCursor(5), 999, 5, true},
+		{"no cursor on either side, begun the same second, replaces by arrival", seedCursor(0), 1000, 0, false},
+		{"no cursor on either side, begun earlier, is thrown away", seedCursor(0), 999, 0, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := p1Fixture(t)
-			if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true, ExpiresAt: 700,
-				BegunAt: 1000, WrittenAt: 1010, Cursor: 5}); err != nil {
+			if err := f.store.SetKeyState(context.Background(), tc.seed); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: false,
@@ -124,7 +127,7 @@ func TestNewestKeyAnswerIsKept(t *testing.T) {
 				t.Fatal(err)
 			}
 			usable, _, _, cursor, _, _ := n1Key(t, f)
-			if tc.keep && (!usable || cursor != 5) {
+			if tc.keep && (!usable || cursor != tc.seed.Cursor) {
 				t.Fatalf("the stored key answer was replaced by an old one: usable=%v cursor=%d", usable, cursor)
 			}
 			if !tc.keep && (usable || cursor != tc.cursor) {
@@ -144,7 +147,10 @@ func TestAnAnswerThrownAwayForItsCursorMarksTheKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := p1Fixture(t)
-			seedKey(t, f, tc.stored)
+			if err := f.store.SetTripleVerdict(context.Background(), verdictSeed(1000, 1010, tc.stored)); err != nil {
+				t.Fatal(err)
+			}
+			seedKey(t, f, 5)
 			late := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
 				Serve: false, Reason: "no_funds", RefreshedAt: 999, WrittenAt: 1012, Cursor: tc.new}
 			if err := f.store.SetTripleVerdict(context.Background(), late); err != nil {
@@ -228,7 +234,9 @@ type n1Hooks struct {
 	report func(items []UsageItemReport) ([]ItemOutcome, []Verdict, error)
 }
 
-func (a *n1Hooks) LookupKey(ctx context.Context, address string) (Key, error) { return a.lookup(address) }
+func (a *n1Hooks) LookupKey(ctx context.Context, address string) (Key, error) {
+	return a.lookup(address)
+}
 func (a *n1Hooks) Verdict(ctx context.Context, _, _, _ string) (Verdict, error) {
 	return Verdict{}, errors.New("not asked here")
 }
@@ -305,6 +313,7 @@ func TestTwoAnswersThatCrossKeepTheNewerOne(t *testing.T) {
 			if serve != tc.newServe || begun != 1800000010 || cursor != 105 {
 				t.Fatalf("the older lookup answer won over the newer report: serve=%v begun=%d cursor=%d", serve, begun, cursor)
 			}
+			clock.advance(44 * time.Second)
 			raw, _ := json.Marshal(map[string]any{"window_start": 1800000000, "window_end": 1800000060,
 				"items": []map[string]any{
 					{"sandbox_id": "sbx-1", "order_id": "ord-1", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,

@@ -316,8 +316,6 @@ type Broker struct {
 	listingFails        map[string]int
 	listingInFlight     sync.Map
 	reportLocks         sync.Map
-	overdueMu           sync.Mutex
-	overdue             map[tripleKey]payer
 	heldAlertsMu        sync.Mutex
 	heldAlerts          map[string]int64
 	waitingAlertsMu     sync.Mutex

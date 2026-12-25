@@ -491,11 +491,15 @@ func TestD1ATransientReadErrorChangesNothing(t *testing.T) {
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, context.DeadlineExceeded
 	}
-	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.br.overdue) != 1 {
-		t.Fatalf("%d payers are asked again by the next pass, want 1", len(f.br.overdue))
+	var marked int64
+	if err := f.store.db.QueryRow(`SELECT marked_at FROM key_states WHERE key_id=?`, f.addr).Scan(&marked); err != nil {
+		t.Fatalf("the payer that could not be read is not marked: %v", err)
+	}
+	if marked == 0 {
+		t.Fatal("nobody reads the payer of the failed lookup again")
 	}
 	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
 	if err != nil {

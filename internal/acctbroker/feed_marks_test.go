@@ -100,7 +100,7 @@ func n2Broker(store Store, accounts AccountClient, clock *clockBox) *Broker {
 	return &Broker{Store: store, AppID: "broker-1", MaxItemAge: 3600, Now: clock.Now, Accounts: accounts}
 }
 
-func n2Clock() *clockBox { return &clockBox{t: time.Unix(1800000000, 0)} }
+func n2Clock() *clockBox { return &clockBox{t: time.Unix(1800000600, 0)} }
 
 func TestN2AnEventMarksTheKeyAndSurvivesARestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
@@ -154,7 +154,7 @@ func TestN2AnEventMarksTheKeyAndSurvivesARestart(t *testing.T) {
 func TestN2AnEventWhileTheOrderIsStillPlacingNamesItsPayer(t *testing.T) {
 	store := n2Open(t, filepath.Join(t.TempDir(), "db"))
 	accounts := &n2Client{lookups: map[string]int{}, fail: map[string]bool{}, suspended: map[string]bool{}}
-	n2Seed(t, store, "ord-placing", "sbx-1", "acc-1", "pr-1", "key-1", "0xwallet-a")
+	n2Seed(t, store, "ord-placing", "sbx-1", "acc-1", "pr-1", "key-1", "0x1")
 	if _, err := store.db.Exec(`UPDATE orders SET state='placing', opened_at=0 WHERE id=?`, "ord-placing"); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestN2AnEventWhileTheOrderIsStillPlacingNamesItsPayer(t *testing.T) {
 	if err := br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if n := accounts.count("0xwallet-a"); n != 1 {
+	if n := accounts.count("0x1"); n != 1 {
 		t.Fatalf("an event while the order is placing read its payer %d times, want 1", n)
 	}
 	var usable int64

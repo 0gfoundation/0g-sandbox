@@ -116,14 +116,12 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	for _, p := range due {
 		seen[tripleKey{p.account, p.principal, p.key}] = true
 	}
-	b.overdueMu.Lock()
-	for k, p := range b.overdue {
-		if !seen[k] {
-			seen[k] = true
+	for _, p := range payers {
+		if p.markedAt > 0 && !seen[tripleKey{p.account, p.principal, p.key}] {
+			seen[tripleKey{p.account, p.principal, p.key}] = true
 			due = append(due, p)
 		}
 	}
-	b.overdueMu.Unlock()
 	var mu sync.Mutex
 	failed := 0
 	read := 0
@@ -135,9 +133,6 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 			read++
 			mu.Unlock()
 			b.refreshBackoff.record(k, false, now)
-			b.overdueMu.Lock()
-			delete(b.overdue, k)
-			b.overdueMu.Unlock()
 		case payerPanic:
 			zap.L().Error("a payer refresh worker panicked",
 				zap.String("account", p.account), zap.String("key", p.key), zap.Any("panic", e.v))

@@ -2380,10 +2380,11 @@ func (s *SQLiteStore) PendingDeleteForAccount(ctx context.Context, accountID, sa
 }
 
 const openOrderPayersQuery = `SELECT o.account_id, o.principal_id, o.key_id, o.key_address,
-		COALESCE(tv.refreshed_at, 0)
+		COALESCE(tv.refreshed_at, 0), COALESCE(ks.marked_at, 0)
 		FROM orders o
 		LEFT JOIN triple_verdicts tv
 		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
+		LEFT JOIN key_states ks ON ks.key_id = o.key_id
 		WHERE o.state=? AND o.opened_at<=?
 		ORDER BY COALESCE(tv.refreshed_at, 0) ASC`
 
@@ -2396,7 +2397,7 @@ func (s *SQLiteStore) OpenOrderPayers(ctx context.Context, openedBefore int64) (
 	var out []payer
 	for rows.Next() {
 		var p payer
-		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt); err != nil {
+		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt, &p.markedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -2426,11 +2427,81 @@ func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
 	return err
 }
 
+const payersOfOrdersQuery = `SELECT o.account_id, o.principal_id, o.key_id, o.key_address
+	FROM orders o WHERE o.state IN (?,?)
+	ORDER BY o.id`
+
+const markKeySQL = `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor,marked_at)
+	VALUES (?,1,0,0,0,0,?)
+	ON CONFLICT(key_id) DO UPDATE SET marked_at=excluded.marked_at
+	WHERE key_states.marked_at=0`
+
+// MoveFeedCursor is the feed's one transaction: the place moves and the keys the events name are
+// marked so that a payer whose reading fails is read again even after a restart. After the place was
+// lost every key of an order that is placing or open counts as never looked up; nobody is marked.
+func (s *SQLiteStore) MoveFeedCursor(ctx context.Context, place, next string, at int64, lost bool, events []AccountEvent) ([]payer, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	s.queries.Add(1)
+	rows, err := tx.QueryContext(ctx, payersOfOrdersQuery, string(OrderPlacing), string(OrderOpen))
+	if err != nil {
+		return nil, err
+	}
+	var named []payer
+	for rows.Next() {
+		var p payer
+		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if lost || slices.ContainsFunc(events, func(ev AccountEvent) bool { return eventNamesPayer(ev, p) }) {
+			named = append(named, p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if lost {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE key_states SET refreshed_at=0 WHERE key_id IN
+			(SELECT o.key_id FROM orders o WHERE o.state IN (?,?))`, string(OrderPlacing), string(OrderOpen)); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, p := range named {
+			if p.key == "" {
+				continue
+			}
+			s.queries.Add(1)
+			if _, err := tx.ExecContext(ctx, markKeySQL, p.key, at); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if next != "" && next != place {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO feed_state(id,cursor) VALUES (1,?)
+			ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor`, next); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return onePerTriple(named), nil
+}
+
 func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
 	res, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
 		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, expires_at=excluded.expires_at,
-		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor
+		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor,
+		marked_at=CASE WHEN excluded.refreshed_at >= key_states.marked_at THEN 0 ELSE key_states.marked_at END
 		WHERE `+newestAnswerReplaces(`key_states`),
 		k.KeyID, boolInt(k.Usable), k.ExpiresAt, k.BegunAt, k.WrittenAt, k.Cursor)
 	if err != nil {

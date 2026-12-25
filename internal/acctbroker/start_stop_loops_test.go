@@ -322,7 +322,7 @@ func TestD1AnUnknownKeyEventCountsAsUnusable(t *testing.T) {
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, ErrKeyUnknown
 	}
-	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}); err != nil {
 		t.Fatal(err)
 	}
 	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
