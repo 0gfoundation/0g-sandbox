@@ -328,7 +328,9 @@ func (b *Broker) serveUsageResend(w http.ResponseWriter, r *http.Request, admin 
 	zap.L().Info("usage sent again", zap.String("admin", admin), zap.String("reason", sub.Reason),
 		zap.Int64("since", sub.Since), zap.Int64("minutes", minutes))
 	if err != nil {
-		zap.L().Warn("the resend came to an early end", zap.String("admin", admin), zap.Error(err))
+		zap.L().Error("the resend came to an early end", zap.String("admin", admin), zap.Error(err))
+		writeUserError(w, http.StatusInternalServerError, "internal_error", map[string]any{"minutes": minutes})
+		return
 	}
 	w.Write(writeJSON(http.StatusOK, map[string]any{"minutes": minutes}))
 }

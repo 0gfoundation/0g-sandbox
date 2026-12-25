@@ -1968,32 +1968,22 @@ func (s *SQLiteStore) PendingOutboxWaiting(ctx context.Context) (WaitingCharges,
 
 var resendBatchRows = 500
 
-var resendMaxRows = 10000
-
-const resendPick = `SELECT w.provider_app_id, w.sandbox_id, w.window_start, w.account_items, w.refused_items
+const resendPick = `SELECT w.window_start, w.rowid, w.provider_app_id, w.sandbox_id, w.account_items, w.refused_items
 	FROM usage_windows AS w INDEXED BY usage_windows_resendable
 	LEFT JOIN account_outbox AS o
 		ON o.provider_app_id=w.provider_app_id AND o.sandbox_id=w.sandbox_id AND o.window_start=w.window_start
-	WHERE w.window_start>=?1 AND w.window_start>?2 AND w.charged=1
+	WHERE (w.window_start, w.rowid)>(?1, ?2) AND w.charged=1
 	AND (o.seq IS NULL OR o.sent_at>0 OR o.never_resend>0)
-	ORDER BY w.window_start LIMIT ?3`
-
-const resendPickOfMinute = `SELECT w.provider_app_id, w.sandbox_id, w.window_start, w.account_items, w.refused_items
-	FROM usage_windows AS w INDEXED BY usage_windows_resendable
-	LEFT JOIN account_outbox AS o
-		ON o.provider_app_id=w.provider_app_id AND o.sandbox_id=w.sandbox_id AND o.window_start=w.window_start
-	WHERE w.window_start=?1 AND w.charged=1
-	AND (o.seq IS NULL OR o.sent_at>0 OR o.never_resend>0)
-	ORDER BY w.provider_app_id, w.sandbox_id LIMIT ?2`
+	ORDER BY w.window_start, w.rowid LIMIT ?3`
 
 type resendPickRow struct {
+	window, row       int64
 	provider, sandbox string
-	window            int64
 	items, refused    []byte
 }
 
-func (s *SQLiteStore) resendPickRows(ctx context.Context, from, after int64, limit int) ([]resendPickRow, error) {
-	rows, err := s.query(ctx, resendPick, from, after, limit)
+func (s *SQLiteStore) resendPickRows(ctx context.Context, window, row int64, limit int) ([]resendPickRow, error) {
+	rows, err := s.query(ctx, resendPick, window, row, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2001,24 +1991,7 @@ func (s *SQLiteStore) resendPickRows(ctx context.Context, from, after int64, lim
 	var out []resendPickRow
 	for rows.Next() {
 		var r resendPickRow
-		if err := rows.Scan(&r.provider, &r.sandbox, &r.window, &r.items, &r.refused); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-func (s *SQLiteStore) resendPickMinuteRest(ctx context.Context, window int64, limit int) ([]resendPickRow, error) {
-	rows, err := s.query(ctx, resendPickOfMinute, window, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []resendPickRow
-	for rows.Next() {
-		var r resendPickRow
-		if err := rows.Scan(&r.provider, &r.sandbox, &r.window, &r.items, &r.refused); err != nil {
+		if err := rows.Scan(&r.window, &r.row, &r.provider, &r.sandbox, &r.items, &r.refused); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -2031,7 +2004,7 @@ func (s *SQLiteStore) resendPickMinuteRest(ctx context.Context, window int64, li
 // transaction each. A row that waits already is left alone.
 func (s *SQLiteStore) ResendUsage(ctx context.Context, since int64) (int64, error) {
 	var total int64
-	window := since - 1
+	window, row := since, int64(0)
 	for {
 		if err := s.cleanStatement(); err != nil {
 			return total, err
@@ -2039,45 +2012,16 @@ func (s *SQLiteStore) ResendUsage(ctx context.Context, since int64) (int64, erro
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		batch, err := s.resendPickRows(ctx, since, window, resendBatchRows)
-		if err != nil {
+		batch, err := s.resendPickRows(ctx, window, row, resendBatchRows)
+		if err != nil || len(batch) == 0 {
 			return total, err
-		}
-
-		if len(batch) == 0 {
-			return total, nil
-		}
-		if len(batch) == resendBatchRows {
-			seen := map[string]bool{}
-			for _, r := range batch {
-				seen[fmt.Sprintf("%s|%s|%d", r.provider, r.sandbox, r.window)] = true
-			}
-			for len(batch) < resendMaxRows {
-				rest, err := s.resendPickMinuteRest(ctx, batch[len(batch)-1].window, resendBatchRows)
-				if err != nil {
-					return total, err
-				}
-				added := 0
-				for _, r := range rest {
-					key := fmt.Sprintf("%s|%s|%d", r.provider, r.sandbox, r.window)
-					if seen[key] {
-						continue
-					}
-					seen[key] = true
-					batch = append(batch, r)
-					added++
-				}
-				if added == 0 {
-					break
-				}
-			}
 		}
 		n, err := s.resendWriteRows(ctx, batch)
 		total += n
 		if err != nil {
 			return total, err
 		}
-		window = batch[len(batch)-1].window
+		window, row = batch[len(batch)-1].window, batch[len(batch)-1].row
 	}
 }
 

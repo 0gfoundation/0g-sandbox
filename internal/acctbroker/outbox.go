@@ -579,7 +579,7 @@ func (b *Broker) CleanOldRows(ctx context.Context) error {
 		days = usageKeepDaysDefault
 	}
 	if age := b.MaxItemAge; age > 0 {
-		days = max(days, int(age/86400)+1)
+		days = max(days, int((age+86399)/86400)+1)
 	}
 	_, err := b.Store.CleanOldRows(ctx, days, b.Now().Unix())
 	return err

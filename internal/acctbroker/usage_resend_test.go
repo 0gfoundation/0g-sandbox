@@ -591,9 +591,12 @@ func TestAResendCutOffHasDoneItsPartAndIsHarmlessAgain(t *testing.T) {
 	}
 	rec := r.adminResend(t, r.adminKey, []byte(fmt.Sprintf(`{"since":%d,"reason":"cut off"}`, ws-60)))
 	r.store.cleanHook = nil
-	n, _ := r.minutesAnswer(t, rec)
-	if n != resendBatchExpect {
-		t.Fatalf("a cut off resend did %d minutes, want the %d of its first batch", n, resendBatchExpect)
+	var cut struct {
+		Error   string
+		Minutes int
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cut); err != nil || rec.Code != http.StatusInternalServerError || cut.Error != "internal_error" || cut.Minutes != resendBatchExpect {
+		t.Fatalf("a cut off resend answered %d %s, want an error that names the %d minutes of its first batch", rec.Code, rec.Body, resendBatchExpect)
 	}
 	lines := logs.FilterMessage("usage sent again").All()
 	if len(lines) != 1 {
@@ -604,7 +607,7 @@ func TestAResendCutOffHasDoneItsPartAndIsHarmlessAgain(t *testing.T) {
 		t.Fatalf("the resend log line: %v", details)
 	}
 	rec = r.adminResend(t, r.adminKey, []byte(fmt.Sprintf(`{"since":%d,"reason":"asked again"}`, ws-60)))
-	n, _ = r.minutesAnswer(t, rec)
+	n, _ := r.minutesAnswer(t, rec)
 	if n != seeded+2-resendBatchExpect {
 		t.Fatalf("asking again did %d more minutes, want %d", n, seeded+2-resendBatchExpect)
 	}
