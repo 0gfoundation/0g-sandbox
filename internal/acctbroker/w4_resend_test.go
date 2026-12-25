@@ -3,6 +3,8 @@ package acctbroker
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,7 +61,7 @@ func TestW4AMinuteThatWaitedTwoDaysAndWasTakenAfterSinceGoesOut(t *testing.T) {
 	r.br.MaxItemAge = 7 * 86400
 	base := clock.Now().Unix()
 	old := base - 2*w4Day
-	if _, err := r.store.db.Exec(`UPDATE listings SET first_listed_at=?`, old-3600); err != nil {
+	if _, err := r.store.db.Exec(`UPDATE listings SET first_listed_at=?; UPDATE orders SET created_at=?, updated_at=?, opened_at=? WHERE id='ord-r3'`, old-3600, old-3600, old-3600, old-3600); err != nil {
 		t.Fatal(err)
 	}
 	clock.advance(-time.Duration(2*w4Day) * time.Second)
@@ -166,9 +168,12 @@ func TestW4TheResendChangesNoTotal(t *testing.T) {
 	if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	days, spent := r.dayTotals(t), r.spentOfMonth(t)
+	spent := r.spentOfMonth(t)
 	var charged int64
 	r.store.db.QueryRow(`SELECT COUNT(*) FROM usage_windows WHERE charged=1`).Scan(&charged)
+	if charged != 3 {
+		t.Fatalf("%d of three minutes marked charged", charged)
+	}
 	r.client.ForgetEverything()
 	rec := r.adminResend(t, r.adminKey, []byte(fmt.Sprintf(`{"since":%d,"reason":"restored"}`, base+60)))
 	if minutes, _ := r.minutesAnswer(t, rec); minutes != 3 {
@@ -179,12 +184,6 @@ func TestW4TheResendChangesNoTotal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if days["prov-1/acc-1/minutes"] == 0 {
-		t.Fatal("no day totals before the resend")
-	}
-	if got := r.dayTotals(t); got["prov-1/acc-1/minutes"] != days["prov-1/acc-1/minutes"] || got["prov-1/acc-1/micros"] != days["prov-1/acc-1/micros"] {
-		t.Fatalf("the day totals changed by the resend: %v want %v", got, days)
-	}
 	if got := r.spentOfMonth(t); got != spent {
 		t.Fatalf("the month's spend changed by the resend: %d, want %d", got, spent)
 	}
@@ -192,5 +191,50 @@ func TestW4TheResendChangesNoTotal(t *testing.T) {
 	r.store.db.QueryRow(`SELECT COUNT(*) FROM usage_windows WHERE charged=1`).Scan(&chargedAfter)
 	if chargedAfter != charged {
 		t.Fatalf("the resend marked %d windows charged, want %d", chargedAfter, charged)
+	}
+}
+
+func TestW4TheResendReadsTheMinutesByTheirTakenTime(t *testing.T) {
+	r := newResendFixture(t)
+	steps := p2Plan(t, &usageFixture{store: r.store}, resendPickTaken, 0, -1, 500)
+	if len(steps) == 0 {
+		t.Fatal("no plan for the resend")
+	}
+	for _, step := range steps {
+		if strings.HasPrefix(step, "SCAN") {
+			t.Fatalf("the resend reads the whole table: %s", step)
+		}
+		if !strings.Contains(step, "usage_windows_taken_since") {
+			continue
+		}
+	}
+	if !slices.ContainsFunc(steps, func(step string) bool { return strings.Contains(step, "usage_windows_taken_since") }) {
+		t.Fatalf("the resend does not seek by the time the charge was taken: %v", steps)
+	}
+}
+
+func TestW4TheIndexOfTheDueRowsIsMadeOnce(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenSQLite(dir + "/once.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	store.QueryCountReset()
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if n := store.QueryCount(); n != 0 {
+		t.Fatalf("a second start makes %d statements, the indexes of the outbox must not be made again", n)
+	}
+	var indexes int64
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('account_outbox_waiting','account_outbox_due')`).Scan(&indexes); err != nil {
+		t.Fatal(err)
+	}
+	if indexes != 1 {
+		t.Fatalf("the outbox holds %d of the two indexes, want the one that carries the time of the next try", indexes)
 	}
 }

@@ -2,7 +2,6 @@ package acctbroker
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -531,13 +530,8 @@ func TestW3AnItemWithoutAnOutcomeStaysWaitingBesideTheOthers(t *testing.T) {
 	client.mu.Lock()
 	client.miss = map[string]bool{bySKU["disk"].EventID: true}
 	client.mu.Unlock()
-	refused := map[string]string{bySKU["cpu"].EventID: "bad_item"}
-	f2 := newM2Accounts(0)
-	_ = f2
 	client.inner.mu.Lock()
-	for k, v := range refused {
-		client.inner.refused[k] = v
-	}
+	client.inner.refused[bySKU["cpu"].EventID] = "bad_item"
 	client.inner.mu.Unlock()
 	for range 5 {
 		if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
@@ -564,10 +558,6 @@ func TestW3AnItemWithoutAnOutcomeStaysWaitingBesideTheOthers(t *testing.T) {
 	}
 	if sent, _, _ := w3Row(t, f, ws); sent == 0 {
 		t.Fatal("after the outcome comes the minute is not settled")
-	}
-	var minutes, micros int64
-	if err := f.store.db.QueryRow(`SELECT minutes, account_micros FROM usage_days`).Scan(&minutes, &micros); err == sql.ErrNoRows {
-		t.Log("no clean happened")
 	}
 }
 

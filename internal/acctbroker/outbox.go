@@ -343,7 +343,6 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 	}
 	for i := range batch {
 		entry := batch[i]
-		answered := true
 		refusedIDs := []string{}
 		takenIDs := []string{}
 		waiting := false
@@ -394,9 +393,6 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
 				waiting = true
 			}
-		}
-		if !answered {
-			continue
 		}
 		switch {
 		case waiting:
