@@ -116,7 +116,7 @@ func newCLIFixtureAt(t *testing.T, answer http.HandlerFunc) *cliFixture {
 	order := &acctbroker.Order{ID: "ord-cli-1", ProviderAppID: "prov-cli", AccountID: "acc-cli", PrincipalID: "pr-cli",
 		KeyID: keyAddr, CPU: 2, MemGB: 4, DiskGB: 10, Rate: listing.Rate,
 		State: acctbroker.OrderPlacing, CreatedAt: now, UpdatedAt: now}
-	if err := store.PlaceOrder(context.Background(), order, now+600, now, []byte(`{}`), []byte(`{}`)); err != nil {
+	if err := store.PlaceOrder(context.Background(), order, now+600, now, []byte(`{}`), []byte(`{}`), acctbroker.KeyState{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetOrderOpen(context.Background(), order.ID, sandboxID, 2, 4, 10, listing.Rate, time.Now().Unix()); err != nil {

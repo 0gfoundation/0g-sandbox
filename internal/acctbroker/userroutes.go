@@ -810,13 +810,6 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			writeUserError(w, http.StatusForbidden, "verdict", refusal)
 			return
 		}
-		if unusable, err := b.Store.KeyUnusable(r.Context(), uc.key.KeyID, b.Now().Unix()); err != nil {
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return
-		} else if unusable {
-			writeUserError(w, http.StatusForbidden, "key_unusable", nil)
-			return
-		}
 		cost, costOK := checkedPrecheckCost(order.CPU, order.MemGB, order.DiskGB, &order.Rate)
 		payload["rate"] = order.Rate
 		cover, err := func() (coverResult, error) {
@@ -831,11 +824,15 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			now := b.Now().Unix()
 			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true,
 				PayerID: sponsorOf(uc.key.AccountID, verdict), Scopes: verdict.Scopes, RefreshedAt: begun, WrittenAt: now, Cursor: verdict.Cursor}
-			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, uc.address, uc.orderer != "", uc.stops[order.ID], now)
+			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, b.stateOf(uc.key, uc.asked), uc.address, uc.orderer != "", uc.stops[order.ID], now)
 			return cover, err
 		}()
 		if errors.Is(err, ErrNoGrant) {
 			noGrant("start").write(w)
+			return
+		}
+		if errors.Is(err, ErrKeyUnusable) {
+			writeUserError(w, http.StatusForbidden, "key_unusable", nil)
 			return
 		}
 		if errors.Is(err, ErrStoppedSince) {

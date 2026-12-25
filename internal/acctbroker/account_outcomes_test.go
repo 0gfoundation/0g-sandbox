@@ -81,7 +81,7 @@ func TestRejectedAndCollisionNeverResent(t *testing.T) {
 func TestFeedKindsRereadVerdictAndKey(t *testing.T) {
 	store, br, client, _ := newOutboxFixture(t, 0)
 	payer := acctbroker.TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "0xabc", Serve: true, RefreshedAt: 1800000000}
-	if _, err := store.StartOrder(context.Background(), "ord-sbx-1", payer, "0xabc", false, 0, payer.RefreshedAt); err != nil {
+	if _, err := store.StartOrder(context.Background(), "ord-sbx-1", payer, acctbroker.KeyState{}, "0xabc", false, 0, payer.RefreshedAt); err != nil {
 		t.Fatal(err)
 	}
 	lookupBefore, _, _ := client.Counters()

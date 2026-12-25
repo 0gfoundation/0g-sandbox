@@ -302,6 +302,10 @@ type KeyState struct {
 	MarkedAt  int64 // set while the key has to be read again; only read, never set, by writers
 }
 
+func (k KeyState) unusableAt(now int64) bool {
+	return !k.Usable || (k.ExpiresAt != 0 && k.ExpiresAt <= now)
+}
+
 func (t TripleVerdict) sameTriple(o TripleVerdict) bool {
 	return t.AccountID == o.AccountID && t.PrincipalID == o.PrincipalID && t.KeyID == o.KeyID
 }
@@ -391,7 +395,7 @@ type Store interface {
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
 	StopPresses(ctx context.Context, sandboxID string) (map[string]int64, error)
-	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses, now int64) (before *Order, err error)
+	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (before *Order, err error)
 	UndoStart(ctx context.Context, before *Order, now int64) error
 	AskStop(ctx context.Context, orderID string, now int64) (nth int64, err error)
 	ConfirmStop(ctx context.Context, orderID string, nth, answeredAt int64) error
@@ -443,7 +447,6 @@ type Store interface {
 	OpenOrderPayers(ctx context.Context) ([]payer, error)
 	SetKeyState(ctx context.Context, state KeyState) error
 	StoredKeyState(ctx context.Context, keyID string) (KeyState, bool, error)
-	KeyUnusable(ctx context.Context, keyID string, now int64) (bool, error)
 	FeedCursor(ctx context.Context) (string, error)
 	SetFeedCursor(ctx context.Context, cursor string) error
 	MoveFeedCursor(ctx context.Context, place, next string, at int64, lost bool, events []AccountEvent) ([]payer, error)

@@ -1728,18 +1728,8 @@ func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now i
 			return err
 		}
 	}
-	if keyState.KeyID != "" {
-		if err := s.storeKeyStateTx(ctx, tx, keyState, now); err != nil {
-			return err
-		}
-		var usable, expiresAt int64
-		if err := tx.QueryRowContext(ctx, `SELECT usable, expires_at FROM key_states WHERE key_id=?`, keyState.KeyID).
-			Scan(&usable, &expiresAt); err != nil {
-			return err
-		}
-		if usable == 0 || (expiresAt != 0 && expiresAt <= now) {
-			return ErrKeyUnusable
-		}
+	if err := s.takeKeyTx(ctx, tx, keyState, now); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO orders
 		(id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at,opened_at,ordered_by,ordered_by_app,for_key,key_address)
@@ -1854,7 +1844,7 @@ func (s *SQLiteStore) StopPresses(ctx context.Context, sandboxID string) (map[st
 // grant of the key it ordered for. stopPresses is what StopPresses said when the
 // start came in: ErrStoppedSince when a stop has come in after it. The start counts from now; payer may be from a
 // call that began before.
-func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses, now int64) (before *Order, err error) {
+func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (before *Order, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -1875,6 +1865,9 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer Trip
 	}
 	if stopInForce(before) && before.StopPresses != stopPresses {
 		return nil, ErrStoppedSince
+	}
+	if err := s.takeKeyTx(ctx, tx, keyState, now); err != nil {
+		return nil, err
 	}
 	if from := stopCountsFrom(before); stopInForce(before) && from < now {
 		s.queries.Add(1)
@@ -2986,7 +2979,12 @@ func (s *SQLiteStore) MoveFeedCursor(ctx context.Context, place, next string, at
 }
 
 func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
-	res, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
+	return s.storeKeyState(ctx, s.db, k)
+}
+
+func (s *SQLiteStore) storeKeyState(ctx context.Context, q sqlExecer, k KeyState) error {
+	s.queries.Add(1)
+	res, err := q.ExecContext(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
 		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, expires_at=excluded.expires_at,
 		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor,
@@ -2997,26 +2995,30 @@ func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
 		return err
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return s.markThrownAway(ctx, s.db, k.WrittenAt, k.KeyID,
+		return s.markThrownAway(ctx, q, k.WrittenAt, k.KeyID,
 			`SELECT 1 FROM key_states ks WHERE ks.key_id=? AND (ks.cursor=0) != (?=0)`, k.KeyID, k.Cursor)
 	}
 	return nil
 }
 
-func (s *SQLiteStore) storeKeyStateTx(ctx context.Context, tx *sql.Tx, k KeyState, now int64) error {
-	res, err := tx.ExecContext(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
-		VALUES (?,?,?,?,?,?)
-		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, expires_at=excluded.expires_at,
-		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor,
-		marked_at=CASE WHEN excluded.refreshed_at >= key_states.marked_at THEN 0 ELSE key_states.marked_at END
-		WHERE `+newestAnswerReplaces(`key_states`),
-		k.KeyID, boolInt(k.Usable), k.ExpiresAt, k.BegunAt, now, k.Cursor)
-	if err != nil {
+// takeKeyTx stores what this request's own lookup said about the key that pays, by the rule that no older answer
+// replaces a newer one, and refuses when the key may not be used by what is stored then.
+func (s *SQLiteStore) takeKeyTx(ctx context.Context, tx *sql.Tx, k KeyState, now int64) error {
+	if k.KeyID == "" {
+		return nil
+	}
+	k.WrittenAt = now
+	if err := s.storeKeyState(ctx, tx, k); err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return s.markThrownAway(ctx, tx, now, k.KeyID,
-			`SELECT 1 FROM key_states ks WHERE ks.key_id=? AND (ks.cursor=0) != (?=0)`, k.KeyID, k.Cursor)
+	s.queries.Add(1)
+	var stored KeyState
+	if err := tx.QueryRowContext(ctx, `SELECT usable, expires_at FROM key_states WHERE key_id=?`, k.KeyID).
+		Scan(&stored.Usable, &stored.ExpiresAt); err != nil {
+		return err
+	}
+	if stored.unusableAt(now) {
+		return ErrKeyUnusable
 	}
 	return nil
 }
@@ -3041,14 +3043,6 @@ func (s *SQLiteStore) StoredKeyState(ctx context.Context, keyID string) (KeyStat
 }
 
 // KeyUnusable reads the stored state: from its end on a stored key counts as unusable, without anybody being asked.
-func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string, now int64) (bool, error) {
-	stored, ok, err := s.StoredKeyState(ctx, keyID)
-	if err != nil || !ok {
-		return false, err
-	}
-	return !stored.Usable || (stored.ExpiresAt != 0 && stored.ExpiresAt <= now), nil
-}
-
 func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

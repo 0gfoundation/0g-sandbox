@@ -308,13 +308,6 @@ func TestB5EmptyHeartbeatBeforeTheFirstListingIs200(t *testing.T) {
 	}
 }
 
-func (s *l3Store) KeyUnusable(ctx context.Context, keyID string, now int64) (bool, error) {
-	if s.keyUnusable != nil {
-		return s.keyUnusable()
-	}
-	return s.SQLiteStore.KeyUnusable(ctx, keyID, 1800000000)
-}
-
 func TestD1AnUnknownKeyEventCountsAsUnusable(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()

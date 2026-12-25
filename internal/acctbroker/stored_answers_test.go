@@ -49,7 +49,7 @@ func TestWhatAnAnswerSaysAboutTheMoneyIsKept(t *testing.T) {
 		"a start": func(f *usageFixture, c *p1Client) error {
 			now := f.br.Now().Unix()
 			_, err := f.store.StartOrder(context.Background(), "ord-1", TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true,
-				PayerID: "acc-9", Scopes: scopes, RefreshedAt: now, WrittenAt: now, Cursor: 9}, "0xwallet-a", false, 0, now)
+				PayerID: "acc-9", Scopes: scopes, RefreshedAt: now, WrittenAt: now, Cursor: 9}, KeyState{}, "0xwallet-a", false, 0, now)
 			return err
 		},
 	} {

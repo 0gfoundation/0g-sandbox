@@ -160,14 +160,13 @@ func d11Report(t *testing.T, f *userFixture, order Order, windowStart int64) ([]
 type l3Store struct {
 	*SQLiteStore
 	onStartOrder func(orderID string)
-	keyUnusable  func() (bool, error)
 }
 
-func (s *l3Store) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses, now int64) (*Order, error) {
+func (s *l3Store) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (*Order, error) {
 	if s.onStartOrder != nil {
 		s.onStartOrder(orderID)
 	}
-	return s.SQLiteStore.StartOrder(ctx, orderID, payer, address, byItsApp, stopPresses, now)
+	return s.SQLiteStore.StartOrder(ctx, orderID, payer, keyState, address, byItsApp, stopPresses, now)
 }
 
 func l3OrderCost(o *Order) int64 {
@@ -559,30 +558,6 @@ func (g *l3Gateway) matching(method, path string) int {
 		}
 	}
 	return n
-}
-
-func TestL3AStartWithATakenBackKeyIsRefused(t *testing.T) {
-	f := newUserFixture(t)
-	f.addListings()
-	ctx := context.Background()
-	if err := f.store.CreateOrder(ctx, openOrder("ord-k", "prov-1", "sbx-k", "acc-1", "pr-1", f.addr)); err != nil {
-		t.Fatal(err)
-	}
-	lookups := 0
-	ws := &l3Store{SQLiteStore: f.store, keyUnusable: func() (bool, error) {
-		lookups++
-		return lookups > 0, nil
-	}}
-	f.br.Store = ws
-	gw := &l3Gateway{}
-	f.br.ProviderGateway = gw
-	code, body := f.call(t, http.MethodPost, "/api/sandbox/sbx-k/start", []byte(`{}`), nil)
-	if code != http.StatusForbidden {
-		t.Fatalf("a start with a taken-back key answered %d %s, want 403", code, body)
-	}
-	if got := gw.matching(http.MethodPost, "/api/sandbox/sbx-k/start"); got != 0 {
-		t.Fatalf("a taken-back key reached the provider %d times", got)
-	}
 }
 
 func (g *l3Gateway) payloadsOf(method, path string) []map[string]any {

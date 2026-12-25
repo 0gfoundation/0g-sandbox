@@ -659,3 +659,11 @@ func newR7bListingsFixture(t *testing.T) *r7bListingsFixture {
 	}
 	return &r7bListingsFixture{t: t, store: store, br: br, srvA: srvA, srvB: srvB, srvC: srvC}
 }
+
+func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string, now int64) (bool, error) {
+	stored, ok, err := s.StoredKeyState(ctx, keyID)
+	if err != nil || !ok {
+		return false, err
+	}
+	return stored.unusableAt(now), nil
+}
