@@ -81,7 +81,6 @@ services:
       TAPP_REGISTRY: "0x00000000000000000000000000000000000000a1"
       ACCOUNT_FAKE_FILE: /etc/account/fake.json
       APPROVED_CODE_FILE: /etc/broker/approved-code.json
-      IDENTITY_MAX_AGE_SECS: "86400"
       GRANTEE_APPS: dna-app
       IDENTITY_MAX_AGE_SECS: ${IDENTITY_MAX_AGE_SECS:-86400}
     volumes:
