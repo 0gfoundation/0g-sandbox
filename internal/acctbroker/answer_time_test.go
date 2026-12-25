@@ -14,6 +14,7 @@ func overtaken(t *testing.T, f *userFixture, clock *accClock, older Verdict, new
 	f.accounts.lookupHook = func(string) (Key, error) {
 		clock.to(clock.at.Load() + 2)
 		newer.AccountID, newer.PrincipalID, newer.KeyID, newer.RefreshedAt = own.AccountID, own.PrincipalID, own.KeyID, clock.at.Load()
+		newer.WrittenAt = newer.RefreshedAt
 		if err := f.store.SetTripleVerdict(context.Background(), newer); err != nil {
 			t.Error(err)
 		}

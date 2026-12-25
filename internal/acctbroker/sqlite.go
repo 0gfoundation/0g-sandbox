@@ -2203,8 +2203,10 @@ type sqlExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// putVerdict is the one way a verdict gets into the database, in a transaction of the caller or by itself. An older answer
-// does not replace a newer one.
+// putVerdict is the one way a verdict gets into the database, in a transaction of the caller or by itself. An answer does
+// not replace a newer one: only one whose call began after the stored one was written, otherwise the larger cursor and,
+// with equal cursors, the later beginning; with equal beginnings the one that arrives replaces. An answer thrown away
+// leaves the stored one and marks the key when only one of the two has a cursor.
 func (s *SQLiteStore) putVerdict(ctx context.Context, q sqlExecer, tv TripleVerdict) error {
 	scopes := []byte("[]")
 	if len(tv.Scopes) > 0 {
@@ -2214,14 +2216,42 @@ func (s *SQLiteStore) putVerdict(ctx context.Context, q sqlExecer, tv TripleVerd
 		}
 	}
 	s.queries.Add(1)
-	_, err := q.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,scopes,refreshed_at,written_at,cursor)
+	res, err := q.ExecContext(ctx, `INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,scopes,refreshed_at,written_at,cursor)
 		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(account_id,principal_id,key_id) DO UPDATE SET
 		serve=excluded.serve, reason=excluded.reason, payer_id=excluded.payer_id, scopes=excluded.scopes,
 		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor
-		WHERE NOT (excluded.cursor < triple_verdicts.cursor AND excluded.refreshed_at <= triple_verdicts.refreshed_at)`,
+		WHERE `+newestAnswerReplaces(`triple_verdicts`),
 		tv.AccountID, tv.PrincipalID, tv.KeyID, boolInt(tv.Serve), tv.Reason, tv.PayerID, string(scopes), tv.RefreshedAt, tv.WrittenAt, tv.Cursor)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return s.markThrownAway(ctx, q, tv.WrittenAt, tv.KeyID,
+			`SELECT 1 FROM triple_verdicts tv WHERE tv.account_id=? AND tv.principal_id=? AND tv.key_id=? AND (tv.cursor=0) != (?=0)`,
+			tv.AccountID, tv.PrincipalID, tv.KeyID, tv.Cursor)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) markThrownAway(ctx context.Context, q sqlExecer, at int64, keyID, existsQuery string, args ...any) error {
+	if keyID == "" {
+		return nil
+	}
+	markArgs := append([]any{at, keyID}, args...)
+	_, err := q.ExecContext(ctx, `UPDATE key_states SET marked_at=?1 WHERE key_id=?2 AND marked_at=0 AND EXISTS(`+existsQuery+`)`, markArgs...)
 	return err
+}
+
+// newestAnswerReplaces is the one condition, in SQL, that decides whether an answer replaces the stored one. Both
+// tables carry it: refreshed_at is when the call of the answer began, written_at when it was stored, cursor the place of
+// the feed the answer was read before. An answer whose call began after the stored one was written replaces it; two that
+// were under way at the same time are decided by their cursors, and only when both have one.
+func newestAnswerReplaces(table string) string {
+	return `excluded.refreshed_at > ` + table + `.written_at
+		OR ((excluded.cursor != 0) = (` + table + `.cursor != 0) AND
+			(excluded.cursor > ` + table + `.cursor
+			OR (excluded.cursor = ` + table + `.cursor AND excluded.refreshed_at >= ` + table + `.refreshed_at)))`
 }
 
 func scanTripleVerdicts(rows *sql.Rows) ([]TripleVerdict, error) {
@@ -2397,13 +2427,20 @@ func (s *SQLiteStore) SetFeedCursor(ctx context.Context, cursor string) error {
 }
 
 func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
-	_, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
+	res, err := s.exec(ctx, `INSERT INTO key_states(key_id,usable,expires_at,refreshed_at,written_at,cursor)
 		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(key_id) DO UPDATE SET usable=excluded.usable, expires_at=excluded.expires_at,
 		refreshed_at=excluded.refreshed_at, written_at=excluded.written_at, cursor=excluded.cursor
-		WHERE NOT (excluded.cursor < key_states.cursor AND excluded.refreshed_at <= key_states.refreshed_at)`,
+		WHERE `+newestAnswerReplaces(`key_states`),
 		k.KeyID, boolInt(k.Usable), k.ExpiresAt, k.BegunAt, k.WrittenAt, k.Cursor)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return s.markThrownAway(ctx, s.db, k.WrittenAt, k.KeyID,
+			`SELECT 1 FROM key_states ks WHERE ks.key_id=? AND (ks.cursor=0) != (?=0)`, k.KeyID, k.Cursor)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
