@@ -239,7 +239,7 @@ func TestR7bStartRefusesAKeyMarkedUnusable(t *testing.T) {
 	}
 	orders, _ := f.store.ListOrdersByAccount(context.Background(), "acc-1")
 	caller, addr := d11SecondKey(t, f, true)
-	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix()); err != nil {
+	if err := f.store.SetKeyUsable(context.Background(), orders[0].KeyID, false, f.br.Now().Unix(), 0); err != nil {
 		t.Fatal(err)
 	}
 	startPath := "/api/sandbox/" + orders[0].SandboxID + "/start"
@@ -318,6 +318,7 @@ func (s *l3Store) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
 func TestD1AnUnknownKeyEventCountsAsUnusable(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
+	d11Create(t, f)
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, ErrKeyUnknown
 	}

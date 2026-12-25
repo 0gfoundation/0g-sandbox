@@ -298,7 +298,7 @@ func TestD11StartByAnotherUsableKeyOfTheAccountMovesTheOrder(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	order := d11Create(t, f)
-	if err := f.store.SetKeyUsable(context.Background(), order.KeyID, false, f.br.Now().Unix()); err != nil {
+	if err := f.store.SetKeyUsable(context.Background(), order.KeyID, false, f.br.Now().Unix(), 0); err != nil {
 		t.Fatal(err)
 	}
 	caller, addr := d11SecondKey(t, f, true)

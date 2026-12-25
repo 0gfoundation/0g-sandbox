@@ -66,20 +66,26 @@ func TestR4RecoveredAccountServesAgainAfterTheRefresherRan(t *testing.T) {
 	}
 }
 
-func TestR4UnknownKeyEventAndVerdictEventBothApplyInOnePoll(t *testing.T) {
-	f, _ := r4P5Fixture(t,
+func TestR4AKeyEventReadsThePayersOfOrdersWithThatKey(t *testing.T) {
+	f, client := r4P5Fixture(t,
 		AccountEvent{KeyID: "0xdead", Type: "key", Reason: "revoked"},
 		AccountEvent{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Type: "verdict"},
 	)
+	client.keys["0xwallet-dead"] = Key{AccountID: "acc-9", PrincipalID: "pr-9", KeyID: "0xdead", Products: []string{"sandbox"}}
+	now := f.br.Now().Unix()
+	seedOrderTriple(t, f, "ord-dead", "prov-1", "sbx-dead", "acc-9", "pr-9", "0xdead", OrderOpen, now)
+	if _, err := f.store.db.Exec(`UPDATE orders SET key_address='0xwallet-dead' WHERE id='ord-dead'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	var usable int64
 	if err := f.store.db.QueryRow(`SELECT usable FROM key_states WHERE key_id='0xdead'`).Scan(&usable); err != nil {
-		t.Fatalf("the unknown key was not looked at: %v", err)
+		t.Fatalf("the named payer was not read: %v", err)
 	}
-	if usable != 0 {
-		t.Fatalf("the unknown key is marked usable=%d, want 0", usable)
+	if usable != 1 {
+		t.Fatalf("the payer of the named key is usable=%d, want 1", usable)
 	}
 	var serve int64
 	if err := f.store.db.QueryRow(`SELECT serve FROM triple_verdicts WHERE account_id='acc-1' AND principal_id='pr-1' AND key_id='key-1'`).Scan(&serve); err != nil {
@@ -103,32 +109,39 @@ func TestR4VerdictEventWithoutAnAccountIsIgnored(t *testing.T) {
 	}
 }
 
-func TestR4StuckFeedEventIsSkippedAfterTenMinutesWithAnAlert(t *testing.T) {
+func TestR4AFailedReadDoesNotHoldTheCursorAndIsReadByThePass(t *testing.T) {
 	f, client := r4P5Fixture(t,
 		AccountEvent{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Type: "verdict"},
 		AccountEvent{KeyID: "key-1", Type: "key"},
 	)
+	rec := &recordingAlerter{}
+	f.br.SetAlerter(rec)
 	client.failVerdict.Store(1)
 	t0 := time.Unix(1800000000, 0)
 	f.br.Now = func() time.Time { return t0 }
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	var serve int64
-	if err := f.store.db.QueryRow(`SELECT serve FROM triple_verdicts WHERE account_id='acc-1' AND principal_id='pr-1' AND key_id='key-1'`).Scan(&serve); err != nil {
-		t.Fatalf("the failed poll should not have refreshed anything: %v", err)
+	if f.br.feedCursor != "1" {
+		t.Fatalf("a payer that could not be read held the cursor: %q", f.br.feedCursor)
 	}
-	rec := &recordingAlerter{}
-	f.br.SetAlerter(rec)
-	f.br.Now = func() time.Time { return t0.Add(11 * time.Minute) }
+	before := client.verdictCalls.Load()
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(rec.alerts) == 0 {
-		t.Fatal("a feed event stuck for 10 minutes raised no alert")
+	if got := client.verdictCalls.Load(); got != before {
+		t.Fatalf("the second poll re-read a failed payer %d times", got-before)
 	}
-	if f.br.feedCursor != "1" {
-		t.Fatalf("the stuck event was not skipped: cursor=%q", f.br.feedCursor)
+	client.failVerdict.Store(0)
+	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var serve int64
+	if err := f.store.db.QueryRow(`SELECT serve FROM triple_verdicts WHERE account_id='acc-1' AND principal_id='pr-1' AND key_id='key-1'`).Scan(&serve); err != nil {
+		t.Fatalf("the pass should have stored the verdict: %v", err)
+	}
+	if len(rec.alerts) != 0 {
+		t.Fatalf("a failed read raised alerts: %v", rec.alerts)
 	}
 }
 
@@ -201,35 +214,43 @@ func (a *l1Alerter) ofKind(kind alert.Kind) []alert.Entry {
 	return out
 }
 
-func TestR5FeedSkipIsPerEventAndTheAlertNamesIt(t *testing.T) {
+func TestR5APayerThatFailsInTheFeedIsReadByTheNextPass(t *testing.T) {
 	f, client := r5FeedFixture(t,
 		AccountEvent{KeyID: "key-fail", Type: "key"},
 		AccountEvent{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Type: "verdict"},
 	)
 	client.keyFails.Store(true)
-	t0 := time.Unix(1800000000, 0)
-	f.br.Now = func() time.Time { return t0 }
-	if err := f.br.PollFeed(context.Background()); err != nil {
+	now := f.br.Now().Unix()
+	seedOrderTriple(t, f, "ord-kf", "prov-1", "sbx-kf", "acc-3", "pr-3", "key-fail", OrderOpen, now)
+	if _, err := f.store.db.Exec(`UPDATE orders SET key_address='0xwallet-kf' WHERE id='ord-kf'`); err != nil {
 		t.Fatal(err)
 	}
-	rec := &recordingAlerter{}
-	f.br.SetAlerter(rec)
-	f.br.Now = func() time.Time { return t0.Add(11 * time.Minute) }
+	client.keys["0xwallet-kf"] = Key{AccountID: "acc-3", PrincipalID: "pr-3", KeyID: "key-fail", Products: []string{"sandbox"}}
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
-	}
-	alerts := rec.ofKind(alert.KindFeedEventStuck)
-	if len(alerts) != 1 {
-		t.Fatalf("skip alerts = %d, want 1", len(alerts))
-	}
-	if _, named := alerts[0].details["event"]; !named {
-		t.Fatalf("the stuck alert does not name the event: %v", alerts[0].details)
 	}
 	if got := client.verdictCalls.Load(); got != 1 {
-		t.Fatalf("the healthy event behind the stuck one was applied %d times, want 1", got)
+		t.Fatalf("the healthy event behind the failing one was applied %d times, want 1", got)
 	}
 	if f.br.feedCursor != "1" {
-		t.Fatalf("the cursor did not advance past the skipped event: %q", f.br.feedCursor)
+		t.Fatalf("the cursor did not advance past the failing event: %q", f.br.feedCursor)
+	}
+	if err := f.br.PollFeed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	client.keyFails.Store(false)
+	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var usable int64
+	if err := f.store.db.QueryRow(`SELECT usable FROM key_states WHERE key_id='key-fail'`).Scan(&usable); err != nil {
+		t.Fatalf("the pass did not read the failing payer: %v", err)
+	}
+	if usable != 1 {
+		t.Fatalf("the failing payer is usable=%d, want 1", usable)
 	}
 }
 

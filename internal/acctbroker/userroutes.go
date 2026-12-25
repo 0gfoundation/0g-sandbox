@@ -519,7 +519,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 func (b *Broker) seedTripleVerdict(ctx context.Context, key Key, verdict Verdict) {
 	tv := TripleVerdict{
 		AccountID: key.AccountID, PrincipalID: key.PrincipalID, KeyID: key.KeyID,
-		Serve: verdict.Serve, Reason: verdict.Reason, PayerID: sponsorOf(key.AccountID, verdict), RefreshedAt: b.Now().Unix(),
+		Serve: verdict.Serve, Reason: verdict.Reason, PayerID: sponsorOf(key.AccountID, verdict), RefreshedAt: b.Now().Unix(), Cursor: verdict.Cursor,
 	}
 	if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
 		zap.L().Error("could not cache the create verdict", zap.Error(err))
@@ -797,7 +797,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
 			}
-			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, PayerID: sponsorOf(uc.key.AccountID, verdict), RefreshedAt: b.Now().Unix()}
+			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, PayerID: sponsorOf(uc.key.AccountID, verdict), RefreshedAt: b.Now().Unix(), Cursor: verdict.Cursor}
 			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, uc.address, uc.orderer != "", uc.stops[order.ID])
 			return cover, err
 		}()
