@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,7 +37,12 @@ func (f *currentFakeTapp) ResolveAppIdentity(context.Context, *tapp_service.Reso
 
 func serveCurrentFakeTapp(t *testing.T, fake *currentFakeTapp) func(context.Context, uint64, string, string) (*tee.AppIdentity, error) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "tapp.sock")
+	dir, err := os.MkdirTemp("", "tapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "tapp.sock")
 	lis, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

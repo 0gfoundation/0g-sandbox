@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -93,7 +94,12 @@ func (f *notVerifiedTapp) ResolveAppIdentity(ctx context.Context, _ *tapp_servic
 
 func serveNotVerifiedTapp(t *testing.T, fake *notVerifiedTapp) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "tapp.sock")
+	dir, err := os.MkdirTemp("", "tapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "tapp.sock")
 	lis, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
