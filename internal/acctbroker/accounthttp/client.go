@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
@@ -44,6 +45,7 @@ type Client struct {
 
 	OnRegistered func(product string, scopes []string)
 	rereg        chan struct{}
+	generation   atomic.Uint64
 }
 
 func CheckURL(raw string, allowHTTP bool) error {
@@ -158,6 +160,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	if err := signRequest(req, c.key, body, c.now()); err != nil {
 		return err
 	}
+	gen := c.generation.Load()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -168,7 +171,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		e := readError(resp)
-		if e.Status == http.StatusUnauthorized && e.Code == "invalid_credential" {
+		if e.Status == http.StatusUnauthorized && e.Code == "invalid_credential" && gen == c.generation.Load() {
 			c.requestReregistration()
 		}
 		return e

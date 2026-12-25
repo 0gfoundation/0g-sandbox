@@ -34,8 +34,8 @@ func TestKeepRegisteredTriesAgainSoonOnNotAttested(t *testing.T) {
 	var attempts int64
 	var alerts int64
 	srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
-		if attempts < 2 {
-			attempts++
+		attempts++
+		if attempts <= 2 {
 			respondError(w, 403, "not_attested", "the scan has not seen this node yet")
 			return
 		}
