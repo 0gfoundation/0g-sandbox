@@ -2224,8 +2224,8 @@ func (s *SQLiteStore) PendingDeleteForAccount(ctx context.Context, accountID, sa
 	return rows.Next(), rows.Err()
 }
 
-func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error) {
-	rows, err := s.query(ctx, `SELECT DISTINCT tv.account_id, tv.principal_id, tv.key_id, tv.refreshed_at
+func (s *SQLiteStore) OpenOrderPayers(ctx context.Context, openedBefore int64) ([]payer, error) {
+	rows, err := s.query(ctx, `SELECT tv.account_id, tv.principal_id, tv.key_id, o.key_address, tv.refreshed_at
 		FROM orders o
 		JOIN triple_verdicts tv
 		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
@@ -2235,13 +2235,13 @@ func (s *SQLiteStore) OpenOrderTriples(ctx context.Context, openedBefore int64) 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TripleVerdict
+	var out []payer
 	for rows.Next() {
-		tv := TripleVerdict{}
-		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID, &tv.RefreshedAt); err != nil {
+		var p payer
+		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt); err != nil {
 			return nil, err
 		}
-		out = append(out, tv)
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }

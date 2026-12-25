@@ -62,33 +62,44 @@ func (r *refreshBackoff) record(k tripleKey, failed bool, now time.Time) {
 func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	now := b.Now()
 	cutoff := now.Add(-refreshOrderMinAge).Unix()
-	triples, err := b.Store.OpenOrderTriples(ctx, cutoff)
+	payers, err := b.Store.OpenOrderPayers(ctx, cutoff)
 	if err != nil {
 		return err
 	}
 	oldestAge := int64(0)
 	var oldest time.Time
-	due := make([]tripleKey, 0, len(triples))
-	unique := map[tripleKey]bool{}
-	for _, tv := range triples {
-		k := tripleKey{tv.AccountID, tv.PrincipalID, tv.KeyID}
-		if unique[k] {
+	due := make([]payer, 0, len(payers))
+	chosen := map[tripleKey]payer{}
+	for _, p := range payers {
+		k := tripleKey{p.account, p.principal, p.key}
+		if prev, seen := chosen[k]; !seen || (prev.address == "" && p.address != "") {
+			chosen[k] = p
+		}
+	}
+	if len(chosen) != len(due) {
+		due = due[:0]
+	}
+	due = make([]payer, 0, len(chosen))
+	unique := 0
+	for _, p := range payers {
+		k := tripleKey{p.account, p.principal, p.key}
+		if chosen[k] != p {
 			continue
 		}
-		unique[k] = true
-		if oldest.IsZero() || tv.RefreshedAt < oldest.Unix() {
-			oldest = time.Unix(tv.RefreshedAt, 0)
+		unique++
+		if oldest.IsZero() || p.refreshedAt < oldest.Unix() {
+			oldest = time.Unix(p.refreshedAt, 0)
 		}
 		if !b.refreshBackoff.due(k, now) {
 			continue
 		}
-		due = append(due, k)
+		due = append(due, p)
 	}
 	if !oldest.IsZero() {
 		oldestAge = int64(now.Sub(oldest).Seconds())
 	}
-	batchSize := len(unique)/5 + int(b.refreshDeficit.Load())
-	if len(unique)%5 > 0 {
+	batchSize := unique/5 + int(b.refreshDeficit.Load())
+	if unique%5 > 0 {
 		batchSize++
 	}
 	if batchSize < refreshMinBatch {
@@ -105,10 +116,11 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	var mu sync.Mutex
 	failed := 0
 	read := 0
-	for _, k := range due {
+	for _, p := range due {
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(k tripleKey) {
+		go func(p payer) {
+			k := tripleKey{p.account, p.principal, p.key}
 			defer wg.Done()
 			defer func() { <-sem }()
 			defer func() {
@@ -125,7 +137,7 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 			}()
 			readCtx, cancel := context.WithTimeout(ctx, refreshReadDeadline)
 			defer cancel()
-			if err := b.refreshTriple(readCtx, k.account, k.principal, k.key); err != nil {
+			if err := b.readPayer(readCtx, p); err != nil {
 				cut := ctx.Err() != nil
 				b.refreshBackoff.record(k, !cut, now)
 				mu.Lock()
@@ -144,7 +156,7 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 			read++
 			mu.Unlock()
 			b.refreshBackoff.record(k, false, now)
-		}(k)
+		}(p)
 	}
 	wg.Wait()
 	zap.L().Info("open-order verdict refresh pass",
@@ -155,8 +167,8 @@ func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	if next < 0 {
 		next = 0
 	}
-	if next > int64(len(unique)) {
-		next = int64(len(unique))
+	if next > int64(len(chosen)) {
+		next = int64(len(chosen))
 	}
 	b.refreshDeficit.Store(next)
 	return nil

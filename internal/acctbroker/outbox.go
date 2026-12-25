@@ -31,16 +31,12 @@ func sponsorOf(accountID string, v Verdict) string {
 	return v.PayerID
 }
 
-func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyID string) error {
-	unusable, err := b.Store.KeyUnusable(ctx, keyID)
-	if err != nil {
-		return err
-	}
-	if unusable {
-		if err := b.refreshKeyUsability(ctx, keyID); err != nil {
-			return err
-		}
-	}
+type payer struct {
+	account, principal, key, address string
+	refreshedAt                      int64
+}
+
+func (b *Broker) readTripleVerdict(ctx context.Context, accountID, principalID, keyID string) error {
 	v, err := b.Accounts.Verdict(ctx, accountID, principalID, keyID)
 	if err != nil {
 		return err
@@ -48,6 +44,36 @@ func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyI
 	return b.Store.SetTripleVerdict(ctx, TripleVerdict{
 		AccountID: accountID, PrincipalID: principalID, KeyID: keyID,
 		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(accountID, v), RefreshedAt: b.Now().Unix(),
+	})
+}
+
+func (b *Broker) readPayer(ctx context.Context, p payer) error {
+	begun := b.Now().Unix()
+	if p.address == "" {
+		return b.readTripleVerdict(ctx, p.account, p.principal, p.key)
+	}
+	lookup, cancel := context.WithTimeout(ctx, keyLookupLimit)
+	defer cancel()
+	key, err := b.Accounts.LookupKey(lookup, p.address)
+	if errors.Is(err, ErrKeyUnknown) {
+		return b.Store.SetKeyUsable(ctx, p.key, false, begun)
+	}
+	if err != nil {
+		return err
+	}
+	if key.KeyID != p.key || key.AccountID != p.account || key.PrincipalID != p.principal {
+		return b.Store.SetKeyUsable(ctx, p.key, false, begun)
+	}
+	if err := b.Store.SetKeyUsable(ctx, p.key, keyUsableNow(key, b.Now().Unix()), begun); err != nil {
+		return fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+	}
+	if key.Verdict == nil {
+		return b.readTripleVerdict(ctx, p.account, p.principal, p.key)
+	}
+	v := *key.Verdict
+	return b.Store.SetTripleVerdict(ctx, TripleVerdict{
+		AccountID: p.account, PrincipalID: p.principal, KeyID: p.key,
+		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(p.account, v), RefreshedAt: begun,
 	})
 }
 
@@ -118,14 +144,14 @@ func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
 			return nil
 		}
 		if ev.KeyID != "" {
-			return b.refreshTriple(ctx, ev.AccountID, ev.PrincipalID, ev.KeyID)
+			return b.readTripleVerdict(ctx, ev.AccountID, ev.PrincipalID, ev.KeyID)
 		}
 		triples, err := b.namedTriples(ctx, ev)
 		if err != nil {
 			return err
 		}
 		for _, tv := range triples {
-			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
+			if err := b.readTripleVerdict(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
 				return err
 			}
 		}
@@ -136,7 +162,7 @@ func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
 			return err
 		}
 		for _, tv := range triples {
-			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
+			if err := b.readTripleVerdict(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
 				return err
 			}
 		}
@@ -150,7 +176,7 @@ func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
 			return err
 		}
 		for _, tv := range triples {
-			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
+			if err := b.readTripleVerdict(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
 				return err
 			}
 		}
