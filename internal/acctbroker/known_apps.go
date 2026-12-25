@@ -14,10 +14,11 @@ import (
 )
 
 var (
-	knownWaitLimit  = 2 * time.Second
-	knownRetryEvery = 5 * time.Second
-	knownStoreEvery = 10 * time.Minute
-	knownStoreLimit = 5 * time.Second
+	knownWaitLimit   = 2 * time.Second
+	lastKeyWaitLimit = 2 * time.Second
+	knownRetryEvery  = 5 * time.Second
+	knownStoreEvery  = 10 * time.Minute
+	knownStoreLimit  = 5 * time.Second
 )
 
 const IdentityMaxAgeSecsDefault = 86400
