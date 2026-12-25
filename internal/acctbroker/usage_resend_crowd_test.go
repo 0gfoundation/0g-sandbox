@@ -60,3 +60,44 @@ func TestAMinuteThatWasNeverChargedIsNoResend(t *testing.T) {
 		t.Fatalf("%d minutes wait again (%v); the service refused the whole of this one, it was never charged", n, err)
 	}
 }
+
+func TestARefusalOfAResentMinuteLeavesTheFirstRefusalAsItWas(t *testing.T) {
+	r := newResendFixture(t)
+	ws := r.br.Now().Unix() - 180
+	ids := map[string]string{}
+	for _, it := range r.reportMinute(t, ws) {
+		ids[it.SKU] = it.EventID
+	}
+	r.client.ForceRefusal(ids["disk"], "bad_item")
+	if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	days, spent := r.dayTotals(t), r.spentOfMonth(t)
+	r.client.ForgetEverything()
+	r.client.ForceRefusal(ids["mem"], "too_old")
+	for round := 1; round <= 2; round++ {
+		if n, err := r.store.ResendUsage(context.Background(), ws); err != nil || n != 1 {
+			t.Fatalf("resend %d: %d minutes, %v", round, n, err)
+		}
+		if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
+			t.Fatal(err)
+		}
+		var refused string
+		if err := r.store.db.QueryRow(`SELECT refused_items FROM usage_windows WHERE sandbox_id='sbx-r3' AND window_start=?`, ws).Scan(&refused); err != nil {
+			t.Fatal(err)
+		}
+		if refused != `["`+ids["disk"]+`"]` {
+			t.Fatalf("after resend %d the window's refused items are %s; the disk was refused the first time and its money taken out", round, refused)
+		}
+	}
+	for _, call := range r.client.Calls() {
+		for _, it := range call {
+			if it.EventID == ids["disk"] {
+				t.Fatal("the item refused the first time went out again")
+			}
+		}
+	}
+	if got := r.dayTotals(t); got["prov-1/acc-1/micros"] != days["prov-1/acc-1/micros"] || r.spentOfMonth(t) != spent {
+		t.Fatalf("the totals changed: %v, %d; before %v, %d", got, r.spentOfMonth(t), days, spent)
+	}
+}
