@@ -110,6 +110,7 @@ func TestALookupThatBeginsAfterANoIsKept(t *testing.T) {
 	if _, err := f.br.resolveAnew("prov-1"); err != nil {
 		t.Fatal(err)
 	}
+	f.settled()
 	if _, ok := f.storedIdentityVerifiedAt(t, "prov-1"); !ok {
 		t.Fatal("a lookup that began after the no was not kept")
 	}

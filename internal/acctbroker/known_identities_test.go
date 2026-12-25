@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 func (f *knownOutage) outage() {
@@ -32,7 +34,32 @@ func (f *knownOutage) warm(t *testing.T) time.Time {
 	if code := f.postReport(at.Unix()/60*60-60, false); code != http.StatusOK {
 		t.Fatalf("warm report: %d", code)
 	}
+	f.settled()
 	return at
+}
+
+// settled waits until the table says of every app what memory says of it. The
+// broker answers without waiting for the table, so whoever looks into the table
+// or restarts the broker has to.
+func (f *knownOutage) settled() {
+	f.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		rows, err := f.store.LoadAppIdentities(context.Background())
+		if err != nil {
+			return
+		}
+		book := f.br.identityBook()
+		book.mu.Lock()
+		same := len(rows) == len(book.apps)
+		for appID, id := range book.apps {
+			row, stored := rows[appID]
+			same = same && stored && common.HexToAddress(row.Signer) == id.signer && samePins(row.Pins, id.pins)
+		}
+		book.mu.Unlock()
+		if same {
+			return
+		}
+	}
 }
 
 func (f *knownOutage) storedIdentityVerifiedAt(t *testing.T, appID string) (at int64, ok bool) {
@@ -139,6 +166,7 @@ func TestANotVerifiedWordEndsAKnownIdentityAlsoAfterARestart(t *testing.T) {
 	if code := f.postReply(1, f.provKey); code != http.StatusUnauthorized {
 		t.Fatalf("report on a not-verified word: %d, want 401", code)
 	}
+	f.settled()
 	if _, ok := f.storedIdentityVerifiedAt(t, "prov-1"); ok {
 		t.Fatal("the not-verified word left the app's identity stored")
 	}
@@ -279,7 +307,11 @@ func TestIdentityStoreThrottle(t *testing.T) {
 	if _, err := f.br.resolveAnew("prov-1"); err != nil {
 		t.Fatal(err)
 	}
-	if at, _ := f.storedIdentityVerifiedAt(t, "prov-1"); at == verified.Unix() {
+	at := verified.Unix()
+	for deadline := time.Now().Add(5 * time.Second); at == verified.Unix() && time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		at, _ = f.storedIdentityVerifiedAt(t, "prov-1")
+	}
+	if at == verified.Unix() {
 		t.Fatal("a lookup after ten minutes left the stored time")
 	}
 }

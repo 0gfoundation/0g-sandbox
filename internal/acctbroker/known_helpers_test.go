@@ -317,6 +317,7 @@ func (f *knownOutage) addListingAndOrder() {
 // that starts in the middle of an outage sees what the one before it stored.
 func (f *knownOutage) reopen() {
 	f.t.Helper()
+	f.settled()
 	if err := f.store.Close(); err != nil {
 		f.t.Fatal(err)
 	}
