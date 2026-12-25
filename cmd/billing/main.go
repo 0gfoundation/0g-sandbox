@@ -598,7 +598,7 @@ func main() {
 		Strict:                cfg.Server.AuthStrict,
 		RequireRequestBinding: cfg.Server.AuthRequireRequestBinding,
 	})
-	api := r.Group("/api", auth.AppOrWalletMiddlewareWithKnown(walletAuth, rdb, backendAppName, brokerAuth, brokerKnownAuth, brokerTrust, time.Now))
+	api := r.Group("/api", auth.AppOrWalletMiddleware(walletAuth, rdb, backendAppName, brokerAuth, brokerKnownAuth, brokerTrust, time.Now))
 	proxyHandler := proxy.NewHandler(dtona, billingHandler, onchain, onchain, onchain, createFee, pricePerCPUPerSec, pricePerMemGBPerSec, computePricePerSec, providerHex, cfg.Chain.AdminList(), cfg.Server.SSHGatewayHost, rdb, log, cfg.Server.BrokerURL, onchain.ProviderKey(), onchain.ProviderKey(), cfg.Billing.VoucherIntervalSec)
 	if cfg.Account.BrokerAppID != "" {
 		proxyHandler.Account = &proxy.AccountRoute{

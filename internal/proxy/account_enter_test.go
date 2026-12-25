@@ -154,7 +154,7 @@ func newEnterFixture(t *testing.T, sandboxes func(walletOwner string) []daytona.
 	h.Account = &AccountRoute{Ledger: acctusage.NewLedger(rdb), Rate: accountTestRate}
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
-	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, resolver, func(id string) bool { return id == "broker" }, time.Now))
 	h.Register(group)
 	return &enterFixture{rt: rt, r: r, rdb: rdb, mr: mr, h: h, appKey: appKey, walletKey: walletKey}
 }

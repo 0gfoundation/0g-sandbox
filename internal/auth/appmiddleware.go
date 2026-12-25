@@ -115,11 +115,7 @@ func WantsCurrentIdentity(method, fullPath, action string) bool {
 	return true
 }
 
-func AppMiddleware(rdb *redis.Client, ownAppID string, resolver appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
-	return AppMiddlewareWithKnown(rdb, ownAppID, resolver, nil, trust, now)
-}
-
-func AppMiddlewareWithKnown(rdb *redis.Client, ownAppID string, current, known appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
+func AppMiddleware(rdb *redis.Client, ownAppID string, current, known appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.GetHeader(appauth.AppIDHeader) == "" {
 			c.Next()
@@ -150,12 +146,8 @@ func AppMiddlewareWithKnown(rdb *redis.Client, ownAppID string, current, known a
 	}
 }
 
-func AppOrWalletMiddleware(wallet gin.HandlerFunc, rdb *redis.Client, ownAppID string, resolver appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
-	return AppOrWalletMiddlewareWithKnown(wallet, rdb, ownAppID, resolver, nil, trust, now)
-}
-
-func AppOrWalletMiddlewareWithKnown(wallet gin.HandlerFunc, rdb *redis.Client, ownAppID string, current, known appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
-	app := AppMiddlewareWithKnown(rdb, ownAppID, current, known, trust, now)
+func AppOrWalletMiddleware(wallet gin.HandlerFunc, rdb *redis.Client, ownAppID string, current, known appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
+	app := AppMiddleware(rdb, ownAppID, current, known, trust, now)
 	return func(c *gin.Context) {
 		if c.GetHeader(appauth.AppIDHeader) != "" {
 			app(c)

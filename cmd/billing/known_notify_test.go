@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -48,29 +47,17 @@ func knownNotifyFixture(t *testing.T, lineAfter time.Duration) (*attestorIdentit
 	t.Helper()
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
 	identity, _, lookup, clock := knownIdentityFixture(t, signer)
-	identitySetDuration(t, identity, "knownMaxAge", 24*time.Hour)
-	identitySetDuration(t, identity, "knownWaitLimit", 40*time.Millisecond)
-	identitySetDuration(t, identity, "knownRetryLimit", 10*time.Millisecond)
-	identitySetDuration(t, identity, "lineAfter", lineAfter)
-	identitySetDuration(t, identity, "alertAfter", time.Hour)
-	identitySetDuration(t, identity, "alertEvery", time.Hour)
+	identity.knownMaxAge = 24 * time.Hour
+	identity.knownWaitLimit = 40 * time.Millisecond
+	identity.knownRetryLimit = 10 * time.Millisecond
+	identity.lineAfter = lineAfter
+	identity.alertAfter = time.Hour
+	identity.alertEvery = time.Hour
 	core, logs := observer.New(zapcore.WarnLevel)
-	identitySetLogger(t, identity, zap.New(core))
+	identity.log = zap.New(core)
 	recorder := &knownAlertRecorder{}
-	identitySetAlerter(t, identity, recorder)
+	identity.alerter = recorder
 	return identity, lookup, clock, logs, recorder
-}
-
-func identitySetLogger(t *testing.T, a *attestorIdentity, logger *zap.Logger) {
-	t.Helper()
-	field := reflectField(t, a, "log")
-	reflectNewAt(t, field).Set(reflect.ValueOf(logger))
-}
-
-func identitySetAlerter(t *testing.T, a *attestorIdentity, alerter alert.Alerter) {
-	t.Helper()
-	field := reflectField(t, a, "alerter")
-	reflectNewAt(t, field).Set(reflect.ValueOf(alerter))
 }
 
 func countLogs(logs *observer.ObservedLogs, needle string) int {
@@ -86,14 +73,14 @@ func countLogs(logs *observer.ObservedLogs, needle string) int {
 func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 	identity, lookup, clock, logs, recorder := knownNotifyFixture(t, 5*time.Second)
 	verifiedAt := clock.Now()
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	lookup.setErr(errors.New("tapp away"))
 	expireCachedLease(t)
 
 	clock.Move(2 * time.Second)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := countLogs(logs, "last verified identity"); got != 0 {
@@ -101,7 +88,7 @@ func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 	}
 
 	clock.Move(10 * time.Second)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := countLogs(logs, "begins"); got != 1 {
@@ -109,7 +96,7 @@ func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 	}
 
 	clock.Move(30 * time.Second)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := countLogs(logs, "begins"); got != 1 {
@@ -117,7 +104,7 @@ func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 	}
 
 	clock.Move(59 * time.Minute)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := recorder.count(alert.KindIdentityUnverified); got != 0 {
@@ -125,7 +112,7 @@ func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 	}
 
 	clock.Move(1 * time.Hour)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := recorder.count(alert.KindIdentityUnverified); got != 1 {
@@ -146,7 +133,7 @@ func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 	}
 
 	clock.Move(30 * time.Minute)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := recorder.count(alert.KindIdentityUnverified); got != 1 {
@@ -154,7 +141,7 @@ func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 	}
 
 	clock.Move(40 * time.Minute)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := recorder.count(alert.KindIdentityUnverified); got != 2 {
@@ -165,7 +152,7 @@ func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 	lookup.setIdentity(&tee.AppIdentity{AppID: "broker", Signer: common.HexToAddress("0x1111111111111111111111111111111111111111"),
 		RegisteredAt: 100, TLSPins: []string{"aabb"}, ExpiresAt: time.Now().Add(time.Second)})
 	clock.Move(5 * time.Minute)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := countLogs(logs, "ends"); got != 1 {
@@ -178,19 +165,19 @@ func TestKnownWritesTheTwoLinesAndTheHourlyAlert(t *testing.T) {
 
 func TestKnownWritesNoLineForAShortFailure(t *testing.T) {
 	identity, lookup, clock, logs, recorder := knownNotifyFixture(t, time.Minute)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	lookup.setErr(errors.New("tapp away"))
 	expireCachedLease(t)
 	clock.Move(3 * time.Second)
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	expireCachedLease(t)
 	lookup.setIdentity(&tee.AppIdentity{AppID: "broker", Signer: common.HexToAddress("0x1111111111111111111111111111111111111111"),
 		RegisteredAt: 100, TLSPins: []string{"aabb"}, ExpiresAt: time.Now().Add(time.Second)})
-	if _, err := callKnown(t, identity, context.Background()); err != nil {
+	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(logs.All()); got != 0 {

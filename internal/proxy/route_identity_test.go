@@ -73,7 +73,7 @@ func newRouteIdentityFixture(t *testing.T, current, known *routeIdentityResolver
 	h.Account = &AccountRoute{Ledger: acctusage.NewLedger(rdb), Rate: accountTestRate}
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
-	group := r.Group("/api", auth.AppOrWalletMiddlewareWithKnown(walletMw, rdb, "provider-app", current, known, func(id string) bool { return id == "broker" }, time.Now))
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", current, known, func(id string) bool { return id == "broker" }, time.Now))
 	h.Register(group)
 	return &routeIdentityFixture{r: r, h: h, rdb: rdb, appKey: appKey, current: current, known: known}
 }
