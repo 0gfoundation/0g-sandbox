@@ -149,7 +149,7 @@ func forgetWaitingSums(t *testing.T, s *SQLiteStore) {
 	t.Helper()
 	for _, m := range []string{
 		`DROP TRIGGER account_outbox_waits_more`, `DROP TRIGGER account_outbox_waits_less`, `DROP TRIGGER account_outbox_waits_change`,
-		`DROP INDEX account_outbox_oldest`, `DROP TABLE waiting_sums`,
+		`DROP INDEX account_outbox_waiting_since`, `DROP TABLE waiting_sums`,
 	} {
 		if _, err := s.db.Exec(m); err != nil {
 			t.Fatal(err)
@@ -218,7 +218,7 @@ func TestADayOfWaitingMinutesCostsNoMoreThanTheFirstHour(t *testing.T) {
 		t.Helper()
 		if _, err := r.store.db.Exec(`WITH RECURSIVE m(n) AS (SELECT ? UNION ALL SELECT n+1 FROM m WHERE n+1<?), a(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM a WHERE i<20)
 			INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
-			SELECT 'prov-1', 'sbx-'||i, 1800000000+n*60, 'acc-'||i, 'pr-'||i, 'key-'||i, 630, '[]', 1 FROM m, a`, from, to); err != nil {
+			SELECT 'prov-1', 'sbx-'||i, 1800000000+n*60, 'acc-'||i, 'pr-'||i, 'key-'||i, 630, '[]', 1800000000+n*60 FROM m, a`, from, to); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -252,7 +252,7 @@ func TestADayOfWaitingMinutesCostsNoMoreThanTheFirstHour(t *testing.T) {
 		}
 	}
 	w, err := r.store.PendingOutboxWaiting(context.Background())
-	if err != nil || w.Accounts != 20 || w.Minutes != 20*1440 || w.Oldest != 1800000000 {
+	if err != nil || w.Accounts != 20 || w.Minutes != 20*1440 || w.Since != 1800000000 {
 		t.Fatalf("what waits is told as %+v (%v)", w, err)
 	}
 	line, err := r.store.PendingOutboxAccounts(context.Background(), 1800000060, 1<<40)

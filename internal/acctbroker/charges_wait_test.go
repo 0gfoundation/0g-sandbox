@@ -14,12 +14,12 @@ func TestChargesThatWaitAQuarterOfAnHourAreTold(t *testing.T) {
 	alerter := &l1Alerter{}
 	_, br := l1Broker(t, []string{"acc-1"}, svc, alerter, clock)
 	br.MaxItemAge = 7 * 86400
-	began := now - 60
-	l1ReportMinute(t, br, began, "acc-1")
+	arrived := now
+	l1ReportMinute(t, br, arrived-60, "acc-1")
 	svc.fail["acc-1"] = true
 	told := func(at time.Duration) int {
 		t.Helper()
-		now = began + int64(at/time.Second)
+		now = arrived + int64(at/time.Second)
 		if err := br.DrainOutbox(context.Background(), 100); err == nil {
 			t.Fatal("the pass should fail while the service does")
 		}
@@ -30,11 +30,11 @@ func TestChargesThatWaitAQuarterOfAnHourAreTold(t *testing.T) {
 		want int
 	}{{2 * time.Minute, 0}, {14 * time.Minute, 0}, {16 * time.Minute, 1}, {17 * time.Minute, 1}, {75 * time.Minute, 1}, {77 * time.Minute, 2}} {
 		if got := told(step.at); got != step.want {
-			t.Fatalf("%s after the minute began there were %d alerts, want %d", step.at, got, step.want)
+			t.Fatalf("%s after the charge came in there were %d alerts, want %d", step.at, got, step.want)
 		}
 	}
 	svc.fail["acc-1"] = false
-	now = began + 4*3600
+	now = arrived + 4*3600
 	if err := br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}

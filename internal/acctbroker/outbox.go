@@ -214,7 +214,7 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 		zap.L().Warn("could not read the waiting charges", zap.Error(err))
 		return
 	}
-	if waiting.Minutes == 0 || b.Now().Sub(time.Unix(waiting.Oldest, 0)) <= chargesWaitQuietly {
+	if waiting.Minutes == 0 || b.Now().Sub(time.Unix(waiting.Since, 0)) <= chargesWaitQuietly {
 		return
 	}
 	now := b.Now()
@@ -229,10 +229,10 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 	}
 	zap.L().Error("usage minutes have waited for the account service for more than a quarter of an hour",
 		zap.Int64("accounts", waiting.Accounts), zap.Int64("minutes", waiting.Minutes),
-		zap.Int64("oldest_minute", waiting.Oldest))
+		zap.Int64("waiting_since", waiting.Since))
 	b.alertNow(KindAccountChargesWaiting,
 		"usage minutes have waited for the account service for more than a quarter of an hour",
-		map[string]any{"accounts": waiting.Accounts, "minutes": waiting.Minutes, "oldest_minute": waiting.Oldest})
+		map[string]any{"accounts": waiting.Accounts, "minutes": waiting.Minutes, "waiting_since": waiting.Since})
 }
 
 type chargeTally struct {

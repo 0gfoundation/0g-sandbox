@@ -789,7 +789,7 @@ var waitingSumsMade = []string{
 		minutes INTEGER NOT NULL,
 		PRIMARY KEY (account_id, principal_id, key_id)
 	) WITHOUT ROWID`,
-	`CREATE INDEX account_outbox_oldest ON account_outbox(window_start) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''`,
+	`CREATE INDEX account_outbox_waiting_since ON account_outbox(created_at) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''`,
 	`INSERT INTO waiting_sums SELECT account_id, principal_id, key_id, SUM(micros), COUNT(*) FROM account_outbox
 		WHERE sent_at=0 AND never_resend=0 AND resend=0 GROUP BY account_id, principal_id, key_id`,
 	`CREATE TRIGGER account_outbox_waits_more AFTER INSERT ON account_outbox
@@ -2187,7 +2187,7 @@ func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID str
 }
 
 const waitingChargesTold = `SELECT COUNT(DISTINCT account_id), COALESCE(SUM(minutes),0),
-	COALESCE((SELECT MIN(window_start) FROM account_outbox INDEXED BY account_outbox_oldest
+	COALESCE((SELECT MIN(created_at) FROM account_outbox INDEXED BY account_outbox_waiting_since
 		WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''),0)
 	FROM waiting_sums WHERE account_id!=''`
 
@@ -2201,7 +2201,7 @@ func (s *SQLiteStore) PendingOutboxWaiting(ctx context.Context) (WaitingCharges,
 		return WaitingCharges{}, rows.Err()
 	}
 	var w WaitingCharges
-	if err := rows.Scan(&w.Accounts, &w.Minutes, &w.Oldest); err != nil {
+	if err := rows.Scan(&w.Accounts, &w.Minutes, &w.Since); err != nil {
 		return WaitingCharges{}, err
 	}
 	return w, rows.Err()
@@ -3453,8 +3453,8 @@ func (s *SQLiteStore) insertWindowsTx(ctx context.Context, tx *sql.Tx, providerA
 		if len(r.AccountItems) == 0 || string(r.AccountItems) == "[]" || string(r.AccountItems) == "null" {
 			continue
 		}
-		oValues = append(oValues, "(?,?,?,?,?,?,?,?,strftime('%s','now'))")
-		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountID, r.PrincipalID, r.KeyID, r.Micros, r.AccountItems)
+		oValues = append(oValues, "(?,?,?,?,?,?,?,?,?)")
+		oArgs = append(oArgs, providerAppID, r.SandboxID, r.WindowStart, r.AccountID, r.PrincipalID, r.KeyID, r.Micros, r.AccountItems, r.ReceivedAt)
 	}
 	s.queries.Add(1)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO usage_windows
