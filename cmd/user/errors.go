@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 func userErrorSentence(body []byte) (sentence, code string, ok bool) {
@@ -15,7 +16,8 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		Field        string                 `json:"field"`
 		Action       string                 `json:"action"`
 		NeededMicros int64                  `json:"needed_micros"`
-		LeftMicros   int64                  `json:"left_micros"`
+		LeftMicros   *int64                 `json:"left_micros"`
+		ResetsAt     int64                  `json:"resets_at"`
 		Excluded     map[string]json.Number `json:"excluded"`
 		Tried        []struct {
 			ProviderAppID string `json:"provider_app_id"`
@@ -26,6 +28,12 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 	if err := json.Unmarshal(body, &answer); err != nil || answer.Error == "" {
 		return "", "", false
 	}
+	goingOn := func(sentence string) string {
+		if answer.ResetsAt > 0 {
+			sentence += "; it goes on by itself on " + time.Unix(answer.ResetsAt, 0).Local().Format("2006-01-02 15:04")
+		}
+		return sentence
+	}
 	switch answer.Error {
 	case "unauthorized":
 		return "the signature was not accepted: check the clock and that --api is the right server", answer.Error, true
@@ -33,13 +41,15 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 		return "no 0G account knows this key", answer.Error, true
 	case "verdict":
 		if answer.Reason == "no_funds" {
-			return "the account has no money left: top it up, then try again", answer.Error, true
+			return goingOn("the account has no money left: top it up, then try again"), answer.Error, true
 		}
-		return "the account may not run sandboxes now: " + answer.Reason, answer.Error, true
+		return goingOn("the account may not run sandboxes now: " + answer.Reason), answer.Error, true
 	case "insufficient_balance":
 		sentence := "the account's money does not cover ten minutes of this sandbox and of what it already runs"
-		if answer.NeededMicros > 0 {
-			sentence += fmt.Sprintf(": needs $%s, has $%s", microsToDollars(answer.NeededMicros), microsToDollars(answer.LeftMicros))
+		if answer.NeededMicros > 0 && answer.LeftMicros != nil {
+			sentence += fmt.Sprintf(": needs $%s, has $%s", microsToDollars(answer.NeededMicros), microsToDollars(*answer.LeftMicros))
+		} else if answer.NeededMicros > 0 {
+			sentence += fmt.Sprintf(": needs $%s", microsToDollars(answer.NeededMicros))
 		}
 		return sentence, answer.Error, true
 	case "bad_request":
