@@ -574,6 +574,7 @@ var migrations = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS order_stops_of_order ON order_stops(order_id, ended_at)`,
 	`ALTER TABLE orders ADD COLUMN stop_presses INTEGER NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS orders_open_payers ON orders(state, opened_at)`,
 	`ALTER TABLE triple_verdicts ADD COLUMN payer_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE triple_verdicts ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE key_states ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0`,
@@ -2224,13 +2225,16 @@ func (s *SQLiteStore) PendingDeleteForAccount(ctx context.Context, accountID, sa
 	return rows.Next(), rows.Err()
 }
 
-func (s *SQLiteStore) OpenOrderPayers(ctx context.Context, openedBefore int64) ([]payer, error) {
-	rows, err := s.query(ctx, `SELECT tv.account_id, tv.principal_id, tv.key_id, o.key_address, tv.refreshed_at
+const openOrderPayersQuery = `SELECT o.account_id, o.principal_id, o.key_id, o.key_address,
+		COALESCE(tv.refreshed_at, 0)
 		FROM orders o
-		JOIN triple_verdicts tv
+		LEFT JOIN triple_verdicts tv
 		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
 		WHERE o.state=? AND o.opened_at<=?
-		ORDER BY tv.refreshed_at ASC`, string(OrderOpen), openedBefore)
+		ORDER BY COALESCE(tv.refreshed_at, 0) ASC`
+
+func (s *SQLiteStore) OpenOrderPayers(ctx context.Context, openedBefore int64) ([]payer, error) {
+	rows, err := s.query(ctx, openOrderPayersQuery, string(OrderOpen), openedBefore)
 	if err != nil {
 		return nil, err
 	}
