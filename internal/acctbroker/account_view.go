@@ -23,17 +23,17 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 		w.Write(writeJSON(http.StatusOK, map[string]any{
 			"serve":       verdict.Serve,
 			"reason":      verdict.Reason,
-			"left_micros": verdictLeft(verdict),
+			"left_micros": verdictLeftFor(uc.key, verdict),
 		}))
 		return
 	}
-	body, status := b.handleAccount(r.Context(), uc.key)
+	body, status := b.handleAccount(r.Context(), uc.key, uc.address)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(body)
 }
 
-func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
+func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]byte, int) {
 	verdict, err := b.verdictOf(ctx, key)
 	if err != nil {
 		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
@@ -58,7 +58,7 @@ func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
 		}
 		running += appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
 	}
-	left := verdictLeft(verdict)
+	left := verdictLeftFor(key, verdict)
 	monthBegun := b.Now().UTC()
 	firstOfMonth := time.Date(monthBegun.Year(), monthBegun.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
 	today := monthBegun.Format("2006-01-02")
@@ -82,6 +82,9 @@ func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
 		"account_id":            key.AccountID,
 		"principal_id":          key.PrincipalID,
 		"key_id":                key.KeyID,
+		"key_address":           address,
+		"sponsored":             sponsorOf(key.AccountID, verdict) != "",
+		"resets_at":             verdict.ResetsAt,
 		"key_expires_at":        key.ExpiresAt,
 		"serve":                 verdict.Serve,
 		"reason":                verdict.Reason,
@@ -94,10 +97,22 @@ func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
 	return writeJSON(http.StatusOK, body), http.StatusOK
 }
 
-func verdictLeft(v Verdict) *int64 {
+// payerVisible says whether this key may see the remainder of the scope
+// payer of this verdict: an owner of an account that pays for itself, and
+// nobody else.
+func payerVisible(key Key, v Verdict) bool {
+	return key.Role == "owner" && (v.PayerID == "" || v.PayerID == key.AccountID)
+}
+
+// verdictLeftFor is the smallest remainder of the verdict's scopes that this
+// key may see, nil when none of them has a limit.
+func verdictLeftFor(key Key, v Verdict) *int64 {
 	var smallest *int64
 	for i := range v.Scopes {
 		if v.Scopes[i].LeftMicros == nil {
+			continue
+		}
+		if v.Scopes[i].Kind == "payer" && !payerVisible(key, v) {
 			continue
 		}
 		if smallest == nil || *v.Scopes[i].LeftMicros < *smallest {

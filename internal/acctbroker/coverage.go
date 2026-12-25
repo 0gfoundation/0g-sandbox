@@ -11,11 +11,13 @@ func (b *Broker) lockAccount(accountID string) (unlock func()) {
 }
 
 type coverResult struct {
-	Short  bool
-	Exact  bool
-	Needed int64
-	Left   int64
-	Err    error
+	Short     bool
+	ShortKind string // the kind of the scope that has too little
+	Exact     bool
+	Own       int64 // of Needed, what the sandbox asked for needs itself
+	Needed    int64
+	Left      int64
+	Err       error
 }
 
 // A sandbox that is being created or restored reports minutes without a run
@@ -137,7 +139,7 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 			needed = sum
 		}
 		if !exact || *sc.LeftMicros < needed {
-			return coverResult{Short: true, Exact: exact, Needed: needed, Left: *sc.LeftMicros}
+			return coverResult{Short: true, ShortKind: sc.Kind, Exact: exact, Own: newCost, Needed: needed, Left: *sc.LeftMicros}
 		}
 	}
 	return coverResult{}
@@ -163,18 +165,15 @@ func payerOf(v Verdict, sc Scope, accountID string) string {
 	return cmp.Or(sc.ID, v.PayerID, accountID)
 }
 
-func insufficientBalanceBody(res coverResult) []byte {
-	m := map[string]any{"error": "insufficient_balance"}
-	if res.Exact {
-		m["needed_micros"] = res.Needed
-		m["left_micros"] = res.Left
+// insufficientBalance says what is missing. Somebody who may not see the
+// payer's money learns what this sandbox alone needs: the rest of the sum is
+// what others run on it.
+func insufficientBalance(key Key, verdict Verdict, res coverResult) map[string]any {
+	switch {
+	case !res.Exact:
+		return nil
+	case res.ShortKind == "payer" && !payerVisible(key, verdict):
+		return map[string]any{"needed_micros": res.Own}
 	}
-	return writeJSON(0, m)
-}
-
-func insufficientBalanceExtra(res coverResult) map[string]any {
-	if res.Exact {
-		return map[string]any{"needed_micros": res.Needed, "left_micros": res.Left}
-	}
-	return nil
+	return map[string]any{"needed_micros": res.Needed, "left_micros": res.Left}
 }

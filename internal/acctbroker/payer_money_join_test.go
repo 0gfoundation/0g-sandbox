@@ -51,3 +51,22 @@ func TestAPayerWithoutANameIsTheAccountItself(t *testing.T) {
 		t.Fatalf("the second: %d %v, want a refusal that counts both", code, parsed)
 	}
 }
+
+func TestWhoIsPaidForDoesNotLearnWhatTheOthersRun(t *testing.T) {
+	f := newUserFixture(t)
+	f.addListings()
+	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
+	cost := p2Cost10(f)
+	first := p2AddSponsoredMember(f, "acc-one", "acc-boss", 2*cost-1)
+	second := p2AddSponsoredMember(f, "acc-two", "acc-boss", 2*cost-1)
+	if code, parsed := p2Create(f, first, "first"); code != http.StatusOK {
+		t.Fatalf("the first: %d %v", code, parsed)
+	}
+	code, parsed := p2Create(f, second, "second")
+	if code != http.StatusForbidden || parsed["error"] != "insufficient_balance" {
+		t.Fatalf("the second: %d %v", code, parsed)
+	}
+	if parsed["needed_micros"] != float64(cost) || parsed["left_micros"] != nil {
+		t.Fatalf("%v: want %d, what this sandbox needs for ten minutes, and nothing about the payer", parsed, cost)
+	}
+}

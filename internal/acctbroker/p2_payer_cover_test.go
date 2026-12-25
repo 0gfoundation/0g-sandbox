@@ -134,8 +134,8 @@ func TestP2ThePayersOwnOrdersCountForItsMembers(t *testing.T) {
 	if code != http.StatusForbidden || parsed["error"] != "insufficient_balance" {
 		t.Fatalf("a member of a payer that runs its own sandbox: %d %v", code, parsed)
 	}
-	if parsed["needed_micros"] != float64(2*cost) {
-		t.Fatalf("the payer's own order did not count: needed %v, want %d", parsed["needed_micros"], 2*cost)
+	if parsed["needed_micros"] != float64(cost) {
+		t.Fatalf("a member learns what its payer runs: needed %v, want %d", parsed["needed_micros"], cost)
 	}
 }
 

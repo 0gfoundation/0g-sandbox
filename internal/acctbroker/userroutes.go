@@ -296,7 +296,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	}
 	b.seedTripleVerdict(ctx, uc.key, verdict, begun)
 	if !verdict.Serve {
-		return writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}), http.StatusForbidden
+		refusal := map[string]any{"error": "verdict", "reason": verdict.Reason}
+		if verdict.ResetsAt != 0 {
+			refusal["resets_at"] = verdict.ResetsAt
+		}
+		return writeJSON(http.StatusForbidden, refusal), http.StatusForbidden
 	}
 	now := b.Now().Unix()
 	snaps, err := b.Store.AllProviderSnapshots(ctx)
@@ -372,7 +376,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
 		if cover.Short {
-			return insufficientBalanceBody(cover), http.StatusForbidden
+			return userErrorBody(http.StatusForbidden, "insufficient_balance", insufficientBalance(uc.key, verdict, cover)), http.StatusForbidden
 		}
 		logGrantee(uc, "create", orderID)
 		asked := b.Now()
@@ -794,7 +798,11 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		}
 		b.seedTripleVerdict(r.Context(), uc.key, verdict, begun)
 		if !verdict.Serve {
-			writeUserError(w, http.StatusForbidden, "verdict", map[string]any{"reason": verdict.Reason})
+			refusal := map[string]any{"reason": verdict.Reason}
+			if verdict.ResetsAt != 0 {
+				refusal["resets_at"] = verdict.ResetsAt
+			}
+			writeUserError(w, http.StatusForbidden, "verdict", refusal)
 			return
 		}
 		if unusable, err := b.Store.KeyUnusable(r.Context(), uc.key.KeyID); err != nil {
@@ -832,7 +840,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if cover.Short {
-			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalanceExtra(cover))
+			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalance(uc.key, verdict, cover))
 			return
 		}
 		if before == nil {
