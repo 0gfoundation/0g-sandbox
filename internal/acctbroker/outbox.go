@@ -277,9 +277,17 @@ const (
 type reportCall struct {
 	end     callEnd
 	took    time.Duration
-	sent    []SentOutbox
-	refused []int64
+	results []OutboxResult
 	charged []chargedWindow
+}
+
+var chargeRetryDefault = 10 * time.Minute
+
+func (b *Broker) chargeRetrySecs() int64 {
+	if b.ChargeRetryAfter > 0 {
+		return int64(b.ChargeRetryAfter / time.Second)
+	}
+	return int64(chargeRetryDefault / time.Second)
 }
 
 func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call reportCall, err error) {
@@ -339,12 +347,14 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 	for _, oc := range outcomes {
 		byEventID[oc.EventID] = oc
 	}
+	tooOldFor := func(entry OutboxEntry) bool {
+		return b.MaxItemAge > 0 && asked-entry.WindowStart > b.MaxItemAge
+	}
 	for i := range batch {
 		entry := batch[i]
-		answered := true
-		chargeable := false
-		waiting := false
 		refusedIDs := []string{}
+		takenIDs := []string{}
+		waiting := false
 		refused := map[string]bool{}
 		for j := range entry.Items {
 			it := entry.Items[j]
@@ -355,29 +365,34 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 					zap.String("provider", entry.ProviderAppID),
 					zap.String("sandbox", entry.SandboxID),
 					zap.Int64("window_start", entry.WindowStart))
-				answered = false
-				break
+				waiting = true
+				continue
 			}
 			switch oc.Outcome {
 			case "applied", "duplicate":
-				chargeable = true
+				takenIDs = append(takenIDs, it.EventID)
 			case "held":
-				chargeable = true
+				takenIDs = append(takenIDs, it.EventID)
 				b.alertHeldOnce(entry.AccountID)
 				zap.L().Warn("account held a usage item",
 					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
 			case "rejected", "event_id_collision":
-				if reasonWaitsOverThere(oc.Reason) {
-					b.alertItemsWaiting(entry.AccountID, it.EventID, oc.Reason)
+				if reasonWaitsOverThere(oc.Reason) && !tooOldFor(entry) {
 					waiting = true
+					b.alertItemsWaiting(entry.AccountID, it.EventID, oc.Reason)
 					continue
 				}
-				kind := alert.KindAccountItemRejected
-				if oc.Outcome == "event_id_collision" {
-					kind = alert.KindAccountItemCollision
+				if reasonWaitsOverThere(oc.Reason) {
+					b.alertNow(alert.KindAccountItemRejected, "an item too old for the service to take was refused for its age",
+						map[string]any{"account": entry.AccountID, "event_id": oc.EventID, "reason": oc.Reason})
+				} else {
+					kind := alert.KindAccountItemRejected
+					if oc.Outcome == "event_id_collision" {
+						kind = alert.KindAccountItemCollision
+					}
+					b.alertNow(kind, "account refused a usage item; kept and never re-sent unchanged",
+						map[string]any{"account": entry.AccountID, "event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
 				}
-				b.alertNow(kind, "account refused a usage item; kept and never re-sent unchanged",
-					map[string]any{"account": entry.AccountID, "event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
 				zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
 					zap.String("account", entry.AccountID), zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
 				refusedIDs = append(refusedIDs, it.EventID)
@@ -385,20 +400,28 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 			default:
 				zap.L().Warn("account returned an unknown outcome",
 					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
-				answered = false
+				waiting = true
 			}
 		}
-		if !answered || waiting {
-			continue
+		switch {
+		case waiting:
+			call.results = append(call.results, OutboxResult{Seq: entry.Seq,
+				RefusedIDs: refusedIDs, TakenIDs: takenIDs, TryAgain: asked + b.chargeRetrySecs()})
+		case len(takenIDs) > 0:
+			call.results = append(call.results, OutboxResult{Seq: entry.Seq, Sent: true,
+				RefusedIDs: refusedIDs, TakenIDs: takenIDs})
+			call.charged = append(call.charged, chargedWindow{entry: entry, refused: refused})
+		default:
+			call.results = append(call.results, OutboxResult{Seq: entry.Seq, Poisoned: true, RefusedIDs: refusedIDs})
 		}
-		if !chargeable {
-			call.refused = append(call.refused, entry.Seq)
-			continue
-		}
-		call.sent = append(call.sent, SentOutbox{Seq: entry.Seq, RefusedIDs: refusedIDs})
-		call.charged = append(call.charged, chargedWindow{entry: entry, refused: refused})
 	}
-	if len(call.sent)+len(call.refused) < len(batch) {
+	settled := 0
+	for _, r := range call.results {
+		if r.Sent || r.Poisoned {
+			settled++
+		}
+	}
+	if settled < len(batch) {
 		call.end = callAnsweredInPart
 	}
 	return call, nil

@@ -164,7 +164,7 @@ func (a *m4Panics) ReportUsage(ctx context.Context, items []UsageItemReport) ([]
 
 type m6NoList struct{ Store }
 
-func (s *m6NoList) PendingOutboxAccounts(context.Context, int64) ([]AccountBacklog, error) {
+func (s *m6NoList) PendingOutboxAccounts(context.Context, int64, int64) ([]AccountBacklog, error) {
 	return nil, errors.New("database disk image is malformed")
 }
 

@@ -299,6 +299,7 @@ type Broker struct {
 	Alerter             alert.Alerter
 	PassDeadline        time.Duration
 	MaxItemAge          int64 // seconds the account service takes a usage item for
+	ChargeRetryAfter    time.Duration
 	AccountStaleSecs    int64 // seconds a stored verdict is believed for
 	IdentityMaxAgeSecs  int64 // seconds a verified identity still counts when no current one can be brought
 	identity            *identityBook

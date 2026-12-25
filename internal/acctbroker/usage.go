@@ -1,6 +1,7 @@
 package acctbroker
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -109,7 +110,7 @@ func findOrder(snap *snapshot, providerAppID string, item *UsageItem) *Order {
 
 // judge is what the provider has to do with a sandbox as things stand now, and
 // whether the minute that it reports is one to bill.
-func (b *Broker) judge(snap *snapshot, order *Order, item *UsageItem, windowStart, now int64) (answer ItemAnswer, billable bool) {
+func (b *Broker) judge(sums *waitingSums, snap *snapshot, order *Order, item *UsageItem, windowStart, now int64) (answer ItemAnswer, billable bool) {
 	stop := func(reason string) (ItemAnswer, bool) { return ItemAnswer{Verdict: "stop", Reason: reason}, false }
 	_, again := snap.windows[item.SandboxID]
 	switch {
@@ -122,7 +123,7 @@ func (b *Broker) judge(snap *snapshot, order *Order, item *UsageItem, windowStar
 		item.RunSecs < 0 || item.RunSecs > 60, !rateInRange(&order.Rate):
 		return stop("spec_mismatch")
 	}
-	answer = b.tripleAnswer(snap, order, now)
+	answer = b.tripleAnswer(sums, snap, order, now)
 	if stopInForce(order) && answer.Verdict == "continue" && item.RunSecs > 0 {
 		answer = ItemAnswer{Verdict: "stop", Reason: "stop_asked"}
 	}
@@ -180,6 +181,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 	answers := map[string]ItemAnswer{}
 	billed := []AccountItem{}
 	capAlerted := map[string]bool{}
+	sums := &waitingSums{ctx: ctx}
 	var newWindows []windowRow
 	for i := range report.Items {
 		item := report.Items[i]
@@ -188,7 +190,10 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 			return http.StatusInternalServerError, nil, nil, nil, err
 		}
 		order := findOrder(snap, providerAppID, &item)
-		answer, billable := b.judge(snap, order, &item, report.WindowStart, now)
+		answer, billable := b.judge(sums, snap, order, &item, report.WindowStart, now)
+		if sums.err != nil {
+			return http.StatusInternalServerError, nil, nil, nil, sums.err
+		}
 		answers[item.SandboxID] = answer
 		if stored, ok := snap.windows[item.SandboxID]; ok {
 			// Billed once, and answered as things stand now: what was started since must not be stopped.
@@ -207,10 +212,14 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		}
 		var items []AccountItem
 		newReason := ""
+		var micros int64
 		if billable {
 			billedItem := item
 			billedItem.RunSecs = min(item.RunSecs, 60-notCharged(order, snap.stops[order.ID], report.WindowStart))
 			items = b.accountItems(providerAppID, order, &billedItem, report.WindowStart, report.WindowEnd)
+			for _, it := range items {
+				micros += it.AmountMicros
+			}
 			if answer.Verdict == "stop" && answer.Reason != "" && answer.Reason != order.StopReason &&
 				report.WindowStart >= max(order.StartedAt, order.CreatedAt)-60 {
 				newReason = answer.Reason
@@ -219,6 +228,7 @@ func (b *Broker) HandleUsage(ctx context.Context, providerAppID string, raw []by
 		ansJSON, _ := json.Marshal(answer)
 		itemsJSON, _ := json.Marshal(items)
 		row := windowRow{AccountID: orderAccount(order), SandboxID: item.SandboxID, WindowStart: report.WindowStart,
+			PrincipalID: orderPrincipal(order), KeyID: orderKeyID(order), Micros: micros,
 			ItemJSON: itemJSON, AnswerJSON: ansJSON, AccountItems: itemsJSON, RunSecs: item.RunSecs, ReceivedAt: now,
 			StopReasonOrderID: orderIDIf(order, newReason), StopReason: newReason}
 		if answer.Verdict == "stop" {
@@ -269,6 +279,20 @@ func orderAccount(o *Order) string {
 	return o.AccountID
 }
 
+func orderPrincipal(o *Order) string {
+	if o == nil {
+		return ""
+	}
+	return o.PrincipalID
+}
+
+func orderKeyID(o *Order) string {
+	if o == nil {
+		return ""
+	}
+	return o.KeyID
+}
+
 // notCharged is how many seconds of a window are off the bill: those before the
 // create, and those that its stops, the ones that a start has ended and the one
 // in force, and its close keep off it.
@@ -303,19 +327,101 @@ func (b *Broker) accountStaleSecs() int64 {
 	return AccountStaleSecsDefault
 }
 
-func (b *Broker) tripleAnswer(snap *snapshot, order *Order, now int64) ItemAnswer {
+func (b *Broker) tripleAnswer(sums *waitingSums, snap *snapshot, order *Order, now int64) ItemAnswer {
+	staleFor := int64(0)
+	if ks, known := snap.keys[order.KeyID]; known && (!ks.usable || ks.expiresAt > 0 && ks.expiresAt <= now) {
+		return ItemAnswer{Verdict: "stop", Reason: "key_unusable"}
+	} else if known && ks.markedAt > 0 {
+		staleFor = now - ks.markedAt
+	}
 	key := [3]string{order.AccountID, order.PrincipalID, order.KeyID}
 	st, ok := snap.triples[key]
-	if !ok || now-st.refreshedAt > b.accountStaleSecs() {
+	if !ok || now-st.refreshedAt > b.accountStaleSecs() || staleFor > b.accountStaleSecs() {
 		return ItemAnswer{Verdict: "stop", Reason: "account_unreachable"}
 	}
 	if !st.serve {
 		return ItemAnswer{Verdict: "stop", Reason: st.reason}
 	}
-	if key, known := snap.keys[order.KeyID]; known && !key.usable {
-		return ItemAnswer{Verdict: "stop", Reason: "key_unusable"}
+	for i := range st.scopes {
+		sc := st.scopes[i]
+		if sc.LeftMicros == nil {
+			continue
+		}
+		if b.waitingOf(sums, sc.Kind, waitingScopeID(sc.Kind, sc.ID, st.payerID, order.AccountID)) >= *sc.LeftMicros {
+			return ItemAnswer{Verdict: "stop", Reason: scopeStopReason(sc.Kind)}
+		}
 	}
 	return ItemAnswer{Verdict: "continue"}
+}
+
+type waitKey struct{ kind, id string }
+
+type waitingSums struct {
+	ctx    context.Context
+	loaded bool
+	byKey  map[waitKey]int64
+	err    error
+}
+
+func (b *Broker) waitingLoad(sums *waitingSums) {
+	if sums.loaded {
+		return
+	}
+	sums.loaded = true
+	groups, err := b.Store.WaitingChargesByTriple(sums.ctx)
+	if err != nil {
+		sums.err = err
+		return
+	}
+	byKey := make(map[waitKey]int64, len(groups)*4)
+	for i := range groups {
+		g := &groups[i]
+		byKey[waitKey{"payer", g.PayerID}] += g.Micros
+		byKey[waitKey{"account", g.AccountID}] += g.Micros
+		byKey[waitKey{"principal", g.PrincipalID}] += g.Micros
+		byKey[waitKey{"key", g.KeyID}] += g.Micros
+	}
+	sums.byKey = byKey
+}
+
+func (b *Broker) waitingOf(sums *waitingSums, kind, id string) int64 {
+	if id == "" || sums == nil {
+		return 0
+	}
+	b.waitingLoad(sums)
+	if sums.err != nil {
+		return 0
+	}
+	if kind == "sponsorship" {
+		kind = "account"
+	}
+	return sums.byKey[waitKey{kind, id}]
+}
+
+func waitingScopeID(kind, scopeID, payerID, accountID string) string {
+	switch kind {
+	case "payer":
+		return cmp.Or(scopeID, payerID, accountID)
+	case "sponsorship", "account":
+		return accountID
+	}
+	return scopeID
+}
+
+func scopeStopReason(kind string) string {
+	switch kind {
+	case "payer":
+		return "no_funds"
+	case "sponsorship":
+		return "sponsor_cap"
+	case "account":
+		return "account_budget"
+	case "principal":
+		return "principal_budget"
+	case "key":
+		return "key_budget"
+	}
+	return ""
 }
 
 func (b *Broker) accountItems(providerAppID string, order *Order, item *UsageItem, windowStart, windowEnd int64) []AccountItem {

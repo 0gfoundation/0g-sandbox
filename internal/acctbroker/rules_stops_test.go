@@ -1125,7 +1125,7 @@ func TestRuleRandomLives(t *testing.T) {
 	minutes, free, capped := 0, 0, 0
 	for seed := int64(1); seed <= 40; seed++ {
 		rnd := rand.New(rand.NewSource(seed))
-		f, g, clock := accFixture(t)
+		f, g, clock := accFixtureBig(t)
 		id := f.accCreate(t)
 		life := &lifeOf{serve: true, start: accT0}
 		now, next, log := accT0, accT0, ""

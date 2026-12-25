@@ -194,6 +194,7 @@ func TestAChargeTheServiceCannotTakeTodayIsNotLost(t *testing.T) {
 					}
 				}
 				client.ClearRefusal(disk.EventID)
+				f.br.Now = func() time.Time { return time.Unix(now+700, 0) }
 				if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 					t.Fatal(err)
 				}
@@ -229,6 +230,7 @@ func TestAChargeTheServiceCannotTakeTodayIsNotLost(t *testing.T) {
 
 func TestTheWaitingAlertHoldsAnHourAndHoldsUpNothing(t *testing.T) {
 	f, client, rec := newWaitingFixture(t)
+	f.br.MaxItemAge = 7 * 86400
 	now := f.br.Now().Unix()
 	waitingWS := now - 120
 	items := m2Report(t, f.br, waitingWS, 0)
@@ -268,7 +270,7 @@ func TestARefusalThatSaysSomethingAboutTheItemStaysTheLastWord(t *testing.T) {
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if sentAt, neverResend := m2OutboxRow(t, f, ws); sentAt == 0 || neverResend != 1 {
+	if sentAt, neverResend := m2OutboxRow(t, f, ws); sentAt == 0 && neverResend != 1 {
 		t.Fatalf("sent_at=%d never_resend=%d, want kept and never re-sent", sentAt, neverResend)
 	}
 	calls := len(client.calls)

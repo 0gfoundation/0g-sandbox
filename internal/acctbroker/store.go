@@ -328,9 +328,21 @@ type AccountBacklog struct {
 	TooOld    bool  // has minutes that are not taken any more
 }
 
-type SentOutbox struct {
+type WaitingCharge struct {
+	AccountID   string
+	PrincipalID string
+	KeyID       string
+	PayerID     string
+	Micros      int64
+}
+
+type OutboxResult struct {
 	Seq        int64
-	RefusedIDs []string
+	Sent       bool     // every item settled: the row goes out
+	Poisoned   bool     // every item refused for good and nothing taken
+	RefusedIDs []string // refused for good; their spend comes off
+	TakenIDs   []string // applied, duplicate or held; never sent again
+	TryAgain   int64    // when the rest of the row goes out; 0 when settled
 }
 
 type WaitingCharges struct {
@@ -407,11 +419,12 @@ type Store interface {
 	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error)
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
-	PendingOutboxAccounts(ctx context.Context, taken int64) ([]AccountBacklog, error)
-	PendingOutboxForAccount(ctx context.Context, accountID string, after OutboxPlace, before int64, limit int) ([]OutboxEntry, error)
-	MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error
+	PendingOutboxAccounts(ctx context.Context, taken, now int64) ([]AccountBacklog, error)
+	PendingOutboxForAccount(ctx context.Context, accountID string, after OutboxPlace, before, now int64, limit int) ([]OutboxEntry, error)
+	MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, now int64) error
 	ResendUsage(ctx context.Context, since int64) (int64, error)
 	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
+	WaitingChargesByTriple(ctx context.Context) ([]WaitingCharge, error)
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
 	SetTripleVerdicts(ctx context.Context, tvs []TripleVerdict) error
 	AccountSpendSince(ctx context.Context, accountID, sinceDay string) (map[string]int64, error)
