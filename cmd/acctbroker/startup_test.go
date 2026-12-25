@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accounthttp"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/tee/tapp_service"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -512,7 +514,7 @@ func TestStartupAccountURLOrFakeFile(t *testing.T) {
 		if app.httpAccounts == nil {
 			t.Fatal("the broker started no account client")
 		}
-		if app.broker.MaxItemAge != 604800 || app.broker.AccountStaleSecs != 900 {
+		if app.broker.MaxItemAge != 604800 || app.broker.AccountStaleSecs != 0 {
 			t.Fatalf("the defaults changed: %d %d", app.broker.MaxItemAge, app.broker.AccountStaleSecs)
 		}
 	})
@@ -531,9 +533,11 @@ func TestStartupAccountURLOrFakeFile(t *testing.T) {
 		}
 	})
 	t.Run("http without mock tee", func(t *testing.T) {
-		env := mockEnv(t)
+		_, sock := startFakeTapp(t)
+		env := prodEnv(sock, filepath.Join(t.TempDir(), "db.sqlite"), "")
+		delete(env, "ACCOUNT_FAKE_FILE")
+		env["APPROVED_CODE_FILE"] = approvedCodeFile(t)
 		env["ACCOUNT_URL"] = "http://127.0.0.1:9090"
-		delete(env, "MOCK_TEE")
 		getenv := withEnv(t, env)
 		core, _ := observer.New(zap.InfoLevel)
 		_, err := startupBroker(context.Background(), zap.New(core), getenv)
@@ -624,7 +628,7 @@ func TestStartupAccountSecondsSettings(t *testing.T) {
 	}{
 		{name: "both", item: 3600, stale: 604800,
 			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "3600", "ACCOUNT_STALE_SECS": "604800"}},
-		{name: "item age alone", item: 2592000, stale: 900,
+		{name: "item age alone", item: 2592000, stale: 0,
 			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "2592000"}},
 		{name: "stale alone", item: 604800, stale: 600,
 			env: map[string]string{"ACCOUNT_STALE_SECS": "600"}},
@@ -688,4 +692,56 @@ func TestStartupMainnetTakesTheURLAndRefusesTheFakeFile(t *testing.T) {
 		})
 	}
 	_ = fake
+}
+
+type recordingAlerter struct {
+	mu     sync.Mutex
+	alerts int
+}
+
+func (r *recordingAlerter) Notify(ctx context.Context, kind alert.Kind, severity alert.Severity,
+	message string, details map[string]any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.alerts++
+}
+
+func TestTheRegistrationRefusalAlertsOnceAnHour(t *testing.T) {
+	oldWindow := registrationAlertEvery
+	registrationAlertEvery = 500 * time.Millisecond
+	oldLate := accounthttp.RegisterRetryLate
+	accounthttp.RegisterRetryLate = 5 * time.Millisecond
+	t.Cleanup(func() {
+		registrationAlertEvery = oldWindow
+		accounthttp.RegisterRetryLate = oldLate
+	})
+	env := mockEnv(t)
+	env["ACCOUNT_URL"] = refusedRegistrationServer(t)
+	getenv := withEnv(t, env)
+	core, _ := observer.New(zap.InfoLevel)
+	app, err := startupBroker(context.Background(), zap.New(core), getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.CloseStores() })
+	rec := &recordingAlerter{}
+	app.broker.SetAlerter(rec)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	app.keepRegistered(ctx, zap.NewNop())
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.alerts == 0 {
+		t.Fatal("a refused registration alerted nobody")
+	}
+}
+
+func refusedRegistrationServer(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		w.Write([]byte(`{"error":{"code":"unknown_app","message":"who are you"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }

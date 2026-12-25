@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	registerRetrySoon = 30 * time.Second
-	registerRetryLate = 5 * time.Minute
-	reregisterEvery   = time.Minute
+	RegisterRetrySoon = 30 * time.Second
+	RegisterRetryLate = 5 * time.Minute
+	ReregisterEvery   = time.Minute
 )
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
@@ -39,7 +39,7 @@ func (c *Client) KeepRegistered(ctx context.Context, alert func(status int, code
 		}
 		if ok {
 			c.wantReregistration()
-			if !c.awaitReregistration(ctx, now.Add(reregisterEvery)) {
+			if !c.awaitReregistration(ctx, now.Add(ReregisterEvery)) {
 				return
 			}
 			continue
@@ -93,16 +93,16 @@ func (c *Client) registerOnce(ctx context.Context, alert func(status int, code, 
 				se.Status == http.StatusTooManyRequests,
 				se.Status == http.StatusServiceUnavailable,
 				se.Status >= 500:
-				return registerRetrySoon, false
+				return RegisterRetrySoon, false
 			case se.Status >= 400 && se.Status < 500:
 				if alert != nil {
 					alert(se.Status, se.Code, se.Message)
 				}
-				return registerRetryLate, false
+				return RegisterRetryLate, false
 			}
-			return registerRetrySoon, false
+			return RegisterRetrySoon, false
 		}
-		return registerRetrySoon, false
+		return RegisterRetrySoon, false
 	}
 	own := strings.ToLower(crypto.PubkeyToAddress(c.key.PublicKey).Hex())
 	hasLookup, hasUsage := false, false
@@ -119,17 +119,17 @@ func (c *Client) registerOnce(ctx context.Context, alert func(status int, code, 
 		if alert != nil {
 			alert(200, "", "the account service's answer names another app signer")
 		}
-		return registerRetryLate, false
+		return RegisterRetryLate, false
 	case !hasLookup:
 		if alert != nil {
 			alert(200, "", "the account service's answer lacks the lookup scope")
 		}
-		return registerRetryLate, false
+		return RegisterRetryLate, false
 	case !hasUsage:
 		if alert != nil {
 			alert(200, "", "the account service's answer lacks the usage scope")
 		}
-		return registerRetryLate, false
+		return RegisterRetryLate, false
 	}
 	c.generation.Add(1)
 	if c.OnRegistered != nil {

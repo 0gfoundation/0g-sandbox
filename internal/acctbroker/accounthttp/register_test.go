@@ -14,10 +14,10 @@ import (
 
 func shortRegistrationWaits(t *testing.T) {
 	t.Helper()
-	oldSoon, oldLate, oldEvery := registerRetrySoon, registerRetryLate, reregisterEvery
-	registerRetrySoon, registerRetryLate, reregisterEvery = 5*time.Millisecond, 10*time.Millisecond, 5*time.Millisecond
+	oldSoon, oldLate, oldEvery := RegisterRetrySoon, RegisterRetryLate, ReregisterEvery
+	RegisterRetrySoon, RegisterRetryLate, ReregisterEvery = 5*time.Millisecond, 10*time.Millisecond, 5*time.Millisecond
 	t.Cleanup(func() {
-		registerRetrySoon, registerRetryLate, reregisterEvery = oldSoon, oldLate, oldEvery
+		RegisterRetrySoon, RegisterRetryLate, ReregisterEvery = oldSoon, oldLate, oldEvery
 	})
 }
 
