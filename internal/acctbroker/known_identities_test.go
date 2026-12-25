@@ -59,8 +59,8 @@ func TestAKnownIdentityServesAReportForAlmostADay(t *testing.T) {
 		t.Fatalf("report 23h59m into the outage: %d, want 200", code)
 	}
 	f.clk.Step(2 * time.Minute)
-	if code := f.postReply(2, f.provKey); code != http.StatusUnauthorized {
-		t.Fatalf("report a minute past the day: %d, want 401", code)
+	if code := f.postReply(2, f.provKey); code != http.StatusServiceUnavailable {
+		t.Fatalf("report a minute past the day: %d, want 503, for a known identity whose day is over is none", code)
 	}
 }
 
@@ -79,8 +79,8 @@ func TestTheDayCountsFromTheLastLookup(t *testing.T) {
 		t.Fatalf("report at the last minute of the day: %d", code)
 	}
 	f.clk.Step(time.Minute + time.Second)
-	if code := f.postReply(2, f.provKey); code != http.StatusUnauthorized {
-		t.Fatalf("report a minute past the day: %d, want 401", code)
+	if code := f.postReply(2, f.provKey); code != http.StatusServiceUnavailable {
+		t.Fatalf("report a minute past the day: %d, want 503", code)
 	}
 }
 
