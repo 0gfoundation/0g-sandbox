@@ -120,6 +120,31 @@ func TestTheFeedsPlaceDoesNotWaitForPayersThatCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestAPayerTheFeedCouldNotReadIsReadByTheNextPass(t *testing.T) {
+	old := feedReadBudget
+	feedReadBudget = 50 * time.Millisecond
+	t.Cleanup(func() { feedReadBudget = old })
+	f, c := k5Fixture(t, func(context.Context, string) ([]AccountEvent, string, error) { return nil, "7", ErrFeedGone })
+	p1Wallet(t, f, "ord-1", "0xwallet-a")
+	if _, err := f.store.db.Exec(`UPDATE orders SET opened_at=? WHERE id='ord-1'`, f.br.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	f.br.Accounts = silentClient{c}
+	if err := f.br.PollFeed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.br.Accounts = c
+	for _, want := range []int{1, 0} {
+		before := len(c.p1.lookups)
+		if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(c.p1.lookups) - before; got != want {
+			t.Fatalf("a pass looked up %d payers, want %d", got, want)
+		}
+	}
+}
+
 func TestASecondOutageWithinTheHourIsToldToo(t *testing.T) {
 	old := feedFirstRetry
 	feedFirstRetry = time.Millisecond
