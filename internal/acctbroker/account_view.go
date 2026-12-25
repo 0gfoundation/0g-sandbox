@@ -27,13 +27,13 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 		}))
 		return
 	}
-	body, status := b.handleAccount(r.Context(), uc.key)
+	body, status := b.handleAccount(r.Context(), uc.key, uc.address)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(body)
 }
 
-func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
+func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]byte, int) {
 	verdict, err := b.verdictOf(ctx, key)
 	if err != nil {
 		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
@@ -82,6 +82,9 @@ func (b *Broker) handleAccount(ctx context.Context, key Key) ([]byte, int) {
 		"account_id":            key.AccountID,
 		"principal_id":          key.PrincipalID,
 		"key_id":                key.KeyID,
+		"key_address":           address,
+		"sponsored":             sponsorOf(key.AccountID, verdict) != "",
+		"resets_at":             verdict.ResetsAt,
 		"key_expires_at":        key.ExpiresAt,
 		"serve":                 verdict.Serve,
 		"reason":                verdict.Reason,
