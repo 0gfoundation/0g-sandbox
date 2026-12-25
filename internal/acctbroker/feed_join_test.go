@@ -155,3 +155,18 @@ func TestASecondOutageWithinTheHourIsToldToo(t *testing.T) {
 		t.Fatalf("two outages were told %d times", told)
 	}
 }
+
+func TestTheSameEventsAgainAndAgainDoNotSpin(t *testing.T) {
+	old := feedPauseOnEmpty
+	feedPauseOnEmpty = 60 * time.Millisecond
+	t.Cleanup(func() { feedPauseOnEmpty = old })
+	f, c := k5Fixture(t, func(context.Context, string) ([]AccountEvent, string, error) {
+		return []AccountEvent{k5Event}, "5", nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	f.br.FollowFeed(ctx, nil)
+	if got := c.callCount(); got > 8 {
+		t.Fatalf("the feed was asked %d times in 300 ms", got)
+	}
+}

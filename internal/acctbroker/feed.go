@@ -41,8 +41,8 @@ func (b *Broker) PollFeed(ctx context.Context) error {
 	return err
 }
 
-// feedTurn says whether the answer had news.
-func (b *Broker) feedTurn(ctx context.Context, tracked TurnTracker) (news bool, err error) {
+// feedTurn says whether the place has moved.
+func (b *Broker) feedTurn(ctx context.Context, tracked TurnTracker) (moved bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			zap.L().Error("a feed turn panicked", zap.Any("panic", r))
@@ -64,17 +64,16 @@ func (b *Broker) feedTurn(ctx context.Context, tracked TurnTracker) (news bool, 
 		}
 		defer tracked.End()
 	}
-	news = lost || len(answer.events) > 0
-	if news {
+	if lost || len(answer.events) > 0 {
 		if err := b.readNamedPayers(ctx, answer.events, lost); err != nil {
 			return false, err
 		}
 	}
 	// Who could not be read is asked by the next pass: the place waits for nobody.
 	if answer.next == "" || answer.next == place {
-		return news, nil
+		return false, nil
 	}
-	return news, b.Store.SetFeedCursor(ctx, answer.next)
+	return true, b.Store.SetFeedCursor(ctx, answer.next)
 }
 
 // askFeed ends with ctx even when the client does not.
@@ -145,7 +144,7 @@ func (b *Broker) FollowFeed(ctx context.Context, tracked TurnTracker) {
 	retry := feedFirstRetry
 	for ctx.Err() == nil {
 		asked := time.Now()
-		news, err := b.feedTurn(ctx, tracked)
+		moved, err := b.feedTurn(ctx, tracked)
 		if ctx.Err() != nil || errors.Is(err, errFeedStopped) {
 			return
 		}
@@ -164,7 +163,7 @@ func (b *Broker) FollowFeed(ctx context.Context, tracked TurnTracker) {
 			pause, retry = retry, min(2*retry, feedRetryMax)
 		} else {
 			failingSince, toldAt, retry = time.Time{}, time.Time{}, feedFirstRetry
-			if !news && time.Since(asked) < feedPauseOnEmpty {
+			if !moved && time.Since(asked) < feedPauseOnEmpty {
 				pause = feedPauseOnEmpty
 			}
 		}

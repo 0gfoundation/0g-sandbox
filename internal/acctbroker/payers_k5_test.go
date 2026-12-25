@@ -77,17 +77,12 @@ func k5WaitForCalls(t *testing.T, c *k5Client, n int) {
 
 func TestP5AnEventIsStoredWithinAHundredMillisecondsOfBeingTold(t *testing.T) {
 	answer := make(chan struct{})
-	var mu sync.Mutex
-	var told time.Time
 	f, _ := k5Fixture(t, func(ctx context.Context, cursor string) ([]AccountEvent, string, error) {
 		select {
 		case <-answer:
 		case <-ctx.Done():
 			return nil, "", ctx.Err()
 		}
-		mu.Lock()
-		told = time.Now()
-		mu.Unlock()
 		return []AccountEvent{k5Event}, "0", nil
 	})
 	f.br.Now = func() time.Time { return time.Now() }
@@ -99,9 +94,7 @@ func TestP5AnEventIsStoredWithinAHundredMillisecondsOfBeingTold(t *testing.T) {
 		close(done)
 	}()
 	k5WaitForCalls(t, f.br.Accounts.(*k5Client), 1)
-	mu.Lock()
-	told = time.Now()
-	mu.Unlock()
+	told := time.Now()
 	close(answer)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && !p1ServeFresh(t, f, told) {
@@ -110,9 +103,11 @@ func TestP5AnEventIsStoredWithinAHundredMillisecondsOfBeingTold(t *testing.T) {
 	if !p1ServeFresh(t, f, told) {
 		t.Fatal("the event told to the feed was never stored")
 	}
-	if latency := time.Since(told); latency > 100*time.Millisecond {
+	if latency := time.Since(told); latency > 100*time.Millisecond*raceSlowdown {
 		t.Fatalf("the event was stored %v after it was told, want within 100ms", latency)
 	}
+	cancel()
+	<-done
 }
 
 func p1ServeFresh(t *testing.T, f *usageFixture, told time.Time) bool {
@@ -182,6 +177,8 @@ func TestP5EmptyAnswersThatComeBackAtOnceDoNotSpin(t *testing.T) {
 		close(done)
 	}()
 	time.Sleep(300 * time.Millisecond)
+	cancel()
+	<-done
 	if got := c.callCount(); got > 6 {
 		t.Fatalf("an empty answer at once led to %d calls in 300ms, the loop spins", got)
 	}

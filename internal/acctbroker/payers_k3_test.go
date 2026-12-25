@@ -200,13 +200,13 @@ func TestP3ASlowServeDoesNotWinOverAStopStoredMeanwhile(t *testing.T) {
 	held := &k3HeldClient{release: make(chan struct{})}
 	held.held = true
 	f.br.Accounts = held
-	now := int64(1800000000)
-	f.br.Now = func() time.Time { return time.Unix(now, 0) }
+	clock := &clockBox{t: time.Unix(1800000000, 0)}
+	f.br.Now = clock.Now
 	p := payer{account: "acc-1", principal: "pr-1", key: "key-1", address: "0xwallet-a"}
 	done := make(chan error, 1)
 	go func() { done <- f.br.readPayer(context.Background(), p) }()
 	time.Sleep(100 * time.Millisecond)
-	now = 1800000010
+	clock.advance(10 * time.Second)
 	if err := f.br.readPayer(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
