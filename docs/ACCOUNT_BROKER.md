@@ -2,7 +2,7 @@
 
 `cmd/acctbroker` is the account broker: users holding a 0G Account signed key ask it for sandboxes; it picks a listed provider, places the sandbox there, checks the usage each provider reports and bills the 0G Account service. Providers are third parties and are not trusted to compute money: the broker computes every amount from the rate it quoted.
 
-Until the account service can be reached, the only implementation of `AccountClient` (`internal/acctbroker`) is an in-process fake driven by a JSON file (`internal/acctbroker/accountfake`), refused on mainnet.
+Until the account service can be reached, the implementation of `AccountClient` (`internal/acctbroker`) used in tests and local rigs is an in-process fake driven by a JSON file (`internal/acctbroker/accountfake`), refused on mainnet; `internal/acctbroker/accounthttp` speaks to the real service over its HTTP interface.
 
 ## For users
 
@@ -22,7 +22,10 @@ Everything the program reads.
 | `CHAIN_ID` | chain of the registry | `16602` | `16661` is mainnet |
 | `RPC_URL` | chain RPC, only read: who owns a provider's app (`TappRegistry.getAppInfo`) | — | required |
 | `TAPP_REGISTRY` | TappRegistry contract, where the owner of a provider's app stands | — | required |
-| `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below) | — | required while there is no account service; refused on mainnet, so this version does not run there |
+| `ACCOUNT_URL` | the account service's root, `https://host[:port]`, with no path, query, fragment or user; plain `http://` only while `MOCK_TEE` is set. Exactly one of this and `ACCOUNT_FAKE_FILE` must be set | — | required |
+| `ACCOUNT_FAKE_FILE` | JSON file of the stand-in for the account service (below); exactly one of this and `ACCOUNT_URL` must be set | — | refused on mainnet |
+| `ACCOUNT_MAX_ITEM_AGE_SECS` | how old a usage item may be when the account service looks at it; a whole number from 3600 to 2592000 | `604800` | choose it with the service's operator |
+| `ACCOUNT_STALE_SECS` | how old a stored verdict may be before it answers `stop` with `account_unreachable`; a whole number from 600 to 604800 | `900` | |
 | `DB_PATH` | the SQLite file | `./acctbroker.db`; `/data/acctbroker.db` in the image | on a volume |
 | `PORT` | the port the program listens on | `8080` | serves TLS |
 | `ALERT_WEBHOOK_URL` | webhook for alerts | empty: alerts are only logged | recommended |
@@ -38,6 +41,14 @@ Everything the program reads.
 | `TLS_CERT_FILE` | a PEM chain to serve instead of the attested app certificate. The broker serves it only while its leaf was issued for the attested key and is valid now; anything else — another key, expired, not yet valid, not PEM, unreadable — falls back to the attested one with one log line that says why, and a bad file never stops the start. When the served chain expires while running, the broker goes back to the attested one by itself; callers pin the key, so nothing breaks for them. The file is read once, at start: a renewed certificate needs a restart | empty: the attested app certificate | optional |
 
 A required setting that is missing stops the start with a message that names it. In production the signing key is the app's key from the KMS, not the node's, and the TLS certificate is the app's attested one: both stay the same after a restart and on another machine.
+
+## The account service
+
+The broker asks the account service five things over HTTPS: which account, principal and key stand behind a wallet; a fresh verdict for the three of a start; whether a usage report was taken; the feed of changes; and whether an account's data may be reclaimed. Every call is signed by the broker's app signer and tried once, so the caller decides what to do when it fails.
+
+The broker registers itself at its start with its app id, and again whenever a call is answered as if it were unknown. Until the registration is answered, and whenever the service cannot be reached, requests that need it are answered as during an outage: 503 `account_unavailable`, nothing else changes. Two alerts come out of this. `account_registration_refused` means the service answered the registration with something other than "not yet" for an hour: the service's operator has to look at its answer, which the alert carries with its status, code and message — usually the broker's app id is unknown there, or its key is registered for another app. `account_unreachable` means no call has succeeded for five minutes: check the URL and the service itself. Neither is raised more than once an hour.
+
+Whoever operates the account service has to know the broker's app id, and register its product `sandbox` with the scopes `lookup` and `usage` for it. The product carries three charges, and the broker reports quantities only, never money: cpu by 1000 cpu-seconds, memory by 1000 GB-seconds, and disk by 1000 GB-minutes as a recurring charge while the sandbox exists. The rates are the provider's own and the broker's rate quotation carries them; the account service computes every amount from them.
 
 ## Routes
 
