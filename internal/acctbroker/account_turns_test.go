@@ -323,7 +323,8 @@ func TestM6SomebodyIsToldWhenTheAccountsCannotBeListed(t *testing.T) {
 	clock := func() time.Time { return time.Unix(now, 0) }
 	alerter := &l1Alerter{}
 	_, br := l1Broker(t, []string{"acc-1"}, l1Service(clock), alerter, clock)
-	l1ReportMinute(t, br, now-2100, "acc-1")
+	l1ReportMinute(t, br, now-60, "acc-1")
+	now += 16 * 60
 	br.Store = &m6NoList{br.Store}
 	if err := br.DrainOutbox(context.Background(), 100); err == nil {
 		t.Fatal("the pass should fail")
