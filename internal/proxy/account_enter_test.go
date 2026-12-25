@@ -73,6 +73,14 @@ func newEnterRuntime(t *testing.T, sandboxes []daytona.Sandbox) *enterRuntime {
 	}
 	rt := &enterRuntime{}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		rt.record(r)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(struct {
+			Items      []daytona.Sandbox `json:"items"`
+			NextCursor string            `json:"nextCursor"`
+		}{Items: sandboxes}) //nolint:errcheck
+	})
 	mux.HandleFunc("GET /api/sandbox/", func(w http.ResponseWriter, r *http.Request) {
 		rt.record(r)
 		if rt.lookupFail {

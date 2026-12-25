@@ -571,12 +571,13 @@ func main() {
 	// Public read-only API surface — no wallet signature required.
 	// Anything mounted here should be derivable from public chain RPC.
 	apiPublic := r.Group("/api")
-	var brokerAuth appauth.Resolver
+	var brokerAuth, brokerKnownAuth appauth.Resolver
 	if cfg.Account.BrokerAppID != "" {
 		if static, err := appauth.AppSignersFromEnv(os.Getenv("APP_SIGNERS"), os.Getenv("MOCK_TEE")); err != nil {
 			log.Fatal("bad APP_SIGNERS", zap.Error(err))
 		} else if static != nil {
 			brokerAuth = static
+			brokerKnownAuth = static
 		} else {
 			brokerIdentity := newAppIdentity("broker", uint64(cfg.Chain.ChainID), cfg.Chain.TappRegistry,
 				cfg.Account.BrokerAppID, cfg.Account.BrokerInstance, rdb, onchain, appIdentityResolve)
@@ -584,6 +585,7 @@ func main() {
 				log.Fatal("failed to store BROKER_INSTANCE", zap.Error(err))
 			}
 			brokerAuth = newAppAuthResolver(brokerIdentity)
+			brokerKnownAuth = brokerIdentity.KnownAppAuthResolver()
 		}
 	}
 	brokerAppID := cfg.Account.BrokerAppID
@@ -593,7 +595,7 @@ func main() {
 		Strict:                cfg.Server.AuthStrict,
 		RequireRequestBinding: cfg.Server.AuthRequireRequestBinding,
 	})
-	api := r.Group("/api", auth.AppOrWalletMiddleware(walletAuth, rdb, backendAppName, brokerAuth, brokerTrust, time.Now))
+	api := r.Group("/api", auth.AppOrWalletMiddlewareWithKnown(walletAuth, rdb, backendAppName, brokerAuth, brokerKnownAuth, brokerTrust, time.Now))
 	proxyHandler := proxy.NewHandler(dtona, billingHandler, onchain, onchain, onchain, createFee, pricePerCPUPerSec, pricePerMemGBPerSec, computePricePerSec, providerHex, cfg.Chain.AdminList(), cfg.Server.SSHGatewayHost, rdb, log, cfg.Server.BrokerURL, onchain.ProviderKey(), onchain.ProviderKey(), cfg.Billing.VoucherIntervalSec)
 	if cfg.Account.BrokerAppID != "" {
 		proxyHandler.Account = &proxy.AccountRoute{
@@ -689,7 +691,7 @@ func main() {
 			},
 			Starts: &proxyHandler.Account.Starts,
 			TLSPins: func(pinCtx context.Context) ([]string, error) {
-				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
+				signer, pins, _, err := brokerKnownAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
 				if err != nil {
 					return nil, err
 				}
@@ -706,7 +708,7 @@ func main() {
 			PublicURL: cfg.Account.PublicURL, Mock: os.Getenv("MOCK_TEE") == "true",
 			Alerter: alerter, Now: time.Now, Log: log.Named("acctusage"),
 			TLSPins: func(pinCtx context.Context) ([]string, error) {
-				signer, pins, _, err := brokerAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
+				signer, pins, _, err := brokerKnownAuth.Resolve(pinCtx, cfg.Account.BrokerAppID)
 				if err != nil {
 					return nil, err
 				}
