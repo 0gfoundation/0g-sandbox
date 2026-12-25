@@ -91,28 +91,28 @@ func (b *Broker) verdictOf(ctx context.Context, key Key) (Verdict, error) {
 
 var errKeyMarkUnwritten = errors.New("acctbroker: the key mark could not be stored")
 
-func (b *Broker) readKeyUsability(ctx context.Context, address string) (Key, error) {
-	readAt := b.Now().Unix()
+func (b *Broker) readKeyUsability(ctx context.Context, address string) (key Key, begun int64, err error) {
+	begun = b.Now().Unix()
 	lookup, cancel := context.WithTimeout(ctx, keyLookupLimit)
 	defer cancel()
-	key, err := b.Accounts.LookupKey(lookup, address)
+	key, err = b.Accounts.LookupKey(lookup, address)
 	if err != nil {
-		return key, err
+		return key, begun, err
 	}
 	usable := keyUsableNow(key, b.Now().Unix())
 	if usable {
 		marked, err := b.Store.KeyUnusable(ctx, key.KeyID)
 		if err != nil {
-			return key, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+			return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
 		}
 		if !marked {
-			return key, nil
+			return key, begun, nil
 		}
 	}
-	if err := b.Store.SetKeyUsable(ctx, key.KeyID, usable, readAt, key.Cursor); err != nil {
-		return key, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+	if err := b.Store.SetKeyUsable(ctx, key.KeyID, usable, begun, key.Cursor); err != nil {
+		return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
 	}
-	return key, nil
+	return key, begun, nil
 }
 
 func eventNamesPayer(ev AccountEvent, p payer) bool {

@@ -163,19 +163,20 @@ func notSigned(err error) *userRefusal {
 }
 
 // payingKey is the account's key behind an address, or why it may not order.
-func (b *Broker) payingKey(ctx context.Context, address string) (Key, *userRefusal) {
-	key, err := b.readKeyUsability(ctx, address)
+// asked is when the call that brought it began.
+func (b *Broker) payingKey(ctx context.Context, address string) (key Key, asked int64, refused *userRefusal) {
+	key, asked, err := b.readKeyUsability(ctx, address)
 	switch {
 	case errors.Is(err, errKeyMarkUnwritten):
-		return key, internalError()
+		return key, asked, internalError()
 	case errors.Is(err, ErrKeyUnknown):
-		return key, &userRefusal{status: http.StatusForbidden, code: "unknown_key"}
+		return key, asked, &userRefusal{status: http.StatusForbidden, code: "unknown_key"}
 	case err != nil:
-		return key, &userRefusal{status: http.StatusServiceUnavailable, code: "account_unavailable"}
+		return key, asked, &userRefusal{status: http.StatusServiceUnavailable, code: "account_unavailable"}
 	case !keyUsableNow(key, b.Now().Unix()):
-		return key, &userRefusal{status: http.StatusForbidden, code: "key_not_usable"}
+		return key, asked, &userRefusal{status: http.StatusForbidden, code: "key_not_usable"}
 	}
-	return key, nil
+	return key, asked, nil
 }
 
 // payerByGrant is who pays for what caller asks for on behalf of owner. The
@@ -195,11 +196,11 @@ func (b *Broker) payerByGrant(ctx context.Context, caller, owner, action string)
 	case grant.Ended(b.Now().Unix()), action != "account" && !slices.Contains(grant.Actions, action):
 		return nil, noGrant(action)
 	}
-	key, refused := b.payingKey(ctx, owner)
+	key, asked, refused := b.payingKey(ctx, owner)
 	if refused != nil {
 		return nil, refused
 	}
-	return &userContext{address: owner, key: key, orderer: caller, granteeApp: grant.AppID, forKey: owner}, nil
+	return &userContext{address: owner, key: key, asked: asked, orderer: caller, granteeApp: grant.AppID, forKey: owner}, nil
 }
 
 // logGrantee: every order and every start an app makes for a key is one line.
@@ -258,7 +259,7 @@ func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, b
 	switch {
 	case !named:
 		uc = &userContext{address: caller}
-		uc.key, refused = b.payingKey(r.Context(), caller)
+		uc.key, uc.asked, refused = b.payingKey(r.Context(), caller)
 	case wants == "list":
 		uc = &userContext{address: owner, orderer: caller, forKey: owner}
 	default:
@@ -308,7 +309,7 @@ func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start boo
 	case err != nil:
 		order = nil
 		uc = &userContext{address: caller}
-		uc.key, refused = b.payingKey(ctx, caller)
+		uc.key, uc.asked, refused = b.payingKey(ctx, caller)
 		if refused != nil && refused.code == "unknown_key" {
 			refused = b.unknownKeyOrGrantee(ctx, caller, refused)
 		}
@@ -467,7 +468,7 @@ func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
 	if !forItself(w, r) {
 		return
 	}
-	if _, refused := b.payingKey(r.Context(), owner); refused != nil {
+	if _, _, refused := b.payingKey(r.Context(), owner); refused != nil {
 		refused.write(w)
 		return
 	}

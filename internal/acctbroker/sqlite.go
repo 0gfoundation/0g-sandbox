@@ -1553,9 +1553,9 @@ func (s *SQLiteStore) StopPresses(ctx context.Context, sandboxID string) (map[st
 // StartOrder writes a start down and returns the order as it found it, nil when
 // it is not open. address is the payer's wallet. byItsApp: the app that placed the order starts it, through the
 // grant of the key it ordered for. stopPresses is what StopPresses said when the
-// start came in: ErrStoppedSince when a stop has come in after it.
-func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses int64) (before *Order, err error) {
-	now := payer.RefreshedAt
+// start came in: ErrStoppedSince when a stop has come in after it. The start counts from now; payer may be from a
+// call that began before.
+func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses, now int64) (before *Order, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

@@ -115,14 +115,14 @@ func TestP3StartOrderGuardsItsVerdictAgainstALateAnswer(t *testing.T) {
 	}
 	payer := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
 		Serve: false, Reason: "stop", RefreshedAt: 999, Cursor: 4}
-	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0); err != nil {
+	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0, payer.RefreshedAt); err != nil {
 		t.Fatal(err)
 	}
 	if got := p3TripleRow(t, f); got != seed {
 		t.Fatalf("a start whose answer was older changed the verdict: %+v", got)
 	}
 	payer.RefreshedAt = 1001
-	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0); err != nil {
+	if _, err := f.store.StartOrder(context.Background(), "ord-1", payer, "0xwallet-a", false, 0, payer.RefreshedAt); err != nil {
 		t.Fatal(err)
 	}
 	if got := p3TripleRow(t, f); got.Serve || got.Reason != "stop" {

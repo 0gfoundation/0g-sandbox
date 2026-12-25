@@ -561,11 +561,11 @@ type storeWithAStop struct {
 	at int64
 }
 
-func (s *storeWithAStop) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses int64) (*Order, error) {
+func (s *storeWithAStop) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses, now int64) (*Order, error) {
 	if _, err := s.Store.AskStop(ctx, orderID, s.at); err != nil {
 		return nil, err
 	}
-	return s.Store.StartOrder(ctx, orderID, payer, address, byItsApp, stopPresses)
+	return s.Store.StartOrder(ctx, orderID, payer, address, byItsApp, stopPresses, now)
 }
 
 func TestRuleAStopJustBeforeAStartIsWrittenStays(t *testing.T) {

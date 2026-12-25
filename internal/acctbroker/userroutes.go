@@ -80,6 +80,7 @@ func (b *Broker) serveListingList(w http.ResponseWriter, r *http.Request) {
 type userContext struct {
 	address    string
 	key        Key
+	asked      int64 // when the lookup that brought key began
 	verdict    Verdict
 	orderer    string
 	granteeApp string
@@ -107,12 +108,12 @@ func (b *Broker) authenticateMessage(w http.ResponseWriter, r *http.Request) (*u
 	if !ok {
 		return nil, nil, false
 	}
-	key, refused := b.payingKey(r.Context(), caller)
+	key, asked, refused := b.payingKey(r.Context(), caller)
 	if refused != nil {
 		refused.write(w)
 		return nil, nil, false
 	}
-	return &userContext{address: caller, key: key}, m, true
+	return &userContext{address: caller, key: key, asked: asked}, m, true
 }
 
 func (b *Broker) holdUserBody(w http.ResponseWriter, r *http.Request, m *walletMessage, bodyLimit int64) ([]byte, bool) {
@@ -289,11 +290,11 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		return writeJSON(http.StatusBadRequest, map[string]any{"error": "field is not accepted in a create", "field": unknown}), http.StatusBadRequest
 	}
 	req := split.req
-	verdict, err := b.verdictOf(ctx, uc.key)
+	verdict, begun, err := b.verdictToKeep(ctx, uc)
 	if err != nil {
 		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
 	}
-	b.seedTripleVerdict(ctx, uc.key, verdict)
+	b.seedTripleVerdict(ctx, uc.key, verdict, begun)
 	if !verdict.Serve {
 		return writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}), http.StatusForbidden
 	}
@@ -516,10 +517,21 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed", "tried": tried}), http.StatusServiceUnavailable
 }
 
-func (b *Broker) seedTripleVerdict(ctx context.Context, key Key, verdict Verdict) {
+// verdictToKeep is verdictOf for an answer that goes into the table. begun is
+// when the call that brought it began: of two answers the table keeps the later.
+func (b *Broker) verdictToKeep(ctx context.Context, uc *userContext) (verdict Verdict, begun int64, err error) {
+	begun = uc.asked
+	if uc.key.Verdict == nil {
+		begun = b.Now().Unix()
+	}
+	verdict, err = b.verdictOf(ctx, uc.key)
+	return verdict, begun, err
+}
+
+func (b *Broker) seedTripleVerdict(ctx context.Context, key Key, verdict Verdict, begun int64) {
 	tv := TripleVerdict{
 		AccountID: key.AccountID, PrincipalID: key.PrincipalID, KeyID: key.KeyID,
-		Serve: verdict.Serve, Reason: verdict.Reason, PayerID: sponsorOf(key.AccountID, verdict), RefreshedAt: b.Now().Unix(), Cursor: verdict.Cursor,
+		Serve: verdict.Serve, Reason: verdict.Reason, PayerID: sponsorOf(key.AccountID, verdict), RefreshedAt: begun, Cursor: verdict.Cursor,
 	}
 	if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
 		zap.L().Error("could not cache the create verdict", zap.Error(err))
@@ -772,12 +784,12 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer done()
-		verdict, err := b.verdictOf(r.Context(), uc.key)
+		verdict, begun, err := b.verdictToKeep(r.Context(), uc)
 		if err != nil {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
 		}
-		b.seedTripleVerdict(r.Context(), uc.key, verdict)
+		b.seedTripleVerdict(r.Context(), uc.key, verdict, begun)
 		if !verdict.Serve {
 			writeUserError(w, http.StatusForbidden, "verdict", map[string]any{"reason": verdict.Reason})
 			return
@@ -797,8 +809,8 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
 			}
-			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, PayerID: sponsorOf(uc.key.AccountID, verdict), RefreshedAt: b.Now().Unix(), Cursor: verdict.Cursor}
-			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, uc.address, uc.orderer != "", uc.stops[order.ID])
+			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, PayerID: sponsorOf(uc.key.AccountID, verdict), RefreshedAt: begun, Cursor: verdict.Cursor}
+			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, uc.address, uc.orderer != "", uc.stops[order.ID], b.Now().Unix())
 			return cover, err
 		}()
 		if errors.Is(err, ErrNoGrant) {

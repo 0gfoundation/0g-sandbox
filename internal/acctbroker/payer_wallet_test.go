@@ -59,7 +59,7 @@ func TestAStartWritesItsWalletAndARefusedOneGivesTheOldOneBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, err := store.StartOrder(ctx, "o1", TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-2", KeyID: "key-2",
-		Serve: true, PayerID: "acc-boss", RefreshedAt: 100}, "0xsecond", false, 0)
+		Serve: true, PayerID: "acc-boss", RefreshedAt: 100}, "0xsecond", false, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

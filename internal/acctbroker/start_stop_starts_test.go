@@ -159,11 +159,11 @@ type l3Store struct {
 	keyUnusable  func() (bool, error)
 }
 
-func (s *l3Store) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses int64) (*Order, error) {
+func (s *l3Store) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses, now int64) (*Order, error) {
 	if s.onStartOrder != nil {
 		s.onStartOrder(orderID)
 	}
-	return s.SQLiteStore.StartOrder(ctx, orderID, payer, address, byItsApp, stopPresses)
+	return s.SQLiteStore.StartOrder(ctx, orderID, payer, address, byItsApp, stopPresses, now)
 }
 
 func l3OrderCost(o *Order) int64 {
