@@ -714,3 +714,37 @@ func ptrOf(v int64) *int64 { return &v }
 func pad3(n int) string {
 	return fmt.Sprintf("%03d", n)
 }
+
+func TestW2ACreateFitsWithoutTheWaitingChargesAndNotWithThem(t *testing.T) {
+	f := newUsageFixture(t)
+	payer := int64(6301)
+	if err := f.store.SetTripleVerdict(context.Background(), TripleVerdict{
+		AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true,
+		Scopes: []Scope{{Kind: "payer", ID: "acc-1", LeftMicros: &payer}}, RefreshedAt: f.br.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	verdict := Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true,
+		Scopes: []Scope{{Kind: "payer", ID: "acc-1", LeftMicros: &payer}}}
+	without := f.br.scopeCover(context.Background(), "acc-1", "ord-1", verdict, 6300, true)
+	if without.Short {
+		t.Fatalf("without the waiting charges the create fits: %+v", without)
+	}
+	_, items := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", f.br.Now().Unix()-120, 60)
+	waiting := w2Items(items)
+	if waiting == 0 {
+		t.Fatal("the minute billed nothing")
+	}
+	with := f.br.scopeCover(context.Background(), "acc-1", "ord-1", verdict, 6300, true)
+	if !with.Short || with.ShortKind != "payer" {
+		t.Fatalf("with the waiting charges the create does not fit: %+v", with)
+	}
+	if with.Left != payer-waiting {
+		t.Fatalf("the refusal's left_micros is %d, want %d", with.Left, payer-waiting)
+	}
+	broke := int64(100)
+	verdictBroke := Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true,
+		Scopes: []Scope{{Kind: "payer", ID: "acc-1", LeftMicros: &broke}}}
+	if with := f.br.scopeCover(context.Background(), "acc-1", "ord-1", verdictBroke, 6300, true); with.Left != 0 {
+		t.Fatalf("left_micros is %d, want 0 when the waiting charges are past the scope's money", with.Left)
+	}
+}
