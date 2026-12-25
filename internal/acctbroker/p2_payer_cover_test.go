@@ -227,7 +227,7 @@ func p2PayerStore(t *testing.T) (*SQLiteStore, p2PayerReader, *userFixture) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	for acct := 1; acct <= 48; acct++ {
+	for acct := 1; acct <= 49; acct++ {
 		if _, err := tx.Exec(`INSERT INTO triple_verdicts(account_id,principal_id,key_id,serve,reason,payer_id,refreshed_at)
 			VALUES (?,'pr-x','k-x',1,'','',1800000000)`, fmt.Sprintf("acc-member-%02d", acct)); err != nil {
 			t.Fatal(err)
@@ -237,7 +237,7 @@ func p2PayerStore(t *testing.T) (*SQLiteStore, p2PayerReader, *userFixture) {
 		VALUES ('acc-boss','pr-x','k-x',1,'','',1800000000)`); err != nil {
 		t.Fatal(err)
 	}
-	for acct := 1; acct <= 49; acct++ {
+	for acct := 1; acct <= 50; acct++ {
 		acc, payer := "acc-boss", ""
 		if acct > 1 {
 			acc, payer = fmt.Sprintf("acc-member-%02d", acct-1), "acc-boss"
@@ -270,15 +270,15 @@ func TestP2ThePayersOrdersComeWithTwoQueriesOverHoweverManyAccounts(t *testing.T
 	ctx := context.Background()
 	store.QueryCountReset()
 	orders, err := reader.ListOrdersOfPayer(ctx, "acc-boss")
-	if err != nil || len(orders) != 490 {
-		t.Fatalf("orders of the payer: %d %v, want 490", len(orders), err)
+	if err != nil || len(orders) != 500 {
+		t.Fatalf("orders of the payer: %d %v, want 500", len(orders), err)
 	}
 	windows, err := reader.NewestOrderWindowsOfPayer(ctx, "acc-boss")
-	if err != nil || len(windows) != 490 {
-		t.Fatalf("windows of the payer: %d %v, want 490", len(windows), err)
+	if err != nil || len(windows) != 500 {
+		t.Fatalf("windows of the payer: %d %v, want 500", len(windows), err)
 	}
 	if n := store.QueryCount(); n != 2 {
-		t.Fatalf("the payer's 49 accounts were read with %d queries, want 2", n)
+		t.Fatalf("the payer's 50 accounts were read with %d queries, want 2", n)
 	}
 }
 
@@ -304,5 +304,26 @@ func TestP2ThePayersCheckStaysIndexedAndFastWithACrowdOfOrders(t *testing.T) {
 	}
 	if took := time.Since(begin); took > 50*time.Millisecond*raceSlowdown {
 		t.Fatalf("the payer's check took %s over 490 open and %d closed orders, want under 50 ms", took, closed)
+	}
+}
+
+func TestP2APrincipalScopeCountsOnlyItsOwnOrders(t *testing.T) {
+	f := newUserFixture(t)
+	f.addListings()
+	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
+	cost := p2Cost10(f)
+	member := p2AddSponsoredMember(f, "acc-sponsored", "acc-boss", 10*cost)
+	memberScopes := f.accounts.verdicts["acc-sponsored/pr-acc-sponsored/"+member.addr]
+	memberScopes.Scopes = append(memberScopes.Scopes, Scope{Kind: "principal", ID: "pr-acc-sponsored", LeftMicros: left(2*cost - 1)})
+	f.accounts.verdicts["acc-sponsored/pr-acc-sponsored/"+member.addr] = memberScopes
+	if code, parsed := p2Create(f, member, "first-of-principal"); code != http.StatusOK {
+		t.Fatalf("first of the capped principal: %d %v", code, parsed)
+	}
+	code, parsed := p2Create(f, member, "second-of-principal")
+	if code != http.StatusForbidden || parsed["error"] != "insufficient_balance" {
+		t.Fatalf("the capped principal's second order: %d %v", code, parsed)
+	}
+	if parsed["needed_micros"] != float64(2*cost) {
+		t.Fatalf("the principal cap's needed = %v, want %d", parsed["needed_micros"], 2*cost)
 	}
 }
