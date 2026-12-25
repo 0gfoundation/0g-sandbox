@@ -149,3 +149,18 @@ func TestThePassAfterOneThatWasCutShortGoesOnWhereThatEnded(t *testing.T) {
 	ended(t)
 	inOrder(t, held.order(), left)
 }
+
+func TestLastActivityTakesTheNewerOfTheTryAndTheStoredRead(t *testing.T) {
+	rb := &refreshBackoff{}
+	now := time.Unix(1800000000, 0)
+	rb.record("key-1", true, "down", now.Add(-time.Minute))
+	if got := rb.lastActivity("key-1", now.Add(-time.Hour).Unix()); !got.Equal(now.Add(-time.Minute)) {
+		t.Fatalf("lastActivity = %v, want the later try", got)
+	}
+	if got := rb.lastActivity("key-1", 0); !got.Equal(now.Add(-time.Minute)) {
+		t.Fatalf("lastActivity = %v, want the try when nothing was stored", got)
+	}
+	if got := rb.lastActivity("key-2", now.Add(-2*time.Minute).Unix()); !got.Equal(now.Add(-2 * time.Minute)) {
+		t.Fatalf("lastActivity = %v, want the stored read of a key never tried", got)
+	}
+}

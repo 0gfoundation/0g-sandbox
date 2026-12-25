@@ -2,13 +2,15 @@ package acctbroker
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
-	"crypto/ecdsa"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -118,6 +120,18 @@ func TestV5TheSecondStartOfASponsoredAccountCountsTheFirst(t *testing.T) {
 	kB := v5AddStartKey(f, accounts, "acc-b", "acc-spon", left, true)
 	v5AtRestOrder(t, f, "ord-a", "acc-a")
 	v5AtRestOrder(t, f, "ord-b", "acc-b")
+	// Whoever is about to store its start waits for the other one, which comes this far only when no lock keeps it back.
+	var stored atomic.Int64
+	both := make(chan struct{})
+	f.br.Store = &l3Store{SQLiteStore: f.store, onStartOrder: func(string) {
+		if stored.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}}
 	type result struct {
 		code int
 		body []byte
