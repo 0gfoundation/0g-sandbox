@@ -328,7 +328,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		if i > 0 && b.Now().After(uc.arrived.Add(moveOnUntil)) {
 			break
 		}
-		if fresh, err := b.Store.GetListing(ctx, cand.AppID); err != nil || fresh.State != ListingListed {
+		if fresh, err := b.Store.GetListing(ctx, cand.AppID); err != nil || fresh.State != ListingListed || !validAppIDForm(cand.AppID) {
 			tried = append(tried, createTry{ProviderAppID: cand.AppID, Error: "provider_not_listed"})
 			continue
 		}
