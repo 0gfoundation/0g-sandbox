@@ -132,9 +132,6 @@ func (book *identityBook) lastFailedErr(appID string) error {
 	return book.failedErr[appID]
 }
 
-// rememberIdentity writes down what a lookup verified, at the moment that
-// lookup ended, whoever asked for it or not. A lookup that a not-verified word
-// withdrew brings nothing of the app back, so nothing of it is written.
 // takeIdentity writes what a lookup verified into memory, at the moment that
 // lookup ended, inside the resolver's own locked section, so a no that runs in
 // between cannot be undone. It says whether the row of the app_identities table

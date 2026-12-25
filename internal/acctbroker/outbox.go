@@ -101,9 +101,9 @@ func (b *Broker) verdictOf(ctx context.Context, key Key) (Verdict, error) {
 
 var errKeyMarkUnwritten = errors.New("acctbroker: the key mark could not be stored")
 
-func (b *Broker) readKeyUsability(ctx context.Context, address string, store bool) (key Key, begun int64, err error) {
+func (b *Broker) readKeyUsability(ctx context.Context, address string, mayGoByStored bool) (key Key, begun int64, err error) {
 	begun = b.Now().Unix()
-	lookup, cancel := context.WithTimeout(ctx, keyLookupLimitFor(b, address))
+	lookup, cancel := context.WithTimeout(ctx, b.keyLookupLimitFor(address, mayGoByStored))
 	defer cancel()
 	key, err = b.Accounts.LookupKey(lookup, address)
 	if err != nil {
@@ -112,9 +112,7 @@ func (b *Broker) readKeyUsability(ctx context.Context, address string, store boo
 		}
 		return key, begun, err
 	}
-	if store {
-		b.keepLastKey(address, key, begun)
-	}
+	b.keepLastKey(address, key, begun)
 	state := b.stateOf(key, begun)
 	stored, ok, err := b.Store.StoredKeyState(ctx, key.KeyID)
 	if err != nil {
@@ -476,10 +474,8 @@ func (b *Broker) CleanOldRows(ctx context.Context) error {
 	if age := b.MaxItemAge; age > 0 {
 		days = max(days, int((age+86399)/86400)+1)
 	}
-	if st, ok := b.Store.(lastKeyStore); ok {
-		if err := st.DeleteStaleLastKeys(ctx, b.Now().Unix()-b.accountStaleSecs()); err != nil {
-			return err
-		}
+	if err := b.dropStaleLastKeys(ctx); err != nil {
+		return err
 	}
 	_, err := b.Store.CleanOldRows(ctx, days, b.Now().Unix())
 	return err

@@ -304,7 +304,8 @@ type Broker struct {
 	identity            *identityBook
 	identityOnce        sync.Once
 	lastKeysMu          sync.Mutex
-	lastKeysOnce        sync.Once
+	lastKeysLoaded      bool
+	lastKeysTold        sync.Once
 	lastKeysRows        map[string]LastKey
 	lastKeysWritten     map[string]time.Time
 	UsageKeepDays       int

@@ -833,6 +833,7 @@ func TestRuleAnAccountServiceThatHangsHoldsUpNoStopForLong(t *testing.T) {
 	defer func() { stopAnswerLimit, keyLookupLimit, lastKeyWaitLimit = oldAnswer, oldLookup, oldLastKey }()
 	hang := make(chan struct{})
 	defer close(hang)
+	f.br.forgetLastKey(f.addr)
 	f.br.Accounts = &hangingLookups{AccountClient: f.accounts, hang: hang}
 	begun := time.Now()
 	code, body := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/stop", nil, nil)
