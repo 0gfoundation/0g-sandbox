@@ -97,7 +97,7 @@ func TestCurrentMarksOnlyWordAboutTheApp(t *testing.T) {
 			return currentIdentityFor(t, &instanceStub{epoch: 100, owner: common.HexToAddress(currentOwnerHex)}, "",
 				serveCurrentFakeTapp(t, &currentFakeTapp{resp: currentResponse(func(r *tapp_service.ResolveAppIdentityResponse) {
 					second := *r.Nodes[0]
-					second.AppSigner = "0x5555555555555555555555555555555555555"
+					second.AppSigner = "0x5555555555555555555555555555555555555555"
 					r.Nodes = append(r.Nodes, &second)
 				})}))
 		}, true},
@@ -111,7 +111,7 @@ func TestCurrentMarksOnlyWordAboutTheApp(t *testing.T) {
 		}, true},
 		{"instance other than the pinned one", func(t *testing.T) (*attestorIdentity, *miniredis.Miniredis) {
 			return currentIdentityFor(t, &instanceStub{epoch: 100, owner: common.HexToAddress(currentOwnerHex)},
-				"100:"+strings.ToLower("0x5555555555555555555555555555555555"),
+				"100:"+strings.ToLower("0x5555555555555555555555555555555555555555"),
 				serveCurrentFakeTapp(t, &currentFakeTapp{resp: currentResponse(nil)}))
 		}, true},
 		{"another grpc status of the lookup", func(t *testing.T) (*attestorIdentity, *miniredis.Miniredis) {

@@ -162,7 +162,7 @@ func (s *attestorIdentity) Current(ctx context.Context, minLease time.Duration) 
 		return nil, err
 	}
 	if current == 0 || owner == (common.Address{}) || current != identity.RegisteredAt {
-		return nil, fmt.Errorf("attestor registration instance changed")
+		return nil, tee.NotVerified(fmt.Errorf("attestor registration instance changed"))
 	}
 	instance := strconv.FormatUint(current, 10) + ":" + strings.ToLower(owner.Hex())
 	pinned, err := s.pinned(ctx, instance)
@@ -177,7 +177,7 @@ func (s *attestorIdentity) Current(ctx context.Context, minLease time.Duration) 
 		if s.authorized != "" {
 			source = "by ATTESTOR_INSTANCE"
 		}
-		return nil, fmt.Errorf("attestor instance requires explicit re-authorization: live %s, authorized %s (%s)", instance, pinned, source)
+		return nil, tee.NotVerified(fmt.Errorf("attestor instance requires explicit re-authorization: live %s, authorized %s (%s)", instance, pinned, source))
 	}
 	if !time.Now().Before(identity.ExpiresAt) {
 		return nil, fmt.Errorf("attestor identity expired during authorization")
