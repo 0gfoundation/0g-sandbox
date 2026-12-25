@@ -318,12 +318,18 @@ func TestN3NoBackoffForVerdictsAfterAnOutage(t *testing.T) {
 	c.verdictFn = func(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
 		return nil, errors.New("connection refused")
 	}
+	c.singleVerdict = func(ctx context.Context) (Verdict, error) {
+		return Verdict{}, errors.New("connection refused")
+	}
 	br := n2Broker(store, c, clock)
 	if err := br.RefreshOpenOrderTriples(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	c.verdictFn = func(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
 		return n3Answers(entries), nil
+	}
+	c.singleVerdict = func(ctx context.Context) (Verdict, error) {
+		return Verdict{Serve: true, Cursor: 100}, nil
 	}
 	c.verdictCalls.Store(0)
 	if err := br.RefreshOpenOrderTriples(context.Background()); err != nil {

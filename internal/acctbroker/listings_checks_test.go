@@ -472,7 +472,7 @@ func TestR5DeadlineCutReadIsNotABackedOffFailure(t *testing.T) {
 	if err := f.br.RefreshOpenOrderTriples(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !f.br.refreshBackoff.due(tripleKey{"acc-r5a-0", "pr-1", "key-1"}, f.br.Now().Add(30*time.Second)) {
+	if !f.br.refreshBackoff.due("key-1", false, f.br.Now().Add(30*time.Second)) {
 		t.Fatal("a read cut off by the pass deadline was backed off")
 	}
 }

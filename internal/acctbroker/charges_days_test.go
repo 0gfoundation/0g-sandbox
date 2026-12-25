@@ -307,15 +307,19 @@ func TestR5BogusOrderIdEverySixthMinuteDoesNotResetTheStopCap(t *testing.T) {
 
 func TestR5RefresherBackoffCapsAtFiveMinutes(t *testing.T) {
 	var rb refreshBackoff
-	k := tripleKey{"acc", "pr", "key"}
+	k := "key-1"
 	t0 := time.Unix(1800000000, 0)
 	for i := 0; i < 10; i++ {
-		rb.record(k, true, t0)
+		rb.record(k, true, false, t0)
 	}
 	if next := rb.next[k]; next.Sub(t0) > 5*time.Minute {
 		t.Fatalf("backoff = %s past the failure, want at most 5 minutes", next.Sub(t0))
 	}
-	if !rb.due(k, t0.Add(5*time.Minute)) {
+	rb.record(k, true, true, t0)
+	if next := rb.next[k]; next.Sub(t0) != time.Minute {
+		t.Fatalf("a marked key waits %s, want one minute", next.Sub(t0))
+	}
+	if !rb.due(k, false, t0.Add(5*time.Minute)) {
 		t.Fatal("the backoff exceeded five minutes")
 	}
 }

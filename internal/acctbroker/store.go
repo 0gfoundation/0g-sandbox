@@ -426,7 +426,7 @@ type Store interface {
 	GranteeKnown(ctx context.Context, grantee string) (bool, error)
 	FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error)
 	OpenOrdersFor(ctx context.Context, orderer, forKey string) ([]Order, error)
-	OpenOrderPayers(ctx context.Context, openedBefore int64) ([]payer, error)
+	OpenOrderPayers(ctx context.Context) ([]payer, error)
 	SetKeyState(ctx context.Context, state KeyState) error
 	KeyUnusable(ctx context.Context, keyID string) (bool, error)
 	FeedCursor(ctx context.Context) (string, error)

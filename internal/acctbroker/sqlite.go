@@ -2397,16 +2397,16 @@ func (s *SQLiteStore) PendingDeleteForAccount(ctx context.Context, accountID, sa
 }
 
 const openOrderPayersQuery = `SELECT o.account_id, o.principal_id, o.key_id, o.key_address,
-		COALESCE(tv.refreshed_at, 0), COALESCE(ks.marked_at, 0)
+		COALESCE(tv.refreshed_at, 0), COALESCE(ks.refreshed_at, 0), COALESCE(ks.marked_at, 0)
 		FROM orders o
 		LEFT JOIN triple_verdicts tv
 		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
 		LEFT JOIN key_states ks ON ks.key_id = o.key_id
-		WHERE o.state=? AND o.opened_at<=?
-		ORDER BY COALESCE(tv.refreshed_at, 0) ASC`
+		WHERE o.state IN (?,?)
+		ORDER BY COALESCE(ks.refreshed_at, 0) ASC`
 
-func (s *SQLiteStore) OpenOrderPayers(ctx context.Context, openedBefore int64) ([]payer, error) {
-	rows, err := s.query(ctx, openOrderPayersQuery, string(OrderOpen), openedBefore)
+func (s *SQLiteStore) OpenOrderPayers(ctx context.Context) ([]payer, error) {
+	rows, err := s.query(ctx, openOrderPayersQuery, string(OrderPlacing), string(OrderOpen))
 	if err != nil {
 		return nil, err
 	}
@@ -2414,7 +2414,7 @@ func (s *SQLiteStore) OpenOrderPayers(ctx context.Context, openedBefore int64) (
 	var out []payer
 	for rows.Next() {
 		var p payer
-		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt, &p.markedAt); err != nil {
+		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt, &p.keyAt, &p.markedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

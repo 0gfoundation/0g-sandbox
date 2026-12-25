@@ -132,6 +132,8 @@ func TestP1ThePassReadsThePayerByItsWallet(t *testing.T) {
 
 func TestP1ASuspendedWalletStopsTheKeyUntilItIsLifted(t *testing.T) {
 	f, c := p1Fixture(t)
+	clock := &clockBox{t: f.br.Now()}
+	f.br.Now = clock.Now
 	p1Wallet(t, f, "ord-1", "0xwallet-a")
 	suspended := p1UsableKey(Verdict{Serve: true, AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1"})
 	suspended.Suspended = true
@@ -143,6 +145,7 @@ func TestP1ASuspendedWalletStopsTheKeyUntilItIsLifted(t *testing.T) {
 		t.Fatalf("after suspension the key is usable=%d ok=%v, want 0 true", usable, ok)
 	}
 	c.keys["0xwallet-a"] = p1UsableKey(Verdict{Serve: true, AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1"})
+	clock.advance(6 * time.Minute)
 	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
 		t.Fatal(err)
 	}

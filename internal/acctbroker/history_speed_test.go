@@ -121,7 +121,7 @@ func TestAMinuteCostsTheSameHoweverLongTheHistory(t *testing.T) {
 			return err
 		}},
 		{"list whose verdict to renew", func(h *historyStore) error {
-			_, err := h.OpenOrderPayers(ctx, 2)
+			_, err := h.OpenOrderPayers(ctx)
 			return err
 		}},
 		{"look for a provider's open orders", func(h *historyStore) error {
