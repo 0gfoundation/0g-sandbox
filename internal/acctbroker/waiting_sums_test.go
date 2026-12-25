@@ -380,4 +380,8 @@ func TestAnItemIsRefusedOnce(t *testing.T) {
 	if got := r.spentOfMonth(t); got != before-items[0].AmountMicros {
 		t.Fatalf("the month holds %d after one item was refused twice, want %d less than %d", got, items[0].AmountMicros, before)
 	}
+	var listed int
+	if err := r.store.db.QueryRow(`SELECT json_array_length(refused_items) FROM usage_windows`).Scan(&listed); err != nil || listed != 1 {
+		t.Fatalf("the item is written down as refused %d times (%v)", listed, err)
+	}
 }
