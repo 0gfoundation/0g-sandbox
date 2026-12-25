@@ -421,7 +421,7 @@ type Store interface {
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
 	PendingOutboxAccounts(ctx context.Context, taken, now int64) ([]AccountBacklog, error)
 	PendingOutboxForAccount(ctx context.Context, accountID string, after OutboxPlace, before, now int64, limit int) ([]OutboxEntry, error)
-	MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, now int64) error
+	MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, verdicts []TripleVerdict, now int64) error
 	ResendUsage(ctx context.Context, since int64) (int64, error)
 	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
 	WaitingChargesByTriple(ctx context.Context) ([]WaitingCharge, error)

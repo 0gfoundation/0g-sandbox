@@ -38,8 +38,9 @@ func TestWhatAnAnswerSaysAboutTheMoneyIsKept(t *testing.T) {
 			return f.br.readPayer(context.Background(), payer{account: "acc-1", principal: "pr-1", key: "key-1", address: "0xwallet-a"})
 		},
 		"a usage report": func(f *usageFixture, c *p1Client) error {
-			f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{verdict}, []TripleVerdict{{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1"}}, f.br.Now().Unix())
-			return nil
+			now := f.br.Now().Unix()
+			return f.store.MarkOutboxOutcomes(context.Background(), nil,
+				f.br.verdictsOfAnswer([]Verdict{verdict}, []TripleVerdict{{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1"}}, now), now)
 		},
 		"a create": func(f *usageFixture, c *p1Client) error {
 			f.br.seedTripleVerdict(context.Background(), Key{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1"}, verdict, f.br.Now().Unix())

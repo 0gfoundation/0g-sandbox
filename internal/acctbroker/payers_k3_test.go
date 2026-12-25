@@ -115,11 +115,15 @@ func TestP3ReportVerdictsTakeTheTimeTheReportWasSent(t *testing.T) {
 	}
 	triples := []TripleVerdict{{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1"}}
 	v := Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, Cursor: 4}
-	f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{v}, triples, 1004)
+	if err := f.store.MarkOutboxOutcomes(context.Background(), nil, f.br.verdictsOfAnswer([]Verdict{v}, triples, 1004), 1004); err != nil {
+		t.Fatal(err)
+	}
 	if got := p3TripleRow(t, f); got.Serve != seed.Serve || got.Reason != seed.Reason || got.Cursor != seed.Cursor {
 		t.Fatalf("a report verdict with an older cursor that began before the stored one was written changed the row: %+v", got)
 	}
-	f.br.refreshTriplesFromVerdicts(context.Background(), []Verdict{v}, triples, 1006)
+	if err := f.store.MarkOutboxOutcomes(context.Background(), nil, f.br.verdictsOfAnswer([]Verdict{v}, triples, 1006), 1006); err != nil {
+		t.Fatal(err)
+	}
 	if got := p3TripleRow(t, f); !got.Serve || got.RefreshedAt != 1006 || got.Cursor != 4 {
 		t.Fatalf("a report verdict that began after the stored one was written did not replace the row: %+v", got)
 	}

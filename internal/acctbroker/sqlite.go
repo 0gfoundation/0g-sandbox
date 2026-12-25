@@ -2281,6 +2281,9 @@ type outcomeRow struct {
 }
 
 func (s *SQLiteStore) outcomeRows(ctx context.Context, tx *sql.Tx, results []OutboxResult) (map[int64]outcomeRow, error) {
+	if len(results) == 0 {
+		return nil, nil
+	}
 	seqs := make([]any, len(results))
 	for i, res := range results {
 		seqs[i] = res.Seq
@@ -2307,14 +2310,15 @@ func (s *SQLiteStore) outcomeRows(ctx context.Context, tx *sql.Tx, results []Out
 	return out, rows.Err()
 }
 
-// MarkOutboxOutcomes keeps what became of the items of each row, in one
-// transaction. An item is settled once: a taken one is kept with its minute, a
-// refused one too and its spend comes off, and neither is in the row any more.
-// What is left in the row goes out again. An item that had been taken before
-// only came along because the service was restored: whatever the answer says
-// of it this time changes no total.
-func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, now int64) error {
-	if len(results) == 0 {
+// MarkOutboxOutcomes stores what one answer of the account service says, all of
+// it or nothing: the verdicts, whose remainder has these items' charges off
+// already, and what became of the items. An item is settled once: a taken one
+// is kept with its minute, a refused one too and its spend comes off, and
+// neither is in the row any more. What is left in the row goes out again. An
+// item that had been taken before only came along because the service was
+// restored: whatever the answer says of it this time changes no total.
+func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, verdicts []TripleVerdict, now int64) error {
+	if len(results) == 0 && len(verdicts) == 0 {
 		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -2322,6 +2326,11 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 		return err
 	}
 	defer tx.Rollback()
+	for _, tv := range verdicts {
+		if err := s.putVerdict(ctx, tx, tv); err != nil {
+			return err
+		}
+	}
 	rows, err := s.outcomeRows(ctx, tx, results)
 	if err != nil {
 		return err

@@ -314,10 +314,10 @@ func (b *Broker) reportNext(ctx context.Context, account *waitingAccount, limit 
 	for _, seq := range empty {
 		call.results = append(call.results, OutboxResult{Seq: seq, Sent: true})
 	}
-	if len(call.results) > 0 {
+	if len(call.results) > 0 || len(call.verdicts) > 0 {
 		writeCtx, cancel := context.WithTimeout(context.Background(), drainWriteTimeout)
 		defer cancel()
-		if err := b.Store.MarkOutboxOutcomes(writeCtx, call.results, b.Now().Unix()); err != nil {
+		if err := b.Store.MarkOutboxOutcomes(writeCtx, call.results, call.verdicts, b.Now().Unix()); err != nil {
 			return turnEnd{err: err}
 		}
 	}

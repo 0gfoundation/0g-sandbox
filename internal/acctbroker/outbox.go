@@ -169,7 +169,10 @@ func keyUsableNow(k Key, now int64) bool {
 	return hasSandbox && !k.Suspended && (k.ExpiresAt == 0 || k.ExpiresAt > now)
 }
 
-func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verdict, triples []TripleVerdict, begun int64) {
+// verdictsOfAnswer is what an answer to a usage report says about the ones whose items it was asked for. It is stored
+// with what became of the items: the remainder it names has their charges off already.
+func (b *Broker) verdictsOfAnswer(verdicts []Verdict, triples []TripleVerdict, begun int64) []TripleVerdict {
+	var out []TripleVerdict
 	for _, v := range verdicts {
 		if v.PrincipalID == "" || v.KeyID == "" {
 			continue
@@ -189,11 +192,10 @@ func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verd
 			tv.RefreshedAt = begun
 			tv.WrittenAt = b.Now().Unix()
 			tv.Cursor = v.Cursor
-			if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
-				zap.L().Warn("could not cache the verdict a report returned", zap.Error(err))
-			}
+			out = append(out, tv)
 		}
 	}
+	return out
 }
 
 const KindAccountChargesWaiting alert.Kind = "account_charges_waiting"
@@ -276,10 +278,11 @@ const (
 )
 
 type reportCall struct {
-	end     callEnd
-	took    time.Duration
-	results []OutboxResult
-	charged []chargedWindow
+	end      callEnd
+	took     time.Duration
+	results  []OutboxResult
+	verdicts []TripleVerdict
+	charged  []chargedWindow
 }
 
 var chargeRetryDefault = 10 * time.Minute
@@ -343,7 +346,7 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 			}
 		}
 	}
-	b.refreshTriplesFromVerdicts(ctx, verdicts, triples, asked)
+	call.verdicts = b.verdictsOfAnswer(verdicts, triples, asked)
 	byEventID := map[string]ItemOutcome{}
 	for _, oc := range outcomes {
 		byEventID[oc.EventID] = oc

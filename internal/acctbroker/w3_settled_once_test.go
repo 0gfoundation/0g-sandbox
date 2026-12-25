@@ -385,11 +385,11 @@ type w3FailingStore struct {
 	failMark atomic.Bool
 }
 
-func (s *w3FailingStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, now int64) error {
+func (s *w3FailingStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, verdicts []TripleVerdict, now int64) error {
 	if s.failMark.Load() {
 		return context.DeadlineExceeded
 	}
-	return s.SQLiteStore.MarkOutboxOutcomes(ctx, results, now)
+	return s.SQLiteStore.MarkOutboxOutcomes(ctx, results, verdicts, now)
 }
 
 func TestW3TheEndBetweenTheCallAndTheWriteLosesNothing(t *testing.T) {
