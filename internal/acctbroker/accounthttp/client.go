@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 )
 
 const DefaultMaxAnswerBytes = 16 << 20
@@ -95,9 +97,12 @@ func New(cfg Config) (*Client, error) {
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+var _ acctbroker.AccountClient = (*Client)(nil)
+
 type statusError struct {
 	Status        int
 	Code, Message string
+	body          []byte
 }
 
 func (e *statusError) Error() string {
@@ -119,7 +124,7 @@ const (
 
 func readError(resp *http.Response) *statusError {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-	e := &statusError{Status: resp.StatusCode}
+	e := &statusError{Status: resp.StatusCode, body: body}
 	var answer struct {
 		Error *struct {
 			Code    string `json:"code"`

@@ -209,15 +209,15 @@ func TestReclaimCheckOfEveryAnswer(t *testing.T) {
 		`{"reclaim":"not_now"}`: false,
 		`{"reclaim":"maybe"}`:   false,
 	}
-	for body, wantYes := range cases {
-		t.Run(body, func(t *testing.T) {
+	for answer, wantYes := range cases {
+		t.Run(answer, func(t *testing.T) {
 			key := testKey(t)
-			srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, body []byte) {
-				w.Write([]byte(body))
+			srv := newAccountServer(t, key, func(w http.ResponseWriter, r *http.Request, reqBody []byte) {
+				w.Write([]byte(answer))
 			})
 			c := newTestClient(t, srv.URL, key)
 			yes, err := c.ReclaimCheck(context.Background(), keyAccountID)
-			if body == `{"reclaim":"maybe"}` {
+			if answer == `{"reclaim":"maybe"}` {
 				if err == nil {
 					t.Fatal("an answer that is none of the three passed")
 				}
@@ -227,7 +227,7 @@ func TestReclaimCheckOfEveryAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			if yes != wantYes {
-				t.Fatalf("the answer %q came back as %v", body, yes)
+				t.Fatalf("the answer %q came back as %v", answer, yes)
 			}
 		})
 	}
