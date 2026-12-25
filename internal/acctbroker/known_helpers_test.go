@@ -126,6 +126,23 @@ type knownOutage struct {
 	nonceSeq int
 	lease    time.Duration
 	userN    atomic.Int64
+	hitsMu   sync.Mutex
+	hits     map[string]int64
+}
+
+func (f *knownOutage) hit(key string) int64 {
+	f.hitsMu.Lock()
+	defer f.hitsMu.Unlock()
+	return f.hits[key]
+}
+
+func (f *knownOutage) countHit(key string) {
+	f.hitsMu.Lock()
+	defer f.hitsMu.Unlock()
+	if f.hits == nil {
+		f.hits = map[string]int64{}
+	}
+	f.hits[key]++
 }
 
 func newKnownOutage(t *testing.T) *knownOutage {
@@ -150,7 +167,11 @@ func newKnownOutage(t *testing.T) *knownOutage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unstarted := httptest.NewUnstartedServer(testProviderHandler(f.prov, providerSideResolver, newTestNonceStore(), t))
+	handler := testProviderHandler(f.prov, providerSideResolver, newTestNonceStore(), t)
+	unstarted := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.countHit(r.Method + " " + r.URL.Path)
+		handler.ServeHTTP(w, r)
+	}))
 	unstarted.StartTLS()
 	f.srv = unstarted
 	t.Cleanup(unstarted.Close)
@@ -182,7 +203,7 @@ func newKnownOutage(t *testing.T) *knownOutage {
 		CodeReader:    f.code,
 		Now:           f.clk.Now,
 		userNonces:    newTestNonceStore(),
-		orderIDs:      func() string { return fmt.Sprintf("ord-%d", orderSeq.Add(1)) },
+		orderIDs:      func() string { return fmt.Sprintf("ord-kn-%d", orderSeq.Add(1)) },
 		resolverLease: f.lease,
 		IdentityMaxAgeSecs: 86400}
 	br.SetNonces(NewAppNonceStore(store), NewUserNonceStore(store))
@@ -279,6 +300,10 @@ func (f *knownOutage) addListingAndOrder() {
 		f.t.Fatal(err)
 	}
 	letIn(f.t, f.store, "prov-1", strings.ToLower(otherOwnerAddr().Hex()), now-1)
+	if _, err := f.store.ReplaceProviderSnapshots(context.Background(), "prov-1", []SnapshotSize{
+		{Name: "agentdna-base", State: "active", CPU: 2, MemGB: 4, DiskGB: 10}}); err != nil {
+		f.t.Fatal(err)
+	}
 	o := openOrder("ord-1", "prov-1", "sbx-1", "acc-1", "pr-1", f.userAddr)
 	o.OpenedAt = f.br.Now().Add(-2 * time.Hour).Unix()
 	o.CreatedAt = o.OpenedAt
@@ -355,9 +380,6 @@ func (f *knownOutage) postReportFrom(appID, orderID string, key *ecdsa.PrivateKe
 	}
 	rec := httptest.NewRecorder()
 	f.br.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		f.t.Logf("report answer %d: %s", rec.Code, rec.Body.String())
-	}
 	return rec.Code
 }
 
@@ -407,6 +429,12 @@ func (f *knownOutage) userCall(t *testing.T, method, path string, body []byte) (
 	rec := httptest.NewRecorder()
 	f.br.Handler().ServeHTTP(rec, req)
 	return rec.Code, rec.Body.Bytes()
+}
+
+func (f *knownOutage) userCallDebug(t *testing.T, method, path string, body []byte) (int, string) {
+	t.Helper()
+	code, raw := f.userCall(t, method, path, body)
+	return code, string(raw)
 }
 
 func (f *knownOutage) stopSandbox(t *testing.T) (int, []byte) {
