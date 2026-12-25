@@ -45,6 +45,7 @@ func w1Answer(t *testing.T, f *usageFixture, ws int64) ItemAnswer {
 func TestW1TheKeyComesFirstInTheAnswer(t *testing.T) {
 	f := newUsageFixture(t)
 	now := f.br.Now().Unix()
+	stale := now - int64(AccountStaleSecsDefault)
 	for _, tc := range []struct {
 		name     string
 		noKey    bool
@@ -57,27 +58,27 @@ func TestW1TheKeyComesFirstInTheAnswer(t *testing.T) {
 		want     string
 	}{
 		{name: "an unusable key beside a stale verdict",
-			key:      KeyState{KeyID: "key-1", Usable: false, BegunAt: now - 2000, WrittenAt: now - 2000},
-			verdictA: now - 2000, at: now, want: "key_unusable"},
+			key:      KeyState{KeyID: "key-1", Usable: false, BegunAt: stale - 2000, WrittenAt: stale - 2000},
+			verdictA: stale - 2000, at: now, want: "key_unusable"},
 		{name: "an expired key beside a stale verdict",
-			key:      KeyState{KeyID: "key-1", Usable: true, ExpiresAt: now - 60, BegunAt: now - 2000, WrittenAt: now - 2000},
-			verdictA: now - 2000, at: now, want: "key_unusable"},
+			key:      KeyState{KeyID: "key-1", Usable: true, ExpiresAt: now - 60, BegunAt: stale - 2000, WrittenAt: stale - 2000},
+			verdictA: stale - 2000, at: now, want: "key_unusable"},
 		{name: "an unusable key beside a stop verdict",
 			key:   KeyState{KeyID: "key-1", Usable: false, BegunAt: now - 60, WrittenAt: now - 60},
 			serve: false, reason: "no_funds", verdictA: now - 60, at: now, want: "key_unusable"},
 		{name: "an expired key beside a stop verdict",
 			key:   KeyState{KeyID: "key-1", Usable: true, ExpiresAt: now - 1, BegunAt: now - 60, WrittenAt: now - 60},
 			serve: false, reason: "no_funds", verdictA: now - 60, at: now, want: "key_unusable"},
-		{name: "a key marked sixteen minutes beside a stop verdict",
+		{name: "a key marked for too long beside a stop verdict",
 			key:     KeyState{KeyID: "key-1", Usable: true, BegunAt: now - 60, WrittenAt: now - 60},
-			markedA: now - 16*60, serve: false, reason: "no_funds", verdictA: now - 60, at: now, want: "account_unreachable"},
+			markedA: stale - 60, serve: false, reason: "no_funds", verdictA: now - 60, at: now, want: "account_unreachable"},
 		{name: "a key marked for too long beside a fresh verdict",
 			key:     KeyState{KeyID: "key-1", Usable: true, BegunAt: now - 60, WrittenAt: now - 60},
 			serve:   true,
-			markedA: now - 16*60, verdictA: now - 60, at: now, want: "account_unreachable"},
+			markedA: stale - 60, verdictA: now - 60, at: now, want: "account_unreachable"},
 		{name: "a key marked briefly beside a fresh verdict",
 			key:   KeyState{KeyID: "key-1", Usable: true, BegunAt: now - 60, WrittenAt: now - 60},
-			serve: true, markedA: now - 14*60, verdictA: now - 60, at: now, want: "continue"},
+			serve: true, markedA: stale + 60, verdictA: now - 60, at: now, want: "continue"},
 		{name: "a stop verdict with nothing wrong with the key",
 			key:   KeyState{KeyID: "key-1", Usable: true, BegunAt: now - 60, WrittenAt: now - 60},
 			serve: false, reason: "no_funds", verdictA: now - 60, at: now, want: "no_funds"},
