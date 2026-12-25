@@ -35,15 +35,23 @@ func renewedVerdicts(t *testing.T, store *SQLiteStore, now int64) int {
 // passEnds runs a pass and fails when it has not ended after ten seconds.
 func passEnds(t *testing.T, br *Broker, ctx context.Context) {
 	t.Helper()
+	beginPass(ctx, br)(t)
+}
+
+// beginPass begins a pass and gives the function that waits for its end.
+func beginPass(ctx context.Context, br *Broker) func(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- br.RefreshOpenOrderTriples(ctx) }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+	return func(t *testing.T) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second * raceSlowdown):
+			t.Fatal("the pass does not end")
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the pass does not end")
 	}
 }
 
