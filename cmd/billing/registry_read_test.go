@@ -153,3 +153,31 @@ func TestAClockThatIsSetBackKeepsNoOldAnswerAndAsksOnce(t *testing.T) {
 		t.Fatalf("after the clock was set back: %d", w.registeredAt)
 	}
 }
+
+func TestWhoeverGivesUpTakesTheAnswerFromNobody(t *testing.T) {
+	identity, registry, _ := handRegistryFixture(t)
+	ctx, giveUp := context.WithCancel(context.Background())
+	gone := make(chan error, 1)
+	go func() {
+		_, _, err := identity.liveInstance(ctx)
+		gone <- err
+	}()
+	read := registry.next(t, "the first question")
+	waits := ask(identity)
+	time.Sleep(20 * time.Millisecond)
+	giveUp()
+	select {
+	case err := <-gone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("whoever gave up heard %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("whoever gave up still waits")
+	}
+	time.Sleep(20 * time.Millisecond)
+	read.answer <- instanceWord{registeredAt: 100}
+	if w := hear(t, waits, "whoever still waited"); w.err != nil || w.registeredAt != 100 {
+		t.Fatalf("whoever still waited heard %d %v", w.registeredAt, w.err)
+	}
+	registry.none(t, "one read serves both")
+}

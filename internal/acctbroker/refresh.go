@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -135,32 +136,29 @@ func (b *Broker) askStaleVerdicts(ctx context.Context, payers []payer, now time.
 			want = append(want, p)
 		}
 	}
-	sort.SliceStable(want, func(i, j int) bool {
-		if (want[i].refreshedAt == 0) != (want[j].refreshedAt == 0) {
-			return want[i].refreshedAt == 0
-		}
-		return want[i].refreshedAt < want[j].refreshedAt
-	})
+	sort.SliceStable(want, func(i, j int) bool { return want[i].refreshedAt < want[j].refreshedAt })
+	chunks := make(chan []payer)
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, verdictCallsAtOnce)
-	for start := 0; start < len(want); start += VerdictsAtOnce {
-		end := min(start+VerdictsAtOnce, len(want))
-		chunk := want[start:end]
-		sem <- struct{}{}
+	for range verdictCallsAtOnce {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() { <-sem }()
-			b.askVerdictChunk(ctx, &wg, sem, chunk, now)
+			for chunk := range chunks {
+				b.askVerdictChunk(ctx, chunk)
+			}
 		}()
 	}
+	for chunk := range slices.Chunk(want, VerdictsAtOnce) {
+		chunks <- chunk
+	}
+	close(chunks)
 	wg.Wait()
 }
 
 // askVerdictChunk asks a verdict call and stores all of its answers in one transaction. A call the service refuses as
-// it stands is asked again at once in two halves, down to a single entry; any other error leaves its payers for the
-// next pass; an entry's own error leaves what is stored about that payer.
-func (b *Broker) askVerdictChunk(ctx context.Context, wg *sync.WaitGroup, sem chan struct{}, chunk []payer, now time.Time) {
+// it stands is asked again at once in two halves, one after the other, down to a single entry; any other error leaves
+// its payers for the next pass; an entry's own error leaves what is stored about that payer.
+func (b *Broker) askVerdictChunk(ctx context.Context, chunk []payer) {
 	defer func() {
 		if r := recover(); r != nil {
 			zap.L().Error("a verdict call worker panicked",
@@ -184,17 +182,8 @@ func (b *Broker) askVerdictChunk(ctx context.Context, wg *sync.WaitGroup, sem ch
 	if err != nil {
 		if errors.Is(err, ErrRefused) && len(chunk) > 1 {
 			mid := len(chunk) / 2
-			half := func(part []payer) {
-				sem <- struct{}{}
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					defer func() { <-sem }()
-					b.askVerdictChunk(ctx, wg, sem, part, now)
-				}()
-			}
-			half(chunk[:mid])
-			half(chunk[mid:])
+			b.askVerdictChunk(ctx, chunk[:mid])
+			b.askVerdictChunk(ctx, chunk[mid:])
 			return
 		}
 		if ctx.Err() == nil {

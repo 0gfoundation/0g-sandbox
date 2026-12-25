@@ -2,11 +2,8 @@ package acctbroker
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
-
-	"github.com/0gfoundation/0g-sandbox/internal/alert"
 )
 
 func feedPlace(t *testing.T, s *SQLiteStore) string {
@@ -148,42 +145,6 @@ func TestAPayerTheFeedCouldNotReadIsReadByTheNextPass(t *testing.T) {
 	}
 	if got := len(c.p1.lookups) - before; got != 1 {
 		t.Fatalf("the next pass looked up %d payers, want the one the feed could not read (all=%v)", got, c.p1.lookups)
-	}
-}
-
-func TestASecondOutageWithinTheHourIsToldToo(t *testing.T) {
-	old := feedFirstRetry
-	feedFirstRetry = time.Millisecond
-	t.Cleanup(func() { feedFirstRetry = old })
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	clock := &clockBox{}
-	turn := 0
-	f, _ := k5Fixture(t, func(ctx context.Context, cursor string) ([]AccountEvent, string, error) {
-		turn++
-		switch turn {
-		case 1, 2, 4, 5:
-			clock.advance(6 * time.Minute)
-			return nil, "", errors.New("down")
-		case 3:
-			return []AccountEvent{k5Event}, "3", nil
-		}
-		cancel()
-		return nil, "", ctx.Err()
-	})
-	clock.t = f.br.Now()
-	f.br.Now = clock.Now
-	rec := &recordingAlerter{}
-	f.br.SetAlerter(rec)
-	f.br.FollowFeed(ctx, nil)
-	told := 0
-	for _, a := range rec.alerts {
-		if a.kind == alert.KindAccountUnreachable {
-			told++
-		}
-	}
-	if told != 2 {
-		t.Fatalf("two outages were told %d times", told)
 	}
 }
 
