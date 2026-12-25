@@ -341,7 +341,7 @@ type OutboxResult struct {
 	Sent       bool     // every item settled: the row goes out
 	Poisoned   bool     // every item refused for good and nothing taken
 	RefusedIDs []string // refused for good; their spend comes off
-	TakenIDs   []string // applied, duplicate or held; never sent again
+	TakenIDs   []string // applied or duplicate; never sent again
 	TryAgain   int64    // when the rest of the row goes out; 0 when settled
 }
 

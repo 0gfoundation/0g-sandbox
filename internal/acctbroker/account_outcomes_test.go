@@ -18,8 +18,8 @@ func reportAndDrain(t *testing.T, br *acctbroker.Broker, windowStart int64, sbx 
 	return eventIDs
 }
 
-func TestAppliedDuplicateAndHeldSettleItems(t *testing.T) {
-	for _, outcome := range []string{"applied", "duplicate", "held"} {
+func TestAppliedAndDuplicateSettleItems(t *testing.T) {
+	for _, outcome := range []string{"applied", "duplicate"} {
 		store, br, client, _ := newOutboxFixture(t, 0)
 		eventIDs := reportAndDrain(t, br, 1800000000-60, "sbx-1")
 		first := ""

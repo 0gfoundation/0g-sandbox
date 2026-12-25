@@ -375,11 +375,18 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 			switch oc.Outcome {
 			case "applied", "duplicate":
 				takenIDs = append(takenIDs, it.EventID)
-			case "held":
-				takenIDs = append(takenIDs, it.EventID)
-				b.alertHeldOnce(entry.AccountID)
+			case "held": // kept over there and charged to nobody until its operator releases it, so it still waits here
 				zap.L().Warn("account held a usage item",
 					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
+				if !tooOldFor(entry) {
+					waiting = true
+					b.alertHeldOnce(entry.AccountID)
+					continue
+				}
+				b.alertNow(alert.KindAccountItemRejected, "a usage item that the account service held for as long as items may wait was written off",
+					map[string]any{"account": entry.AccountID, "event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
+				refusedIDs = append(refusedIDs, it.EventID)
+				refused[it.EventID] = true
 			case "rejected", "event_id_collision":
 				if reasonWaitsOverThere(oc.Reason) && !tooOldFor(entry) {
 					waiting = true
@@ -480,7 +487,7 @@ func (b *Broker) alertHeldOnce(account string) {
 	}
 	b.heldAlertsMu.Unlock()
 	if due {
-		b.alertNow(alert.KindAccountItemHeld, "the account service held a usage item",
+		b.alertNow(alert.KindAccountItemHeld, "the account service holds usage items back: they are charged to nobody until its operator releases them, and count against the account's money here",
 			map[string]any{"account": account, "last_alert": last})
 	}
 }
