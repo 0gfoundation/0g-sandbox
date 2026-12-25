@@ -122,8 +122,8 @@ func TestR4AFailedReadDoesNotHoldTheCursorAndIsReadByThePass(t *testing.T) {
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if f.br.feedCursor != "1" {
-		t.Fatalf("a payer that could not be read held the cursor: %q", f.br.feedCursor)
+	if place := feedPlace(t, f.store); place != "1" {
+		t.Fatalf("a payer that could not be read held the cursor: %q", place)
 	}
 	before := client.verdictCalls.Load()
 	if err := f.br.PollFeed(context.Background()); err != nil {
@@ -232,8 +232,8 @@ func TestR5APayerThatFailsInTheFeedIsReadByTheNextPass(t *testing.T) {
 	if got := client.verdictCalls.Load(); got != 1 {
 		t.Fatalf("the healthy event behind the failing one was applied %d times, want 1", got)
 	}
-	if f.br.feedCursor != "1" {
-		t.Fatalf("the cursor did not advance past the failing event: %q", f.br.feedCursor)
+	if place := feedPlace(t, f.store); place != "1" {
+		t.Fatalf("the cursor did not advance past the failing event: %q", place)
 	}
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatal(err)

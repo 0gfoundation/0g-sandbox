@@ -2228,42 +2228,6 @@ func (s *SQLiteStore) TripleVerdicts(ctx context.Context) ([]TripleVerdict, erro
 	return scanTripleVerdicts(rows)
 }
 
-func (s *SQLiteStore) OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error) {
-	rows, err := s.query(ctx, `SELECT DISTINCT account_id,principal_id,key_id FROM orders WHERE state=? AND (?='' OR account_id=?)`,
-		string(OrderOpen), accountID, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TripleVerdict
-	for rows.Next() {
-		tv := TripleVerdict{}
-		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
-			return nil, err
-		}
-		out = append(out, tv)
-	}
-	return out, rows.Err()
-}
-
-func (s *SQLiteStore) OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error) {
-	rows, err := s.query(ctx, `SELECT DISTINCT account_id, principal_id, key_id FROM orders WHERE state=? AND principal_id=?`,
-		string(OrderOpen), principalID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TripleVerdict
-	for rows.Next() {
-		tv := TripleVerdict{}
-		if err := rows.Scan(&tv.AccountID, &tv.PrincipalID, &tv.KeyID); err != nil {
-			return nil, err
-		}
-		out = append(out, tv)
-	}
-	return out, rows.Err()
-}
-
 func (s *SQLiteStore) AbandonPlacing(ctx context.Context, orderID string, now int64) error {
 	return s.abandonPlacingTx(ctx, orderID, now, "", "", nil)
 }

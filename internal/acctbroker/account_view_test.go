@@ -538,7 +538,7 @@ func TestD1ARestoredKeyLiftsTheMarkOnAKeyEvent(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	order := d1SuspendThenMark(t, f)
-	if err := f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "key", KeyID: f.addr}); err != nil {
+	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+order.SandboxID+"/start", nil, nil); code != http.StatusOK {
@@ -554,7 +554,7 @@ func TestD1ARestoredKeyLiftsTheMarkOnASuspensionEvent(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	order := d1SuspendThenMark(t, f)
-	if err := f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "suspension", AccountID: "acc-1"}); err != nil {
+	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "suspension", AccountID: "acc-1"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+order.SandboxID+"/start", nil, nil); code != http.StatusOK {
@@ -588,7 +588,7 @@ func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 	}
 	oldDone := make(chan error, 1)
 	go func() {
-		oldDone <- f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "key", KeyID: f.addr})
+		oldDone <- f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for reads.Load() < 1 && time.Now().Before(deadline) {
@@ -598,7 +598,7 @@ func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 		t.Fatal("the older read never started")
 	}
 	cl.advance(time.Second)
-	if err := f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "key", KeyID: f.addr}); err != nil {
+	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false); err != nil {
 		t.Fatal(err)
 	}
 	close(releaseOld)

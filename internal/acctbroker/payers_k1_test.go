@@ -21,6 +21,8 @@ type p1Client struct {
 }
 
 func (c *p1Client) LookupKey(ctx context.Context, address string) (Key, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.lookups = append(c.lookups, address)
 	if d, ok := ctx.Deadline(); ok {
 		c.lookupDeadline = d

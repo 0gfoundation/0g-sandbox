@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
@@ -16,233 +17,160 @@ var (
 	feedRetryMax        = 30 * time.Second
 	feedCallTimeout     = 40 * time.Second
 	feedReadBudget      = 60 * time.Second
-	feedEmptyFastAfter  = time.Second
 	feedFailsAlertAfter = 5 * time.Minute
 	feedFailsAlertEvery = time.Hour
 )
 
-type errFeedCallPanic struct{ v any }
-
-func (e errFeedCallPanic) Error() string { return fmt.Sprintf("the feed call panicked: %v", e.v) }
-
+// TurnTracker lets a shutdown wait for what is being written.
 type TurnTracker interface {
 	Begin() bool
 	End()
 }
 
-type feedTurnEnd int
-
-const (
-	turnEvents feedTurnEnd = iota
-	turnEmpty
-	turnFailed
-)
-
-func (b *Broker) feedSleep(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
+type feedAnswer struct {
+	events []AccountEvent
+	next   string
+	err    error
 }
 
-func (b *Broker) feedCall(ctx context.Context, cursor string) (events []AccountEvent, next string, err error, done bool) {
+var errFeedStopped = errors.New("acctbroker: the feed is not followed any more")
+
+// PollFeed asks the feed once.
+func (b *Broker) PollFeed(ctx context.Context) error {
+	_, err := b.feedTurn(ctx, nil)
+	return err
+}
+
+// feedTurn says whether the answer had news.
+func (b *Broker) feedTurn(ctx context.Context, tracked TurnTracker) (news bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			zap.L().Error("a feed turn panicked", zap.Any("panic", r))
+			err = fmt.Errorf("a feed turn panicked: %v", r)
+		}
+	}()
+	place, err := b.Store.FeedCursor(ctx)
+	if err != nil {
+		return false, err
+	}
+	answer := b.askFeed(ctx, place)
+	lost := errors.Is(answer.err, ErrFeedGone)
+	if answer.err != nil && !lost {
+		return false, answer.err
+	}
+	if tracked != nil {
+		if !tracked.Begin() {
+			return false, errFeedStopped
+		}
+		defer tracked.End()
+	}
+	news = lost || len(answer.events) > 0
+	if news {
+		if err := b.readNamedPayers(ctx, answer.events, lost); err != nil {
+			return false, err
+		}
+	}
+	// Who could not be read is asked by the next pass: the place waits for nobody.
+	if answer.next == "" || answer.next == place {
+		return news, nil
+	}
+	return news, b.Store.SetFeedCursor(ctx, answer.next)
+}
+
+// askFeed ends with ctx even when the client does not.
+func (b *Broker) askFeed(ctx context.Context, place string) feedAnswer {
 	callCtx, cancel := context.WithTimeout(ctx, feedCallTimeout)
 	defer cancel()
-	type feedAnswer struct {
-		events []AccountEvent
-		next   string
-		err    error
-	}
-	answer := make(chan feedAnswer, 1)
+	got := make(chan feedAnswer, 1)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				answer <- feedAnswer{nil, "", errFeedCallPanic{r}}
+				got <- feedAnswer{err: fmt.Errorf("the feed call panicked: %v", r)}
 			}
 		}()
-		ev, nx, e := b.Accounts.Feed(callCtx, cursor)
-		answer <- feedAnswer{ev, nx, e}
+		events, next, err := b.Accounts.Feed(callCtx, place)
+		got <- feedAnswer{events, next, err}
 	}()
 	select {
-	case a := <-answer:
-		return a.events, a.next, a.err, true
+	case a := <-got:
+		return a
 	case <-ctx.Done():
-		return nil, "", ctx.Err(), false
+		return feedAnswer{err: ctx.Err()}
 	}
 }
 
-func (b *Broker) readNamedUnderTracker(ctx context.Context, events []AccountEvent, next string, tracked TurnTracker) error {
-	store := func() error {
-		readCtx, cancel := context.WithTimeout(ctx, feedReadBudget)
-		defer cancel()
-		if err := b.applyFeedEvents(readCtx, events); err != nil {
-			return err
-		}
-		b.feedCursor = next
-		return b.Store.SetFeedCursor(readCtx, next)
-	}
-	if tracked == nil {
-		return store()
-	}
-	if !tracked.Begin() {
-		return errFeedTurnRefused
-	}
-	defer tracked.End()
-	return store()
-}
-
-var errFeedTurnRefused = errors.New("acctbroker: the feed turn was not taken on")
-
-func (b *Broker) feedTurn(ctx context.Context, tracked TurnTracker) (end feedTurnEnd) {
-	end = turnFailed
-	defer func() {
-		if r := recover(); r != nil {
-			zap.L().Error("a feed turn panicked; the loop goes on after the next wait",
-				zap.Any("panic", r))
-			end = turnFailed
-		}
-	}()
-	cursor, err := b.Store.FeedCursor(ctx)
+func (b *Broker) readNamedPayers(ctx context.Context, events []AccountEvent, everybody bool) error {
+	ctx, cancel := context.WithTimeout(ctx, feedReadBudget)
+	defer cancel()
+	payers, err := b.Store.OpenOrderPayers(ctx, b.Now().Unix())
 	if err != nil {
-		zap.L().Warn("the feed cursor could not be read", zap.Error(err))
-		return turnFailed
+		return err
 	}
-	events, next, callErr, answered := b.feedCall(ctx, cursor)
-	if !answered {
-		return turnFailed
-	}
-	if callErr != nil {
-		if errors.Is(callErr, ErrFeedGone) {
-			if err := b.readAllPayers(ctx, next, tracked); err != nil {
-				zap.L().Warn("could not read every payer after the feed lost the cursor", zap.Error(err))
-				return turnFailed
-			}
-			end = turnEvents
-			return turnEvents
+	named := slices.DeleteFunc(onePerTriple(payers), func(p payer) bool {
+		return !everybody && !slices.ContainsFunc(events, func(ev AccountEvent) bool { return eventNamesPayer(ev, p) })
+	})
+	b.readPayers(ctx, named, func(p payer, err error) {
+		if err == nil {
+			return
 		}
-		if _, panicked := callErr.(errFeedCallPanic); panicked {
-			zap.L().Error("the feed call panicked; the loop goes on after the next wait")
-		} else {
-			zap.L().Warn("the feed call failed", zap.Error(callErr))
+		b.overdueMu.Lock()
+		defer b.overdueMu.Unlock()
+		if b.overdue == nil {
+			b.overdue = map[tripleKey]payer{}
 		}
-		return turnFailed
-	}
-	if len(events) == 0 {
-		end = turnEmpty
-		return turnEmpty
-	}
-	if err := b.readNamedUnderTracker(ctx, events, next, tracked); err != nil {
-		if errors.Is(err, errFeedTurnRefused) {
-			return turnFailed
-		}
-		zap.L().Warn("the feed answer could not be applied", zap.Error(err))
-		return turnFailed
-	}
-	end = turnEvents
-	return turnEvents
+		b.overdue[tripleKey{p.account, p.principal, p.key}] = p
+	})
+	return nil
 }
 
-func (b *Broker) readAllPayers(ctx context.Context, next string, tracked TurnTracker) error {
-	store := func() error {
-		readCtx, cancel := context.WithTimeout(ctx, feedReadBudget)
-		defer cancel()
-		payers, err := b.Store.OpenOrderPayers(readCtx, b.Now().Unix())
-		if err != nil {
-			return err
-		}
-		seen := map[tripleKey]payer{}
-		list := make([]payer, 0, len(payers))
-		for _, p := range payers {
-			k := tripleKey{p.account, p.principal, p.key}
-			if prev, ok := seen[k]; !ok || (prev.address == "" && p.address != "") {
-				seen[k] = p
-			}
-		}
-		for _, p := range payers {
-			if seen[tripleKey{p.account, p.principal, p.key}] == p {
-				list = append(list, p)
-			}
-		}
-		b.readPayers(readCtx, list, func(p payer, err error) {
-			if err == nil {
-				return
-			}
-			b.overdueMu.Lock()
-			if b.overdue == nil {
-				b.overdue = map[tripleKey]payer{}
-			}
-			b.overdue[tripleKey{p.account, p.principal, p.key}] = p
-			b.overdueMu.Unlock()
-		})
-		b.feedCursor = next
-		return b.Store.SetFeedCursor(readCtx, next)
+func eventNamesPayer(ev AccountEvent, p payer) bool {
+	switch ev.Type {
+	case "key":
+		return ev.KeyID != "" && p.key == ev.KeyID
+	case "principal":
+		return ev.PrincipalID != "" && p.principal == ev.PrincipalID
+	case "account", "suspension":
+		return ev.AccountID != "" && p.account == ev.AccountID
+	case "verdict":
+		return ev.AccountID != "" && p.account == ev.AccountID &&
+			(ev.PrincipalID == "" || p.principal == ev.PrincipalID) &&
+			(ev.KeyID == "" || p.key == ev.KeyID)
 	}
-	if tracked == nil {
-		return store()
-	}
-	if !tracked.Begin() {
-		return errFeedTurnRefused
-	}
-	defer tracked.End()
-	return store()
+	return false
 }
 
-func (b *Broker) noteFeedFailure(now time.Time) {
-	b.feedFailsMu.Lock()
-	defer b.feedFailsMu.Unlock()
-	if b.feedFailingSince.IsZero() {
-		b.feedFailingSince = now
-		return
-	}
-	if now.Sub(b.feedFailingSince) < feedFailsAlertAfter {
-		return
-	}
-	if !b.feedUnreachableAt.IsZero() && now.Sub(b.feedUnreachableAt) < feedFailsAlertEvery {
-		return
-	}
-	b.feedUnreachableAt = now
-	b.alertNow(alert.KindAccountUnreachable, "no call to the account service has succeeded for the feed's alert window",
-		map[string]any{"failing_since": b.feedFailingSince.Unix()})
-}
-
-func (b *Broker) clearFeedFailures(now time.Time) {
-	b.feedFailsMu.Lock()
-	b.feedFailingSince = time.Time{}
-	b.feedFailsMu.Unlock()
-}
-
+// FollowFeed asks again and again until ctx ends.
 func (b *Broker) FollowFeed(ctx context.Context, tracked TurnTracker) {
-	wait := feedFirstRetry
+	var failingSince, toldAt time.Time
+	retry := feedFirstRetry
 	for ctx.Err() == nil {
-		started := time.Now()
-		switch b.feedTurn(ctx, tracked) {
-		case turnEvents:
-			wait = feedFirstRetry
-			b.clearFeedFailures(b.Now())
-		case turnEmpty:
-			if time.Since(started) < feedEmptyFastAfter {
-				if !b.feedSleep(ctx, feedPauseOnEmpty) {
-					return
-				}
+		asked := time.Now()
+		news, err := b.feedTurn(ctx, tracked)
+		if ctx.Err() != nil || errors.Is(err, errFeedStopped) {
+			return
+		}
+		var pause time.Duration
+		if err != nil {
+			zap.L().Warn("the account service's feed could not be followed", zap.Error(err))
+			now := b.Now()
+			if failingSince.IsZero() {
+				failingSince = now
 			}
-			wait = feedFirstRetry
-			b.clearFeedFailures(b.Now())
-		case turnFailed:
-			b.noteFeedFailure(b.Now())
-			if !b.feedSleep(ctx, wait) {
-				return
+			if now.Sub(failingSince) >= feedFailsAlertAfter && (toldAt.IsZero() || now.Sub(toldAt) >= feedFailsAlertEvery) {
+				toldAt = now
+				b.alertNow(alert.KindAccountUnreachable, "the account service's feed has failed for five minutes",
+					map[string]any{"failing_since": failingSince.Unix(), "error": err.Error()})
 			}
-			wait *= 2
-			if wait > feedRetryMax {
-				wait = feedRetryMax
+			pause, retry = retry, min(2*retry, feedRetryMax)
+		} else {
+			failingSince, toldAt, retry = time.Time{}, time.Time{}, feedFirstRetry
+			if !news && time.Since(asked) < feedPauseOnEmpty {
+				pause = feedPauseOnEmpty
 			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(pause):
 		}
 	}
 }

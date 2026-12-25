@@ -491,8 +491,11 @@ func TestD1ATransientReadErrorChangesNothing(t *testing.T) {
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, context.DeadlineExceeded
 	}
-	if err := f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "key", KeyID: f.addr}); err == nil {
-		t.Fatal("a transient account error must be reported, not swallowed")
+	if err := f.br.readNamedPayers(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.br.overdue) != 1 {
+		t.Fatalf("%d payers are asked again by the next pass, want 1", len(f.br.overdue))
 	}
 	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
 	if err != nil {

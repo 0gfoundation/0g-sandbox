@@ -293,19 +293,6 @@ func (t TripleVerdict) sameTriple(o TripleVerdict) bool {
 	return t.AccountID == o.AccountID && t.PrincipalID == o.PrincipalID && t.KeyID == o.KeyID
 }
 
-func eventNamesTriple(ev AccountEvent, t TripleVerdict) bool {
-	if ev.AccountID != "" && ev.AccountID != t.AccountID {
-		return false
-	}
-	if ev.PrincipalID != "" && ev.PrincipalID != t.PrincipalID {
-		return false
-	}
-	if ev.KeyID != "" && ev.KeyID != t.KeyID {
-		return false
-	}
-	return true
-}
-
 type OutboxEntry struct {
 	Seq           int64
 	ProviderAppID string
@@ -415,8 +402,6 @@ type Store interface {
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
 	AccountSpendSince(ctx context.Context, accountID, sinceDay string) (map[string]int64, error)
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
-	OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error)
-	OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error
 	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
 	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error)
