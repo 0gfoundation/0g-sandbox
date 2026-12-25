@@ -22,12 +22,6 @@ func (b *Broker) mayTellAccountUnreachable(now time.Time) bool {
 	return true
 }
 
-func (b *Broker) noteAccountReachable() {
-	b.unreachableToldMu.Lock()
-	defer b.unreachableToldMu.Unlock()
-	b.unreachableToldAt = time.Time{}
-}
-
 const stopFarFuture = 4102444800
 
 func (b *Broker) firstStopForTheAlert(ctx context.Context) (map[string]any, bool) {

@@ -263,7 +263,7 @@ func (b *Broker) refreshKeys(ctx context.Context, payers []payer, now time.Time)
 	}
 	byActivity(marked)
 	byActivity(due)
-	read := 0
+	read := map[string]bool{}
 	failed := 0
 	var mu sync.Mutex
 	b.readPayers(ctx, append(marked, due...), func(p payer, err error) {
@@ -272,7 +272,7 @@ func (b *Broker) refreshKeys(ctx context.Context, payers []payer, now time.Time)
 		var panicked payerPanic
 		switch {
 		case err == nil:
-			read++
+			read[p.key] = true
 		case errors.As(err, &panicked):
 			failed++
 			zap.L().Error("a payer refresh worker panicked",
@@ -293,9 +293,9 @@ func (b *Broker) refreshKeys(ctx context.Context, payers []payer, now time.Time)
 		oldestAge = now.Unix() - oldest
 	}
 	zap.L().Info("open-order key refresh pass",
-		zap.Int("due", len(marked)+len(due)), zap.Int("read", read), zap.Int("failed", failed),
+		zap.Int("due", len(marked)+len(due)), zap.Int("read", len(read)), zap.Int("failed", failed),
 		zap.Int64("oldest_age_secs", oldestAge))
-	b.alertLookupsUnreachable(ctx, payers, now)
+	b.alertLookupsUnreachable(ctx, payers, read, now)
 }
 
 func errTextOf(err error) string {
@@ -305,22 +305,18 @@ func errTextOf(err error) string {
 	return err.Error()
 }
 
-func (b *Broker) alertLookupsUnreachable(ctx context.Context, payers []payer, now time.Time) {
+func (b *Broker) alertLookupsUnreachable(ctx context.Context, payers []payer, read map[string]bool, now time.Time) {
 	oldestAt := int64(0)
 	oldestKey := ""
 	for _, p := range payers {
-		if p.markedAt == 0 || p.key == "" || now.Unix()-p.markedAt <= int64(lookupFailsAlertAfter/time.Second) {
+		if p.markedAt == 0 || p.key == "" || read[p.key] || now.Unix()-p.markedAt <= int64(lookupFailsAlertAfter/time.Second) {
 			continue
 		}
 		if oldestAt == 0 || p.markedAt < oldestAt {
 			oldestAt, oldestKey = p.markedAt, p.key
 		}
 	}
-	if oldestAt == 0 {
-		b.noteAccountReachable()
-		return
-	}
-	if !b.mayTellAccountUnreachable(now) {
+	if oldestAt == 0 || !b.mayTellAccountUnreachable(now) {
 		return
 	}
 	details := map[string]any{"failing_since": oldestAt, "error": b.refreshBackoff.lastError(oldestKey)}

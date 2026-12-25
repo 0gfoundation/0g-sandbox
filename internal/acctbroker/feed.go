@@ -124,7 +124,7 @@ func eventNamesPayer(ev AccountEvent, p payer) bool {
 
 // FollowFeed asks again and again until ctx ends.
 func (b *Broker) FollowFeed(ctx context.Context, tracked TurnTracker) {
-	var failingSince, toldAt time.Time
+	var failingSince time.Time
 	retry := feedFirstRetry
 	for ctx.Err() == nil {
 		asked := time.Now()
@@ -139,10 +139,7 @@ func (b *Broker) FollowFeed(ctx context.Context, tracked TurnTracker) {
 			if failingSince.IsZero() {
 				failingSince = now
 			}
-			if now.Sub(failingSince) >= feedFailsAlertAfter &&
-				(toldAt.IsZero() || now.Sub(toldAt) >= feedFailsAlertEvery) &&
-				b.mayTellAccountUnreachable(now) {
-				toldAt = now
+			if now.Sub(failingSince) >= feedFailsAlertAfter && b.mayTellAccountUnreachable(now) {
 				details := map[string]any{"failing_since": failingSince.Unix(), "error": err.Error()}
 				if first, ok := b.firstStopForTheAlert(ctx); ok {
 					for k, v := range first {
@@ -153,8 +150,7 @@ func (b *Broker) FollowFeed(ctx context.Context, tracked TurnTracker) {
 			}
 			pause, retry = retry, min(2*retry, feedRetryMax)
 		} else {
-			failingSince, toldAt, retry = time.Time{}, time.Time{}, feedFirstRetry
-			b.noteAccountReachable()
+			failingSince, retry = time.Time{}, feedFirstRetry
 			if !moved && time.Since(asked) < feedPauseOnEmpty {
 				pause = feedPauseOnEmpty
 			}
