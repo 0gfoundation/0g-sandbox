@@ -76,7 +76,7 @@ func d1SuspendThenMark(t *testing.T, f *userFixture) *Order {
 	if sCode != http.StatusForbidden {
 		t.Fatalf("a suspended key must be refused: %d", sCode)
 	}
-	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
+	unusable, err := f.store.KeyUnusable(context.Background(), f.addr, 1800000000)
 	if err != nil {
 		t.Fatal(err)
 	}

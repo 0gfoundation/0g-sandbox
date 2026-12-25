@@ -15,7 +15,7 @@ type n5JudgesByEnd interface {
 func n5StoredKey(t *testing.T, f *userFixture) (usable bool, expiresAt int64, markedAt int64, ok bool) {
 	t.Helper()
 	var u int64
-	err := f.store.db.QueryRow(`SELECT usable, expires_at, marked_at FROM key_states WHERE key_id=?`, "key-1").
+	err := f.store.db.QueryRow(`SELECT usable, expires_at, marked_at FROM key_states WHERE key_id=?`, f.addr).
 		Scan(&u, &expiresAt, &markedAt)
 	if err != nil {
 		return false, 0, 0, false
@@ -30,7 +30,7 @@ func n5Fixture(t *testing.T) (*userFixture, *accClock, int64) {
 	f, _, clock := accFixture(t)
 	noon := clock.at.Load() - 3600
 	month := clock.at.Load() + 30*86400
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true,
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: f.addr, Usable: true,
 		ExpiresAt: noon, BegunAt: noon, WrittenAt: noon, Cursor: 5}); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestN5AStoredKeyPastItsEndIsUnusableEverywhere(t *testing.T) {
 	own.Verdict = &Verdict{AccountID: own.AccountID, PrincipalID: own.PrincipalID, KeyID: own.KeyID,
 		PayerID: own.AccountID, Serve: true, Cursor: 7}
 	f.accounts.keys[f.addr] = own
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true,
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: f.addr, Usable: true,
 		ExpiresAt: ended, BegunAt: ended, WrittenAt: ended, Cursor: 5}); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestN5AStoredKeyPastItsEndIsUnusableEverywhere(t *testing.T) {
 	if !ok {
 		t.Fatal("the store still judges a key without asking when its end was")
 	}
-	unusable, err := judge.KeyUnusable(context.Background(), "key-1", clock.at.Load())
+	unusable, err := judge.KeyUnusable(context.Background(), f.addr, clock.at.Load())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,11 +130,11 @@ func TestN5AMarkedKeyIsReadAgainByARequestThatFindsItWell(t *testing.T) {
 	f, _, clock := accFixture(t)
 	now := clock.at.Load()
 	own := f.accounts.keys[f.addr]
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true,
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: f.addr, Usable: true,
 		ExpiresAt: own.ExpiresAt, BegunAt: now - 600, WrittenAt: now - 600, Cursor: 5}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.db.Exec(`UPDATE key_states SET marked_at=? WHERE key_id='key-1'`, now); err != nil {
+	if _, err := f.store.db.Exec(`UPDATE key_states SET marked_at=? WHERE key_id=?`, now, f.addr); err != nil {
 		t.Fatal(err)
 	}
 	s := &n5CountingStore{Store: f.br.Store}
@@ -154,7 +154,7 @@ func TestN5AStoredKeyThatStillMatchesWritesNothing(t *testing.T) {
 	f, _, clock := accFixture(t)
 	now := clock.at.Load()
 	own := f.accounts.keys[f.addr]
-	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-1", Usable: true,
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: f.addr, Usable: true,
 		ExpiresAt: own.ExpiresAt, BegunAt: now - 600, WrittenAt: now - 600, Cursor: 5}); err != nil {
 		t.Fatal(err)
 	}

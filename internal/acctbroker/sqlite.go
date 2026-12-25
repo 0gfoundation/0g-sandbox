@@ -2531,20 +2531,32 @@ func (s *SQLiteStore) SetKeyState(ctx context.Context, k KeyState) error {
 	return nil
 }
 
-func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string) (bool, error) {
-	rows, err := s.query(ctx, `SELECT usable FROM key_states WHERE key_id=?`, keyID)
+func (s *SQLiteStore) StoredKeyState(ctx context.Context, keyID string) (KeyState, bool, error) {
+	rows, err := s.query(ctx, `SELECT usable, expires_at, refreshed_at, written_at, cursor, marked_at
+		FROM key_states WHERE key_id=?`, keyID)
 	if err != nil {
-		return false, err
+		return KeyState{}, false, err
 	}
 	defer rows.Close()
 	if !rows.Next() {
-		return false, rows.Err()
+		return KeyState{}, false, rows.Err()
 	}
+	var k KeyState
 	var usable int64
-	if err := rows.Scan(&usable); err != nil {
+	if err := rows.Scan(&usable, &k.ExpiresAt, &k.BegunAt, &k.WrittenAt, &k.Cursor, &k.MarkedAt); err != nil {
+		return KeyState{}, false, err
+	}
+	k.KeyID, k.Usable = keyID, usable != 0
+	return k, true, rows.Err()
+}
+
+// KeyUnusable reads the stored state: from its end on a stored key counts as unusable, without anybody being asked.
+func (s *SQLiteStore) KeyUnusable(ctx context.Context, keyID string, now int64) (bool, error) {
+	stored, ok, err := s.StoredKeyState(ctx, keyID)
+	if err != nil || !ok {
 		return false, err
 	}
-	return usable == 0, rows.Err()
+	return !stored.Usable || (stored.ExpiresAt != 0 && stored.ExpiresAt <= now), nil
 }
 
 func (s *SQLiteStore) SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error {

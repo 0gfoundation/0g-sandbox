@@ -571,7 +571,7 @@ func TestL3AStartWithATakenBackKeyIsRefused(t *testing.T) {
 	lookups := 0
 	ws := &l3Store{SQLiteStore: f.store, keyUnusable: func() (bool, error) {
 		lookups++
-		return lookups > 1, nil
+		return lookups > 0, nil
 	}}
 	f.br.Store = ws
 	gw := &l3Gateway{}

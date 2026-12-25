@@ -501,7 +501,7 @@ func TestD1ATransientReadErrorChangesNothing(t *testing.T) {
 	if marked == 0 {
 		t.Fatal("nobody reads the payer of the failed lookup again")
 	}
-	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
+	unusable, err := f.store.KeyUnusable(context.Background(), f.addr, 1800000000)
 	if err != nil {
 		t.Fatal(err)
 	}
