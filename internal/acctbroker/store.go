@@ -385,6 +385,8 @@ type Store interface {
 	ConfirmStop(ctx context.Context, orderID string, nth, answeredAt int64) error
 	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
+	ListOrdersOfPayer(ctx context.Context, payerID string) ([]Order, error)
+	NewestOrderWindowsOfPayer(ctx context.Context, payerID string) (map[OrderWindowKey]OrderWindow, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
 	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error
 	ListPlacingForwards(ctx context.Context) ([]PlacingForward, error)

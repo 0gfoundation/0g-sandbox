@@ -353,6 +353,9 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		heldUntil := sentAt + int64(orderClaimSpan/time.Second)
 		cover, err := func() (coverResult, error) {
 			defer b.lockAccount(uc.key.AccountID)()
+			if payer := verdictPayerWithLimit(verdict); payer != "" {
+				defer b.lockAccount(payerLockName(payer))()
+			}
 			cover := b.scopeCover(ctx, uc.key.AccountID, "", verdict, cost, costOK)
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
@@ -792,6 +795,9 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		payload["rate"] = order.Rate
 		cover, err := func() (coverResult, error) {
 			defer b.lockAccount(uc.key.AccountID)()
+			if payer := verdictPayerWithLimit(verdict); payer != "" {
+				defer b.lockAccount(payerLockName(payer))()
+			}
 			cover := b.scopeCover(r.Context(), uc.key.AccountID, order.ID, verdict, cost, costOK)
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
