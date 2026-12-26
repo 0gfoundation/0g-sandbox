@@ -116,10 +116,14 @@ func (q *outboxQueue) finish(was standing, account waitingAccount, end turnEnd) 
 // DrainOutbox reports the charges that wait, several accounts at the same time and one call for each at a time.
 func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	defer b.alertChargesWaiting(ctx)
+	if !b.resending.TryRLock() {
+		return nil // the next pass takes what is being made to wait
+	}
+	defer b.resending.RUnlock()
 	if limit <= 0 {
 		limit = 100
 	}
-	backlogs, err := b.Store.PendingOutboxAccounts(ctx, b.oldestTaken())
+	backlogs, err := b.Store.PendingOutboxAccounts(ctx, b.oldestTaken(), b.Now().Unix())
 	if err != nil {
 		return err
 	}
@@ -282,12 +286,12 @@ func (b *Broker) reportNext(ctx context.Context, account *waitingAccount, limit 
 	} else if after.WindowStart < taken {
 		after = OutboxPlace{WindowStart: taken - 1, Seq: math.MaxInt64}
 	}
-	pending, err := b.Store.PendingOutboxForAccount(ctx, account.id, after, before, maxWindows+1)
+	pending, err := b.Store.PendingOutboxForAccount(ctx, account.id, after, before, b.Now().Unix(), maxWindows+1)
 	if err != nil {
 		return turnEnd{err: err}
 	}
 	var batch []OutboxEntry
-	var sent []SentOutbox
+	var empty []int64
 	items, n := 0, 0
 	for ; n < len(pending) && n < maxWindows; n++ {
 		entry := pending[n]
@@ -295,7 +299,7 @@ func (b *Broker) reportNext(ctx context.Context, account *waitingAccount, limit 
 			break
 		}
 		if len(entry.Items) == 0 {
-			sent = append(sent, SentOutbox{Seq: entry.Seq})
+			empty = append(empty, entry.Seq)
 			continue
 		}
 		batch = append(batch, entry)
@@ -310,12 +314,14 @@ func (b *Broker) reportNext(ctx context.Context, account *waitingAccount, limit 
 				zap.String("account", account.id), zap.Int("windows", len(batch)), zap.Error(err))
 			return turnEnd{err: err, more: call.end == callFailed && len(batch) > 1}
 		}
-		sent = append(sent, call.sent...)
 	}
-	if len(sent) > 0 || len(call.refused) > 0 {
+	for _, seq := range empty {
+		call.results = append(call.results, OutboxResult{Seq: seq, Sent: true})
+	}
+	if len(call.results) > 0 {
 		writeCtx, cancel := context.WithTimeout(context.Background(), drainWriteTimeout)
 		defer cancel()
-		if err := b.Store.MarkOutboxOutcomes(writeCtx, sent, call.refused); err != nil {
+		if err := b.Store.MarkOutboxOutcomes(writeCtx, call.results, call.verdicts, b.Now().Unix()); err != nil {
 			return turnEnd{err: err}
 		}
 	}

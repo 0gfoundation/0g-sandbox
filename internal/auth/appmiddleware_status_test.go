@@ -39,7 +39,7 @@ func newAppKey(t *testing.T) *ecKey {
 func appTestEngineWithRedis(t *testing.T, rdb *redis.Client, resolver appauth.Resolver, trust func(string) bool) *gin.Engine {
 	t.Helper()
 	r := gin.New()
-	r.POST("/api/x", AppMiddleware(rdb, "provider-app", resolver, trust, func() time.Time { return fixedAppNow }), func(c *gin.Context) {
+	r.POST("/api/x", AppMiddleware(rdb, "provider-app", resolver, resolver, trust, func() time.Time { return fixedAppNow }), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"app_id": c.GetString("app_id")})
 	})
 	return r

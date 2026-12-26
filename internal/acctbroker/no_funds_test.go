@@ -3,6 +3,7 @@ package acctbroker_test
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestTheChargeThatSpendsTheLastMoneyStopsTheSandbox(t *testing.T) {
@@ -25,6 +26,7 @@ func TestTheChargeThatSpendsTheLastMoneyStopsTheSandbox(t *testing.T) {
 	}
 
 	client.SetBalance("acc-1", last)
+	br.Now = func() time.Time { return time.Unix(1800000300, 0) }
 	if err := br.RefreshOpenOrderTriples(context.Background()); err != nil {
 		t.Fatal(err)
 	}

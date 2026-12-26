@@ -17,6 +17,7 @@ type AccountConfig struct {
 	BrokerURL             string `mapstructure:"broker_url"`
 	BrokerInstance        string `mapstructure:"broker_instance"`
 	MaxStaleSecs          int64  `mapstructure:"max_stale_secs"`
+	IdentityMaxAgeSecs    int64  `mapstructure:"identity_max_age_secs"`
 	PriceCPUKSecMicros    int64  `mapstructure:"price_usd_cpu_ksec_micros"`
 	PriceMemGBKSecMicros  int64  `mapstructure:"price_usd_mem_gb_ksec_micros"`
 	PriceDiskGBKMinMicros int64  `mapstructure:"price_usd_disk_gb_kmin_micros"`
@@ -312,6 +313,14 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("ACCOUNT_MAX_STALE_SECS must not be negative, got %d", n)
 		}
 		cfg.Account.MaxStaleSecs = n
+	}
+	cfg.Account.IdentityMaxAgeSecs = 86400
+	if raw := strings.TrimSpace(os.Getenv("IDENTITY_MAX_AGE_SECS")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 || n > 604800 {
+			return nil, fmt.Errorf("IDENTITY_MAX_AGE_SECS must be an integer between 0 and 604800, got %q", raw)
+		}
+		cfg.Account.IdentityMaxAgeSecs = n
 	}
 
 	return cfg, cfg.validate()

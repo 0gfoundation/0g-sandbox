@@ -17,9 +17,19 @@ type instanceStub struct {
 	epoch uint64
 	owner common.Address
 	err   error
+	block chan struct{}
+	calls atomic.Int32
 }
 
-func (s *instanceStub) GetAppInstance(context.Context, string) (uint64, common.Address, error) {
+func (s *instanceStub) GetAppInstance(ctx context.Context, _ string) (uint64, common.Address, error) {
+	s.calls.Add(1)
+	if s.block != nil {
+		select {
+		case <-s.block:
+		case <-ctx.Done():
+			return 0, common.Address{}, ctx.Err()
+		}
+	}
 	return s.epoch, s.owner, s.err
 }
 
@@ -37,7 +47,10 @@ func TestAttestorAppSignerAuthorizationAndInstancePin(t *testing.T) {
 		}
 		return &tee.AppIdentity{AppID: app, Signer: signer, RegisteredAt: chain.epoch, ExpiresAt: time.Now().Add(time.Minute)}, nil
 	}
-	check := newAttestorIdentity(16602, "0x3333333333333333333333333333333333333333", "attestor", "", rdb, chain, resolve).IsAppSigner
+	identity := newAttestorIdentity(16602, "0x3333333333333333333333333333333333333333", "attestor", "", rdb, chain, resolve)
+	clock := newMoveClock()
+	identity.now = clock.Now
+	check := identity.IsAppSigner
 	if ok, err := check(ctx, signer.Hex()); !ok || err != nil {
 		t.Fatalf("app signer rejected: %v", err)
 	}
@@ -51,6 +64,7 @@ func TestAttestorAppSignerAuthorizationAndInstancePin(t *testing.T) {
 		t.Fatalf("fresh result not cached: %d", lookups)
 	}
 	chain.err = errors.New("RPC unavailable")
+	clock.Move(2 * time.Second)
 	if ok, err := check(ctx, signer.Hex()); ok || err == nil {
 		t.Fatal("chain outage accepted stale authority")
 	}
@@ -58,11 +72,13 @@ func TestAttestorAppSignerAuthorizationAndInstancePin(t *testing.T) {
 	// registeredAt is a timestamp; another owner can re-register in the same block.
 	previousOwner := chain.owner
 	chain.owner = common.HexToAddress("0x5555555555555555555555555555555555555555")
+	clock.Move(2 * time.Second)
 	if ok, err := check(ctx, signer.Hex()); ok || err == nil {
 		t.Fatal("same-timestamp owner change inherited authority")
 	}
 	chain.owner = previousOwner
 	chain.epoch = 200
+	clock.Move(2 * time.Second)
 	if ok, err := check(ctx, signer.Hex()); ok || err == nil {
 		t.Fatal("registration change accepted")
 	}
@@ -148,6 +164,8 @@ func TestAttestorIdentityTLSPins(t *testing.T) {
 			TLSPins: pins, RegisteredAt: chain.epoch, ExpiresAt: time.Now().Add(lease)}, nil
 	}
 	identity := newAttestorIdentity(16602, "0x3333333333333333333333333333333333333333", "attestor", "", newTestRedis(t), chain, resolve)
+	clock := newMoveClock()
+	identity.now = clock.Now
 
 	got, expiresAt, err := identity.TLSPins(ctx, 30*time.Second)
 	if err != nil || len(got) != 2 || got[0] != "bb" || got[1] != "aa" || time.Until(expiresAt) <= 30*time.Second {
@@ -163,6 +181,7 @@ func TestAttestorIdentityTLSPins(t *testing.T) {
 	}
 	// The registration-instance check applies to the pins as well.
 	chain.epoch = 200
+	clock.Move(2 * time.Second)
 	if _, _, err := identity.TLSPins(ctx, 0); err == nil {
 		t.Fatal("pins served for a changed registration instance")
 	}

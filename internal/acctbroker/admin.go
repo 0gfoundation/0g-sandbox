@@ -310,6 +310,14 @@ func validStopReason(reason string) bool {
 
 // serveUsageResend makes the charged minutes since a moment wait again, for an
 // operator whose account service was restored from a backup.
+// resendUsage begins when the pass that is under way has ended, and no other one
+// begins before it is done.
+func (b *Broker) resendUsage(ctx context.Context, since int64) (int64, error) {
+	b.resending.Lock()
+	defer b.resending.Unlock()
+	return b.Store.ResendUsage(ctx, since)
+}
+
 func (b *Broker) serveUsageResend(w http.ResponseWriter, r *http.Request, admin string, body []byte) {
 	var sub struct {
 		Since  int64  `json:"since"`
@@ -324,7 +332,7 @@ func (b *Broker) serveUsageResend(w http.ResponseWriter, r *http.Request, admin 
 		writeUserError(w, http.StatusBadRequest, "bad_request", map[string]any{"field": "since"})
 		return
 	}
-	minutes, err := b.Store.ResendUsage(r.Context(), sub.Since)
+	minutes, err := b.resendUsage(r.Context(), sub.Since)
 	zap.L().Info("usage sent again", zap.String("admin", admin), zap.String("reason", sub.Reason),
 		zap.Int64("since", sub.Since), zap.Int64("minutes", minutes))
 	if err != nil {

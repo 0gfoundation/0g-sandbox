@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,10 @@ func (a *k4Account) LookupKey(ctx context.Context, address string) (acctbroker.K
 
 func (a *k4Account) Verdict(ctx context.Context, accountID, principalID, keyID string) (acctbroker.Verdict, error) {
 	return acctbroker.Verdict{}, nil
+}
+
+func (a *k4Account) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry) ([]acctbroker.VerdictAnswer, error) {
+	return acctbroker.VerdictsOneByOne(ctx, a.Verdict, entries)
 }
 
 func (a *k4Account) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountEvent, string, error) {
@@ -81,7 +86,7 @@ func newK4Fixture(t *testing.T, sandboxesA int) (*acctbroker.SQLiteStore, *acctb
 	br := &acctbroker.Broker{Store: store,
 		AppID:    "broker-1",
 		Accounts: acct,
-		Now:      func() time.Time { return time.Unix(1800000000, 0) }}
+		Now:      func() time.Time { return time.Unix(atomic.LoadInt64(&k4TestClock), 0) }}
 	now := br.Now().Unix()
 	if err := store.UpsertListing(context.Background(), &acctbroker.Listing{AppID: "prov-1",
 		URL:           "https://p.example",
@@ -190,6 +195,13 @@ func TestK4StuckAccountNeverDelaysTheHealthyOne(t *testing.T) {
 	}
 }
 
+var k4TestClock int64 = 1800000000
+
+func k4Advance(t *testing.T, br *acctbroker.Broker) {
+	t.Helper()
+	atomic.AddInt64(&k4TestClock, 700)
+}
+
 func TestK4MissingOutcomeLeavesOnlyItsOwnWindowPending(t *testing.T) {
 	store, br, acct := newK4Fixture(t, 1)
 	base := int64(1800000000 / 60 * 60)
@@ -220,6 +232,7 @@ func TestK4MissingOutcomeLeavesOnlyItsOwnWindowPending(t *testing.T) {
 		}
 	}
 	acct.dropOutcomeFor[ids1[0]] = false
+	k4Advance(t, br)
 	if err := br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -54,6 +55,10 @@ func (s *stubAccount) Verdict(ctx context.Context, accountID, principalID, keyID
 		return Verdict{}, errors.New("account down")
 	}
 	return s.verdicts[accountID+"/"+principalID+"/"+keyID], nil
+}
+
+func (s *stubAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, s.Verdict, entries)
 }
 
 func (s *stubAccount) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
@@ -375,7 +380,21 @@ type userFixture struct {
 }
 
 func newUserFixture(t *testing.T) *userFixture {
-	dir := t.TempDir()
+	return newUserFixtureIn(t, t.TempDir())
+}
+
+func diskTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "acctbroker-")
+	if err != nil {
+		return t.TempDir()
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+func newUserFixtureIn(t *testing.T, dir string) *userFixture {
+	t.Helper()
 	storePath := filepath.Join(dir, "test.db")
 	store, err := OpenSQLite(storePath)
 	if err != nil {

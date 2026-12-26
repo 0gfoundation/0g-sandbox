@@ -454,6 +454,10 @@ func (a *feedAccount) Verdict(ctx context.Context, accountID, principalID, keyID
 	return a.stubAccount.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
+func (a *feedAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (f *k1Fixture) report(t *testing.T, windowStart int64, keys ...string) map[string]ItemAnswer {
 	t.Helper()
 	items := make([]map[string]any, 0, len(keys))
@@ -516,11 +520,18 @@ func TestK1FailedRereadIsRetriedOnNextPoll(t *testing.T) {
 	if err := f.br.PollFeed(context.Background()); err != nil {
 		t.Fatalf("second poll: %v", err)
 	}
-	if got := f.acct.stubAccount.verdictCalls.Load(); got != 2 {
-		t.Fatalf("the failed event was not re-delivered on the next poll: verdict calls = %d, want 2", got)
+	if got := f.acct.stubAccount.verdictCalls.Load(); got != 1 {
+		t.Fatalf("the second poll re-delivered the failed payer: verdict calls = %d, want 1", got)
+	}
+	f.acct.verdictErr.Store(0)
+	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
+		t.Fatalf("the pass: %v", err)
+	}
+	if got := f.acct.stubAccount.verdictCalls.Load(); got < 2 {
+		t.Fatalf("the pass did not read the payer that failed in the feed: verdict calls = %d", got)
 	}
 	if a := f.report(t, 1800000000-60, "key-1"); a["sbx-key-1"].Verdict != "stop" {
-		t.Fatalf("retry did not apply the verdict: %+v", a["sbx-key-1"])
+		t.Fatalf("the retry did not apply the verdict: %+v", a["sbx-key-1"])
 	}
 }
 
@@ -554,7 +565,13 @@ func TestR5AppliedFeedEventsAreNotAppliedAgainNextPoll(t *testing.T) {
 		AccountEvent{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Type: "verdict"},
 		AccountEvent{KeyID: "key-fail", Type: "key"},
 	)
-	if err := f.store.SetKeyUsable(context.Background(), "key-fail", false, 0); err != nil {
+	now := f.br.Now().Unix()
+	seedOrderTriple(t, f, "ord-kf", "prov-1", "sbx-kf", "acc-3", "pr-3", "key-fail", OrderOpen, now)
+	if _, err := f.store.db.Exec(`UPDATE orders SET key_address='0xwallet-kf' WHERE id='ord-kf'`); err != nil {
+		t.Fatal(err)
+	}
+	client.keys["0xwallet-kf"] = Key{AccountID: "acc-3", PrincipalID: "pr-3", KeyID: "key-fail", Products: []string{"sandbox"}}
+	if err := f.store.SetKeyState(context.Background(), KeyState{KeyID: "key-fail"}); err != nil {
 		t.Fatal(err)
 	}
 	client.keyFails.Store(true)
@@ -570,6 +587,9 @@ func TestR5AppliedFeedEventsAreNotAppliedAgainNextPoll(t *testing.T) {
 	}
 	if got := client.verdictCalls.Load(); got != 1 {
 		t.Fatalf("the second poll re-applied an already applied event: %d verdict reads, want 1", got)
+	}
+	if err := f.br.RefreshOpenOrderTriples(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	var usable int64
 	if err := f.store.db.QueryRow(`SELECT usable FROM key_states WHERE key_id='key-fail'`).Scan(&usable); err != nil {

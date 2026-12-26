@@ -114,6 +114,7 @@ export function timeWords(diffSeconds) {
 }
 
 const pad = (n) => String(n).padStart(2, '0');
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export function clockTime(date) {
   const d = date instanceof Date ? date : new Date(date);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
@@ -257,9 +258,37 @@ const NOT_SERVED = {
   pay_conflict: 'its payment has to be sorted out in your 0G Account',
 };
 
-export function notServed(reason) {
+export function goesOnAt(atSecs) {
+  const d = new Date(atSecs * 1000);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function notServed(reason, resetsAt) {
   const why = NOT_SERVED[reason] ?? (reason ? String(reason) : 'no reason given');
-  return `Your account cannot start sandboxes now: ${why}.`;
+  let sentence = `Your account cannot start sandboxes now: ${why}.`;
+  const at = Number(resetsAt || 0);
+  if (at > Math.floor(Date.now() / 1000)) sentence += ` It goes on by itself on ${goesOnAt(at)}.`;
+  return sentence;
+}
+
+export const PAID_BY_LINE = 'Paid by another 0G account';
+
+export const LEFT_HIDDEN_FROM_MEMBER = "Only the account's owner sees what is left";
+
+export function leftToSpend(micros, sponsored) {
+  if (micros === null || micros === undefined) return sponsored === true ? 'Paid by another account' : LEFT_HIDDEN_FROM_MEMBER;
+  return sumMoney(micros);
+}
+
+export function paysKey(address, id) {
+  if (typeof address === 'string' && address) return address;
+  return typeof id === 'string' ? id : '';
+}
+
+export function accountNote(account) {
+  const id = typeof account?.account_id === 'string' ? account.account_id : '';
+  if (!id) return null;
+  return { id, sponsored: account?.sponsored === true };
 }
 
 export function errorSentence({ status, json, address } = {}) {
@@ -268,13 +297,15 @@ export function errorSentence({ status, json, address } = {}) {
     const short = shortAddr(address);
     switch (code) {
       case 'unknown_key': return `${short} is not a key of any 0G Account. Add this address as a key in your 0G Account, then try again.`;
-      case 'verdict': return notServed(json.reason);
+      case 'verdict': return notServed(json.reason, json.resets_at);
       case 'key_unusable':
       case 'key_not_usable': return 'This key cannot be used for sandboxes. It has expired, was revoked, or lacks the permission; look at it in your 0G Account.';
       case 'ordered_by_app': return `This sandbox belongs to ${json.app_id ?? 'an app'}. Start it there.`;
       case 'start_under_way': return 'It is being started already. Look again in a moment.';
       case 'stopped_since': return 'It was stopped after you asked for the start, so it was not started. Start it again if you want it to run.';
-      case 'insufficient_balance': return `Not enough money left: the first ten minutes need ${money(json.needed_micros)} and ${money(json.left_micros)} is left.`;
+      case 'insufficient_balance': return Number.isFinite(json.left_micros)
+        ? `Not enough money left: the first ten minutes need ${money(json.needed_micros)} and ${money(json.left_micros)} is left.`
+        : `Not enough money left on the account that pays: the first ten minutes need ${money(json.needed_micros)}.`;
       case 'no_provider': {
         const parts = [];
         for (const [name, n] of Object.entries(json.excluded || {})) {
@@ -368,6 +399,13 @@ export function dialogBody({ image, priceMicros, name, sealed, providerAppId, po
 
 const STOP_REASON_WORDS = {
   no_funds: 'The account ran out of money',
+  closed: 'The account is closed',
+  account_budget: 'The account budget ran out',
+  principal_budget: 'Your budget ran out',
+  key_budget: 'The key budget ran out',
+  sponsor_cap: 'The sponsor limit was reached',
+  sponsor_ending: 'The sponsor stopped paying',
+  pay_conflict: 'Payment must be sorted out',
   key_unusable: 'The key that pays was suspended or has expired',
   account_unreachable: 'The account service did not answer',
 };

@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
+	"maps"
+	"sync"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
@@ -31,28 +32,69 @@ func sponsorOf(accountID string, v Verdict) string {
 	return v.PayerID
 }
 
-func (b *Broker) refreshTriple(ctx context.Context, accountID, principalID, keyID string) error {
-	unusable, err := b.Store.KeyUnusable(ctx, keyID)
-	if err != nil {
-		return err
-	}
-	if unusable {
-		if err := b.refreshKeyUsability(ctx, keyID); err != nil {
-			return err
-		}
-	}
+type payer struct {
+	account, principal, key, address string
+	refreshedAt                      int64
+	keyAt                            int64
+	markedAt                         int64
+}
+
+func (b *Broker) readTripleVerdict(ctx context.Context, accountID, principalID, keyID string, begun int64) error {
 	v, err := b.Accounts.Verdict(ctx, accountID, principalID, keyID)
 	if err != nil {
 		return err
 	}
 	return b.Store.SetTripleVerdict(ctx, TripleVerdict{
 		AccountID: accountID, PrincipalID: principalID, KeyID: keyID,
-		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(accountID, v), RefreshedAt: b.Now().Unix(),
+		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(accountID, v), Scopes: v.Scopes,
+		RefreshedAt: begun, WrittenAt: b.Now().Unix(), Cursor: v.Cursor,
 	})
 }
 
-// verdictOf asks while somebody waits for the answer.
+func (b *Broker) readPayer(ctx context.Context, p payer) error {
+	begun := b.Now().Unix()
+	if p.address == "" {
+		return b.readTripleVerdict(ctx, p.account, p.principal, p.key, begun)
+	}
+	lookup, cancel := context.WithTimeout(ctx, keyLookupLimit)
+	defer cancel()
+	key, err := b.Accounts.LookupKey(lookup, p.address)
+	if errors.Is(err, ErrKeyUnknown) {
+		b.forgetLastKey(p.address)
+		return b.Store.SetKeyState(ctx, KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix()})
+	}
+	if err != nil {
+		return err
+	}
+	if key.KeyID != p.key || key.AccountID != p.account || key.PrincipalID != p.principal {
+		return b.Store.SetKeyState(ctx, KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix(), Cursor: key.Cursor})
+	}
+	b.keepLastKey(p.address, key, begun)
+	if err := b.Store.SetKeyState(ctx, b.stateOf(key, begun)); err != nil {
+		return fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+	}
+	if key.Verdict == nil {
+		return b.readTripleVerdict(ctx, p.account, p.principal, p.key, begun)
+	}
+	v := *key.Verdict
+	return b.Store.SetTripleVerdict(ctx, TripleVerdict{
+		AccountID: p.account, PrincipalID: p.principal, KeyID: p.key,
+		Serve: v.Serve, Reason: v.Reason, PayerID: sponsorOf(p.account, v), Scopes: v.Scopes,
+		RefreshedAt: begun, WrittenAt: b.Now().Unix(), Cursor: key.Cursor,
+	})
+}
+
+func (b *Broker) stateOf(key Key, begun int64) KeyState {
+	now := b.Now().Unix()
+	return KeyState{KeyID: key.KeyID, Usable: keyUsableNow(key, now), ExpiresAt: key.ExpiresAt, BegunAt: begun, WrittenAt: now, Cursor: key.Cursor}
+}
+
+// verdictOf asks while somebody waits for the answer. A lookup that brought a
+// verdict is that answer; nobody is asked again.
 func (b *Broker) verdictOf(ctx context.Context, key Key) (Verdict, error) {
+	if key.Verdict != nil {
+		return *key.Verdict, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, verdictLimit)
 	defer cancel()
 	return b.Accounts.Verdict(ctx, key.AccountID, key.PrincipalID, key.KeyID)
@@ -60,108 +102,61 @@ func (b *Broker) verdictOf(ctx context.Context, key Key) (Verdict, error) {
 
 var errKeyMarkUnwritten = errors.New("acctbroker: the key mark could not be stored")
 
-func (b *Broker) readKeyUsability(ctx context.Context, address string) (Key, error) {
-	readAt := b.Now().Unix()
-	lookup, cancel := context.WithTimeout(ctx, keyLookupLimit)
+func (b *Broker) readKeyUsability(ctx context.Context, address string, mayGoByStored bool) (key Key, begun int64, err error) {
+	begun = b.Now().Unix()
+	lookup, cancel := context.WithTimeout(ctx, b.keyLookupLimitFor(address, mayGoByStored))
 	defer cancel()
-	key, err := b.Accounts.LookupKey(lookup, address)
+	key, err = b.Accounts.LookupKey(lookup, address)
 	if err != nil {
-		return key, err
-	}
-	usable := keyUsableNow(key, b.Now().Unix())
-	if usable {
-		marked, err := b.Store.KeyUnusable(ctx, key.KeyID)
-		if err != nil {
-			return key, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+		if errors.Is(err, ErrKeyUnknown) {
+			b.forgetLastKey(address)
 		}
-		if !marked {
-			return key, nil
-		}
+		return key, begun, err
 	}
-	if err := b.Store.SetKeyUsable(ctx, key.KeyID, usable, readAt); err != nil {
-		return key, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
-	}
-	return key, nil
-}
-
-func (b *Broker) refreshKeyUsability(ctx context.Context, keyID string) error {
-	readAt := b.Now().Unix()
-	_, err := b.readKeyUsability(ctx, keyID)
-	if errors.Is(err, ErrKeyUnknown) {
-		return b.Store.SetKeyUsable(ctx, keyID, false, readAt)
-	}
-	return err
-}
-
-func (b *Broker) namedTriples(ctx context.Context, ev AccountEvent) ([]TripleVerdict, error) {
-	orderTriples, err := b.Store.OrderTriples(ctx, ev.AccountID)
+	b.keepLastKey(address, key, begun)
+	state := b.stateOf(key, begun)
+	stored, ok, err := b.Store.StoredKeyState(ctx, key.KeyID)
 	if err != nil {
-		return nil, err
+		return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
 	}
-	seen := map[TripleVerdict]bool{}
-	out := []TripleVerdict{}
-	for _, tv := range orderTriples {
-		if eventNamesTriple(ev, tv) {
-			if !seen[tv] {
-				seen[tv] = true
-				out = append(out, tv)
-			}
-		}
+	if ok && stored.Usable == state.Usable && stored.ExpiresAt == state.ExpiresAt && stored.MarkedAt == 0 {
+		return key, begun, nil
 	}
-	return out, nil
+	if !ok && state.Usable {
+		return key, begun, nil
+	}
+	if err := b.Store.SetKeyState(ctx, state); err != nil {
+		return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+	}
+	return key, begun, nil
 }
 
-func (b *Broker) applyFeedEvent(ctx context.Context, ev AccountEvent) error {
-	switch ev.Type {
-	case "verdict":
-		if ev.AccountID == "" {
-			return nil
-		}
-		if ev.KeyID != "" {
-			return b.refreshTriple(ctx, ev.AccountID, ev.PrincipalID, ev.KeyID)
-		}
-		triples, err := b.namedTriples(ctx, ev)
-		if err != nil {
-			return err
-		}
-		for _, tv := range triples {
-			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
-				return err
-			}
-		}
-		return nil
-	case "suspension", "account":
-		triples, err := b.namedTriples(ctx, ev)
-		if err != nil {
-			return err
-		}
-		for _, tv := range triples {
-			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
-				return err
-			}
-		}
-		return nil
-	case "principal":
-		if ev.PrincipalID == "" {
-			return nil
-		}
-		triples, err := b.Store.OrderTriplesForPrincipal(ctx, ev.PrincipalID)
-		if err != nil {
-			return err
-		}
-		for _, tv := range triples {
-			if err := b.refreshTriple(ctx, tv.AccountID, tv.PrincipalID, tv.KeyID); err != nil {
-				return err
-			}
-		}
-		return nil
-	case "key":
-		if ev.KeyID == "" {
-			return nil
-		}
-		return b.refreshKeyUsability(ctx, ev.KeyID)
+type payerPanic struct{ v any }
+
+func (p payerPanic) Error() string { return fmt.Sprintf("payer read panicked: %v", p.v) }
+
+func (b *Broker) readPayers(ctx context.Context, payers []payer, onDone func(p payer, err error)) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, refreshMaxConcurrency)
+	for _, p := range payers {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(p payer) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			var err error
+			defer func() {
+				if r := recover(); r != nil {
+					err = payerPanic{r}
+				}
+				onDone(p, err)
+			}()
+			readCtx, cancel := context.WithTimeout(ctx, refreshReadDeadline)
+			defer cancel()
+			err = b.readPayer(readCtx, p)
+		}(p)
 	}
-	return nil
+	wg.Wait()
 }
 
 func keyUsableNow(k Key, now int64) bool {
@@ -174,111 +169,10 @@ func keyUsableNow(k Key, now int64) bool {
 	return hasSandbox && !k.Suspended && (k.ExpiresAt == 0 || k.ExpiresAt > now)
 }
 
-const feedStuckAfter = 10 * time.Minute
-
-func feedEventID(cursor string, index int) string {
-	return cursor + "#" + strconv.Itoa(index)
-}
-
-func (b *Broker) noteFeedStuck(eventID string, t time.Time) time.Time {
-	b.feedStuckMu.Lock()
-	defer b.feedStuckMu.Unlock()
-	if b.feedStuckSince == nil {
-		b.feedStuckSince = map[string]time.Time{}
-	}
-	first, ok := b.feedStuckSince[eventID]
-	if !ok {
-		b.feedStuckSince[eventID] = t
-		return t
-	}
-	return first
-}
-
-func (b *Broker) alertStuckOnce(eventID string, ev AccountEvent, applyErr error) bool {
-	b.feedStuckMu.Lock()
-	if b.feedStuckAlerted == nil {
-		b.feedStuckAlerted = map[string]bool{}
-	}
-	already := b.feedStuckAlerted[eventID]
-	if !already {
-		b.feedStuckAlerted[eventID] = true
-	}
-	b.feedStuckMu.Unlock()
-	if !already {
-		b.alertNow(alert.KindFeedEventStuck, "a feed event has been stuck for ten minutes; skipped",
-			map[string]any{"event": eventID, "type": ev.Type, "account": ev.AccountID, "key": ev.KeyID, "error": applyErr.Error()})
-	}
-	return already
-}
-
-func (b *Broker) feedEventHandled(eventID string) bool {
-	b.feedStuckMu.Lock()
-	defer b.feedStuckMu.Unlock()
-	if b.feedApplied == nil {
-		return false
-	}
-	return b.feedApplied[eventID]
-}
-
-func (b *Broker) markFeedHandled(eventID string) {
-	b.feedStuckMu.Lock()
-	defer b.feedStuckMu.Unlock()
-	if b.feedApplied == nil {
-		b.feedApplied = map[string]bool{}
-	}
-	b.feedApplied[eventID] = true
-}
-
-func (b *Broker) clearFeedStuck(prefix string, n int) {
-	b.feedStuckMu.Lock()
-	defer b.feedStuckMu.Unlock()
-	for i := 0; i < n; i++ {
-		id := feedEventID(prefix, i)
-		delete(b.feedStuckSince, id)
-		delete(b.feedStuckAlerted, id)
-		delete(b.feedApplied, id)
-	}
-}
-
-func (b *Broker) PollFeed(ctx context.Context) error {
-	cursor, err := b.Store.FeedCursor(ctx)
-	if err != nil {
-		return err
-	}
-	events, next, err := b.Accounts.Feed(ctx, cursor)
-	if err != nil {
-		return err
-	}
-	if len(events) == 0 {
-		return nil
-	}
-	now := b.Now()
-	for i, ev := range events {
-		id := feedEventID(cursor, i)
-		if b.feedEventHandled(id) {
-			continue
-		}
-		if err := b.applyFeedEvent(ctx, ev); err != nil {
-			first := b.noteFeedStuck(id, now)
-			if now.Sub(first) < feedStuckAfter {
-				zap.L().Warn("feed event apply failed; the cursor stays before it",
-					zap.String("event", id), zap.String("type", ev.Type), zap.String("account", ev.AccountID),
-					zap.String("key", ev.KeyID), zap.Error(err))
-				return nil
-			}
-			b.alertStuckOnce(id, ev, err)
-			b.markFeedHandled(id)
-			continue
-		}
-		b.markFeedHandled(id)
-	}
-	b.clearFeedStuck(cursor, len(events))
-	b.feedCursor = next
-	return b.Store.SetFeedCursor(ctx, next)
-}
-
-func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verdict, triples []TripleVerdict) {
-	now := b.Now().Unix()
+// verdictsOfAnswer is what an answer to a usage report says about the ones whose items it was asked for. It is stored
+// with what became of the items: the remainder it names has their charges off already.
+func (b *Broker) verdictsOfAnswer(verdicts []Verdict, triples []TripleVerdict, begun int64) []TripleVerdict {
+	var out []TripleVerdict
 	for _, v := range verdicts {
 		if v.PrincipalID == "" || v.KeyID == "" {
 			continue
@@ -294,22 +188,24 @@ func (b *Broker) refreshTriplesFromVerdicts(ctx context.Context, verdicts []Verd
 			tv.Serve = v.Serve
 			tv.Reason = v.Reason
 			tv.PayerID = sponsorOf(id, v)
-			tv.RefreshedAt = now
-			if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
-				zap.L().Warn("could not cache the verdict a report returned", zap.Error(err))
-			}
+			tv.Scopes = v.Scopes
+			tv.RefreshedAt = begun
+			tv.WrittenAt = b.Now().Unix()
+			tv.Cursor = v.Cursor
+			out = append(out, tv)
 		}
 	}
+	return out
 }
 
 const KindAccountChargesWaiting alert.Kind = "account_charges_waiting"
 
-var chargesWaitingAlertEvery = time.Hour
+var (
+	chargesWaitQuietly       = 15 * time.Minute
+	chargesWaitingAlertEvery = time.Hour
+)
 
 func (b *Broker) alertChargesWaiting(ctx context.Context) {
-	if b.MaxItemAge <= 0 {
-		return
-	}
 	// The pass may be over because the account service hangs, and that is when somebody has to hear of it.
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainWriteTimeout)
 	defer cancel()
@@ -318,7 +214,7 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 		zap.L().Warn("could not read the waiting charges", zap.Error(err))
 		return
 	}
-	if waiting.Minutes == 0 || waiting.Oldest > b.Now().Unix()-b.MaxItemAge/2 {
+	if waiting.Minutes == 0 || waiting.Since == 0 || b.Now().Sub(time.Unix(waiting.Since, 0)) <= chargesWaitQuietly {
 		return
 	}
 	now := b.Now()
@@ -331,12 +227,12 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 	if !due {
 		return
 	}
-	zap.L().Error("usage minutes wait for the account service past half their lifetime",
+	zap.L().Error("usage minutes have waited for the account service for more than a quarter of an hour",
 		zap.Int64("accounts", waiting.Accounts), zap.Int64("minutes", waiting.Minutes),
-		zap.Int64("oldest_minute", waiting.Oldest))
+		zap.Int64("waiting_since", waiting.Since))
 	b.alertNow(KindAccountChargesWaiting,
-		"usage minutes are older than half of the item age and still waiting for the account service",
-		map[string]any{"accounts": waiting.Accounts, "minutes": waiting.Minutes, "oldest_minute": waiting.Oldest})
+		"usage minutes have waited for the account service for more than a quarter of an hour",
+		map[string]any{"accounts": waiting.Accounts, "minutes": waiting.Minutes, "waiting_since": waiting.Since})
 }
 
 type chargeTally struct {
@@ -382,11 +278,22 @@ const (
 )
 
 type reportCall struct {
-	end     callEnd
-	took    time.Duration
-	sent    []SentOutbox
-	refused []int64
-	charged []chargedWindow
+	end      callEnd
+	took     time.Duration
+	results  []OutboxResult
+	verdicts []TripleVerdict
+	charged  []chargedWindow
+}
+
+var chargeRetryDefault = 10 * time.Minute
+
+var heldTryAgainSoon = 30 * time.Second
+
+func (b *Broker) chargeRetrySecs() int64 {
+	if b.ChargeRetryAfter > 0 {
+		return int64(b.ChargeRetryAfter / time.Second)
+	}
+	return int64(chargeRetryDefault / time.Second)
 }
 
 func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call reportCall, err error) {
@@ -413,7 +320,7 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, reportCallTimeout)
-	begun := time.Now()
+	begun, asked := time.Now(), b.Now().Unix()
 	outcomes, verdicts, err := b.Accounts.ReportUsage(callCtx, items)
 	call.took = time.Since(begun)
 	hung := callCtx.Err() != nil
@@ -430,28 +337,31 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 		return call, err
 	}
 	triples := []TripleVerdict{}
-	seenTriple := map[TripleVerdict]bool{}
+	seenTriple := map[tripleKey]bool{}
 	for i := range batch {
 		for j := range batch[i].Items {
 			it := batch[i].Items[j]
-			tv := TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID}
-			if !seenTriple[tv] {
-				seenTriple[tv] = true
-				triples = append(triples, tv)
+			k := tripleKey{it.AccountID, it.PrincipalID, it.KeyID}
+			if !seenTriple[k] {
+				seenTriple[k] = true
+				triples = append(triples, TripleVerdict{AccountID: it.AccountID, PrincipalID: it.PrincipalID, KeyID: it.KeyID})
 			}
 		}
 	}
-	b.refreshTriplesFromVerdicts(ctx, verdicts, triples)
+	call.verdicts = b.verdictsOfAnswer(verdicts, triples, asked)
 	byEventID := map[string]ItemOutcome{}
 	for _, oc := range outcomes {
 		byEventID[oc.EventID] = oc
 	}
+	tooOldFor := func(entry OutboxEntry) bool {
+		return b.MaxItemAge > 0 && asked-entry.WindowStart > b.MaxItemAge
+	}
 	for i := range batch {
 		entry := batch[i]
-		answered := true
-		chargeable := false
-		waiting := false
 		refusedIDs := []string{}
+		takenIDs := []string{}
+		heldIDs := []string{}
+		waiting := false
 		refused := map[string]bool{}
 		for j := range entry.Items {
 			it := entry.Items[j]
@@ -462,29 +372,42 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 					zap.String("provider", entry.ProviderAppID),
 					zap.String("sandbox", entry.SandboxID),
 					zap.Int64("window_start", entry.WindowStart))
-				answered = false
-				break
+				waiting = true
+				continue
 			}
 			switch oc.Outcome {
 			case "applied", "duplicate":
-				chargeable = true
-			case "held":
-				chargeable = true
-				b.alertHeldOnce(entry.AccountID)
+				takenIDs = append(takenIDs, it.EventID)
+			case "held": // kept over there and charged to nobody until its operator releases it, so it still waits here
 				zap.L().Warn("account held a usage item",
 					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
-			case "rejected", "event_id_collision":
-				if reasonWaitsOverThere(oc.Reason) {
-					b.alertItemsWaiting(entry.AccountID, it.EventID, oc.Reason)
+				if !tooOldFor(entry) {
 					waiting = true
+					heldIDs = append(heldIDs, it.EventID)
+					b.alertHeldOnce(entry.AccountID)
 					continue
 				}
-				kind := alert.KindAccountItemRejected
-				if oc.Outcome == "event_id_collision" {
-					kind = alert.KindAccountItemCollision
-				}
-				b.alertNow(kind, "account refused a usage item; kept and never re-sent unchanged",
+				b.alertNow(alert.KindAccountItemRejected, "a usage item that the account service held for as long as items may wait was written off",
 					map[string]any{"account": entry.AccountID, "event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
+				refusedIDs = append(refusedIDs, it.EventID)
+				refused[it.EventID] = true
+			case "rejected", "event_id_collision":
+				if reasonWaitsOverThere(oc.Reason) && !tooOldFor(entry) {
+					waiting = true
+					b.alertItemsWaiting(entry.AccountID, it.EventID, oc.Reason)
+					continue
+				}
+				if reasonWaitsOverThere(oc.Reason) {
+					b.alertNow(alert.KindAccountItemRejected, "an item too old for the service to take was refused for its age",
+						map[string]any{"account": entry.AccountID, "event_id": oc.EventID, "reason": oc.Reason})
+				} else {
+					kind := alert.KindAccountItemRejected
+					if oc.Outcome == "event_id_collision" {
+						kind = alert.KindAccountItemCollision
+					}
+					b.alertNow(kind, "account refused a usage item; kept and never re-sent unchanged",
+						map[string]any{"account": entry.AccountID, "event_id": oc.EventID, "outcome": oc.Outcome, "reason": oc.Reason})
+				}
 				zap.L().Warn("account refused a usage item; kept and never re-sent unchanged",
 					zap.String("account", entry.AccountID), zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome), zap.String("reason", oc.Reason))
 				refusedIDs = append(refusedIDs, it.EventID)
@@ -492,20 +415,29 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 			default:
 				zap.L().Warn("account returned an unknown outcome",
 					zap.String("event_id", oc.EventID), zap.String("outcome", oc.Outcome))
-				answered = false
+				waiting = true
 			}
 		}
-		if !answered || waiting {
-			continue
+		switch {
+		case waiting:
+			call.results = append(call.results, OutboxResult{Seq: entry.Seq,
+				RefusedIDs: refusedIDs, TakenIDs: takenIDs, HeldIDs: heldIDs,
+				TryAgain: asked + b.chargeRetrySecs(), TryAgainSoon: asked + int64(heldTryAgainSoon/time.Second)})
+		case len(takenIDs) > 0:
+			call.results = append(call.results, OutboxResult{Seq: entry.Seq, Sent: true,
+				RefusedIDs: refusedIDs, TakenIDs: takenIDs})
+			call.charged = append(call.charged, chargedWindow{entry: entry, refused: refused})
+		default:
+			call.results = append(call.results, OutboxResult{Seq: entry.Seq, Poisoned: true, RefusedIDs: refusedIDs})
 		}
-		if !chargeable {
-			call.refused = append(call.refused, entry.Seq)
-			continue
-		}
-		call.sent = append(call.sent, SentOutbox{Seq: entry.Seq, RefusedIDs: refusedIDs})
-		call.charged = append(call.charged, chargedWindow{entry: entry, refused: refused})
 	}
-	if len(call.sent)+len(call.refused) < len(batch) {
+	settled := 0
+	for _, r := range call.results {
+		if r.Sent || r.Poisoned {
+			settled++
+		}
+	}
+	if settled < len(batch) {
 		call.end = callAnsweredInPart
 	}
 	return call, nil
@@ -534,6 +466,7 @@ func (b *Broker) alertItemsWaiting(account, eventID, reason string) {
 	last, seen := b.waitingAlerts[reason]
 	due := !seen || now.Sub(last) >= itemsWaitingAlertEvery
 	if due {
+		maps.DeleteFunc(b.waitingAlerts, func(_ string, at time.Time) bool { return now.Sub(at) >= itemsWaitingAlertEvery })
 		b.waitingAlerts[reason] = now
 	}
 	b.waitingAlertsMu.Unlock()
@@ -554,11 +487,12 @@ func (b *Broker) alertHeldOnce(account string) {
 	last, seen := b.heldAlerts[account]
 	due := !seen || now-last >= int64(heldAlertEveryAccount/time.Second)
 	if due {
+		maps.DeleteFunc(b.heldAlerts, func(_ string, at int64) bool { return now-at >= int64(heldAlertEveryAccount/time.Second) })
 		b.heldAlerts[account] = now
 	}
 	b.heldAlertsMu.Unlock()
 	if due {
-		b.alertNow(alert.KindAccountItemHeld, "the account service held a usage item",
+		b.alertNow(alert.KindAccountItemHeld, "the account service holds usage items back: they are charged to nobody until its operator releases them, and count against the account's money here",
 			map[string]any{"account": account, "last_alert": last})
 	}
 }
@@ -580,6 +514,9 @@ func (b *Broker) CleanOldRows(ctx context.Context) error {
 	}
 	if age := b.MaxItemAge; age > 0 {
 		days = max(days, int((age+86399)/86400)+1)
+	}
+	if err := b.dropStaleLastKeys(ctx); err != nil {
+		return err
 	}
 	_, err := b.Store.CleanOldRows(ctx, days, b.Now().Unix())
 	return err

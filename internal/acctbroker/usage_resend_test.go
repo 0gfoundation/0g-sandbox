@@ -57,6 +57,10 @@ func (a *m3Accounts) Verdict(ctx context.Context, accountID, principalID, keyID 
 	return a.stub.Verdict(ctx, accountID, principalID, keyID)
 }
 
+func (a *m3Accounts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (a *m3Accounts) Feed(ctx context.Context, cursor string) ([]AccountEvent, string, error) {
 	return a.stub.Feed(ctx, cursor)
 }
@@ -295,9 +299,9 @@ func TestResendAfterTheServiceWasRestoredFromABackup(t *testing.T) {
 	r.br.UsageKeepDays = 1
 	oldWS := now - 2*86400
 	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-		VALUES ('prov-1','sbx-old',?,'{}','{}',?,1,60,1,'[]')`, oldWS,
-		fmt.Sprintf(oneItemJSON, "sbx-old", oldWS, oldWS, oldWS+60, "sbx-old")); err != nil {
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items,taken_at)
+		VALUES ('prov-1','sbx-old',?,'{}','{}',?,1,60,1,'[]',?+60)`, oldWS,
+		fmt.Sprintf(oneItemJSON, "sbx-old", oldWS, oldWS, oldWS+60, "sbx-old"), oldWS); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.br.CleanOldRows(context.Background()); err != nil {
@@ -562,9 +566,9 @@ func TestAResendCutOffHasDoneItsPartAndIsHarmlessAgain(t *testing.T) {
 		sandbox := fmt.Sprintf("sbx-seed-%03d", i)
 		rowWS := ws + 60*int64(i)
 		if _, err := tx.Exec(`INSERT INTO usage_windows
-			(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-			VALUES ('prov-1',?,?,'{}','{}',?,1,60,1,'[]')`,
-			sandbox, rowWS, fmt.Sprintf(oneItemJSON, sandbox, rowWS, rowWS, rowWS+60, sandbox)); err != nil {
+			(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items,taken_at)
+			VALUES ('prov-1',?,?,'{}','{}',?,1,60,1,'[]',?+60)`,
+			sandbox, rowWS, fmt.Sprintf(oneItemJSON, sandbox, rowWS, rowWS, rowWS+60, sandbox), rowWS); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)
@@ -608,8 +612,8 @@ func TestAResendCutOffHasDoneItsPartAndIsHarmlessAgain(t *testing.T) {
 	}
 	rec = r.adminResend(t, r.adminKey, []byte(fmt.Sprintf(`{"since":%d,"reason":"asked again"}`, ws-60)))
 	n, _ := r.minutesAnswer(t, rec)
-	if n != seeded+2-resendBatchExpect {
-		t.Fatalf("asking again did %d more minutes, want %d", n, seeded+2-resendBatchExpect)
+	if n != seeded+2 {
+		t.Fatalf("asking again did %d minutes, want all %d", n, seeded+2)
 	}
 	pending, err := r.store.PendingOutbox(context.Background(), 2000)
 	if err != nil {
@@ -628,6 +632,7 @@ func TestADatabaseFromBeforeTheResendColumn(t *testing.T) {
 	if err := r.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
+	forgetWaitingSums(t, r.store)
 	if _, err := r.store.db.Exec(`ALTER TABLE account_outbox DROP COLUMN resend`); err != nil {
 		t.Fatal(err)
 	}
@@ -672,8 +677,8 @@ func newResendScaleStore(t *testing.T, oldMinutes, youngMinutes int) *resendStor
 			INSERT INTO orders (id,provider_app_id,sandbox_id,account_id,principal_id,key_id,cpu,mem_gb,disk_gb,cpu_ksec_micros,mem_gb_ksec_micros,disk_gb_kmin_micros,state,created_at,updated_at)
 			SELECT 'o-'||i, 'prov-1', 'sbx-'||i, 'acc-1', 'pr', 'key', 2, 4, 10, 100, 100, 100, 'open', 1, 1 FROM n`, resendSandboxes},
 		{`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
-			INSERT INTO usage_windows (provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-			SELECT o.provider_app_id, o.sandbox_id, ` + seededItemSQL("e", 1700000000) + `, 1, 60, 1, '[]' FROM n, orders o`, oldMinutes / resendSandboxes},
+			INSERT INTO usage_windows (provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items,taken_at)
+			SELECT o.provider_app_id, o.sandbox_id, ` + seededItemSQL("e", 1700000000) + `, 1, 60, 1, '[]', 1700000000+n.i*60+60 FROM n, orders o`, oldMinutes / resendSandboxes},
 	} {
 		if fill.n > 0 {
 			if _, err := tx.Exec(fill.stmt, fill.n); err != nil {
@@ -682,8 +687,8 @@ func newResendScaleStore(t *testing.T, oldMinutes, youngMinutes int) *resendStor
 		}
 	}
 	if _, err := tx.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
-		INSERT INTO usage_windows (provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-		SELECT o.provider_app_id, o.sandbox_id, `+seededItemSQL("y", 1750000000)+`, 1, 60, 1, '[]' FROM n, orders o`, youngMinutes/resendSandboxes); err != nil {
+		INSERT INTO usage_windows (provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items,taken_at)
+		SELECT o.provider_app_id, o.sandbox_id, `+seededItemSQL("y", 1750000000)+`, 1, 60, 1, '[]', 1750000000+n.i*60+60 FROM n, orders o`, youngMinutes/resendSandboxes); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)
@@ -803,8 +808,8 @@ func TestAResendBatchHoldsTheDatabaseBriefly(t *testing.T) {
 		}
 		best = min(best, time.Since(began))
 	}
-	if best > 200*time.Millisecond {
-		t.Fatalf("the longest transaction of a resend batch: %s, want at most 200ms", best)
+	if limit := 200 * time.Millisecond * raceSlowdown; best > limit {
+		t.Fatalf("the longest transaction of a resend batch: %s, want at most %s", best, limit)
 	}
 }
 
@@ -817,8 +822,8 @@ func TestAResentMinuteDoesNotCountForTheWaitingAlert(t *testing.T) {
 	ws := now - 7100
 	items := fmt.Sprintf(oneItemJSON, "sbx-a", ws, ws, ws+60, "sbx-a")
 	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-		VALUES ('prov-1','sbx-a',?,'{}','{}',?,1,60,1,'[]')`, ws, items); err != nil {
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items,taken_at)
+		VALUES ('prov-1','sbx-a',?,'{}','{}',?,1,60,1,'[]',?+60)`, ws, items, ws); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)
@@ -827,8 +832,8 @@ func TestAResentMinuteDoesNotCountForTheWaitingAlert(t *testing.T) {
 	}
 	plainItems := fmt.Sprintf(oneItemJSON, "sbx-b", ws, ws, ws+60, "sbx-b")
 	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-		VALUES ('prov-1','sbx-b',?,'{}','{}',?,1,60,0,'[]')`, ws, plainItems); err != nil {
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items,taken_at)
+		VALUES ('prov-1','sbx-b',?,'{}','{}',?,1,60,0,'[]',0)`, ws, plainItems); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at)
@@ -867,8 +872,8 @@ func TestOldMinutesAreKeptAsLongAsTheServiceTakesThem(t *testing.T) {
 	ws := now - 2*86400
 	items := fmt.Sprintf(oneItemJSON, "sbx-old", ws, ws, ws+60, "sbx-old")
 	if _, err := r.store.db.Exec(`INSERT INTO usage_windows
-		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items)
-		VALUES ('prov-1','sbx-old',?,'{}','{}',?,1,60,1,'[]')`, ws, items); err != nil {
+		(provider_app_id,sandbox_id,window_start,item_json,answer_json,account_items,received_at,run_secs,charged,refused_items,taken_at)
+		VALUES ('prov-1','sbx-old',?,'{}','{}',?,1,60,1,'[]',?+60)`, ws, items, ws); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.store.db.Exec(`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,items_json,created_at,sent_at)

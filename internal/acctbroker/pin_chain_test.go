@@ -69,7 +69,7 @@ func localhostURL(srv *httptest.Server) string {
 func plainDialGateway(t *testing.T, key *ecdsa.PrivateKey, pins []string) *GatewayClient {
 	t.Helper()
 	gw := NewGateway(key, "broker-1", true)
-	gw.SetPinSource(func(ctx context.Context, appID string) ([]string, error) { return pins, nil })
+	gw.SetPinSource(func(ctx context.Context, appID, method, pathAndQuery string) ([]string, error) { return pins, nil })
 	gw.dialOverride = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	return gw
 }

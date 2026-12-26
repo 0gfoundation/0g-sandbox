@@ -48,8 +48,9 @@ still fail discovery, including those from a standby.
 The first successful lookup stores the authorized attestor registration instance,
 `<registeredAt>:<owner>` (the app's `getAppInfo` epoch in decimal and its lowercase
 owner), in Redis under `identity:attestor:<chain>:<registry-lowercase>:<appId>:instance`.
-Both are checked against one live registry read on every application-admin check
-and every attestor TLS statement refresh. Keep Redis persistence enabled to preserve
+Both are checked against the live registry on every application-admin check and
+every attestor TLS statement refresh; the registry is read at most once a second,
+and whoever asks within that second gets the same answer. Keep Redis persistence enabled to preserve
 the authorization across restarts.
 
 Two registry changes need deliberate operator re-authorization, even if the KMS key

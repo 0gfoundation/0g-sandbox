@@ -164,7 +164,7 @@ func (a *m4Panics) ReportUsage(ctx context.Context, items []UsageItemReport) ([]
 
 type m6NoList struct{ Store }
 
-func (s *m6NoList) PendingOutboxAccounts(context.Context, int64) ([]AccountBacklog, error) {
+func (s *m6NoList) PendingOutboxAccounts(context.Context, int64, int64) ([]AccountBacklog, error) {
 	return nil, errors.New("database disk image is malformed")
 }
 
@@ -218,11 +218,28 @@ func (a *r5RecordingAccount) Verdict(ctx context.Context, accountID, principalID
 		Scopes: []Scope{{Kind: "account", ID: accountID}}}, nil
 }
 
+func (a *r5RecordingAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (a *r7bVerdictAccount) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	if a.failKeys[keyID] {
 		return Verdict{}, errors.New("account down for this key")
 	}
 	return Verdict{Serve: true}, nil
+}
+
+func (a *r7bVerdictAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	out := make([]VerdictAnswer, len(entries))
+	for i, e := range entries {
+		v, err := a.Verdict(ctx, e.AccountID, e.PrincipalID, e.KeyID)
+		if err != nil {
+			out[i].Err = err
+			continue
+		}
+		out[i].Verdict = v
+	}
+	return out, nil
 }
 
 func (c *r4FeedClient) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
@@ -233,9 +250,17 @@ func (c *r4FeedClient) Verdict(ctx context.Context, accountID, principalID, keyI
 	return c.verdicts[accountID+"/"+principalID+"/"+keyID], nil
 }
 
+func (c *r4FeedClient) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
+}
+
 func (c *r5FeedClient) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	c.verdictCalls.Add(1)
 	return c.verdicts[accountID+"/"+principalID+"/"+keyID], nil
+}
+
+func (c *r5FeedClient) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, c.Verdict, entries)
 }
 
 func (a *l1Accounts) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
@@ -244,14 +269,26 @@ func (a *l1Accounts) Verdict(ctx context.Context, accountID, principalID, keyID 
 		Scopes: []Scope{{Kind: "account", ID: accountID, LeftMicros: &left}}}, nil
 }
 
+func (a *l1Accounts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (s *m1Service) Verdict(context.Context, string, string, string) (Verdict, error) {
 	return Verdict{Serve: true}, nil
+}
+
+func (s *m1Service) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, s.Verdict, entries)
 }
 
 func (h *r4HangingAccounts) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	h.calls.Add(1)
 	<-make(chan struct{})
 	return Verdict{}, nil
+}
+
+func (h *r4HangingAccounts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, h.Verdict, entries)
 }
 
 func TestAR4VerdictNoNamesItsReason(t *testing.T) {
@@ -374,8 +411,15 @@ func TestAR4SixQueriesAndFiftyMillisAtScale(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("account view: code %d body %v", code, parsed)
 	}
-	if queries := f.store.QueryCount(); queries > 6 {
-		t.Fatalf("queries = %d, budget 6", queries)
+	if queries := f.store.QueryCount(); queries > 8 {
+		t.Fatalf("queries = %d of a wallet's first request, budget 8: six, the one that keeps what its key was and the one that reads the sums", queries)
+	}
+	f.store.QueryCountReset()
+	if code, parsed := ar4Get(t, f); code != http.StatusOK {
+		t.Fatalf("the second account view: code %d body %v", code, parsed)
+	}
+	if queries := f.store.QueryCount(); queries > 7 {
+		t.Fatalf("queries = %d, budget 7 (with the one that reads the sums)", queries)
 	}
 	again := func() error {
 		if code, body := ar4Get(t, f); code != http.StatusOK {
@@ -538,7 +582,7 @@ func TestD1ARestoredKeyLiftsTheMarkOnAKeyEvent(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	order := d1SuspendThenMark(t, f)
-	if err := f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "key", KeyID: f.addr}); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+order.SandboxID+"/start", nil, nil); code != http.StatusOK {
@@ -554,7 +598,7 @@ func TestD1ARestoredKeyLiftsTheMarkOnASuspensionEvent(t *testing.T) {
 	f.addListings()
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
 	order := d1SuspendThenMark(t, f)
-	if err := f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "suspension", AccountID: "acc-1"}); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "suspension", AccountID: "acc-1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+order.SandboxID+"/start", nil, nil); code != http.StatusOK {
@@ -568,6 +612,7 @@ func TestD1ARestoredKeyLiftsTheMarkOnASuspensionEvent(t *testing.T) {
 func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
+	d11Create(t, f)
 	cl := &clockBox{t: f.br.Now()}
 	f.br.Now = cl.Now
 	oldKey := f.accounts.keys[f.addr]
@@ -576,15 +621,18 @@ func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		if reads.Add(1) == 1 {
 			<-releaseOld
-			return oldKey, nil
+			k := oldKey
+			k.Cursor = 4
+			return k, nil
 		}
 		k := oldKey
 		k.Suspended = true
+		k.Cursor = 5
 		return k, nil
 	}
 	oldDone := make(chan error, 1)
 	go func() {
-		oldDone <- f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "key", KeyID: f.addr})
+		oldDone <- f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}})
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for reads.Load() < 1 && time.Now().Before(deadline) {
@@ -594,14 +642,14 @@ func TestD1AnOlderUsableReadFinishingLastCannotUnmarkTheKey(t *testing.T) {
 		t.Fatal("the older read never started")
 	}
 	cl.advance(time.Second)
-	if err := f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "key", KeyID: f.addr}); err != nil {
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}); err != nil {
 		t.Fatal(err)
 	}
 	close(releaseOld)
 	if err := <-oldDone; err != nil {
 		t.Fatal(err)
 	}
-	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
+	unusable, err := f.store.KeyUnusable(context.Background(), f.addr, 1800000000)
 	if err != nil {
 		t.Fatal(err)
 	}
