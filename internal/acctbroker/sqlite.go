@@ -59,6 +59,16 @@ const oldWindowsQuery = `SELECT w.sandbox_id, w.window_start, w.account_items, w
 			WHERE x.provider_app_id=od.provider_app_id AND x.sandbox_id=od.sandbox_id))
 	ORDER BY w.window_start LIMIT ?`
 
+// The row whose item closed a sandbox stays for good, so a later report finds it. When it is as
+// old as those that go, and nothing of it waits, its amounts go into its day and its items come
+// out of it, once: the partial index leaves out the rows whose items are gone.
+const closingWindowsQuery = `SELECT w.sandbox_id, w.window_start, w.account_items, w.charged, w.refused_items, w.taken_items
+	FROM usage_windows AS w INDEXED BY usage_windows_closed_items
+	WHERE w.provider_app_id=? AND w.window_start<? AND w.item_closed=1 AND length(w.account_items)>2
+	AND NOT EXISTS (SELECT 1 FROM account_outbox p WHERE p.provider_app_id=w.provider_app_id
+		AND p.sandbox_id=w.sandbox_id AND p.window_start=w.window_start AND p.sent_at=0 AND p.never_resend=0)
+	ORDER BY w.window_start LIMIT ?`
+
 // One index step per provider, however many minutes each of them has.
 const windowProvidersQuery = `WITH RECURSIVE p(id) AS (
 	SELECT MIN(provider_app_id) FROM usage_windows
@@ -225,88 +235,25 @@ func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cut
 	if err := s.cleanStatement(); err != nil {
 		return 0, err
 	}
-	rows, err := tx.QueryContext(ctx, oldWindowsQuery, provider, cutoff, string(OrderOpen), string(OrderPlacing), cleanBatchRows)
+	batch, err := s.scanOldWindows(ctx, tx, oldWindowsQuery, provider, cutoff, string(OrderOpen), string(OrderPlacing), cleanBatchRows)
 	if err != nil {
 		return 0, err
 	}
-	type oldWindow struct {
-		sandboxID string
-		window    int64
-		items     []AccountItem
-		charged   bool
-		refused   map[string]bool
-		taken     map[string]bool
-	}
-	var batch []oldWindow
-	for rows.Next() {
-		var w oldWindow
-		var itemsJSON, refusedJSON, takenJSON []byte
-		var charged int64
-		if err := rows.Scan(&w.sandboxID, &w.window, &itemsJSON, &charged, &refusedJSON, &takenJSON); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		w.charged = charged != 0
-		if len(itemsJSON) > 0 && string(itemsJSON) != "[]" && string(itemsJSON) != "null" {
-			if err := json.Unmarshal(itemsJSON, &w.items); err != nil {
-				rows.Close()
-				return 0, err
-			}
-		}
-		w.refused = map[string]bool{}
-		if len(refusedJSON) > 0 && string(refusedJSON) != "[]" && string(refusedJSON) != "null" {
-			var refusedIDs []string
-			if err := json.Unmarshal(refusedJSON, &refusedIDs); err != nil {
-				rows.Close()
-				return 0, err
-			}
-			for _, id := range refusedIDs {
-				w.refused[id] = true
-			}
-		}
-		var taken []takenItem
-		if len(takenJSON) > 0 && string(takenJSON) != "[]" && string(takenJSON) != "null" {
-			if err := json.Unmarshal(takenJSON, &taken); err != nil {
-				rows.Close()
-				return 0, err
-			}
-			w.taken = map[string]bool{}
-			for _, item := range taken {
-				w.taken[item.E] = true
-			}
-		}
-		batch = append(batch, w)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	closing, err := s.scanOldWindows(ctx, tx, closingWindowsQuery, provider, cutoff, cleanBatchRows)
+	if err != nil {
 		return 0, err
 	}
 	dayTotals := map[[3]string]dayTotal{}
-	for _, w := range batch {
+	for _, w := range append(append([]oldWindow{}, batch...), closing...) {
 		if len(w.items) == 0 {
 			continue
 		}
-		counted := false
-		key := [3]string{provider, w.items[0].AccountID, time.Unix(w.window, 0).UTC().Format("2006-01-02")}
-		t := dayTotals[key]
-		for _, it := range w.items {
-			if w.refused[it.EventID] {
-				continue
-			}
-			if len(w.taken) > 0 && !w.taken[it.EventID] {
-				continue
-			}
-			if len(w.taken) == 0 && !w.charged {
-				continue
-			}
-			t.accountMicros += it.AmountMicros
-			t.providerMicros += it.ProviderMicros
-			counted = true
-		}
-		if counted || w.charged && len(w.items) > 0 {
-			t.minutes++
-			dayTotals[key] = t
-		}
+		key, t := dayTotalOf(provider, w)
+		cur := dayTotals[key]
+		cur.minutes += t.minutes
+		cur.accountMicros += t.accountMicros
+		cur.providerMicros += t.providerMicros
+		dayTotals[key] = cur
 	}
 	for key, t := range dayTotals {
 		if err := s.cleanStatement(); err != nil {
@@ -333,10 +280,103 @@ func (s *SQLiteStore) cleanWindowBatch(ctx context.Context, provider string, cut
 			return 0, err
 		}
 	}
+	for _, w := range closing {
+		if err := s.cleanStatement(); err != nil {
+			return 0, err
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_windows SET account_items='[]'
+			WHERE provider_app_id=? AND sandbox_id=? AND window_start=?`,
+			provider, w.sandboxID, w.window); err != nil {
+			return 0, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return int64(len(batch)), nil
+	return int64(len(batch)) + int64(len(closing)), nil
+}
+
+type oldWindow struct {
+	sandboxID string
+	window    int64
+	items     []AccountItem
+	charged   bool
+	refused   map[string]bool
+	taken     map[string]bool
+}
+
+func (s *SQLiteStore) scanOldWindows(ctx context.Context, tx *sql.Tx, query, provider string, args ...any) ([]oldWindow, error) {
+	s.queries.Add(1)
+	rows, err := tx.QueryContext(ctx, query, append([]any{provider, args[0]}, args[1:]...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batch []oldWindow
+	for rows.Next() {
+		var w oldWindow
+		var itemsJSON, refusedJSON, takenJSON []byte
+		var charged int64
+		if err := rows.Scan(&w.sandboxID, &w.window, &itemsJSON, &charged, &refusedJSON, &takenJSON); err != nil {
+			return nil, err
+		}
+		w.charged = charged != 0
+		if len(itemsJSON) > 0 && string(itemsJSON) != "[]" && string(itemsJSON) != "null" {
+			if err := json.Unmarshal(itemsJSON, &w.items); err != nil {
+				return nil, err
+			}
+		}
+		w.refused = map[string]bool{}
+		if len(refusedJSON) > 0 && string(refusedJSON) != "[]" && string(refusedJSON) != "null" {
+			var refusedIDs []string
+			if err := json.Unmarshal(refusedJSON, &refusedIDs); err != nil {
+				return nil, err
+			}
+			for _, id := range refusedIDs {
+				w.refused[id] = true
+			}
+		}
+		var taken []takenItem
+		if len(takenJSON) > 0 && string(takenJSON) != "[]" && string(takenJSON) != "null" {
+			if err := json.Unmarshal(takenJSON, &taken); err != nil {
+				return nil, err
+			}
+			w.taken = map[string]bool{}
+			for _, item := range taken {
+				w.taken[item.E] = true
+			}
+		}
+		batch = append(batch, w)
+	}
+	return batch, rows.Err()
+}
+
+func dayTotalOf(provider string, w oldWindow) ([3]string, dayTotal) {
+	var t dayTotal
+	if len(w.items) == 0 {
+		return [3]string{}, t
+	}
+	key := [3]string{provider, w.items[0].AccountID, time.Unix(w.window, 0).UTC().Format("2006-01-02")}
+	counted := false
+	for _, it := range w.items {
+		if w.refused[it.EventID] {
+			continue
+		}
+		if len(w.taken) > 0 && !w.taken[it.EventID] {
+			continue
+		}
+		if len(w.taken) == 0 && !w.charged {
+			continue
+		}
+		t.accountMicros += it.AmountMicros
+		t.providerMicros += it.ProviderMicros
+		counted = true
+	}
+	if counted || w.charged && len(w.items) > 0 {
+		t.minutes++
+	}
+	return key, t
 }
 
 type dayTotal struct {
@@ -687,6 +727,7 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS orders_of_key ON orders(key_id, state)`,
 	`ALTER TABLE account_outbox ADD COLUMN item_held INTEGER NOT NULL DEFAULT 0`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_held_due ON account_outbox(account_id, window_start, seq) WHERE sent_at=0 AND never_resend=0 AND item_held=1`,
+	`CREATE INDEX IF NOT EXISTS usage_windows_closed_items ON usage_windows(provider_app_id, window_start) WHERE item_closed=1 AND length(account_items)>2`,
 }
 
 var entryListingColumns = []string{

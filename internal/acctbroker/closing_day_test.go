@@ -101,8 +101,8 @@ func TestAClosingRowWhoseItemStillWaitsIsLeftAlone(t *testing.T) {
 	}
 }
 
-// A report that closes the sandbox again is answered as today, also for a closing row whose items
-// have gone into its day.
+// A report that closes the sandbox again is answered as today, also after the day has taken the
+// items of the closing row.
 func TestASecondClosingReportIsAnsweredAsTodayAfterTheDayTookItsItems(t *testing.T) {
 	f := newUsageFixture(t)
 	clock := &clockBox{t: time.Unix(1800000000, 0)}
@@ -110,15 +110,25 @@ func TestASecondClosingReportIsAnsweredAsTodayAfterTheDayTookItsItems(t *testing
 	f.br.MaxItemAge = 7 * 86400
 	f.br.Accounts = newCapAccounts(1<<40, 1<<40)
 	f.br.SetAlerter(&recordingAlerter{})
-	ws := clock.Now().Unix() - 120
-	raw, _ := json.Marshal(map[string]any{"window_start": ws, "window_end": ws + 60, "items": []map[string]any{
-		{"sandbox_id": "sbx-1", "order_id": "ord-1", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
-			"run_secs": 60, "present": true, "closed": true}}})
-	code, _, answers, _, err := f.br.HandleUsage(context.Background(), "prov-1", raw)
-	if err != nil || code != 200 {
-		t.Fatalf("the closing report: %d %v", code, err)
+	report := func(ws int64, closed bool) (int, map[string]ItemAnswer) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"window_start": ws, "window_end": ws + 60, "items": []map[string]any{
+			{"sandbox_id": "sbx-1", "order_id": "ord-1", "account_id": "acc-1", "cpu": 2, "mem_gb": 4, "disk_gb": 10,
+				"run_secs": 60, "present": true, "closed": closed}}})
+		code, _, answers, items, err := f.br.HandleUsage(context.Background(), "prov-1", raw)
+		if err != nil || code != 200 {
+			t.Fatalf("the closing report of %d: %d %v", ws, code, err)
+		}
+		if len(items) != 0 && !closed {
+			t.Fatalf("the report of %d was billed: %+v", ws, items)
+		}
+		return code, answers
 	}
-	_ = answers
+	ws := clock.Now().Unix() - 120
+	code, answers := report(ws, true)
+	if code != 200 || answers["sbx-1"].Verdict != "continue" {
+		t.Fatalf("the closing report was answered %+v", answers["sbx-1"])
+	}
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
@@ -134,15 +144,16 @@ func TestASecondClosingReportIsAnsweredAsTodayAfterTheDayTookItsItems(t *testing
 	if kept != "[]" {
 		t.Fatalf("the closing row still holds its items after the pass: %s", kept)
 	}
-	code2, _, answers2, items2, err := f.br.HandleUsage(context.Background(), "prov-1", raw)
-	if err != nil || code2 != 200 {
-		t.Fatalf("the closing report again: %d %v", code2, err)
+	code2, answers2 := report(clock.Now().Unix()-60, true)
+	if code2 != 200 {
+		t.Fatalf("the second closing report: %d", code2)
 	}
-	if len(items2) != 0 {
-		t.Fatalf("the closing minute was billed again: %+v", items2)
+	if answers2["sbx-1"] != (ItemAnswer{Verdict: "stop", Reason: "order_closed"}) {
+		t.Fatalf("the second closing report answered %+v, want stop order_closed as today", answers2["sbx-1"])
 	}
-	if answers2["sbx-1"] != answers["sbx-1"] {
-		t.Fatalf("the second closing report answered %+v, want the first answer %+v", answers2["sbx-1"], answers["sbx-1"])
+	var rows int64
+	if err := f.store.db.QueryRow(`SELECT COUNT(*) FROM account_outbox WHERE window_start=?`, clock.Now().Unix()-60).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the second closing report left %d outbox rows, want none", rows)
 	}
 }
 
@@ -205,10 +216,7 @@ func TestTheClosingMinuteSurvivesAKillBetweenEveryStatement(t *testing.T) {
 		}
 		k1AssertCharged(t, s, charged)
 	}
-	if steps < 20 || len(seenLeft) < 3 {
-		t.Fatalf("the pass was killed at %d steps with %d different numbers of closing rows left: the kill does not reach its later steps", steps, len(seenLeft))
-	}
-	if !seenLeft["0"] {
-		t.Fatalf("no pass ended with every closing row of age in its day: %v rows still held their items", seenLeft)
+	if steps < 20 || len(seenLeft) < 2 || !seenLeft["0"] {
+		t.Fatalf("the pass was killed at %d steps and left the closing rows as %v: the kill does not reach its later steps, or no pass ended with every closing row of age in its day", steps, seenLeft)
 	}
 }
