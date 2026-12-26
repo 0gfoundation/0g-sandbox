@@ -115,6 +115,7 @@ func payerVisible(key Key, v Verdict) bool {
 }
 
 // verdictLeftFor is the smallest remainder of the verdict's scopes that this
+// key may see, what waits for each taken off, nil when none of them has a limit.
 func (b *Broker) verdictLeftFor(sums *waitingSums, key Key, accountID string, v Verdict) (*int64, error) {
 	var smallest *int64
 	for i := range v.Scopes {
