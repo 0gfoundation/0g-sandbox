@@ -3004,7 +3004,9 @@ func (s *SQLiteStore) storeKeyState(ctx context.Context, q sqlExecer, k KeyState
 }
 
 // takeKeyTx stores what this request's own lookup said about the key that pays, by the rule that no older answer
-// replaces a newer one, and refuses when the key may not be used by what is stored then.
+// replaces a newer one, and refuses when the key may not be used by what is stored then. When the feed has been
+// followed past the answer, an event in between may have been about this key and named nobody, because the order was
+// not there yet: the key stays marked, and the next pass reads it again.
 func (s *SQLiteStore) takeKeyTx(ctx context.Context, tx *sql.Tx, k KeyState, now int64) error {
 	if k.KeyID == "" {
 		return nil
@@ -3022,7 +3024,10 @@ func (s *SQLiteStore) takeKeyTx(ctx context.Context, tx *sql.Tx, k KeyState, now
 	if stored.unusableAt(now) {
 		return ErrKeyUnusable
 	}
-	return nil
+	s.queries.Add(1)
+	_, err := tx.ExecContext(ctx, `UPDATE key_states SET marked_at=max(marked_at, ?) WHERE key_id=? AND
+		cursor < (SELECT CAST(cursor AS INTEGER) FROM feed_state WHERE id=1)`, now, k.KeyID)
+	return err
 }
 
 func (s *SQLiteStore) StoredKeyState(ctx context.Context, keyID string) (KeyState, bool, error) {
