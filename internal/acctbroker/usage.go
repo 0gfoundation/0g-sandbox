@@ -346,16 +346,21 @@ func (b *Broker) tripleAnswer(sums *waitingSums, snap *snapshot, order *Order, n
 	if !st.serve {
 		return ItemAnswer{Verdict: "stop", Reason: st.reason}
 	}
-	for i := range st.scopes {
-		sc := st.scopes[i]
-		if sc.LeftMicros == nil {
-			continue
-		}
-		if b.scopeLeftAfterWaiting(sums, sc, st.payerID, order.AccountID) == 0 {
-			return ItemAnswer{Verdict: "stop", Reason: scopeStopReason(sc.Kind)}
-		}
+	if reason, used := b.usedUpByWaiting(sums, st.scopes, st.payerID, order.AccountID); used {
+		return ItemAnswer{Verdict: "stop", Reason: reason}
 	}
 	return ItemAnswer{Verdict: "continue"}
+}
+
+// usedUpByWaiting says whether the charges that wait come to all that one of the scopes had left, and what a stop for
+// it is called.
+func (b *Broker) usedUpByWaiting(sums *waitingSums, scopes []Scope, payerID, accountID string) (reason string, used bool) {
+	for i := range scopes {
+		if scopes[i].LeftMicros != nil && b.scopeLeftAfterWaiting(sums, scopes[i], payerID, accountID) == 0 {
+			return scopeStopReason(scopes[i].Kind), true
+		}
+	}
+	return "", false
 }
 
 type waitKey struct{ kind, id string }

@@ -19,16 +19,15 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
 		}
-		sums := &waitingSums{ctx: r.Context()}
-		left, err := b.verdictLeftFor(sums, uc.key, uc.key.AccountID, verdict)
+		serve, reason, left, err := b.verdictSeenBy(r.Context(), uc.key, verdict)
 		if err != nil {
 			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(writeJSON(http.StatusOK, map[string]any{
-			"serve":       verdict.Serve,
-			"reason":      verdict.Reason,
+			"serve":       serve,
+			"reason":      reason,
 			"left_micros": left,
 		}))
 		return
@@ -64,8 +63,7 @@ func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]
 		}
 		running += appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
 	}
-	sums := &waitingSums{ctx: ctx}
-	left, err := b.verdictLeftFor(sums, key, key.AccountID, verdict)
+	serve, reason, left, err := b.verdictSeenBy(ctx, key, verdict)
 	if err != nil {
 		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 	}
@@ -96,8 +94,8 @@ func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]
 		"sponsored":             sponsorOf(key.AccountID, verdict) != "",
 		"resets_at":             verdict.ResetsAt,
 		"key_expires_at":        key.ExpiresAt,
-		"serve":                 verdict.Serve,
-		"reason":                verdict.Reason,
+		"serve":                 serve,
+		"reason":                reason,
 		"left_micros":           left,
 		"open_orders":           len(orders),
 		"running_hourly_micros": running,
@@ -112,6 +110,17 @@ func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]
 // nobody else.
 func payerVisible(key Key, v Verdict) bool {
 	return key.Role == "owner" && (v.PayerID == "" || v.PayerID == key.AccountID)
+}
+
+// verdictSeenBy is the verdict on the key's own account as a report would hear it now: what waits is taken off, and
+// once that uses up a scope nothing is served, also when the key may not see what that scope had left.
+func (b *Broker) verdictSeenBy(ctx context.Context, key Key, v Verdict) (serve bool, reason string, left *int64, err error) {
+	sums := &waitingSums{ctx: ctx}
+	if left, err = b.verdictLeftFor(sums, key, key.AccountID, v); err != nil || !v.Serve {
+		return v.Serve, v.Reason, left, err
+	}
+	reason, used := b.usedUpByWaiting(sums, v.Scopes, v.PayerID, key.AccountID)
+	return !used, reason, left, sums.err
 }
 
 // verdictLeftFor is the smallest remainder of the verdict's scopes that this
