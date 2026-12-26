@@ -59,7 +59,8 @@ func TestGatewayDoesNotFollowRedirects(t *testing.T) {
 	}))
 	defer redirector.Close()
 	key, _ := crypto.GenerateKey()
-	l := &Listing{AppID: "prov-1", URL: redirector.URL}
+	l := &Listing{AppID: "prov-1",
+		URL: redirector.URL}
 	gw := NewGateway(key, "broker-1", false)
 	status, _, err := gw.Forward(context.Background(), l, http.MethodGet, "/api/sandbox", nil, nil)
 	if err != nil {
@@ -76,7 +77,8 @@ func TestPinnedGatewayRefusesHTTPTarget(t *testing.T) {
 	key, _ := crypto.GenerateKey()
 	gw := NewGateway(key, "broker-1", true)
 	gw.SetPinSource(func(ctx context.Context, appID string) ([]string, error) { return []string{"00"}, nil })
-	l := &Listing{AppID: "prov-1", URL: srv.URL}
+	l := &Listing{AppID: "prov-1",
+		URL: srv.URL}
 	if _, _, err := gw.Forward(context.Background(), l, http.MethodGet, "/api/sandbox", nil, nil); err == nil {
 		t.Fatal("http target accepted by pinned gateway")
 	}
@@ -89,12 +91,14 @@ func TestPinnedGatewayRefusesPrivateTarget(t *testing.T) {
 	goodPin := pinOf(t, tlsSrv.Certificate())
 	gw := NewGateway(key, "broker-1", true)
 	gw.SetPinSource(func(ctx context.Context, appID string) ([]string, error) { return []string{goodPin}, nil })
-	literal := &Listing{AppID: "prov-1", URL: tlsSrv.URL}
+	literal := &Listing{AppID: "prov-1",
+		URL: tlsSrv.URL}
 	_, _, err := gw.Forward(context.Background(), literal, http.MethodGet, "/api/sandbox", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "public host") {
 		t.Fatalf("ip-literal target: err = %v", err)
 	}
-	local := &Listing{AppID: "prov-1", URL: strings.Replace(tlsSrv.URL, "127.0.0.1", "localhost", 1)}
+	local := &Listing{AppID: "prov-1",
+		URL: strings.Replace(tlsSrv.URL, "127.0.0.1", "localhost", 1)}
 	_, _, err = gw.Forward(context.Background(), local, http.MethodGet, "/api/sandbox", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "private address") {
 		t.Fatalf("loopback-resolving target: err = %v", err)

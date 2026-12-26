@@ -321,18 +321,34 @@ func listingsWorld(t *testing.T) string {
 	rated := appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
 	cheaper := appauth.Rate{CPUKSecMicros: 500, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}
 	seed := func(appID string, state acctbroker.ListingState, rate appauth.Rate, note string, sealedOnly bool) {
-		l := &acctbroker.Listing{AppID: appID, URL: "https://" + appID, Registry: "0x1234567890123456789012345678901234567890",
-			ChainID: 16602, Nonce: strings.Repeat("0", 32), ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			State: state, Admission: acctbroker.AdmissionAdmitted, Suspended: state == acctbroker.ListingSuspended,
-			Rate: rate, SealedOnly: sealedOnly, RefreshNote: note,
-			CreatedAt: now, UpdatedAt: now}
+		l := &acctbroker.Listing{AppID: appID,
+			URL:         "https://" + appID,
+			State:       state,
+			Admission:   acctbroker.AdmissionAdmitted,
+			Suspended:   state == acctbroker.ListingSuspended,
+			Rate:        rate,
+			SealedOnly:  sealedOnly,
+			RefreshNote: note,
+			CreatedAt:   now,
+			UpdatedAt:   now}
 		if err := store.UpsertListing(context.Background(), l); err != nil {
 			t.Fatal(err)
 		}
-		if note != "" {
-			if err := store.SetListingRefreshNote(context.Background(), appID, note); err != nil {
-				t.Fatal(err)
-			}
+		row, err := store.GetListing(context.Background(), appID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := acctbroker.CheckWrite{
+			URL: row.URL, Owner: row.Owner, Payout: row.Payout, Region: row.Region,
+			Rate: row.Rate, SealedOnly: row.SealedOnly, BrokerAppID: row.BrokerAppID,
+			Code: row.Code, CodeNote: row.CodeNote, CodeApproved: row.CodeApproved,
+			RunningCode: row.RunningCode, CodeReadAt: row.CodeReadAt,
+			Note: note, CheckedAt: row.CheckedAt, State: row.State, Suspended: row.Suspended,
+			Admission: row.Admission,
+		}
+		stored, err := store.WriteCheck(context.Background(), appID, row.Version, w)
+		if err != nil || !stored {
+			t.Fatalf("the note of %s did not take: %v %v", appID, stored, err)
 		}
 	}
 	seed("prov-1", acctbroker.ListingListed, rated, "", false)
@@ -350,7 +366,7 @@ func listingsWorld(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	broker := acctbroker.NewBroker(store, "broker-1", 16602, "0x1234567890123456789012345678901234567890", nil, nil, nil, nil, time.Now)
+	broker := acctbroker.NewBroker(store, "broker-1", nil, nil, nil, nil, time.Now)
 	srv := httptest.NewServer(broker.Handler())
 	t.Cleanup(srv.Close)
 	return srv.URL

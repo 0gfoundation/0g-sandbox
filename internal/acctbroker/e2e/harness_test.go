@@ -725,7 +725,7 @@ func (e *env) startBroker() {
 	}
 	providerResolver = &longLeaseResolver{Resolver: providerResolver}
 	info := &acctbroker.HTTPInfoClient{Client: &http.Client{Timeout: 10 * time.Second}}
-	broker := acctbroker.NewBroker(store, brokerApp, 16602, "0x1234567890123456789012345678901234567890",
+	broker := acctbroker.NewBroker(store, brokerApp,
 		providerResolver, stubOwnerReader{owner: e.private.ownerAddr}, info, &keySwitch{Client: accounts, suspended: &e.suspendedKeys}, e.clock.Now)
 	broker.SetKeys(e.brokerKey, crypto.PubkeyToAddress(e.brokerKey.PublicKey))
 	broker.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))

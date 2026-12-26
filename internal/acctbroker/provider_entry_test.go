@@ -2,7 +2,6 @@ package acctbroker
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -151,15 +150,11 @@ func TestTheStepToAdmissionHappensWhollyOrNotAtAll(t *testing.T) {
 		return s
 	}
 	s := open()
-	if err := s.Migrate(); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range entryListingColumns {
-		if name, ok := strings.CutPrefix(m, "ALTER TABLE listings ADD COLUMN "); ok {
-			dropColumn(t, s.db, "listings", strings.Fields(name)[0])
+	for _, m := range oldMigrations {
+		if _, err := s.db.Exec(m); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			t.Fatal(err)
 		}
 	}
-	dropColumn(t, s.db, "provider_snapshots", "image_hash")
 	if _, err := s.db.Exec(`INSERT INTO listings (app_id,url,registry,chain_id,owner,nonce,expires_at,state,created_at,updated_at)
 		VALUES ('old','https://old.example','0x',1,'0x1','n',1,'listed',1,1)`); err != nil {
 		t.Fatal(err)
@@ -185,15 +180,5 @@ func TestTheStepToAdmissionHappensWhollyOrNotAtAll(t *testing.T) {
 	l, err := s.GetListing(context.Background(), "old")
 	if err != nil || l.State != ListingPending || !l.neverAdmitted() {
 		t.Fatalf("a listing from before the admission: %+v, %v", l, err)
-	}
-}
-
-func dropColumn(t *testing.T, db *sql.DB, table, column string) {
-	t.Helper()
-	if _, err := db.Exec(`DROP INDEX IF EXISTS listings_never_admitted`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`ALTER TABLE ` + table + ` DROP COLUMN ` + column); err != nil {
-		t.Fatal(err)
 	}
 }

@@ -235,9 +235,11 @@ func TestEqualPricesComeInRandomOrder(t *testing.T) {
 		if price == 0 {
 			price = 100
 		}
-		l := &Listing{AppID: id, URL: "https://" + id + ".example", Registry: f.br.Registry, ChainID: f.br.ChainID,
+		l := &Listing{AppID: id,
+			URL:   "https://" + id + ".example",
 			Owner: "0x1111111111111111111111111111111111111111",
-			Rate:  appauth.Rate{CPUKSecMicros: price, MemGBKSecMicros: price, DiskGBKMinMicros: price}, State: ListingListed}
+			Rate:  appauth.Rate{CPUKSecMicros: price, MemGBKSecMicros: price, DiskGBKMinMicros: price},
+			State: ListingListed}
 		if err := f.store.UpsertListing(ctx, l); err != nil {
 			t.Fatal(err)
 		}

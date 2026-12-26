@@ -314,7 +314,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	}
 
 	broker := acctbroker.NewBroker(
-		store, appID, chainID, registry,
+		store, appID,
 		resolver, owners,
 		&acctbroker.HTTPInfoClient{Pinned: !mockTee},
 		accounts,

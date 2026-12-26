@@ -91,10 +91,16 @@ func runPriceCheck(t *testing.T, c priced) *stopAlerter {
 	if c.listed {
 		state = ListingListed
 	}
-	l := &Listing{AppID: "prov-p", URL: "https://prov-p.example", Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: "0xowner", Nonce: "n1",
-		ExpiresAt: now.Add(time.Hour).Unix(), State: state, Rate: c.oldRate, BrokerAppID: "broker-1",
-		FirstListedAt: now.Unix() - 3600, CreatedAt: now.Unix(), UpdatedAt: now.Unix(), Admission: AdmissionAdmitted}
+	l := &Listing{AppID: "prov-p",
+		URL:           "https://prov-p.example",
+		Owner:         "0xowner",
+		State:         state,
+		Rate:          c.oldRate,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now.Unix() - 3600,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix(),
+		Admission:     AdmissionAdmitted}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

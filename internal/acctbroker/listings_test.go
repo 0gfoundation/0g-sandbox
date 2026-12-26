@@ -118,11 +118,8 @@ func newListingFixture(t *testing.T, opts ...func(*Broker)) *listingFixture {
 	}
 	provApp := crypto.PubkeyToAddress(provKey.PublicKey)
 	owner := crypto.PubkeyToAddress(ownerKey.PublicKey)
-	br := &Broker{
-		Store:       store,
+	br := &Broker{Store: store,
 		AppID:       "broker-1",
-		ChainID:     16602,
-		Registry:    "0x1234567890123456789012345678901234567890",
 		Resolver:    &fakeResolver{signers: map[string]common.Address{"prov-1": provApp}, lease: 10 * time.Minute},
 		OwnerReader: &fakeRegistry{owners: map[string]common.Address{"prov-1": owner}},
 		InfoClient: &fakeInfo{infos: map[string]*ProviderInfo{
@@ -132,8 +129,7 @@ func newListingFixture(t *testing.T, opts ...func(*Broker)) *listingFixture {
 				SealedOnly:  false,
 			}}},
 		Now:           func() time.Time { return time.Unix(1800000000, 0) },
-		ownerCacheTTL: 10 * time.Minute,
-	}
+		ownerCacheTTL: 10 * time.Minute}
 	br.Approved = e2ApprovedList(t)
 	br.CodeReader = &e2Code{running: e2RunningGood()}
 	for _, opt := range opts {
@@ -156,11 +152,18 @@ func signBytesByKey(t *testing.T, key *ecdsa.PrivateKey, body []byte) string {
 
 func (f *listingFixture) join() {
 	f.t.Helper()
-	l := &Listing{AppID: "prov-1", URL: f.url, Registry: f.br.Registry, ChainID: f.br.ChainID,
-		Owner: strings.ToLower(f.owner.Hex()), Nonce: "prov-1", ExpiresAt: f.br.Now().Add(time.Hour).Unix(),
-		Rate:        appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 200, DiskGBKMinMicros: 300},
-		BrokerAppID: "broker-1", FirstListedAt: 1, CreatedAt: 1, UpdatedAt: 1,
-		RunningCode: e2RunningGood(), Code: "provider 0.6.0", CodeApproved: true, CodeReadAt: 1}
+	l := &Listing{AppID: "prov-1",
+		URL:           f.url,
+		Owner:         strings.ToLower(f.owner.Hex()),
+		Rate:          appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 200, DiskGBKMinMicros: 300},
+		BrokerAppID:   "broker-1",
+		FirstListedAt: 1,
+		CreatedAt:     1,
+		UpdatedAt:     1,
+		RunningCode:   e2RunningGood(),
+		Code:          "provider 0.6.0",
+		CodeApproved:  true,
+		CodeReadAt:    1}
 	if err := f.store.UpsertListing(context.Background(), l); err != nil {
 		f.t.Fatal(err)
 	}

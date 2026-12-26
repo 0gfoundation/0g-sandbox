@@ -92,8 +92,7 @@ func newCLIFixtureAt(t *testing.T, answer http.HandlerFunc) *cliFixture {
 		t.Fatal(err)
 	}
 	br := &acctbroker.Broker{
-		Store: store, AppID: "broker-cli", ChainID: 16602,
-		Registry:      "0x1234567890123456789012345678901234567891",
+		Store: store, AppID: "broker-cli",
 		Accounts:      &cliAccounts{key: acctbroker.Key{AccountID: "acc-cli", PrincipalID: "pr-cli", KeyID: keyAddr, Products: []string{"sandbox"}}},
 		Now:           time.Now,
 		SignerAddress: crypto.PubkeyToAddress(brokerKey.PublicKey),
@@ -102,8 +101,8 @@ func newCLIFixtureAt(t *testing.T, answer http.HandlerFunc) *cliFixture {
 	br.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))
 	br.SetGateway(acctbroker.NewGateway(brokerKey, "broker-cli", false))
 	now := time.Now().Unix()
-	listing := &acctbroker.Listing{AppID: "prov-cli", URL: provider.URL, Registry: br.Registry, ChainID: br.ChainID,
-		Owner: "0xowner", Nonce: "n", ExpiresAt: now + 3600, State: acctbroker.ListingListed,
+	listing := &acctbroker.Listing{AppID: "prov-cli", URL: provider.URL,
+		Owner: "0xowner", State: acctbroker.ListingListed,
 		BrokerAppID: "broker-cli", FirstListedAt: now, CreatedAt: now, UpdatedAt: now,
 		Rate: appauth.Rate{CPUKSecMicros: 100, MemGBKSecMicros: 100, DiskGBKMinMicros: 100}}
 	if err := store.UpsertListing(context.Background(), listing); err != nil {

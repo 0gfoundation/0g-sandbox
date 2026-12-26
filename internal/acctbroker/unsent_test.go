@@ -30,7 +30,8 @@ func TestEveryFailureBeforeARequestLeavesTheBrokerIsUnsent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGateway(mustECDSA(t), "broker-1", true)
 			g.pinSource = tc.pins
-			_, _, err := g.Forward(context.Background(), &Listing{AppID: "prov-1", URL: tc.url}, tc.method, "/api/sandbox", []byte("{}"), []byte("{}"))
+			_, _, err := g.Forward(context.Background(), &Listing{AppID: "prov-1",
+				URL: tc.url}, tc.method, "/api/sandbox", []byte("{}"), []byte("{}"))
 			if !errors.Is(err, ErrRequestUnsent) || errors.Is(err, ErrRequestUnanswered) {
 				t.Fatalf("nothing left the broker, the error must say so: %v", err)
 			}
@@ -58,7 +59,8 @@ func TestARequestCutOffWhileItIsWrittenIsNotCalledUnsent(t *testing.T) {
 	defer theirs.Close()
 	stuck := &stuckConn{Conn: ours, closed: make(chan struct{})}
 	g.client.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return stuck, nil }}
-	_, _, err := g.Forward(context.Background(), &Listing{AppID: "prov-1", URL: "http://p.example"}, "GET", "/api/info", make([]byte, 64<<10), []byte("{}"))
+	_, _, err := g.Forward(context.Background(), &Listing{AppID: "prov-1",
+		URL: "http://p.example"}, "GET", "/api/info", make([]byte, 64<<10), []byte("{}"))
 	if !errors.Is(err, ErrRequestUnanswered) {
 		t.Fatalf("part of the request may be with the provider, the error must not call it unsent: %v", err)
 	}
@@ -140,7 +142,8 @@ func (r *countingResolver) Resolve(context.Context, string) (common.Address, []s
 func TestCallersThatArriveTogetherStartOneLookup(t *testing.T) {
 	for round := 0; round < 200; round++ {
 		r := &countingResolver{gate: make(chan struct{})}
-		b := &Broker{Resolver: r, Now: time.Now}
+		b := &Broker{Resolver: r,
+			Now: time.Now}
 		start := make(chan struct{})
 		var ready, done sync.WaitGroup
 		for i := 0; i < 16; i++ {

@@ -36,19 +36,22 @@ func newUsageFixture(t *testing.T) *usageFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	br := &Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602, Registry: "0x1234567890123456789012345678901234567890",
+	br := &Broker{Store: store,
+		AppID:      "broker-1",
 		Resolver:   resolver,
 		MaxItemAge: 3600,
-		Now:        func() time.Time { return time.Unix(1800000000, 0) },
-	}
+		Now:        func() time.Time { return time.Unix(1800000000, 0) }}
 	now := br.Now().Unix()
 	ownerKey, _ := crypto.GenerateKey()
-	l := &Listing{AppID: "prov-1", URL: "https://prov-1.example", Registry: br.Registry, ChainID: br.ChainID,
-		Owner: strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()), Nonce: "n1", ExpiresAt: now + 3600,
-		State: ListingListed, BrokerAppID: "broker-1", FirstListedAt: now - 3600, CreatedAt: now, UpdatedAt: now,
-		Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000},
-	}
+	l := &Listing{AppID: "prov-1",
+		URL:           "https://prov-1.example",
+		Owner:         strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()),
+		State:         ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 3600,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 2000, DiskGBKMinMicros: 3000}}
 	if err := store.UpsertListing(context.Background(), l); err != nil {
 		t.Fatal(err)
 	}

@@ -224,7 +224,7 @@ func newWorld(t *testing.T) *world {
 	info := stubInfo(func(ctx context.Context, url string, pins []string) (*acctbroker.ProviderInfo, error) {
 		return &acctbroker.ProviderInfo{BrokerAppID: "broker-1", Rate: rate}, nil
 	})
-	br := acctbroker.NewBroker(store, "broker-1", 16602, "0x1234567890123456789012345678901234567890",
+	br := acctbroker.NewBroker(store, "broker-1",
 		resolver, owners, info, accounts, func() time.Time { return w.now })
 	br.SetKeys(brokerKey, crypto.PubkeyToAddress(brokerKey.PublicKey))
 	br.SetNonces(acctbroker.NewAppNonceStore(store), acctbroker.NewUserNonceStore(store))

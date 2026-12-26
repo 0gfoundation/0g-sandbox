@@ -47,17 +47,22 @@ func newOutboxFixture(t *testing.T, failReports int) (*acctbroker.SQLiteStore, *
 	if err != nil {
 		t.Fatal(err)
 	}
-	br := &acctbroker.Broker{
-		Store: store, AppID: "broker-1", ChainID: 16602, Registry: "0x1234567890123456789012345678901234567890",
-		Accounts: client, Resolver: resolver,
-		Now: func() time.Time { return time.Unix(1800000000, 0) },
-	}
+	br := &acctbroker.Broker{Store: store,
+		AppID:    "broker-1",
+		Accounts: client,
+		Resolver: resolver,
+		Now:      func() time.Time { return time.Unix(1800000000, 0) }}
 	now := br.Now().Unix()
 	ownerKey, _ := crypto.GenerateKey()
-	if err := store.UpsertListing(context.Background(), &acctbroker.Listing{AppID: "prov-1", URL: "https://p.example",
-		Registry: br.Registry, ChainID: br.ChainID, Owner: strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()),
-		Nonce: "n", ExpiresAt: now + 3600, State: acctbroker.ListingListed, BrokerAppID: "broker-1", FirstListedAt: now - 3600,
-		CreatedAt: now, UpdatedAt: now, Rate: appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}); err != nil {
+	if err := store.UpsertListing(context.Background(), &acctbroker.Listing{AppID: "prov-1",
+		URL:           "https://p.example",
+		Owner:         strings.ToLower(crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()),
+		State:         acctbroker.ListingListed,
+		BrokerAppID:   "broker-1",
+		FirstListedAt: now - 3600,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Rate:          appauth.Rate{CPUKSecMicros: 1000, MemGBKSecMicros: 1000, DiskGBKMinMicros: 1000}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, sbx := range []string{"sbx-1", "sbx-2"} {
