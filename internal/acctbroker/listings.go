@@ -14,6 +14,7 @@ import (
 
 func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, error) {
 	now := b.Now()
+	book := b.identityBook()
 	b.resolverMu.Lock()
 	if b.resolverCache == nil {
 		b.resolverCache = map[string]resolvedApp{}
@@ -24,12 +25,19 @@ func (b *Broker) resolveApp(ctx context.Context, appID string) (*resolvedApp, er
 	cached, cachedOK := b.resolverCache[appID]
 	call, running := b.resolverCalls[appID]
 	if cachedOK && cached.expiresAt.After(now) {
-		if cached.expiresAt.Sub(now) < resolveBackgroundSlack && !running {
+		if cached.expiresAt.Sub(now) < resolveBackgroundSlack && !running && !book.coolingDown(appID, now) {
 			b.startResolveLookupLocked(appID)
 		}
 		rc := cached
 		b.resolverMu.Unlock()
 		return &rc, nil
+	}
+	if book.coolingDown(appID, now) {
+		b.resolverMu.Unlock()
+		if err := book.lastFailedErr(appID); err != nil {
+			return nil, fmt.Errorf("%w: %w", errLookupResting, err)
+		}
+		return nil, fmt.Errorf("%w: %s", errLookupResting, appID)
 	}
 	if !running {
 		call = b.startResolveLookupLocked(appID)
@@ -80,8 +88,11 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 		if err == nil {
 			b.resolverCache[appID] = entry
 			due = b.takeIdentity(appID, entry, b.Now())
-		} else if notVerifiedWord(err) {
-			delete(b.resolverCache, appID)
+		} else {
+			if notVerifiedWord(err) {
+				delete(b.resolverCache, appID)
+			}
+			b.identityBook().markFailed(appID, err, b.Now())
 		}
 		delete(b.resolverCalls, appID)
 		call.err = err
@@ -91,8 +102,6 @@ func (b *Broker) startResolveLookupLocked(appID string) *resolveCall {
 		if err != nil {
 			if notVerifiedWord(err) && !withdrawn {
 				b.forgetAppIdentity(appID)
-			} else if !notVerifiedWord(err) {
-				b.identityBook().markFailed(appID, err, b.Now())
 			}
 		} else {
 			b.endServe(appID, b.Now())

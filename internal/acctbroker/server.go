@@ -246,6 +246,7 @@ type resolveCall struct {
 
 var (
 	errLookupTimedOut = errors.New("acctbroker: the app identity lookup did not answer in time")
+	errLookupResting  = errors.New("acctbroker: the app identity rests after a lookup that failed")
 
 	resolveWaitLimit       = 10 * time.Second
 	resolveLookupLimit     = 125 * time.Second

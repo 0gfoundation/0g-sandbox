@@ -38,6 +38,12 @@ type discoveredIdentity struct {
 	chapter  uint64
 }
 
+type instanceWord struct {
+	registeredAt uint64
+	owner        common.Address
+	err          error
+}
+
 // attestorIdentity is the configured attestor app's identity as discovered
 // through the local tapp. Every use rechecks the live registration instance.
 //
@@ -64,6 +70,11 @@ type attestorIdentity struct {
 	remembered *rememberedIdentity
 	lastFailed time.Time
 	lastErr    error
+
+	instanceReads        singleflight.Group
+	instanceSecond       int64
+	instanceRegisteredAt uint64
+	instanceOwner        common.Address
 
 	knownSince    time.Time
 	knownLineDone bool
@@ -208,7 +219,7 @@ func (s *attestorIdentity) pinned(ctx context.Context, instance string) (string,
 // matches it and the authorized instance (pinned). A cached discovery is reused
 // while more than minLease of its lease remains.
 func (s *attestorIdentity) Current(ctx context.Context, minLease time.Duration) (*tee.AppIdentity, error) {
-	return s.verifiedCurrent(ctx, minLease, false)
+	return s.verifiedCurrent(ctx, minLease, true)
 }
 
 func (s *attestorIdentity) verifiedCurrent(ctx context.Context, minLease time.Duration, cooldownGated bool) (*tee.AppIdentity, error) {
@@ -233,7 +244,7 @@ func (s *attestorIdentity) verifiedCurrent(ctx context.Context, minLease time.Du
 }
 
 func (s *attestorIdentity) verifyInstance(ctx context.Context, identity *tee.AppIdentity) error {
-	current, owner, err := s.chain.GetAppInstance(ctx, s.appID)
+	current, owner, err := s.liveInstance(ctx)
 	if err != nil {
 		return err
 	}
@@ -342,7 +353,7 @@ type registryWord struct {
 
 func (s *attestorIdentity) askRegistry(ctx context.Context) registryWord {
 	var w registryWord
-	if w.registeredAt, w.owner, w.err = s.chain.GetAppInstance(ctx, s.appID); w.err != nil || w.registeredAt == 0 {
+	if w.registeredAt, w.owner, w.err = s.liveInstance(ctx); w.err != nil || w.registeredAt == 0 {
 		return w
 	}
 	if w.pinned = s.authorized; w.pinned == "" {
@@ -464,6 +475,43 @@ func (s *attestorIdentity) discover(ctx context.Context, minLease time.Duration,
 		return found.identity, found.chapter, nil
 	case <-ctx.Done():
 		return nil, 0, ctx.Err()
+	}
+}
+
+func (s *attestorIdentity) liveInstance(ctx context.Context) (uint64, common.Address, error) {
+	second := s.clock().Unix()
+	s.mu.Lock()
+	if s.instanceSecond == second {
+		registeredAt, owner := s.instanceRegisteredAt, s.instanceOwner
+		s.mu.Unlock()
+		return registeredAt, owner, nil
+	}
+	s.mu.Unlock()
+	flight := s.instanceReads.DoChan("instance", func() (any, error) {
+		s.mu.Lock()
+		second := s.clock().Unix()
+		if s.instanceSecond == second {
+			registeredAt, owner := s.instanceRegisteredAt, s.instanceOwner
+			s.mu.Unlock()
+			return instanceWord{registeredAt: registeredAt, owner: owner}, nil
+		}
+		s.mu.Unlock()
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attestorLookupTimeout)
+		defer cancel()
+		registeredAt, owner, err := s.chain.GetAppInstance(readCtx, s.appID)
+		if err == nil {
+			s.mu.Lock()
+			s.instanceRegisteredAt, s.instanceOwner, s.instanceSecond = registeredAt, owner, s.clock().Unix()
+			s.mu.Unlock()
+		}
+		return instanceWord{registeredAt: registeredAt, owner: owner, err: err}, nil
+	})
+	select {
+	case result := <-flight:
+		word := result.Val.(instanceWord)
+		return word.registeredAt, word.owner, word.err
+	case <-ctx.Done():
+		return 0, common.Address{}, ctx.Err()
 	}
 }
 

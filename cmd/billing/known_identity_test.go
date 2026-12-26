@@ -244,7 +244,7 @@ func TestKnownNotFoundEndsAtOnceAndAnOutageRightAfterFindsNothing(t *testing.T) 
 
 func TestKnownRefusesAndForgetsWhenTheRegistryNamesAnotherInstance(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownIdentityFixture(t, signer)
+	identity, chain, lookup, clock := knownIdentityFixture(t, signer)
 	identity.knownMaxAge = 24 * time.Hour
 	identity.knownWaitLimit = 40 * time.Millisecond
 	identity.knownRetryLimit = 10 * time.Millisecond
@@ -253,6 +253,7 @@ func TestKnownRefusesAndForgetsWhenTheRegistryNamesAnotherInstance(t *testing.T)
 	}
 	lookup.setErr(errors.New("tapp away"))
 	chain.epoch = 200
+	clock.Move(2 * time.Second)
 	expireCachedLease(t)
 	if known, err := identity.Known(context.Background()); err == nil || known != nil || !errors.Is(err, tee.ErrNotVerified) {
 		t.Fatalf("another registration instance must be refused: %v, %v", known, err)
@@ -409,15 +410,28 @@ func TestKnownSharesOneLookupAndSpacesTheNext(t *testing.T) {
 	if _, err := identity.Current(context.Background(), 0); err == nil {
 		t.Fatal("the lookup is still failing")
 	}
-	if newCalls, _ := lookup.counts(); newCalls != calls+1 {
-		t.Fatalf("Current began %d lookups inside the cooldown, want 1", newCalls-calls)
+	if newCalls, _ := lookup.counts(); newCalls != calls {
+		t.Fatalf("Current began %d lookups inside the cooldown, want 0", newCalls-calls)
 	}
 	clock.Move(10 * time.Second)
 	if _, err := identity.Known(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if newCalls, _ := lookup.counts(); newCalls != calls+1 {
+		t.Fatalf("Known began %d lookups after the cooldown, want 1", newCalls-calls)
+	}
+	if _, err := identity.Current(context.Background(), 0); err == nil {
+		t.Fatal("the lookup is still failing")
+	}
+	if newCalls, _ := lookup.counts(); newCalls != calls+1 {
+		t.Fatalf("Current began %d lookups inside the cooldown, want 0", newCalls-calls-1)
+	}
+	clock.Move(10 * time.Second)
+	if _, err := identity.Current(context.Background(), 0); err == nil {
+		t.Fatal("the lookup is still failing")
+	}
 	if newCalls, _ := lookup.counts(); newCalls != calls+2 {
-		t.Fatalf("Known began %d lookups after the cooldown, want 1", newCalls-calls-1)
+		t.Fatalf("Current began %d lookups after the cooldown, want 1", newCalls-calls-1)
 	}
 }
 

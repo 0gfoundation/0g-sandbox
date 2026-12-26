@@ -212,9 +212,9 @@ var b8ForbiddenValues = []string{"b8-api-key-value", "b8-boot-ticket-value", "b8
 
 var ar1OtherImage = "sha256:" + strings.Repeat("cd", 32)
 
-func (s q1HangupStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error {
+func (s q1HangupStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte, keyState KeyState) error {
 	s.before()
-	return s.Store.PlaceOrder(ctx, o, heldUntil, now, forwardBody, payload)
+	return s.Store.PlaceOrder(ctx, o, heldUntil, now, forwardBody, payload, keyState)
 }
 
 func b8Create(t *testing.T, f *userFixture, body map[string]any) (int, map[string]any, string) {

@@ -92,6 +92,9 @@ func (b *Broker) inspect(ctx context.Context, l Listing, url string) finding {
 		return f
 	}
 	id, err := b.resolveApp(ctx, l.AppID)
+	if errors.Is(err, errLookupResting) {
+		id, err = b.resolveAnew(l.AppID)
+	}
 	switch {
 	case errors.Is(err, ErrAppNotVerified):
 		return stop(noteUnverified, true)

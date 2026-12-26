@@ -69,6 +69,8 @@ func TestScanPin_AnotherScanIsFailedLookup(t *testing.T) {
 	alerter := &countingAlerter{}
 	wrapped := scanCheckedResolve(testScanPin, resolve, core, alerter, 50*time.Millisecond)
 	identity := newAppIdentity("broker", 16602, "0x3333333333333333333333333333333333333333", "broker", "", rdb, chain, wrapped)
+	clock := newMoveClock()
+	identity.now = clock.Now
 	resolver := newAppAuthResolver(identity)
 	for i := 0; i < 3; i++ {
 		if _, _, _, err := resolver.Resolve(ctx, "broker"); err == nil || !strings.Contains(err.Error(), "another scan") {
@@ -88,6 +90,7 @@ func TestScanPin_AnotherScanIsFailedLookup(t *testing.T) {
 		t.Errorf("the mismatch log is rate limited, saw %d entries", n)
 	}
 	time.Sleep(60 * time.Millisecond)
+	clock.Move(6 * time.Second)
 	if _, _, _, err := resolver.Resolve(ctx, "broker"); err == nil {
 		t.Fatal("wrong scan after the rate window must still be a failed lookup")
 	}

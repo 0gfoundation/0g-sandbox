@@ -127,12 +127,13 @@ func TestKnownRefusesALiveInstanceThatIsOnlyThePinnedOne(t *testing.T) {
 
 func TestKnownHearsTheRegistryBesideTheHungLookup(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownGapFixture(t, signer)
+	identity, chain, lookup, clock := knownGapFixture(t, signer)
 	if _, err := identity.Current(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 
 	chain.epoch = 200
+	clock.Move(2 * time.Second)
 	hang := make(chan struct{})
 	lookup.setBlock(hang)
 	t.Cleanup(func() { close(hang) })
@@ -169,12 +170,13 @@ func TestKnownWaitsForALongLookupWithoutARememberedIdentity(t *testing.T) {
 
 func TestWithdrawnIdentityDoesNotComeBackThroughAnOlderUse(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownGapFixture(t, signer)
+	identity, chain, lookup, clock := knownGapFixture(t, signer)
 	if _, err := identity.Current(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 
 	chain.block = make(chan struct{})
+	clock.Move(2 * time.Second)
 	useDone := make(chan error, 1)
 	go func() {
 		_, err := identity.Current(context.Background(), 0)

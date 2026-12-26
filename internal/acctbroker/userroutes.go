@@ -303,6 +303,7 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		return writeJSON(http.StatusForbidden, refusal), http.StatusForbidden
 	}
 	now := b.Now().Unix()
+	keyState := b.stateOf(uc.key, uc.asked)
 	snaps, err := b.Store.AllProviderSnapshots(ctx)
 	if err != nil {
 		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
@@ -366,11 +367,14 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
 			}
-			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload)
+			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload, keyState)
 		}()
 		if errors.Is(err, ErrNoGrant) {
 			gone := noGrant("create")
 			return userErrorBody(gone.status, gone.code, gone.extra), gone.status
+		}
+		if errors.Is(err, ErrKeyUnusable) {
+			return userErrorBody(http.StatusForbidden, "key_unusable", nil), http.StatusForbidden
 		}
 		if err != nil {
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
