@@ -432,9 +432,10 @@ func TestADatabaseOfTheReleaseBeforeHeldChargesGetsTheNewIndex(t *testing.T) {
 		}
 		shape = version
 	}
-	var old int
-	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='account_outbox_waiting_since'`).Scan(&old); err != nil || old != 0 {
-		t.Fatalf("the index of the release before is still kept up (%d, %v)", old, err)
+	var since int64
+	if err := store.db.QueryRow(`SELECT COALESCE(MIN(created_at), 0) FROM account_outbox INDEXED BY account_outbox_waiting_since
+		WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''`).Scan(&since); err != nil || since != 77 {
+		t.Fatalf("the release before asks what waits longest and hears %d (%v), want 77: it cannot be started on this database again", since, err)
 	}
 	var made string
 	if err := store.db.QueryRow(`SELECT sql FROM sqlite_master WHERE name='account_outbox_waiting_first'`).Scan(&made); err != nil || !strings.Contains(made, "item_held=0") {

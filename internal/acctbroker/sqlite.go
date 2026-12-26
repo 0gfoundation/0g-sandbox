@@ -924,17 +924,12 @@ var waitingSumsMade = []string{
 }
 
 // Which charge has waited longest, without those that the account service
-// holds back. The release before had them in it, under the other name.
+// holds back. The release before reads account_outbox_waiting_since, which has
+// them in it. Its database keeps that index, so that it can be started on it
+// again; the next release drops it.
 func (s *SQLiteStore) addWaitingFirstIndex() error {
-	for _, m := range []string{
-		`CREATE INDEX IF NOT EXISTS account_outbox_waiting_first ON account_outbox(created_at) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!='' AND item_held=0`,
-		`DROP INDEX IF EXISTS account_outbox_waiting_since`,
-	} {
-		if _, err := s.db.Exec(m); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS account_outbox_waiting_first ON account_outbox(created_at) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!='' AND item_held=0`)
+	return err
 }
 
 func (s *SQLiteStore) addWaitingSums() error {
