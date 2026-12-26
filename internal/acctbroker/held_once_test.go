@@ -516,6 +516,48 @@ func (a *capAccounts) moneyOf() int64 {
 	return a.money
 }
 
+// What the answer of a release says is stored with it: while the calls that follow come to nothing, the minutes that it
+// made due count against nobody's money, and each is charged once when the service is back.
+func TestAReleaseIsKeptWhileTheNextCallsFail(t *testing.T) {
+	const minute = 630
+	f, client, clock, _ := heldFixture(t, 10*minute, 2*minute)
+	for range 9 {
+		heldMinuteOf(t, f, clock, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1")
+	}
+	if got := waitingOfAll(t, f); got != 7*minute {
+		t.Fatalf("%d micros wait, want the seven minutes past the cap", got)
+	}
+	client.release()
+	client.mu.Lock()
+	client.cap = 1 << 40
+	client.money = 100 * minute
+	client.mu.Unlock()
+	heldDrain(t, f, clock)
+	client.mu.Lock()
+	client.away = true
+	client.mu.Unlock()
+	clock.advance(time.Minute)
+	if err := f.br.DrainOutbox(context.Background(), 1000); err == nil {
+		t.Fatal("no call failed: the minutes that the release made due were not sent")
+	}
+	if got := waitingOfAll(t, f); got != 0 {
+		t.Fatalf("%d micros count against the money while the calls fail", got)
+	}
+	if ans, _ := w2Report(t, f.br, "sbx-1", "ord-1", "acc-1", "pr-1", "key-1", clock.Now().Unix()/60*60-60, 60); ans.Verdict == "stop" {
+		t.Fatalf("stopped after the release: %s", ans.Reason)
+	}
+	client.mu.Lock()
+	client.away = false
+	client.mu.Unlock()
+	for range 3 {
+		heldDrain(t, f, clock)
+	}
+	if minutes, micros := chargedDays(t, f, clock); minutes != 10 || micros != 10*minute {
+		t.Fatalf("the days hold %d minutes and %d micros, want ten minutes once and %d", minutes, micros, 10*minute)
+	}
+	wantKeptSums(t, f.store, "a release with calls that fail behind it")
+}
+
 // A row that goes out again after a restore counts in no sum today; a release only means that it
 // is due at once.
 func TestAReleaseHurriesARestoredHeldRowButCountsItNowhere(t *testing.T) {
