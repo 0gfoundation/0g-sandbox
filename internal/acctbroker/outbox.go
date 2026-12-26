@@ -214,7 +214,7 @@ func (b *Broker) alertChargesWaiting(ctx context.Context) {
 		zap.L().Warn("could not read the waiting charges", zap.Error(err))
 		return
 	}
-	if waiting.Minutes == 0 || b.Now().Sub(time.Unix(waiting.Since, 0)) <= chargesWaitQuietly {
+	if waiting.Minutes == 0 || waiting.Since == 0 || b.Now().Sub(time.Unix(waiting.Since, 0)) <= chargesWaitQuietly {
 		return
 	}
 	now := b.Now()
@@ -287,6 +287,8 @@ type reportCall struct {
 
 var chargeRetryDefault = 10 * time.Minute
 
+var heldTryAgainSoon = 30 * time.Second
+
 func (b *Broker) chargeRetrySecs() int64 {
 	if b.ChargeRetryAfter > 0 {
 		return int64(b.ChargeRetryAfter / time.Second)
@@ -358,6 +360,7 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 		entry := batch[i]
 		refusedIDs := []string{}
 		takenIDs := []string{}
+		heldIDs := []string{}
 		waiting := false
 		refused := map[string]bool{}
 		for j := range entry.Items {
@@ -380,6 +383,7 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 					zap.String("event_id", oc.EventID), zap.String("reason", oc.Reason))
 				if !tooOldFor(entry) {
 					waiting = true
+					heldIDs = append(heldIDs, it.EventID)
 					b.alertHeldOnce(entry.AccountID)
 					continue
 				}
@@ -417,7 +421,8 @@ func (b *Broker) reportWindows(ctx context.Context, batch []OutboxEntry) (call r
 		switch {
 		case waiting:
 			call.results = append(call.results, OutboxResult{Seq: entry.Seq,
-				RefusedIDs: refusedIDs, TakenIDs: takenIDs, TryAgain: asked + b.chargeRetrySecs()})
+				RefusedIDs: refusedIDs, TakenIDs: takenIDs, HeldIDs: heldIDs,
+				TryAgain: asked + b.chargeRetrySecs(), TryAgainSoon: asked + int64(heldTryAgainSoon/time.Second)})
 		case len(takenIDs) > 0:
 			call.results = append(call.results, OutboxResult{Seq: entry.Seq, Sent: true,
 				RefusedIDs: refusedIDs, TakenIDs: takenIDs})

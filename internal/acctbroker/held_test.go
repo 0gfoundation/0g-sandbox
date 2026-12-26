@@ -2,6 +2,7 @@ package acctbroker
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -16,25 +17,33 @@ type capAccounts struct {
 	mu      sync.Mutex
 	money   int64
 	cap     int64
+	payer   string
 	hours   map[int64]int64
 	charged map[string]bool
 	held    map[string]int64
-	calls   int
+	heldAcc map[string]string
+	refuse  map[string]string
+	away    bool
+	calls   [][]UsageItemReport
 }
 
 func newCapAccounts(money, limit int64) *capAccounts {
-	return &capAccounts{money: money, cap: limit, hours: map[int64]int64{}, charged: map[string]bool{}, held: map[string]int64{}}
+	return &capAccounts{money: money, cap: limit, payer: "acc-1", hours: map[int64]int64{}, charged: map[string]bool{},
+		held: map[string]int64{}, heldAcc: map[string]string{}, refuse: map[string]string{}}
 }
 
 func (a *capAccounts) verdict() Verdict {
 	money := a.money
-	return Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", PayerID: "acc-1", Serve: money > 0, Reason: map[bool]string{false: "no_funds"}[money > 0],
-		Scopes: []Scope{{Kind: "payer", ID: "acc-1", LeftMicros: &money}}}
+	return Verdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", PayerID: a.payer, Serve: money > 0, Reason: map[bool]string{false: "no_funds"}[money > 0],
+		Scopes: []Scope{{Kind: "payer", ID: a.payer, LeftMicros: &money}}}
 }
 
 func (a *capAccounts) Verdict(context.Context, string, string, string) (Verdict, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.away {
+		return Verdict{}, errors.New("away")
+	}
 	return a.verdict(), nil
 }
 
@@ -45,15 +54,21 @@ func (a *capAccounts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]V
 func (a *capAccounts) ReportUsage(_ context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.calls++
+	if a.away {
+		return nil, nil, errors.New("away")
+	}
+	a.calls = append(a.calls, items)
 	var out []ItemOutcome
 	for _, it := range items {
 		hour := it.WindowStart / 3600
-		switch _, held := a.held[it.EventID]; {
+		switch reason, refused := a.refuse[it.EventID]; {
+		case refused:
+			out = append(out, ItemOutcome{EventID: it.EventID, Outcome: "rejected", Reason: reason})
 		case a.charged[it.EventID]:
 			out = append(out, ItemOutcome{EventID: it.EventID, Outcome: "duplicate"})
-		case held || a.hours[hour]+it.AmountMicros > a.cap:
+		case a.held[it.EventID] != 0 || a.hours[hour]+it.AmountMicros > a.cap:
 			a.held[it.EventID] = it.AmountMicros
+			a.heldAcc[it.EventID] = it.AccountID
 			out = append(out, ItemOutcome{EventID: it.EventID, Outcome: "held", Reason: "account_window"})
 		default:
 			a.hours[hour] += it.AmountMicros
@@ -68,11 +83,77 @@ func (a *capAccounts) ReportUsage(_ context.Context, items []UsageItemReport) ([
 func (a *capAccounts) release() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.releaseLocked(func(string) bool { return true })
+}
+
+func (a *capAccounts) releaseAccount(account string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.releaseLocked(func(id string) bool { return a.heldAcc[id] == account })
+}
+
+func (a *capAccounts) releaseBut(keep map[string]bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.releaseLocked(func(id string) bool { return !keep[id] })
+}
+
+func (a *capAccounts) releaseLocked(should func(string) bool) {
 	for id, micros := range a.held {
+		if !should(id) {
+			continue
+		}
 		a.charged[id] = true
 		a.money -= micros
 		delete(a.held, id)
 	}
+}
+
+func (a *capAccounts) take(ids ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, id := range ids {
+		a.charged[id] = true
+		delete(a.held, id)
+	}
+}
+
+func (a *capAccounts) refuseItem(id, reason string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refuse[id] = reason
+}
+
+func (a *capAccounts) forget() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.charged = map[string]bool{}
+	a.held = map[string]int64{}
+	a.heldAcc = map[string]string{}
+	a.hours = map[int64]int64{}
+}
+
+func (a *capAccounts) stopRefusing(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.refuse, id)
+}
+
+func (a *capAccounts) lastCallWindows() []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.calls) == 0 {
+		return nil
+	}
+	seen := map[int64]bool{}
+	var out []int64
+	for _, it := range a.calls[len(a.calls)-1] {
+		if !seen[it.WindowStart] {
+			seen[it.WindowStart] = true
+			out = append(out, it.WindowStart)
+		}
+	}
+	return out
 }
 
 func heldFixture(t *testing.T, money, limit int64) (*usageFixture, *capAccounts, *clockBox, *recordingAlerter) {
@@ -172,10 +253,10 @@ func TestAChargeHeldForGoodIsWrittenOffAtItsAge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if client.calls != 1 {
-		t.Fatalf("a held charge went out %d times at once, want once and again ten minutes later", client.calls)
+	if len(client.calls) != 1 {
+		t.Fatalf("a held charge went out %d times at once, want once and again ten minutes later", len(client.calls))
 	}
-	for after, want := range map[time.Duration]int{9 * time.Minute: 0, 11 * time.Minute: 1} {
+	for after, want := range map[time.Duration]int{29 * time.Second: 0, 31 * time.Second: 1, 11 * time.Minute: 1} {
 		line, err := f.store.PendingOutboxAccounts(context.Background(), 0, clock.Now().Add(after).Unix())
 		if err != nil || len(line) != want {
 			t.Fatalf("%s later %d accounts stand in the line (%v), want %d", after, len(line), err, want)
@@ -185,8 +266,8 @@ func TestAChargeHeldForGoodIsWrittenOffAtItsAge(t *testing.T) {
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitingOfAll(t, f); client.calls != 2 || got != minute {
-		t.Fatalf("after six days: %d calls and %d micros wait, want 2 and %d", client.calls, got, minute)
+	if got := waitingOfAll(t, f); len(client.calls) != 2 || got != minute {
+		t.Fatalf("after six days: %d calls and %d micros wait, want 2 and %d", len(client.calls), got, minute)
 	}
 	clock.advance(25 * time.Hour)
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
@@ -199,12 +280,12 @@ func TestAChargeHeldForGoodIsWrittenOffAtItsAge(t *testing.T) {
 	if len(told) != 3 || told[0].details["outcome"] != "held" || told[0].details["account"] != "acc-1" {
 		t.Fatalf("the write-off was told as %+v, want each of the three items with its account and that it was held", told)
 	}
-	calls := client.calls
+	calls := len(client.calls)
 	clock.advance(time.Hour)
 	if err := f.br.DrainOutbox(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
-	if client.calls != calls {
+	if len(client.calls) != calls {
 		t.Fatal("a charge that was written off went out again")
 	}
 	if _, micros := chargedDays(t, f, clock); micros != 0 {
