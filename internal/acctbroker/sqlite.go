@@ -131,8 +131,6 @@ func (s *SQLiteStore) CleanOldRows(ctx context.Context, usageKeepDays int, now i
 	return total, nil
 }
 
-// payerForgetSecs is how long a verdict or a key state of a payer without a
-// placing or open order is kept after it was written.
 var payerForgetSecs = 3600
 
 const cleanTripleVerdictsQuery = `DELETE FROM triple_verdicts WHERE rowid IN (
@@ -152,9 +150,6 @@ const cleanKeyStatesQuery = `DELETE FROM key_states WHERE rowid IN (
 		WHERE o.key_id = ks.key_id AND o.state IN (?2, ?3))
 	LIMIT ?4)`
 
-// cleanForgottenPayers deletes what is remembered about payers whose orders
-// are all gone, in batches that keep the pass inside its budget. A failure of
-// one of the two is a line in the log and does not stop the other.
 func (s *SQLiteStore) cleanForgottenPayers(ctx context.Context, deadline time.Time, now int64, total *int64) {
 	for _, clean := range []struct {
 		name  string

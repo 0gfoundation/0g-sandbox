@@ -12,9 +12,6 @@ type firstStopOfOpenOrders interface {
 	FirstStopOfOpenOrders(ctx context.Context, stale int64) (orderID string, firstStopAt int64, ok bool)
 }
 
-// mayTellAccountUnreachable lets whoever is failing tell the operator of the
-// unreachable account service at most once an hour: the feed's alert and the
-// pass's alert of failing lookups share it, until one of them works again.
 func (b *Broker) mayTellAccountUnreachable(now time.Time) bool {
 	b.unreachableToldMu.Lock()
 	defer b.unreachableToldMu.Unlock()
@@ -25,21 +22,14 @@ func (b *Broker) mayTellAccountUnreachable(now time.Time) bool {
 	return true
 }
 
-// noteAccountReachable forgets the shared stamp of the unreachable alerts: a
-// new failure of another kind is told even within the hour of the last one.
 func (b *Broker) noteAccountReachable() {
 	b.unreachableToldMu.Lock()
 	defer b.unreachableToldMu.Unlock()
 	b.unreachableToldAt = time.Time{}
 }
 
-// stopFarFuture is what an order without any known stop gets: it names no
-// order until a verdict or a mark of it is stored.
 const stopFarFuture = 4102444800
 
-// firstStopForTheAlert names the order that will be stopped first while the
-// account service cannot be asked, from the verdicts and the marks of the keys
-// that lookups fail for, whichever stop comes earlier.
 func (b *Broker) firstStopForTheAlert(ctx context.Context) (map[string]any, bool) {
 	st, ok := b.Store.(firstStopOfOpenOrders)
 	if !ok {

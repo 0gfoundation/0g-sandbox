@@ -21,15 +21,12 @@ const (
 	refreshReReadWindow   = 5 * time.Minute
 )
 
-// vars so that a test can shorten the pass's limits and watch what runs.
 var (
 	verdictRefreshAge  = 4 * time.Minute
 	verdictCallTime    = 10 * time.Second
 	verdictCallsAtOnce = 4
 )
 
-// var so that a test can shorten it: after this long the pass tells the
-// operator that the lookups of the marked keys of open orders fail.
 var lookupFailsAlertAfter = time.Hour
 
 type tripleKey struct {
@@ -138,8 +135,6 @@ func (b *Broker) askStaleVerdicts(ctx context.Context, payers []payer, now time.
 			want = append(want, p)
 		}
 	}
-	// the missing ones first, then the oldest verdict: with more payers than
-	// a pass can ask for, a young key must not keep an old verdict waiting.
 	sort.SliceStable(want, func(i, j int) bool {
 		if (want[i].refreshedAt == 0) != (want[j].refreshedAt == 0) {
 			return want[i].refreshedAt == 0
@@ -310,9 +305,6 @@ func errTextOf(err error) string {
 	return err.Error()
 }
 
-// alertLookupsUnreachable tells the operator when the marked keys of placing
-// or open orders have not been read for an hour: their sandboxes will be
-// stopped for an unreachable account service and nobody else says so.
 func (b *Broker) alertLookupsUnreachable(ctx context.Context, payers []payer, now time.Time) {
 	oldestAt := int64(0)
 	oldestKey := ""

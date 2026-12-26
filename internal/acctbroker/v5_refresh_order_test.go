@@ -70,8 +70,6 @@ func (a *v5LookupAccounts) Feed(context.Context, string) ([]AccountEvent, string
 
 func (a *v5LookupAccounts) ReclaimCheck(context.Context, string) (bool, error) { return false, nil }
 
-// v5Payers is in the worst order the pass can get: the newest of each kind
-// first, the marked ones between the others.
 func v5Payers(wall *clockBox) []payer {
 	base := wall.Now().Unix()
 	out := []payer{}
@@ -86,10 +84,6 @@ func v5Payers(wall *clockBox) []payer {
 	return out
 }
 
-// v5Want is the order the contract wants: the marked keys first, then the
-// others, in each group the one tried or looked up longest ago first. The
-// marked ones were tried 600, 400 and 200 seconds ago, the others were read
-// 6000 down to 1000 seconds ago.
 func v5Want() []string {
 	return []string{"marked-0", "marked-2", "marked-4", "due-5", "due-4", "due-3", "due-2", "due-1", "due-0"}
 }

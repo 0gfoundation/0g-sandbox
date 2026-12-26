@@ -408,9 +408,6 @@ func waitingScopeID(kind, scopeID, payerID, accountID string) string {
 	return scopeID
 }
 
-// scopeLeftAfterWaiting is what a scope still has, one place for the refusal
-// of a create, the answer to a report and the page: what the service said,
-// less what waits for that scope, not less than 0.
 func (b *Broker) scopeLeftAfterWaiting(sums *waitingSums, sc Scope, payerID, accountID string) int64 {
 	return max(*sc.LeftMicros-b.waitingOf(sums, sc.Kind, waitingScopeID(sc.Kind, sc.ID, payerID, accountID)), 0)
 }
