@@ -12,13 +12,27 @@ type firstStopOfOpenOrders interface {
 	FirstStopOfOpenOrders(ctx context.Context, stale int64) (orderID string, firstStopAt int64, ok bool)
 }
 
-func (b *Broker) mayTellAccountUnreachable(now time.Time) bool {
+// feedMayTell gives the feed its alert once an hour, whatever a single key has been told about meanwhile.
+func (b *Broker) feedMayTell(now time.Time) bool {
 	b.unreachableToldMu.Lock()
 	defer b.unreachableToldMu.Unlock()
-	if !b.unreachableToldAt.IsZero() && now.Sub(b.unreachableToldAt) < feedFailsAlertEvery {
+	if !b.feedToldAt.IsZero() && now.Sub(b.feedToldAt) < feedFailsAlertEvery {
 		return false
 	}
-	b.unreachableToldAt = now
+	b.feedToldAt = now
+	return true
+}
+
+// lookupsMayTell gives the failing lookups theirs once an hour, and leaves the word to a feed that fails as well: that
+// one tells again before the five minutes on top of its hour are over.
+func (b *Broker) lookupsMayTell(now time.Time) bool {
+	b.unreachableToldMu.Lock()
+	defer b.unreachableToldMu.Unlock()
+	if !b.feedToldAt.IsZero() && now.Sub(b.feedToldAt) < feedFailsAlertEvery+feedFailsAlertAfter ||
+		!b.lookupsToldAt.IsZero() && now.Sub(b.lookupsToldAt) < feedFailsAlertEvery {
+		return false
+	}
+	b.lookupsToldAt = now
 	return true
 }
 

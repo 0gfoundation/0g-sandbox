@@ -160,7 +160,7 @@ func TestV2AnHourOfFailingLookupsIsTold(t *testing.T) {
 	}
 }
 
-func TestV2TheFeedAndTheLookupsAlertOnceAnHourTogether(t *testing.T) {
+func TestV2AFeedThatFailsAfterTheLookupsWereToldIsToldAsWell(t *testing.T) {
 	f := newUsageFixture(t)
 	wall := &clockBox{t: time.Unix(1800000000, 0)}
 	f.br.Now = wall.Now
@@ -207,7 +207,7 @@ func TestV2TheFeedAndTheLookupsAlertOnceAnHourTogether(t *testing.T) {
 	stop()
 	<-done
 	if secondCount != 2 {
-		t.Fatalf("the feed that fails as well: %d alerts in all, want the one an hour they share", secondCount)
+		t.Fatalf("the feed that fails as well: %d alerts in all, want one of the lookups and one of the feed", secondCount)
 	}
 	heard.mu.Lock()
 	var last map[string]any

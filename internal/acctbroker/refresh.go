@@ -305,7 +305,7 @@ func (b *Broker) alertLookupsUnreachable(ctx context.Context, payers []payer, re
 			oldestAt, oldestKey = p.markedAt, p.key
 		}
 	}
-	if oldestAt == 0 || !b.mayTellAccountUnreachable(now) {
+	if oldestAt == 0 || !b.lookupsMayTell(now) {
 		return
 	}
 	details := map[string]any{"failing_since": oldestAt, "error": b.refreshBackoff.lastError(oldestKey)}

@@ -363,7 +363,8 @@ type Broker struct {
 	reportPasses          int64
 	chargesWaitingAlerted time.Time
 	unreachableToldMu     sync.Mutex
-	unreachableToldAt     time.Time
+	feedToldAt            time.Time
+	lookupsToldAt         time.Time
 	acctLocks             turns.Turns
 	startTurns            turns.Turns
 	enterMu               sync.Mutex
