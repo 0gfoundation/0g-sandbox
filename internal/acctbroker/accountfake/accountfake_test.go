@@ -430,9 +430,10 @@ func TestARevokedOrExpiredKeyStillHasAServingVerdict(t *testing.T) {
 }
 
 func TestAnswersCarryTheHeadOfTheFeedAsTheirCursor(t *testing.T) {
-	c := NewFrom(File{Keys: map[string]KeyEntry{
+	now := int64(1_700_000_000)
+	c := NewFromAt(File{Keys: map[string]KeyEntry{
 		"0xk": {AccountID: "acc-1", PrincipalID: "pr-1", Products: []string{"sandbox"}},
-	}, Balances: map[string]int64{"acc-1": 100000}})
+	}, Balances: map[string]int64{"acc-1": 100000}}, func() int64 { return now })
 	c.PushEvent(FeedEvent{AccountID: "acc-1", Type: "account", Reason: "resumed"})
 	ctx := context.Background()
 	key, err := c.LookupKey(ctx, "0xk")
@@ -452,7 +453,6 @@ func TestAnswersCarryTheHeadOfTheFeedAsTheirCursor(t *testing.T) {
 	if answers[0].Verdict.Cursor != 1 {
 		t.Fatalf("Verdicts cursor = %+v", answers[0].Verdict)
 	}
-	now := time.Now().Unix()
 	_, verdicts, err := c.ReportUsage(ctx, []acctbroker.UsageItemReport{
 		strictItem("ev-c", "acc-1", "cpu", now-60, now, 1000, 100000, 100)})
 	if err != nil {
