@@ -259,6 +259,7 @@ func TestKnownRefusesAndForgetsWhenTheRegistryNamesAnotherInstance(t *testing.T)
 		t.Fatalf("another registration instance must be refused: %v, %v", known, err)
 	}
 	chain.epoch = 100
+	clock.Move(2 * time.Second)
 	if known, err := identity.Known(context.Background()); err == nil || known != nil {
 		t.Fatalf("the refused instance must be forgotten: %v, %v", known, err)
 	}
@@ -266,7 +267,7 @@ func TestKnownRefusesAndForgetsWhenTheRegistryNamesAnotherInstance(t *testing.T)
 
 func TestKnownServesWhenTheRegistryIsAwayWhileCurrentFails(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownIdentityFixture(t, signer)
+	identity, chain, lookup, clock := knownIdentityFixture(t, signer)
 	identity.knownMaxAge = 2 * time.Hour
 	identity.knownWaitLimit = 40 * time.Millisecond
 	identity.knownRetryLimit = 10 * time.Millisecond
@@ -275,6 +276,7 @@ func TestKnownServesWhenTheRegistryIsAwayWhileCurrentFails(t *testing.T) {
 	}
 	lookup.setErr(errors.New("tapp away"))
 	chain.err = errors.New("rpc down")
+	clock.Move(2 * time.Second)
 	expireCachedLease(t)
 	if _, err := identity.Current(context.Background(), 0); err == nil {
 		t.Fatal("Current must fail while the registry is away")

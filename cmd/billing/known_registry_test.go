@@ -27,6 +27,7 @@ func TestKnownRefusesAnAppThatTheRegistryNoLongerHas(t *testing.T) {
 		t.Fatalf("an app that the registry no longer has must be refused: %v, %v", known, err)
 	}
 	chain.epoch, chain.owner = 100, owner
+	clock.Move(2 * time.Second)
 	if known, err := identity.Known(context.Background()); known != nil || err == nil {
 		t.Fatalf("it must be forgotten: %v, %v", known, err)
 	}

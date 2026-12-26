@@ -34,6 +34,7 @@ func TestKnownAnswersTheSignerTheLookupBroughtWhileTheRegistryIsAway(t *testing.
 	}
 
 	chain.err = errors.New("rpc down")
+	clock.Move(2 * time.Second)
 	expireCachedLease(t)
 	lookup.setIdentity(&tee.AppIdentity{AppID: "broker", Signer: signerB, RegisteredAt: 100,
 		TLSPins: []string{"ccdd"}, ExpiresAt: time.Now().Add(5 * time.Second)})
@@ -86,12 +87,13 @@ func TestKnownStaysFreshWhileOnlyTheRegistryIsAwayForADay(t *testing.T) {
 
 func TestKnownRefusesAnUnconfirmedRegistrationWhileTheRegistryIsAway(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownGapFixture(t, signer)
+	identity, chain, lookup, clock := knownGapFixture(t, signer)
 	if _, err := identity.Current(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 
 	chain.err = errors.New("rpc down")
+	clock.Move(2 * time.Second)
 	expireCachedLease(t)
 	lookup.setIdentity(&tee.AppIdentity{AppID: "broker", Signer: signer, RegisteredAt: 200,
 		TLSPins: []string{"aabb"}, ExpiresAt: time.Now().Add(5 * time.Second)})
@@ -107,19 +109,21 @@ func TestKnownRefusesAnUnconfirmedRegistrationWhileTheRegistryIsAway(t *testing.
 
 func TestKnownRefusesALiveInstanceThatIsOnlyThePinnedOne(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownGapFixture(t, signer)
+	identity, chain, lookup, clock := knownGapFixture(t, signer)
 	if _, err := identity.Current(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 
 	identity.authorized = "200:" + strings.ToLower(chain.owner.Hex())
 	chain.epoch = 200
+	clock.Move(2 * time.Second)
 	lookup.setErr(errors.New("tapp away"))
 	expireCachedLease(t)
 	if known, err := identity.Known(context.Background()); err == nil || known != nil || !errors.Is(err, tee.ErrNotVerified) {
 		t.Fatalf("an instance that is the pinned one but not the remembered one must be refused: %v, %v", known, err)
 	}
-	chain.epoch = 100
+	chain.epoch, identity.authorized = 100, ""
+	clock.Move(2 * time.Second)
 	if known, err := identity.Known(context.Background()); err == nil || known != nil {
 		t.Fatalf("the refused instance must be forgotten: %v, %v", known, err)
 	}
