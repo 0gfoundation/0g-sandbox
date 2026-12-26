@@ -175,7 +175,7 @@ func TestAStartThatDiesWhileTheSumsAreMadeIsMadeUpFor(t *testing.T) {
 	}
 	var made int
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master
-		WHERE name IN ('waiting_sums','account_outbox_waiting_since','account_outbox_waits_more','account_outbox_waits_less')`).Scan(&made); err != nil || made != 0 {
+		WHERE name IN ('waiting_sums','account_outbox_waiting_first','account_outbox_waits_more','account_outbox_waits_less')`).Scan(&made); err != nil || made != 0 {
 		t.Fatalf("%d parts of the sums stayed behind (%v), want none", made, err)
 	}
 	if _, err := store.db.Exec(`DROP TRIGGER account_outbox_waits_change`); err != nil {

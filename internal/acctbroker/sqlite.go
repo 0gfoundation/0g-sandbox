@@ -894,7 +894,6 @@ var waitingSumsMade = []string{
 		minutes INTEGER NOT NULL,
 		PRIMARY KEY (account_id, principal_id, key_id)
 	) WITHOUT ROWID`,
-	`CREATE INDEX account_outbox_waiting_since ON account_outbox(created_at) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!='' AND item_held=0`,
 	`INSERT INTO waiting_sums SELECT account_id, principal_id, key_id, SUM(micros), COUNT(*) FROM account_outbox
 		WHERE sent_at=0 AND never_resend=0 AND resend=0 GROUP BY account_id, principal_id, key_id`,
 	`CREATE TRIGGER account_outbox_waits_more AFTER INSERT ON account_outbox
@@ -922,6 +921,20 @@ var waitingSumsMade = []string{
 		DELETE FROM waiting_sums
 			WHERE account_id=OLD.account_id AND principal_id=OLD.principal_id AND key_id=OLD.key_id AND minutes=0;
 	END`,
+}
+
+// Which charge has waited longest, without those that the account service
+// holds back. The release before had them in it, under the other name.
+func (s *SQLiteStore) addWaitingFirstIndex() error {
+	for _, m := range []string{
+		`CREATE INDEX IF NOT EXISTS account_outbox_waiting_first ON account_outbox(created_at) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!='' AND item_held=0`,
+		`DROP INDEX IF EXISTS account_outbox_waiting_since`,
+	} {
+		if _, err := s.db.Exec(m); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *SQLiteStore) addWaitingSums() error {
@@ -1160,6 +1173,9 @@ func (s *SQLiteStore) Migrate() error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addWaitingSums(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := s.addWaitingFirstIndex(); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addEntryColumns(); err != nil {
@@ -2301,7 +2317,7 @@ func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID str
 }
 
 const waitingChargesTold = `SELECT COUNT(DISTINCT account_id), COALESCE(SUM(minutes),0),
-	COALESCE((SELECT MIN(created_at) FROM account_outbox INDEXED BY account_outbox_waiting_since
+	COALESCE((SELECT MIN(created_at) FROM account_outbox INDEXED BY account_outbox_waiting_first
 		WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!='' AND item_held=0),0)
 	FROM waiting_sums WHERE account_id!=''`
 

@@ -169,7 +169,7 @@ func forgetWaitingSums(t *testing.T, s *SQLiteStore) {
 	t.Helper()
 	for _, m := range []string{
 		`DROP TRIGGER account_outbox_waits_more`, `DROP TRIGGER account_outbox_waits_less`, `DROP TRIGGER account_outbox_waits_change`,
-		`DROP INDEX account_outbox_waiting_since`, `DROP TABLE waiting_sums`,
+		`DROP INDEX account_outbox_waiting_first`, `DROP TABLE waiting_sums`,
 	} {
 		if _, err := s.db.Exec(m); err != nil {
 			t.Fatal(err)
@@ -394,4 +394,55 @@ func TestAnItemIsRefusedOnce(t *testing.T) {
 	if err := r.store.db.QueryRow(`SELECT json_array_length(refused_items) FROM usage_windows`).Scan(&listed); err != nil || listed != 1 {
 		t.Fatalf("the item is written down as refused %d times (%v)", listed, err)
 	}
+}
+
+func TestADatabaseOfTheReleaseBeforeHeldChargesGetsTheNewIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "before.db")
+	store, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{
+		`DROP INDEX account_outbox_waiting_first`,
+		`DROP INDEX account_outbox_held_due`,
+		`ALTER TABLE account_outbox DROP COLUMN item_held`,
+		`CREATE INDEX account_outbox_waiting_since ON account_outbox(created_at) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''`,
+		`INSERT INTO account_outbox (provider_app_id,sandbox_id,window_start,account_id,principal_id,key_id,micros,items_json,created_at)
+			VALUES ('prov-1','sbx-1',60,'acc-1','pr-1','key-1',630,'[]',77)`,
+	} {
+		if _, err := store.db.Exec(m); err != nil {
+			t.Fatalf("%s: %v", m, err)
+		}
+	}
+	shape := int64(0)
+	for start := range 2 {
+		if err := store.Migrate(); err != nil {
+			t.Fatal(err)
+		}
+		var version int64
+		if err := store.db.QueryRow(`PRAGMA schema_version`).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		if start == 1 && version != shape {
+			t.Fatal("the second start built the indexes again")
+		}
+		shape = version
+	}
+	var old int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='account_outbox_waiting_since'`).Scan(&old); err != nil || old != 0 {
+		t.Fatalf("the index of the release before is still kept up (%d, %v)", old, err)
+	}
+	var made string
+	if err := store.db.QueryRow(`SELECT sql FROM sqlite_master WHERE name='account_outbox_waiting_first'`).Scan(&made); err != nil || !strings.Contains(made, "item_held=0") {
+		t.Fatalf("the index reads %q (%v): a long line of held minutes is in it", made, err)
+	}
+	waiting, err := store.PendingOutboxWaiting(context.Background())
+	if err != nil || waiting.Minutes != 1 || waiting.Since != 77 {
+		t.Fatalf("what waits reads %+v (%v), want one minute since 77", waiting, err)
+	}
+	wantKeptSums(t, store, "the release after")
 }
