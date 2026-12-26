@@ -13,8 +13,8 @@ import (
 // session cannot outlive what it bills for. One call covers every session in
 // a tick, rather than a lookup per session.
 type BillableSandboxes interface {
-	// BillableSandboxIDs returns the set of sandbox ids that exist and may be
-	// running. An error means "unknown", not "none".
+	// BillableSandboxIDs returns every sandbox id that exists: true when it may
+	// be running, false when it is not. An error means "unknown", not "none".
 	BillableSandboxIDs(ctx context.Context) (map[string]bool, error)
 	// ConfirmGone reports whether the runtime definitively has no such
 	// sandbox — a 404, not a lookup that failed. Anything short of proof must
@@ -111,7 +111,16 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 		if now < s.NextVoucherAt {
 			continue
 		}
-		if live != nil && !live[s.SandboxID] {
+		runs, exists := live[s.SandboxID]
+		if exists && !runs {
+			// This time is not owed later either, whoever brings it back.
+			if err := SkipUntil(ctx, rdb, s.SandboxID, now); err != nil {
+				log.Error("generator: move the clock of a sandbox that does not run", zap.String("sandbox", s.SandboxID), zap.Error(err))
+			}
+			delete(skips, s.SandboxID)
+			continue
+		}
+		if live != nil && !exists {
 			// The runtime has no such sandbox. Not billing has to happen now;
 			// closing the session does not, because one listing that raced a
 			// create is not proof of deletion.

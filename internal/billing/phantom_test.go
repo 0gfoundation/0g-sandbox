@@ -125,6 +125,62 @@ func TestGenerator_BillsWhenSandboxListUnavailable(t *testing.T) {
 	}
 }
 
+// A sandbox that exists but does not run is charged for nothing, also not
+// afterwards: whoever brings it back, the owner with a start or the operator at
+// the runtime, only the time from then on is owed.
+func TestGenerator_TimeASandboxDoesNotRunIsNeverOwed(t *testing.T) {
+	rdb, h, sig := phantomFixture(t, "sb-error")
+	ctx := context.Background()
+	clock := func() int64 {
+		t.Helper()
+		s, err := GetSession(ctx, rdb, "sb-error")
+		if err != nil || s == nil {
+			t.Fatalf("session: %v, %v", s, err)
+		}
+		return s.NextVoucherAt
+	}
+	if err := UpdateNextVoucherAt(ctx, rdb, "sb-error", time.Now().Unix()-3600); err != nil {
+		t.Fatal(err)
+	}
+
+	broken := &staticBillable{live: map[string]bool{"sb-error": false}, gone: map[string]bool{"sb-error": true}}
+	skips := map[string]int{}
+	for i := 0; i < phantomSkipsBeforeConfirm+2; i++ {
+		runGeneration(ctx, rdb, h, broken, nil, skips, zap.NewNop())
+	}
+	if n := sig.billed("sb-error"); n != 0 {
+		t.Fatalf("%d vouchers for a sandbox that did not run", n)
+	}
+	if broken.confirms != 0 || len(skips) != 0 {
+		t.Errorf("a sandbox that is in the list was looked for as if it were gone (%d lookups, %d counted)", broken.confirms, len(skips))
+	}
+	if behind := time.Now().Unix() - clock(); behind > 5 {
+		t.Errorf("the clock stands %d s back: a sandbox that runs again would owe them at once", behind)
+	}
+
+	runGeneration(ctx, rdb, h, &staticBillable{live: map[string]bool{"sb-error": true}}, nil, skips, zap.NewNop())
+	if n := sig.billed("sb-error"); n != 1 {
+		t.Errorf("%d vouchers in the first tick after it runs again, want one period", n)
+	}
+}
+
+// What is paid ahead stays paid when the sandbox stops running in the middle of
+// a period.
+func TestGenerator_APaidPeriodIsNotPaidAgainAfterAnError(t *testing.T) {
+	rdb, h, sig := phantomFixture(t, "sb-error")
+	ctx := context.Background()
+	paid := time.Now().Unix() + 40
+	if err := UpdateNextVoucherAt(ctx, rdb, "sb-error", paid); err != nil {
+		t.Fatal(err)
+	}
+	for _, runs := range []bool{false, true} {
+		runGeneration(ctx, rdb, h, &staticBillable{live: map[string]bool{"sb-error": runs}}, nil, map[string]int{}, zap.NewNop())
+		if s, err := GetSession(ctx, rdb, "sb-error"); err != nil || s == nil || s.NextVoucherAt != paid || sig.billed("sb-error") != 0 {
+			t.Errorf("running %v: %+v, %v, %d vouchers; the period is paid until %d", runs, s, err, sig.billed("sb-error"), paid)
+		}
+	}
+}
+
 // After a restart the first listing often fails, and every session is behind by
 // the time the machine was down. Until the runtime says what ran, one period a
 // tick is charged, not that whole time.

@@ -1224,7 +1224,7 @@ func classifySandbox(ctx context.Context, dtona *daytona.Client, id string) sand
 }
 
 // daytonaBillable adapts the Daytona client to billing.BillableSandboxes.
-// Archived and stopped count as not billable: the user is getting no compute,
+// Archived, stopped and broken ones do not run: the user is getting no compute,
 // so a session still pointed at one (a machine restart leaves it so) is as wrong
 // as a session pointed at nothing. The session stays: a start continues it.
 type daytonaBillable struct{ c *daytona.Client }
@@ -1236,10 +1236,12 @@ func (d daytonaBillable) BillableSandboxIDs(ctx context.Context) (map[string]boo
 	}
 	out := make(map[string]bool, len(list))
 	for _, s := range list {
-		if strings.EqualFold(s.State, "archived") || strings.EqualFold(s.State, "stopped") {
-			continue
+		switch strings.ToLower(s.State) {
+		case "archived", "stopped", "error", "build_failed":
+			out[s.ID] = false
+		default:
+			out[s.ID] = true
 		}
-		out[s.ID] = true
 	}
 	return out, nil
 }
