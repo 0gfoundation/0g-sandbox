@@ -89,7 +89,7 @@ func (a *capAccounts) release() {
 func (a *capAccounts) releaseAccount(account string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.releaseLocked(func(whose string) bool { return whose == account })
+	a.releaseLocked(func(id string) bool { return a.heldAcc[id] == account })
 }
 
 func (a *capAccounts) releaseBut(keep map[string]bool) {
@@ -100,7 +100,7 @@ func (a *capAccounts) releaseBut(keep map[string]bool) {
 
 func (a *capAccounts) releaseLocked(should func(string) bool) {
 	for id, micros := range a.held {
-		if !should(a.heldAcc[id]) && !should(id) {
+		if !should(id) {
 			continue
 		}
 		a.charged[id] = true
@@ -256,7 +256,7 @@ func TestAChargeHeldForGoodIsWrittenOffAtItsAge(t *testing.T) {
 	if len(client.calls) != 1 {
 		t.Fatalf("a held charge went out %d times at once, want once and again ten minutes later", len(client.calls))
 	}
-	for after, want := range map[time.Duration]int{9 * time.Minute: 0, 11 * time.Minute: 1} {
+	for after, want := range map[time.Duration]int{29 * time.Second: 0, 31 * time.Second: 1, 11 * time.Minute: 1} {
 		line, err := f.store.PendingOutboxAccounts(context.Background(), 0, clock.Now().Add(after).Unix())
 		if err != nil || len(line) != want {
 			t.Fatalf("%s later %d accounts stand in the line (%v), want %d", after, len(line), err, want)

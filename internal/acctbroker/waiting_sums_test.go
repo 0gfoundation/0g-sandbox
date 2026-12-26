@@ -230,11 +230,20 @@ func TestNobodyAddsUpTheWaitingRowsForAnAnswer(t *testing.T) {
 		{"the sums a report, a create and a start read", waitingChargesGrouped, nil},
 		{"what the alert reads", waitingChargesTold, nil},
 		{"the line of a pass", pendingOutboxAccountsQuery, []any{0, 1}},
+		{"what a release lets go", releaseHeldRowsStmt, []any{0, "acc-1"}},
+		{"the oldest held minute of an account", dueOldestHeldStmt, []any{0, "acc-1"}},
 	} {
+		byIndex := false
 		for _, step := range p2Plan(t, f, q.query, q.args...) {
 			if strings.Contains(step, "account_outbox") && !strings.HasPrefix(step, "SEARCH") {
 				t.Errorf("%s: %s", q.name, step)
 			}
+			if strings.Contains(step, "account_outbox_held_due") {
+				byIndex = true
+			}
+		}
+		if strings.Contains(q.name, "held") && !byIndex {
+			t.Errorf("%s does not look into the index of the held rows: %v", q.name, p2Plan(t, f, q.query, q.args...))
 		}
 	}
 }

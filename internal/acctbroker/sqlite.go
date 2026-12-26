@@ -685,6 +685,8 @@ var migrations = []string{
 	`CREATE INDEX IF NOT EXISTS key_states_written ON key_states(written_at)`,
 	`CREATE INDEX IF NOT EXISTS orders_of_payer ON orders(account_id, principal_id, key_id, state)`,
 	`CREATE INDEX IF NOT EXISTS orders_of_key ON orders(key_id, state)`,
+	`ALTER TABLE account_outbox ADD COLUMN item_held INTEGER NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS account_outbox_held_due ON account_outbox(account_id, window_start, seq) WHERE sent_at=0 AND never_resend=0 AND item_held=1`,
 }
 
 var entryListingColumns = []string{
@@ -851,7 +853,7 @@ var waitingSumsMade = []string{
 		minutes INTEGER NOT NULL,
 		PRIMARY KEY (account_id, principal_id, key_id)
 	) WITHOUT ROWID`,
-	`CREATE INDEX account_outbox_waiting_since ON account_outbox(created_at) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''`,
+	`CREATE INDEX account_outbox_waiting_since ON account_outbox(created_at) WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!='' AND item_held=0`,
 	`INSERT INTO waiting_sums SELECT account_id, principal_id, key_id, SUM(micros), COUNT(*) FROM account_outbox
 		WHERE sent_at=0 AND never_resend=0 AND resend=0 GROUP BY account_id, principal_id, key_id`,
 	`CREATE TRIGGER account_outbox_waits_more AFTER INSERT ON account_outbox
@@ -2259,7 +2261,7 @@ func (s *SQLiteStore) PendingOutboxForAccount(ctx context.Context, accountID str
 
 const waitingChargesTold = `SELECT COUNT(DISTINCT account_id), COALESCE(SUM(minutes),0),
 	COALESCE((SELECT MIN(created_at) FROM account_outbox INDEXED BY account_outbox_waiting_since
-		WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!=''),0)
+		WHERE sent_at=0 AND never_resend=0 AND resend=0 AND account_id!='' AND item_held=0),0)
 	FROM waiting_sums WHERE account_id!=''`
 
 func (s *SQLiteStore) PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error) {
@@ -2419,8 +2421,27 @@ type outcomeRow struct {
 	seq               int64
 	provider, sandbox string
 	window            int64
+	account           string
 	items             []AccountItem
 	resend            bool
+	held              bool
+}
+
+func (r outcomeRow) accountOf() string {
+	if r.account != "" {
+		return r.account
+	}
+	if len(r.items) > 0 {
+		return r.items[0].AccountID
+	}
+	return ""
+}
+
+func b2i(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (s *SQLiteStore) outcomeRows(ctx context.Context, tx *sql.Tx, results []OutboxResult) (map[int64]outcomeRow, error) {
@@ -2432,7 +2453,7 @@ func (s *SQLiteStore) outcomeRows(ctx context.Context, tx *sql.Tx, results []Out
 		seqs[i] = res.Seq
 	}
 	s.queries.Add(1)
-	rows, err := tx.QueryContext(ctx, `SELECT seq, provider_app_id, sandbox_id, window_start, items_json, resend
+	rows, err := tx.QueryContext(ctx, `SELECT seq, provider_app_id, sandbox_id, window_start, account_id, items_json, resend, item_held
 		FROM account_outbox WHERE seq IN (?`+strings.Repeat(",?", len(seqs)-1)+`)`, seqs...)
 	if err != nil {
 		return nil, err
@@ -2442,9 +2463,11 @@ func (s *SQLiteStore) outcomeRows(ctx context.Context, tx *sql.Tx, results []Out
 	for rows.Next() {
 		var r outcomeRow
 		var itemsJSON []byte
-		if err := rows.Scan(&r.seq, &r.provider, &r.sandbox, &r.window, &itemsJSON, &r.resend); err != nil {
+		var held int64
+		if err := rows.Scan(&r.seq, &r.provider, &r.sandbox, &r.window, &r.account, &itemsJSON, &r.resend, &held); err != nil {
 			return nil, err
 		}
+		r.held = held != 0
 		if err := json.Unmarshal(itemsJSON, &r.items); err != nil {
 			return nil, err
 		}
@@ -2479,6 +2502,9 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 		return err
 	}
 	spend := map[[2]string]int64{}
+	heldOfCall := map[string][]int64{}
+	heldSoon := map[string]int64{}
+	releasedAccounts := map[string]bool{}
 	for _, res := range results {
 		row, ok := rows[res.Seq]
 		if !ok {
@@ -2501,6 +2527,16 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 		if err != nil {
 			return err
 		}
+		account := row.accountOf()
+		if len(res.HeldIDs) > 0 {
+			heldOfCall[account] = append(heldOfCall[account], res.Seq)
+			if _, seen := heldSoon[account]; !seen {
+				heldSoon[account] = res.TryAgainSoon
+			}
+		}
+		if row.held && len(res.TakenIDs) > 0 && len(res.HeldIDs) == 0 {
+			releasedAccounts[account] = true
+		}
 		if len(left) > 0 {
 			var micros int64
 			for _, it := range left {
@@ -2513,8 +2549,8 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 				return err
 			}
 			s.queries.Add(1)
-			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET items_json=?, micros=?, next_try_at=? WHERE seq=?`,
-				leftJSON, micros, res.TryAgain, res.Seq); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET items_json=?, micros=?, next_try_at=?, item_held=? WHERE seq=?`,
+				leftJSON, micros, res.TryAgain, b2i(len(res.HeldIDs) > 0), res.Seq); err != nil {
 				return err
 			}
 		} else {
@@ -2524,7 +2560,7 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 			}
 			s.queries.Add(1)
 			// The items of a settled row are kept with their minute.
-			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=?, never_resend=?, items_json='[]' WHERE seq=?`,
+			if _, err := tx.ExecContext(ctx, `UPDATE account_outbox SET sent_at=?, never_resend=?, items_json='[]', item_held=0 WHERE seq=?`,
 				sentAt, m.anyRefused, res.Seq); err != nil {
 				return err
 			}
@@ -2536,6 +2572,12 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 			}
 		}
 	}
+	if err := s.releaseHeldRowsTx(ctx, tx, releasedAccounts, heldOfCall, now); err != nil {
+		return err
+	}
+	if err := s.dueOldestHeldTx(ctx, tx, heldSoon); err != nil {
+		return err
+	}
 	for _, k := range sortedSpendKeys(spend) {
 		s.queries.Add(1)
 		if _, err := tx.ExecContext(ctx, `UPDATE account_spend SET micros=micros+? WHERE account_id=? AND day=?`,
@@ -2544,6 +2586,56 @@ func (s *SQLiteStore) MarkOutboxOutcomes(ctx context.Context, results []OutboxRe
 		}
 	}
 	return tx.Commit()
+}
+
+// releaseHeldRowsTx: an answer that settles an item of a row that was held,
+// without holding an item of that row, says that the operator has begun to
+// release. The account's other held minutes stop counting against the money
+// and go out at once, except those that the same answer holds again. A row
+// that only goes out again after a restore counts in no sum anyway: for it
+// this is only the turn.
+const releaseHeldRowsStmt = `UPDATE account_outbox
+	SET micros=CASE WHEN resend=0 THEN 0 ELSE micros END, next_try_at=?1
+	WHERE account_id=?2 AND item_held=1 AND sent_at=0 AND never_resend=0`
+
+func (s *SQLiteStore) releaseHeldRowsTx(ctx context.Context, tx *sql.Tx, released map[string]bool, heldOfCall map[string][]int64, now int64) error {
+	for account := range released {
+		heldSeqs := heldOfCall[account]
+		where := ""
+		args := []any{now, account}
+		if len(heldSeqs) > 0 {
+			ph := make([]string, len(heldSeqs))
+			for i, seq := range heldSeqs {
+				ph[i] = "?"
+				args = append(args, seq)
+			}
+			where = " AND seq NOT IN (" + strings.Join(ph, ",") + ")"
+		}
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, releaseHeldRowsStmt+where, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dueOldestHeldTx: while an account has held minutes, the oldest of them is
+// due in every pass, half a minute after the call began; the others keep
+// their ten minutes.
+const dueOldestHeldStmt = `UPDATE account_outbox SET next_try_at=?1
+	WHERE account_id=?2 AND item_held=1 AND sent_at=0 AND never_resend=0 AND next_try_at>?1
+	AND (window_start,seq)=(SELECT window_start,seq FROM account_outbox
+		WHERE account_id=?2 AND item_held=1 AND sent_at=0 AND never_resend=0
+		ORDER BY window_start, seq LIMIT 1)`
+
+func (s *SQLiteStore) dueOldestHeldTx(ctx context.Context, tx *sql.Tx, heldSoon map[string]int64) error {
+	for account, soon := range heldSoon {
+		s.queries.Add(1)
+		if _, err := tx.ExecContext(ctx, dueOldestHeldStmt, soon, account); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type mergedOutcomes struct {

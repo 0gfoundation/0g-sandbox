@@ -341,12 +341,14 @@ type WaitingCharge struct {
 }
 
 type OutboxResult struct {
-	Seq        int64
-	Sent       bool     // every item settled: the row goes out
-	Poisoned   bool     // every item refused for good and nothing taken
-	RefusedIDs []string // refused for good; their spend comes off
-	TakenIDs   []string // applied or duplicate; never sent again
-	TryAgain   int64    // when the rest of the row goes out; 0 when settled
+	Seq          int64
+	Sent         bool     // every item settled: the row goes out
+	Poisoned     bool     // every item refused for good and nothing taken
+	RefusedIDs   []string // refused for good; their spend comes off
+	TakenIDs     []string // applied or duplicate; never sent again
+	HeldIDs      []string // the answer holds them; they wait and count until it releases them
+	TryAgain     int64    // when the rest of the row goes out; 0 when settled
+	TryAgainSoon int64    // the oldest held minute of the account goes out again this long after the call began
 }
 
 type WaitingCharges struct {
