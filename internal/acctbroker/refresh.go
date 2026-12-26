@@ -21,11 +21,13 @@ const (
 	refreshReReadWindow   = 5 * time.Minute
 )
 
-const (
+var (
 	verdictRefreshAge  = 4 * time.Minute
 	verdictCallTime    = 10 * time.Second
 	verdictCallsAtOnce = 4
 )
+
+var lookupFailsAlertAfter = time.Hour
 
 type tripleKey struct {
 	account, principal, key string
@@ -42,6 +44,7 @@ type refreshBackoff struct {
 type keyTry struct {
 	at, next time.Time
 	wait     time.Duration
+	lastErr  string
 }
 
 func (r *refreshBackoff) retain(keys map[string]bool) {
@@ -56,13 +59,13 @@ func (r *refreshBackoff) due(keyID string, marked bool, now time.Time) bool {
 	return marked || !now.Before(r.tries[keyID].next)
 }
 
-func (r *refreshBackoff) record(keyID string, failed bool, now time.Time) {
+func (r *refreshBackoff) record(keyID string, failed bool, errText string, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.tries == nil {
 		r.tries = map[string]keyTry{}
 	}
-	try := keyTry{at: now}
+	try := keyTry{at: now, lastErr: errText}
 	if failed {
 		try.wait = min(max(2*r.tries[keyID].wait, refreshTripleBackoff), refreshBackoffMax)
 		try.next = now.Add(try.wait)
@@ -77,6 +80,12 @@ func (r *refreshBackoff) lastActivity(keyID string, keyAt int64) time.Time {
 		return at
 	}
 	return time.Unix(keyAt, 0)
+}
+
+func (r *refreshBackoff) lastError(keyID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tries[keyID].lastErr
 }
 
 // onePerTriple keeps the order of the payers. An order from before the wallets
@@ -126,14 +135,22 @@ func (b *Broker) askStaleVerdicts(ctx context.Context, payers []payer, now time.
 			want = append(want, p)
 		}
 	}
+	sort.SliceStable(want, func(i, j int) bool {
+		if (want[i].refreshedAt == 0) != (want[j].refreshedAt == 0) {
+			return want[i].refreshedAt == 0
+		}
+		return want[i].refreshedAt < want[j].refreshedAt
+	})
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, verdictCallsAtOnce)
 	for start := 0; start < len(want); start += VerdictsAtOnce {
 		end := min(start+VerdictsAtOnce, len(want))
 		chunk := want[start:end]
+		sem <- struct{}{}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() { <-sem }()
 			b.askVerdictChunk(ctx, &wg, sem, chunk, now)
 		}()
 	}
@@ -155,8 +172,6 @@ func (b *Broker) askVerdictChunk(ctx context.Context, wg *sync.WaitGroup, sem ch
 	if ctx.Err() != nil {
 		return
 	}
-	sem <- struct{}{}
-	defer func() { <-sem }()
 	callCtx, cancel := context.WithTimeout(ctx, verdictCallTime)
 	defer cancel()
 	begun := b.Now().Unix()
@@ -169,15 +184,17 @@ func (b *Broker) askVerdictChunk(ctx context.Context, wg *sync.WaitGroup, sem ch
 	if err != nil {
 		if errors.Is(err, ErrRefused) && len(chunk) > 1 {
 			mid := len(chunk) / 2
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				b.askVerdictChunk(ctx, wg, sem, chunk[:mid], now)
-			}()
-			go func() {
-				defer wg.Done()
-				b.askVerdictChunk(ctx, wg, sem, chunk[mid:], now)
-			}()
+			half := func(part []payer) {
+				sem <- struct{}{}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-sem }()
+					b.askVerdictChunk(ctx, wg, sem, part, now)
+				}()
+			}
+			half(chunk[:mid])
+			half(chunk[mid:])
 			return
 		}
 		if ctx.Err() == nil {
@@ -269,7 +286,7 @@ func (b *Broker) refreshKeys(ctx context.Context, payers []payer, now time.Time)
 			zap.L().Warn("payer refresh failed; backed off",
 				zap.String("account", p.account), zap.String("key", p.key), zap.Error(err))
 		}
-		b.refreshBackoff.record(p.key, err != nil, now)
+		b.refreshBackoff.record(p.key, err != nil, errTextOf(err), now)
 	})
 	oldestAge := int64(0)
 	if oldest > 0 {
@@ -278,4 +295,39 @@ func (b *Broker) refreshKeys(ctx context.Context, payers []payer, now time.Time)
 	zap.L().Info("open-order key refresh pass",
 		zap.Int("due", len(marked)+len(due)), zap.Int("read", read), zap.Int("failed", failed),
 		zap.Int64("oldest_age_secs", oldestAge))
+	b.alertLookupsUnreachable(ctx, payers, now)
+}
+
+func errTextOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func (b *Broker) alertLookupsUnreachable(ctx context.Context, payers []payer, now time.Time) {
+	oldestAt := int64(0)
+	oldestKey := ""
+	for _, p := range payers {
+		if p.markedAt == 0 || p.key == "" || now.Unix()-p.markedAt <= int64(lookupFailsAlertAfter/time.Second) {
+			continue
+		}
+		if oldestAt == 0 || p.markedAt < oldestAt {
+			oldestAt, oldestKey = p.markedAt, p.key
+		}
+	}
+	if oldestAt == 0 {
+		b.noteAccountReachable()
+		return
+	}
+	if !b.mayTellAccountUnreachable(now) {
+		return
+	}
+	details := map[string]any{"failing_since": oldestAt, "error": b.refreshBackoff.lastError(oldestKey)}
+	if first, ok := b.firstStopForTheAlert(ctx); ok {
+		for k, v := range first {
+			details[k] = v
+		}
+	}
+	b.alertNow(alert.KindAccountUnreachable, "the lookups of the marked keys of open orders have failed for an hour", details)
 }

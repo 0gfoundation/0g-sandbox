@@ -347,7 +347,7 @@ func (b *Broker) tripleAnswer(sums *waitingSums, snap *snapshot, order *Order, n
 		if sc.LeftMicros == nil {
 			continue
 		}
-		if b.waitingOf(sums, sc.Kind, waitingScopeID(sc.Kind, sc.ID, st.payerID, order.AccountID)) >= *sc.LeftMicros {
+		if b.scopeLeftAfterWaiting(sums, sc, st.payerID, order.AccountID) == 0 {
 			return ItemAnswer{Verdict: "stop", Reason: scopeStopReason(sc.Kind)}
 		}
 	}
@@ -406,6 +406,10 @@ func waitingScopeID(kind, scopeID, payerID, accountID string) string {
 		return accountID
 	}
 	return scopeID
+}
+
+func (b *Broker) scopeLeftAfterWaiting(sums *waitingSums, sc Scope, payerID, accountID string) int64 {
+	return max(*sc.LeftMicros-b.waitingOf(sums, sc.Kind, waitingScopeID(sc.Kind, sc.ID, payerID, accountID)), 0)
 }
 
 func scopeStopReason(kind string) string {

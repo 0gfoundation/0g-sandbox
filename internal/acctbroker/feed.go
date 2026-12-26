@@ -139,7 +139,9 @@ func (b *Broker) FollowFeed(ctx context.Context, tracked TurnTracker) {
 			if failingSince.IsZero() {
 				failingSince = now
 			}
-			if now.Sub(failingSince) >= feedFailsAlertAfter && (toldAt.IsZero() || now.Sub(toldAt) >= feedFailsAlertEvery) {
+			if now.Sub(failingSince) >= feedFailsAlertAfter &&
+				(toldAt.IsZero() || now.Sub(toldAt) >= feedFailsAlertEvery) &&
+				b.mayTellAccountUnreachable(now) {
 				toldAt = now
 				details := map[string]any{"failing_since": failingSince.Unix(), "error": err.Error()}
 				if first, ok := b.firstStopForTheAlert(ctx); ok {
@@ -152,6 +154,7 @@ func (b *Broker) FollowFeed(ctx context.Context, tracked TurnTracker) {
 			pause, retry = retry, min(2*retry, feedRetryMax)
 		} else {
 			failingSince, toldAt, retry = time.Time{}, time.Time{}, feedFirstRetry
+			b.noteAccountReachable()
 			if !moved && time.Since(asked) < feedPauseOnEmpty {
 				pause = feedPauseOnEmpty
 			}

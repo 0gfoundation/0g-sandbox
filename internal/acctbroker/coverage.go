@@ -113,11 +113,10 @@ func (b *Broker) scopeCover(ctx context.Context, accountID, skipOrderID string, 
 			}
 			orders, windows = accountOrders, accountWindows
 		}
-		waiting := b.waitingOf(sums, sc.Kind, waitingScopeID(sc.Kind, sc.ID, verdict.PayerID, accountID))
+		left := b.scopeLeftAfterWaiting(sums, *sc, verdict.PayerID, accountID)
 		if sums.err != nil {
 			return coverResult{Err: sums.err}
 		}
-		left := max(*sc.LeftMicros-waiting, 0)
 		needed := newCost
 		exact := true
 		for j := range orders {

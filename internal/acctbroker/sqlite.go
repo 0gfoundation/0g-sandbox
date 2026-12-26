@@ -15,6 +15,7 @@ import (
 	"time"
 
 	appauth "github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"go.uber.org/zap"
 
 	_ "modernc.org/sqlite"
 )
@@ -127,7 +128,63 @@ func (s *SQLiteStore) CleanOldRows(ctx context.Context, usageKeepDays int, now i
 	if n, nerr := res.RowsAffected(); nerr == nil {
 		total += n
 	}
+	s.cleanForgottenPayers(ctx, deadline, now, &total)
 	return total, nil
+}
+
+var payerForgetSecs = 3600
+
+const cleanTripleVerdictsQuery = `DELETE FROM triple_verdicts WHERE rowid IN (
+	SELECT t.rowid FROM triple_verdicts t INDEXED BY triple_verdicts_written
+	WHERE t.written_at < ?1
+	AND NOT EXISTS (SELECT 1 FROM orders o INDEXED BY orders_of_payer
+		WHERE o.account_id = t.account_id AND o.principal_id = t.principal_id AND o.key_id = t.key_id
+		AND o.state IN (?2, ?3))
+	AND NOT EXISTS (SELECT 1 FROM waiting_sums w
+		WHERE w.account_id = t.account_id AND w.principal_id = t.principal_id AND w.key_id = t.key_id)
+	LIMIT ?4)`
+
+const cleanKeyStatesQuery = `DELETE FROM key_states WHERE rowid IN (
+	SELECT ks.rowid FROM key_states ks INDEXED BY key_states_written
+	WHERE ks.written_at < ?1
+	AND NOT EXISTS (SELECT 1 FROM orders o INDEXED BY orders_of_key
+		WHERE o.key_id = ks.key_id AND o.state IN (?2, ?3))
+	LIMIT ?4)`
+
+func (s *SQLiteStore) cleanForgottenPayers(ctx context.Context, deadline time.Time, now int64, total *int64) {
+	for _, clean := range []struct {
+		name  string
+		query string
+	}{
+		{"triple_verdicts", cleanTripleVerdictsQuery},
+		{"key_states", cleanKeyStatesQuery},
+	} {
+		for {
+			done, err := s.step(ctx, deadline, func() (int64, error) {
+				return s.cleanPayerRowsBatch(ctx, clean.query, now)
+			})
+			*total += done
+			if err != nil {
+				zap.L().Warn("the clean-up of remembered payers failed; it goes on in the next pass",
+					zap.String("table", clean.name), zap.Error(err))
+				break
+			}
+			if !moreBatches(done) {
+				break
+			}
+		}
+	}
+}
+
+func (s *SQLiteStore) cleanPayerRowsBatch(ctx context.Context, query string, now int64) (int64, error) {
+	if err := s.cleanStatement(); err != nil {
+		return 0, err
+	}
+	res, err := s.exec(ctx, query, now-int64(payerForgetSecs), string(OrderPlacing), string(OrderOpen), cleanBatchRows)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (s *SQLiteStore) cleanStatement() error {
@@ -624,6 +681,10 @@ var migrations = []string{
 	`DROP INDEX IF EXISTS account_outbox_waiting`,
 	`DROP INDEX IF EXISTS account_outbox_wait_sums`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_due ON account_outbox(account_id, window_start, seq, next_try_at) WHERE sent_at=0 AND never_resend=0`,
+	`CREATE INDEX IF NOT EXISTS triple_verdicts_written ON triple_verdicts(written_at)`,
+	`CREATE INDEX IF NOT EXISTS key_states_written ON key_states(written_at)`,
+	`CREATE INDEX IF NOT EXISTS orders_of_payer ON orders(account_id, principal_id, key_id, state)`,
+	`CREATE INDEX IF NOT EXISTS orders_of_key ON orders(key_id, state)`,
 }
 
 var entryListingColumns = []string{

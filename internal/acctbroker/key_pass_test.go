@@ -425,7 +425,7 @@ func TestN4AKeyThatFailedAMinuteAgoWaitsBehindThoseNobodyHasTried(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	f.br.refreshBackoff.record("key-00", true, base.Add(-time.Minute))
+	f.br.refreshBackoff.record("key-00", true, "", base.Add(-time.Minute))
 	if err := f.br.RefreshOpenOrderTriples(ctx); err != nil {
 		t.Fatal(err)
 	}
