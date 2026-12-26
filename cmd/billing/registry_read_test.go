@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,19 +85,58 @@ func TestAnAnswerOfTheRegistryIsAsOldAsItsQuestion(t *testing.T) {
 	slow := registry.next(t, "the first question")
 	clock.Move(3 * time.Second)
 	second := ask(identity)
-	time.Sleep(20 * time.Millisecond)
+	registry.next(t, "the second question came three seconds after the first read began").answer <- instanceWord{registeredAt: 200}
+	if w := hear(t, second, "the second question"); w.registeredAt != 200 {
+		t.Fatalf("the second question heard %d", w.registeredAt)
+	}
 	slow.answer <- instanceWord{registeredAt: 100}
 	if w := hear(t, first, "the first question"); w.registeredAt != 100 {
 		t.Fatalf("the first question heard %d", w.registeredAt)
 	}
-	registry.next(t, "the second question came three seconds after the first read began").answer <- instanceWord{registeredAt: 200}
-	if w := hear(t, second, "the second question"); w.registeredAt != 200 {
-		t.Fatalf("the second question heard %d, the answer to one three seconds older", w.registeredAt)
+}
+
+func TestAReadThatHangsHoldsUpOnlyTheSecondItBeganIn(t *testing.T) {
+	identity, registry, clock := handRegistryFixture(t)
+	hung := ask(identity)
+	lost := registry.next(t, "the first question")
+	sameSecond := ask(identity)
+	registry.none(t, "somebody asks in the same second")
+	for i := range 3 {
+		clock.Move(time.Second)
+		later := ask(identity)
+		registry.next(t, "a second later").answer <- instanceWord{registeredAt: uint64(200 + i)}
+		if w := hear(t, later, "a second later"); w.err != nil || w.registeredAt != uint64(200+i) {
+			t.Fatalf("%d s after a read that nobody answers: %d %v", i+1, w.registeredAt, w.err)
+		}
 	}
-	if w := hear(t, ask(identity), "in the same second"); w.registeredAt != 200 {
-		t.Fatalf("in the same second: %d, want the answer they share", w.registeredAt)
+	lost.answer <- instanceWord{err: errors.New("nobody answered")}
+	if w := hear(t, hung, "the first question"); w.err == nil {
+		t.Fatal("the first question heard no error")
 	}
-	registry.none(t, "somebody asked within the second of a read")
+	if w := hear(t, sameSecond, "the one of the same second"); w.err == nil {
+		t.Fatal("the one of the same second heard no error")
+	}
+}
+
+func TestARegistryThatRefusesIsAskedOnceASecond(t *testing.T) {
+	identity, registry, clock := handRegistryFixture(t)
+	first := ask(identity)
+	registry.next(t, "the first question").answer <- instanceWord{err: errors.New("the chain refuses")}
+	if w := hear(t, first, "the first question"); w.err == nil {
+		t.Fatal("no error")
+	}
+	for range 20 {
+		if w := hear(t, ask(identity), "in the same second"); w.err == nil {
+			t.Fatal("no error in the same second")
+		}
+	}
+	registry.none(t, "twenty questions in the second of a refusal")
+	clock.Move(time.Second)
+	later := ask(identity)
+	registry.next(t, "a second later").answer <- instanceWord{registeredAt: 100}
+	if w := hear(t, later, "a second later"); w.err != nil || w.registeredAt != 100 {
+		t.Fatalf("a second later: %d %v", w.registeredAt, w.err)
+	}
 }
 
 func TestASlowAnswerOfTheRegistryIsNotKeptForThoseWhoComeAfterIt(t *testing.T) {
@@ -119,12 +157,13 @@ func TestAReadOfTheRegistryThatHangsEndsByItself(t *testing.T) {
 	was := instanceReadLimit
 	instanceReadLimit = 50 * time.Millisecond
 	t.Cleanup(func() { instanceReadLimit = was })
-	identity, registry, _ := handRegistryFixture(t)
+	identity, registry, clock := handRegistryFixture(t)
 	hung := ask(identity)
 	registry.next(t, "the first question")
 	if w := hear(t, hung, "nobody answers the read"); !errors.Is(w.err, context.DeadlineExceeded) {
 		t.Fatalf("a read that nobody answers: %v", w.err)
 	}
+	clock.Move(time.Second)
 	again := ask(identity)
 	registry.next(t, "a read that failed serves nobody who comes later").answer <- instanceWord{registeredAt: 100}
 	if w := hear(t, again, "the next question"); w.err != nil || w.registeredAt != 100 {
@@ -132,21 +171,11 @@ func TestAReadOfTheRegistryThatHangsEndsByItself(t *testing.T) {
 	}
 }
 
-func TestAClockThatIsSetBackKeepsNoOldAnswerAndAsksOnce(t *testing.T) {
+func TestAClockThatIsSetBackKeepsNoOldAnswer(t *testing.T) {
 	identity, registry, clock := handRegistryFixture(t)
 	first := ask(identity)
-	slow := registry.next(t, "the first question")
-	clock.Move(3 * time.Second)
-	second := ask(identity)
-	time.Sleep(20 * time.Millisecond)
-	clock.Move(-time.Hour)
-	slow.answer <- instanceWord{registeredAt: 100}
+	registry.next(t, "the first question").answer <- instanceWord{registeredAt: 100}
 	hear(t, first, "the first question")
-	registry.next(t, "the second question").answer <- instanceWord{registeredAt: 200}
-	if w := hear(t, second, "the second question"); w.registeredAt != 200 {
-		t.Fatalf("the second question heard %d", w.registeredAt)
-	}
-	registry.none(t, "the clock says that the read is older than the question")
 	clock.Move(-time.Hour)
 	later := ask(identity)
 	registry.next(t, "the clock was set back since the last read").answer <- instanceWord{registeredAt: 300}
@@ -183,21 +212,14 @@ func TestWhoeverGivesUpTakesTheAnswerFromNobody(t *testing.T) {
 	registry.none(t, "one read serves both")
 }
 
-func TestWhoeverComesJustAfterAnAnswerReadsNothingMore(t *testing.T) {
-	identity, registry, clock := handRegistryFixture(t)
-	var looks atomic.Int64
-	identity.now = func() time.Time {
-		now := clock.Now()
-		if looks.Add(1) == 2 { // it has found nothing kept and is about to ask for itself
-			identity.mu.Lock()
-			identity.instance = instanceWord{registeredAt: 100, asked: now.Unix()}
-			identity.mu.Unlock()
-		}
-		return now
-	}
-	got := ask(identity)
-	registry.none(t, "an answer of this second had arrived meanwhile")
-	if w := hear(t, got, "whoever came just after an answer"); w.registeredAt != 100 {
-		t.Fatalf("whoever came just after an answer heard %d", w.registeredAt)
+func TestWhoeverAsksInTheSecondOfAnAnswerReadsNothingMore(t *testing.T) {
+	identity, registry, _ := handRegistryFixture(t)
+	first := ask(identity)
+	registry.next(t, "the first question").answer <- instanceWord{registeredAt: 100}
+	hear(t, first, "the first question")
+	again := ask(identity)
+	registry.none(t, "an answer of this second is there")
+	if w := hear(t, again, "in the same second"); w.registeredAt != 100 {
+		t.Fatalf("in the same second: %d", w.registeredAt)
 	}
 }

@@ -34,7 +34,7 @@ func TestKnownRefusesAnAppThatTheRegistryNoLongerHas(t *testing.T) {
 
 func TestARegistryThatCannotBeReadTakesNothingAway(t *testing.T) {
 	signer := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	identity, chain, lookup, _ := knownGapFixture(t, signer)
+	identity, chain, lookup, clock := knownGapFixture(t, signer)
 	chain.err = errors.New("rpc down")
 	for range 3 {
 		known, err := identity.Known(context.Background())
@@ -49,6 +49,7 @@ func TestARegistryThatCannotBeReadTakesNothingAway(t *testing.T) {
 		t.Fatalf("%d lookups while only the registry was away, want the one whose answer is still good", calls)
 	}
 	chain.err = nil
+	clock.Move(time.Second)
 	if known, err := identity.Known(context.Background()); err != nil || known.Signer != signer {
 		t.Fatalf("with the registry back: %v, %v", known, err)
 	}
