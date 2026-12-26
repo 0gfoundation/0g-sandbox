@@ -62,7 +62,6 @@ func TestASecondRestoreSendsTheWholeMinuteAgain(t *testing.T) {
 	r.wantDay(t, clock, spent)
 }
 
-// What the walk made wait is settled by a pass before the walk goes on.
 func TestAResendTakesEveryMinuteOnceWhileThePassesGoOn(t *testing.T) {
 	old := resendBatchRows
 	resendBatchRows = 2
@@ -79,7 +78,7 @@ func TestAResendTakesEveryMinuteOnceWhileThePassesGoOn(t *testing.T) {
 	r.drain(t)
 	r.client.ForgetEverything()
 	batches := 0
-	r.store.cleanHook = func() error {
+	r.store.cleanHook = func() error { // between any two batches
 		if batches++; batches > 10 {
 			return errK1Killed
 		}
@@ -87,10 +86,10 @@ func TestAResendTakesEveryMinuteOnceWhileThePassesGoOn(t *testing.T) {
 		r.drain(t)
 		return nil
 	}
-	n, err := r.store.ResendUsage(context.Background(), since)
+	n := r.resendSince(t, since)
 	r.store.cleanHook = nil
-	if err != nil || n != 5 {
-		t.Fatalf("the resend made %d minutes wait again (%v), want each of the five once", n, err)
+	if n != 5 {
+		t.Fatalf("the resend made %d minutes wait again, want each of the five once", n)
 	}
 	r.drain(t)
 	sent := 0
@@ -99,6 +98,50 @@ func TestAResendTakesEveryMinuteOnceWhileThePassesGoOn(t *testing.T) {
 	}
 	if sent != 15 {
 		t.Fatalf("%d items went out, want the 15 of the five minutes", sent)
+	}
+}
+
+// The rest of a minute is taken by a call that began before the resend was asked for.
+func TestAResendWaitsForThePassUnderWay(t *testing.T) {
+	r, clock, ws, bySKU := partlyWaitingMinute(t)
+	since := clock.Now().Unix()
+	r.client.mu.Lock()
+	delete(r.client.refused, bySKU["disk"].EventID)
+	r.client.mu.Unlock()
+	clock.advance(11 * time.Minute)
+	began, letGo := make(chan struct{}), make(chan struct{})
+	r.br.Accounts = &midCall{m3Accounts: r.client, during: func() { close(began); <-letGo }}
+	drained, resent := make(chan error, 1), make(chan int64, 1)
+	go func() { drained <- r.br.DrainOutbox(context.Background(), 100) }()
+	<-began
+	go func() {
+		n, err := r.br.resendUsage(context.Background(), since)
+		if err != nil {
+			t.Error(err)
+		}
+		resent <- n
+	}()
+	for deadline := time.Now().Add(5 * time.Second); r.br.resending.TryRLock(); time.Sleep(time.Millisecond) {
+		r.br.resending.RUnlock()
+		if time.Now().After(deadline) {
+			t.Error("nobody waits for the pass")
+			break
+		}
+	}
+	if mark := r.resendMark(t, ws); mark != 0 {
+		t.Errorf("the minute was made to wait again (%d) while a pass was settling it", mark)
+	}
+	close(letGo)
+	if err := <-drained; err != nil {
+		t.Fatal(err)
+	}
+	if n := <-resent; n != 1 {
+		t.Fatalf("the resend made %d minutes wait again, want the one", n)
+	}
+	r.client.ForgetEverything()
+	r.drain(t)
+	if calls := r.client.Calls(); len(calls) != 1 || len(calls[0]) != 3 {
+		t.Fatalf("after the resend %d calls, want one with the whole minute", len(calls))
 	}
 }
 

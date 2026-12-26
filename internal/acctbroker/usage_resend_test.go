@@ -612,8 +612,8 @@ func TestAResendCutOffHasDoneItsPartAndIsHarmlessAgain(t *testing.T) {
 	}
 	rec = r.adminResend(t, r.adminKey, []byte(fmt.Sprintf(`{"since":%d,"reason":"asked again"}`, ws-60)))
 	n, _ := r.minutesAnswer(t, rec)
-	if n != seeded+2-resendBatchExpect {
-		t.Fatalf("asking again did %d more minutes, want %d", n, seeded+2-resendBatchExpect)
+	if n != seeded+2 {
+		t.Fatalf("asking again did %d minutes, want all %d", n, seeded+2)
 	}
 	pending, err := r.store.PendingOutbox(context.Background(), 2000)
 	if err != nil {

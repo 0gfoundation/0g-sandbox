@@ -47,6 +47,10 @@ const (
 	skuDisk = "disk"
 )
 
+// The releases before these names wrote sandbox.cpu, sandbox.mem and
+// sandbox.disk.
+const olderSKUPrefix = "sandbox."
+
 const reportMaxAge = 6*time.Hour + 10*time.Minute
 
 type snapshot struct {

@@ -2193,6 +2193,9 @@ func (s *SQLiteStore) scanPendingOutbox(rows *sql.Rows) ([]OutboxEntry, error) {
 		if err := json.Unmarshal(itemsJSON, &e.Items); err != nil {
 			return nil, err
 		}
+		for i := range e.Items {
+			e.Items[i].SKU = strings.TrimPrefix(e.Items[i].SKU, olderSKUPrefix)
+		}
 		if accountID == "" && len(e.Items) > 0 {
 			accountID = e.Items[0].AccountID
 		}
@@ -2279,10 +2282,7 @@ var resendBatchRows = 500
 
 const resendPickTaken = `SELECT w.taken_at, w.rowid, w.provider_app_id, w.sandbox_id, w.window_start, w.account_items, w.refused_items
 	FROM usage_windows AS w INDEXED BY usage_windows_taken_since
-	LEFT JOIN account_outbox AS o
-		ON o.provider_app_id=w.provider_app_id AND o.sandbox_id=w.sandbox_id AND o.window_start=w.window_start
 	WHERE (w.taken_at, w.rowid)>(?1, ?2)
-	AND (o.seq IS NULL OR NOT (o.resend=1 AND o.sent_at=0 AND o.never_resend=0))
 	ORDER BY w.taken_at, w.rowid LIMIT ?3`
 
 const resendSinceMargin int64 = 600
@@ -2313,8 +2313,10 @@ func (s *SQLiteStore) resendPickRows(ctx context.Context, takenAt, row int64, li
 
 // ResendUsage makes every minute wait again whose charge was taken at or after
 // since less resendSinceMargin, whenever it began, without the items that were
-// refused, in batches of one transaction each. A row that goes out again
-// already is left alone.
+// refused, in batches of one transaction each. A minute that goes out again
+// already is asked for whole once more: what of it was answered is not in its
+// row any more. No pass may settle a minute while this goes on: that moves the
+// minute to the end of the walk.
 func (s *SQLiteStore) ResendUsage(ctx context.Context, since int64) (int64, error) {
 	var total int64
 	takenAt, row := since-resendSinceMargin, int64(-1)

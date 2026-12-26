@@ -332,6 +332,7 @@ type Broker struct {
 	listingFails        map[string]int
 	listingInFlight     sync.Map
 	reportLocks         sync.Map
+	resending           sync.RWMutex
 	heldAlertsMu        sync.Mutex
 	heldAlerts          map[string]int64
 	waitingAlertsMu     sync.Mutex

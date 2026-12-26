@@ -116,6 +116,10 @@ func (q *outboxQueue) finish(was standing, account waitingAccount, end turnEnd) 
 // DrainOutbox reports the charges that wait, several accounts at the same time and one call for each at a time.
 func (b *Broker) DrainOutbox(ctx context.Context, limit int) error {
 	defer b.alertChargesWaiting(ctx)
+	if !b.resending.TryRLock() {
+		return nil // the next pass takes what is being made to wait
+	}
+	defer b.resending.RUnlock()
 	if limit <= 0 {
 		limit = 100
 	}
