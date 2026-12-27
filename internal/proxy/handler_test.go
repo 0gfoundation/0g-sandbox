@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -774,24 +775,36 @@ func TestRewriteImage_PinsForwardedRef(t *testing.T) {
 
 // ── GET /api/events default window ───────────────────────────────────────────
 
-type capturingEventFetcher struct{ gotSince uint64 }
+type capturingEventFetcher struct {
+	gotSince uint64
+	gotSize  int
+	read     func(ctx context.Context)
+}
 
-func (f *capturingEventFetcher) GetVoucherEvents(_ context.Context, sinceTimestamp uint64, _, _ int) ([]chain.VoucherEvent, int, uint64, error) {
-	f.gotSince = sinceTimestamp
+func (f *capturingEventFetcher) GetVoucherEvents(ctx context.Context, sinceTimestamp uint64, _, pageSize int) ([]chain.VoucherEvent, int, uint64, error) {
+	if f.read != nil {
+		f.read(ctx)
+		return nil, 0, 0, ctx.Err()
+	}
+	f.gotSince, f.gotSize = sinceTimestamp, pageSize
 	return nil, 0, 0, nil
 }
 
-// An omitted/zero since must NOT mean "all history": on any contract with real
-// history an unbounded event query blows past RPC response limits and 502s
-// every time (observed live at nonce 514k). The default is a 7-day window.
-func TestEvents_DefaultSinceIsBounded(t *testing.T) {
-	fetcher := &capturingEventFetcher{}
+func eventsRouter(t *testing.T, fetcher EventFetcher) *gin.Engine {
 	srv, _ := mockDaytona(t, nil)
 	dtona := daytona.NewClient(srv.URL, "test-key")
 	r := gin.New()
 	api := r.Group("/api", func(c *gin.Context) { c.Set("wallet_address", "0xWALLET"); c.Next() })
 	NewHandler(dtona, &mockBilling{}, nil, nil, fetcher, nil, nil, nil, nil, "",
 		nil, "", nil, zap.NewNop(), "", nil, nil, 0).RegisterPublic(api)
+	return r
+}
+
+// An omitted/zero since must NOT mean "all history": every call reads the chain
+// anew. The default is a 7-day window, and nobody gets more than a month.
+func TestEvents_DefaultSinceIsBounded(t *testing.T) {
+	fetcher := &capturingEventFetcher{}
+	r := eventsRouter(t, fetcher)
 
 	for _, q := range []string{"", "?since=0"} {
 		w := httptest.NewRecorder()
@@ -805,11 +818,58 @@ func TestEvents_DefaultSinceIsBounded(t *testing.T) {
 		}
 	}
 
-	// Explicit since is honored untouched.
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/events?since=1700000000", nil))
-	if fetcher.gotSince != 1700000000 {
-		t.Errorf("explicit since not honored: %d", fetcher.gotSince)
+	now := uint64(time.Now().Unix())
+	const day, month = 24 * 3600, 31 * 24 * 3600
+	for _, c := range []struct {
+		query       string
+		since       uint64
+		size, slack int
+	}{
+		{fmt.Sprintf("since=%d", now-30*day), now - 30*day, 50, 0},
+		{"since=1700000000", now - month, 50, 60},
+		{fmt.Sprintf("since=%d&page_size=20", now-day), now - day, 20, 0},
+		{fmt.Sprintf("since=%d&page_size=0", now-day), now - day, 500, 0},
+		{fmt.Sprintf("since=%d&page_size=501", now-day), now - day, 500, 0},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/events?"+c.query, nil))
+		var told struct {
+			Since uint64 `json:"since"`
+			Size  int    `json:"page_size"`
+		}
+		json.Unmarshal(w.Body.Bytes(), &told) //nolint:errcheck
+		if off := int(fetcher.gotSince) - int(c.since); off < 0 || off > c.slack || fetcher.gotSize != c.size || told.Since != fetcher.gotSince || told.Size != c.size {
+			t.Errorf("%s: read since %d, %d on a page, told %+v; want %d and %d", c.query, fetcher.gotSince, fetcher.gotSize, told, c.since, c.size)
+		}
+	}
+}
+
+func TestEvents_TheChainIsReadForOneCallerAtATime(t *testing.T) {
+	limit := eventsLimit
+	t.Cleanup(func() { eventsLimit = limit })
+	eventsLimit = 300 * time.Millisecond
+	var reading, most atomic.Int32
+	r := eventsRouter(t, &capturingEventFetcher{read: func(ctx context.Context) {
+		if n := reading.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+		<-ctx.Done()
+		reading.Add(-1)
+	}})
+	var wg sync.WaitGroup
+	codes := make([]int, 6)
+	began := time.Now()
+	for i := range codes {
+		wg.Go(func() {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/events", nil))
+			codes[i] = w.Code
+		})
+	}
+	wg.Wait()
+	slices.Sort(codes)
+	if took := time.Since(began); most.Load() != 1 || codes[0] != http.StatusBadGateway || codes[5] != http.StatusServiceUnavailable || took > 5*time.Second {
+		t.Errorf("%d readings at once, answers %v after %s", most.Load(), codes, took)
 	}
 }
 

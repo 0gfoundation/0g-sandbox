@@ -32,6 +32,7 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/events"
 	"github.com/0gfoundation/0g-sandbox/internal/grants"
 	"github.com/0gfoundation/0g-sandbox/internal/registry"
+	"github.com/0gfoundation/0g-sandbox/internal/turns"
 	"github.com/0gfoundation/0g-sandbox/internal/usage"
 	"github.com/0gfoundation/0g-sandbox/internal/voucher"
 )
@@ -114,9 +115,10 @@ type Handler struct {
 	balCheck            BalanceChecker // nil = no check
 	ackCheck            AckChecker     // nil = no check
 	eventFetcher        EventFetcher   // nil = events endpoint disabled
-	createFee           *big.Int       // charged once on sandbox create
-	pricePerCPUPerSec   *big.Int       // per CPU core per second
-	pricePerMemGBPerSec *big.Int       // per GB memory per second
+	eventsTurn          turns.Turns
+	createFee           *big.Int // charged once on sandbox create
+	pricePerCPUPerSec   *big.Int // per CPU core per second
+	pricePerMemGBPerSec *big.Int // per GB memory per second
 	voucherIntervalSec  int64
 	providerAddress     string   // on-chain settlement identity; used by broker client and balance lookups
 	adminAddresses      []string // operator wallets allowed to call admin-only endpoints (lowercased hex)
@@ -1188,31 +1190,33 @@ func (h *Handler) handleAuditLog(c *gin.Context) {
 	c.JSON(http.StatusOK, list)
 }
 
-// handleEvents returns on-chain VoucherSettled events for this contract.
-// Accepts optional ?from_block=<n> query param; defaults to last ~50k blocks.
-// Chain data is public so no provider restriction is applied.
+const (
+	eventsReach  = 31 * 24 * time.Hour
+	eventsAtMost = 500
+)
+
+var eventsLimit = time.Minute
+
+// handleEvents returns the settlements of this contract, newest first: those of
+// the last seven days, or since ?since=<unix time>. Chain data is public, so
+// anybody may ask; the chain is read for one caller at a time and for the last
+// eventsReach only.
 func (h *Handler) handleEvents(c *gin.Context) {
 	if h.eventFetcher == nil {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "events not configured"})
 		return
 	}
-	// ?since=<unix_ts>: return events with block.timestamp >= since.
-	// 0 or omitted defaults to a 7-day window — "all history" blows past RPC
-	// response limits on any contract with real history (observed: a contract
-	// past nonce 514k 502s on every unbounded query), so an explicit recent
-	// window is the only default that always works. Callers wanting deeper
-	// history page backwards with explicit since values.
-	var sinceTimestamp uint64
+	now := time.Now()
+	sinceTimestamp := uint64(now.Add(-7 * 24 * time.Hour).Unix())
 	if s := c.Query("since"); s != "" {
 		n, err := strconv.ParseUint(s, 10, 64)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid since"})
 			return
 		}
-		sinceTimestamp = n
-	}
-	if sinceTimestamp == 0 {
-		sinceTimestamp = uint64(time.Now().Add(-7 * 24 * time.Hour).Unix())
+		if n != 0 {
+			sinceTimestamp = max(n, uint64(now.Add(-eventsReach).Unix()))
+		}
 	}
 	page := 0
 	if s := c.Query("page"); s != "" {
@@ -1230,9 +1234,19 @@ func (h *Handler) handleEvents(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid page_size"})
 			return
 		}
-		pageSize = n
+		if pageSize = n; n == 0 || n > eventsAtMost {
+			pageSize = eventsAtMost
+		}
 	}
-	evts, total, currentBlock, err := h.eventFetcher.GetVoucherEvents(c.Request.Context(), sinceTimestamp, page, pageSize)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), eventsLimit)
+	defer cancel()
+	done, err := h.eventsTurn.Lock(ctx, "")
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "the chain is being read for others; try again"})
+		return
+	}
+	defer done()
+	evts, total, currentBlock, err := h.eventFetcher.GetVoucherEvents(ctx, sinceTimestamp, page, pageSize)
 	if err != nil {
 		h.log.Error("GetVoucherEvents", zap.Error(err))
 		c.JSON(http.StatusBadGateway, gin.H{"error": "chain query failed"})
