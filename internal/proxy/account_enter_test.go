@@ -73,6 +73,14 @@ func newEnterRuntime(t *testing.T, sandboxes []daytona.Sandbox) *enterRuntime {
 	}
 	rt := &enterRuntime{}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sandbox", func(w http.ResponseWriter, r *http.Request) {
+		rt.record(r)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(struct {
+			Items      []daytona.Sandbox `json:"items"`
+			NextCursor string            `json:"nextCursor"`
+		}{Items: sandboxes}) //nolint:errcheck
+	})
 	mux.HandleFunc("GET /api/sandbox/", func(w http.ResponseWriter, r *http.Request) {
 		rt.record(r)
 		if rt.lookupFail {
@@ -146,7 +154,7 @@ func newEnterFixture(t *testing.T, sandboxes func(walletOwner string) []daytona.
 	h.Account = &AccountRoute{Ledger: acctusage.NewLedger(rdb), Rate: accountTestRate}
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
-	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, resolver, func(id string) bool { return id == "broker" }, time.Now))
 	h.Register(group)
 	return &enterFixture{rt: rt, r: r, rdb: rdb, mr: mr, h: h, appKey: appKey, walletKey: walletKey}
 }

@@ -11,6 +11,8 @@ var (
 	// ErrFeedGone: the feed does not go back to the cursor any more. It comes with the cursor to go on from; what
 	// happened before that one is told nowhere, so what is stored has to be read again.
 	ErrFeedGone = errors.New("acctbroker: the feed does not go back to the cursor")
+	// ErrRefused: the service has read the call and does not take it as it is. The same call again is refused again.
+	ErrRefused = errors.New("acctbroker: the account service refused the call")
 )
 
 // Key is a wallet that pays from an account. The ids are the account service's own; none of them is the wallet's address.
@@ -44,6 +46,22 @@ type Verdict struct {
 	PayerID     string // the account that pays: the key's own or its sponsor's; empty means the key's own
 	Scopes      []Scope
 	Cursor      int64 // of the feed, read before this answer
+}
+
+// VerdictsAtOnce is how many entries one call of Verdicts may have.
+const VerdictsAtOnce = 100
+
+// VerdictEntry names a payer whose verdict is asked for.
+type VerdictEntry struct {
+	AccountID   string
+	PrincipalID string
+	KeyID       string
+}
+
+// VerdictAnswer is what became of one entry: its verdict, or why it has none.
+type VerdictAnswer struct {
+	Verdict Verdict
+	Err     error
 }
 
 type UsageItemReport struct {
@@ -80,6 +98,8 @@ type AccountEvent struct {
 type AccountClient interface {
 	LookupKey(ctx context.Context, address string) (Key, error)
 	Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error)
+	// Verdicts answers 1 to VerdictsAtOnce entries, each in its place. An error of the call says nothing about any of them.
+	Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error)
 	ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error)
 	Feed(ctx context.Context, cursor string) ([]AccountEvent, string, error)
 	ReclaimCheck(ctx context.Context, accountID string) (bool, error)

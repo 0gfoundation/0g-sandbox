@@ -76,20 +76,27 @@ func TestL1EChargesWaitingAlertAtMostOnceAnHour(t *testing.T) {
 	svc := l1Service(clock)
 	alerter := &l1Alerter{}
 	store, br := l1Broker(t, []string{"acc-1", "acc-2"}, svc, alerter, clock)
-	oldest := now - 2100
-	l1ReportMinute(t, br, oldest, "acc-1", "acc-2")
+	arrived := now
+	l1ReportMinute(t, br, now-2100, "acc-1", "acc-2") // a provider that was cut off hands in what is older than a quarter of an hour
 	svc.fail["acc-1"] = true
 	svc.fail["acc-2"] = true
 	if err := br.DrainOutbox(context.Background(), 100); err == nil {
 		t.Fatal("the drain should surface the injected failure")
 	}
-	logLines := logs.FilterMessage("usage minutes wait for the account service past half their lifetime").All()
+	if got := alerter.ofKind(alert.Kind("account_charges_waiting")); len(got) != 0 {
+		t.Fatalf("charges that came in just now are said to have waited: %+v", got)
+	}
+	now += 16 * 60
+	if err := br.DrainOutbox(context.Background(), 100); err == nil {
+		t.Fatal("the drain should surface the injected failure")
+	}
+	logLines := logs.FilterMessage("usage minutes have waited for the account service for more than a quarter of an hour").All()
 	if len(logLines) != 1 {
 		t.Fatalf("the waiting charges were logged %d times, want 1", len(logLines))
 	}
 	logLine := logLines[0].ContextMap()
-	if logLine["accounts"] != int64(2) || logLine["minutes"] != int64(2) || logLine["oldest_minute"] != oldest {
-		t.Fatalf("the log line = %v, want accounts=2 minutes=2 oldest_minute=%d", logLine, oldest)
+	if logLine["accounts"] != int64(2) || logLine["minutes"] != int64(2) || logLine["waiting_since"] != arrived {
+		t.Fatalf("the log line = %v, want accounts=2 minutes=2 waiting_since=%d", logLine, arrived)
 	}
 	const waiting = alert.Kind("account_charges_waiting")
 	entries := alerter.ofKind(waiting)
@@ -100,8 +107,8 @@ func TestL1EChargesWaitingAlertAtMostOnceAnHour(t *testing.T) {
 	if e.Severity != alert.SeverityCritical {
 		t.Fatalf("severity = %s, want critical", e.Severity)
 	}
-	if e.Details["accounts"] != int64(2) || e.Details["minutes"] != int64(2) || e.Details["oldest_minute"].(int64) != oldest {
-		t.Fatalf("alert details = %v, want accounts=2 minutes=2 oldest=%d", e.Details, oldest)
+	if e.Details["accounts"] != int64(2) || e.Details["minutes"] != int64(2) || e.Details["waiting_since"] != arrived {
+		t.Fatalf("alert details = %v, want accounts=2 minutes=2 waiting_since=%d", e.Details, arrived)
 	}
 	if err := br.DrainOutbox(context.Background(), 100); err == nil {
 		t.Fatal("the drain should surface the injected failure")
@@ -117,8 +124,8 @@ func TestL1EChargesWaitingAlertAtMostOnceAnHour(t *testing.T) {
 		t.Fatalf("after an hour the alert should fire again: %d alerts", got)
 	}
 	second := alerter.ofKind(waiting)[1]
-	if second.Details["oldest_minute"].(int64) != oldest {
-		t.Fatalf("second alert oldest = %v, want %d", second.Details["oldest_minute"], oldest)
+	if second.Details["waiting_since"] != arrived {
+		t.Fatalf("the second alert says %v, want %d", second.Details["waiting_since"], arrived)
 	}
 	svc.fail["acc-1"] = false
 	svc.fail["acc-2"] = false

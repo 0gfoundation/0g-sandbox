@@ -104,8 +104,8 @@ func TestTheCleanupPassKeepsWhatMustStayAndTotalsTheDays(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT minutes, account_micros, provider_micros FROM usage_days WHERE account_id='acc-1'`).Scan(&minutes, &amt, &prov); err != nil {
 		t.Fatal(err)
 	}
-	if minutes != 1 || amt != 500 || prov != 400 {
-		t.Fatalf("acc-1 day row = %d/%d/%d, want the deleted older minute 1/500/400", minutes, amt, prov)
+	if minutes != 2 || amt != 800 || prov != 650 {
+		t.Fatalf("acc-1 day row = %d/%d/%d, want the deleted older minute and the closing one 2/800/650", minutes, amt, prov)
 	}
 }
 

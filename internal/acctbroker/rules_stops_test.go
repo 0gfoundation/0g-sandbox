@@ -561,11 +561,11 @@ type storeWithAStop struct {
 	at int64
 }
 
-func (s *storeWithAStop) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses int64) (*Order, error) {
+func (s *storeWithAStop) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (*Order, error) {
 	if _, err := s.Store.AskStop(ctx, orderID, s.at); err != nil {
 		return nil, err
 	}
-	return s.Store.StartOrder(ctx, orderID, payer, address, byItsApp, stopPresses)
+	return s.Store.StartOrder(ctx, orderID, payer, keyState, address, byItsApp, stopPresses, now)
 }
 
 func TestRuleAStopJustBeforeAStartIsWrittenStays(t *testing.T) {
@@ -828,11 +828,12 @@ func TestRuleASignedRequestStandsWithoutItsClient(t *testing.T) {
 func TestRuleAnAccountServiceThatHangsHoldsUpNoStopForLong(t *testing.T) {
 	f, g, _ := accFixture(t)
 	id := f.accCreate(t)
-	oldAnswer, oldLookup := stopAnswerLimit, keyLookupLimit
-	stopAnswerLimit, keyLookupLimit = 600*time.Millisecond, 300*time.Millisecond
-	defer func() { stopAnswerLimit, keyLookupLimit = oldAnswer, oldLookup }()
+	oldAnswer, oldLookup, oldLastKey := stopAnswerLimit, keyLookupLimit, lastKeyWaitLimit
+	stopAnswerLimit, keyLookupLimit, lastKeyWaitLimit = 600*time.Millisecond, 300*time.Millisecond, 300*time.Millisecond
+	defer func() { stopAnswerLimit, keyLookupLimit, lastKeyWaitLimit = oldAnswer, oldLookup, oldLastKey }()
 	hang := make(chan struct{})
 	defer close(hang)
+	f.br.forgetLastKey(f.addr)
 	f.br.Accounts = &hangingLookups{AccountClient: f.accounts, hang: hang}
 	begun := time.Now()
 	code, body := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/stop", nil, nil)
@@ -882,6 +883,10 @@ type hangingVerdicts struct{ AccountClient }
 func (hangingVerdicts) Verdict(ctx context.Context, _, _, _ string) (Verdict, error) {
 	<-ctx.Done()
 	return Verdict{}, ctx.Err()
+}
+
+func (a hangingVerdicts) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
 }
 
 type hangingLookups struct {
@@ -939,6 +944,10 @@ type slowVerdict struct {
 func (s slowVerdict) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	s.take()
 	return s.AccountClient.Verdict(ctx, accountID, principalID, keyID)
+}
+
+func (s slowVerdict) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, s.Verdict, entries)
 }
 
 func TestRuleTheMinuteOfACreateBeginsWithTheRequest(t *testing.T) {
@@ -1116,7 +1125,7 @@ func TestRuleRandomLives(t *testing.T) {
 	minutes, free, capped := 0, 0, 0
 	for seed := int64(1); seed <= 40; seed++ {
 		rnd := rand.New(rand.NewSource(seed))
-		f, g, clock := accFixture(t)
+		f, g, clock := accFixtureBig(t)
 		id := f.accCreate(t)
 		life := &lifeOf{serve: true, start: accT0}
 		now, next, log := accT0, accT0, ""

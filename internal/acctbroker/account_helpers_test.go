@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
+	"go.uber.org/zap"
 	"net/http"
 	"sync/atomic"
 )
@@ -76,7 +77,7 @@ func d1SuspendThenMark(t *testing.T, f *userFixture) *Order {
 	if sCode != http.StatusForbidden {
 		t.Fatalf("a suspended key must be refused: %d", sCode)
 	}
-	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
+	unusable, err := f.store.KeyUnusable(context.Background(), f.addr, 1800000000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +103,7 @@ type r5FeedClient struct {
 	keyFails     atomic.Bool
 	verdictCalls atomic.Int64
 	verdicts     map[string]Verdict
+	keys         map[string]Key
 }
 
 func ar4Get(t *testing.T, f *userFixture) (int, map[string]any) {
@@ -157,6 +159,9 @@ func (c *r4FeedClient) LookupKey(ctx context.Context, address string) (Key, erro
 func (c *r5FeedClient) LookupKey(ctx context.Context, address string) (Key, error) {
 	if c.keyFails.Load() {
 		return Key{}, errors.New("key lookup down")
+	}
+	if k, ok := c.keys[address]; ok {
+		return k, nil
 	}
 	return Key{AccountID: address, KeyID: address, Products: []string{"sandbox"}}, nil
 }
@@ -461,6 +466,7 @@ func r5FeedFixture(t *testing.T, events ...AccountEvent) (*usageFixture, *r5Feed
 	f := newUsageFixture(t)
 	client := &r5FeedClient{
 		events: events,
+		keys:   map[string]Key{},
 		verdicts: map[string]Verdict{
 			"acc-1/pr-1/key-1": {Serve: true, Scopes: []Scope{{Kind: "account", ID: "acc-1"}}},
 		},
@@ -639,4 +645,19 @@ func (h *r4HangingAccounts) ReclaimCheck(ctx context.Context, accountID string) 
 func m1Run(t *testing.T, minutes, atOnce int, accounts []*m1Account) *m1Service {
 	t.Helper()
 	return m1RunWith(t, minutes, atOnce, 200, accounts)
+}
+
+// handleAccountEvents marks the payers the events name, then reads them, as a feed turn does for its
+// events when the place does not move.
+func (b *Broker) handleAccountEvents(ctx context.Context, events []AccountEvent) error {
+	named, err := b.Store.MoveFeedCursor(ctx, "", "", b.Now().Unix(), false, events)
+	if err != nil {
+		return err
+	}
+	b.readPayers(ctx, named, func(p payer, err error) {
+		if err != nil {
+			zap.L().Warn("an event's payer could not be read", zap.String("key", p.key), zap.Error(err))
+		}
+	})
+	return nil
 }

@@ -121,7 +121,7 @@ func main() {
 
 	var passWG passTracker
 	go refreshLoop(ctx, broker, log, &passWG)
-	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) }, &passWG)
+	go func() { broker.FollowFeed(ctx, feedPass{&passWG}) }()
 	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) }, &passWG)
@@ -283,6 +283,13 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	if (fakePath == "") == (accountURL == "") {
 		return nil, errors.New("exactly one of ACCOUNT_URL and ACCOUNT_FAKE_FILE is required")
 	}
+	accountKind := acctbroker.AccountKindService
+	if fakePath != "" {
+		accountKind = acctbroker.AccountKindStandIn
+	}
+	if err = store.SettleAccountKind(ctx, dbPath, accountKind); err != nil {
+		return nil, err
+	}
 	usageKeepDays, err := parseUsageKeepDays(envOrFunc(getenv, "USAGE_KEEP_DAYS", "30"))
 	if err != nil {
 		return nil, err
@@ -315,6 +322,15 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		if err != nil {
 			return nil, err
 		}
+	}
+	var identityMaxAgeSecs int64
+	if raw := envOrFunc(getenv, "IDENTITY_MAX_AGE_SECS", ""); raw != "" {
+		identityMaxAgeSecs, err = parseAccountSeconds("IDENTITY_MAX_AGE_SECS", raw, 0, 604800)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		identityMaxAgeSecs = acctbroker.IdentityMaxAgeSecsDefault
 	}
 
 	alerter := alert.NewWebhook(envOrFunc(getenv, "ALERT_WEBHOOK_URL", ""), appID, nil, dedupWindow(), log)
@@ -357,6 +373,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	if accountStaleSecs > 0 {
 		broker.AccountStaleSecs = accountStaleSecs
 	}
+	broker.IdentityMaxAgeSecs = identityMaxAgeSecs
 	broker.Approved = approved
 	broker.CodeReader = codeReader
 	broker.CodeUnchecked = mockTee
@@ -371,7 +388,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		broker.SetInsecureListings(true)
 	}
 	gateway := acctbroker.NewGateway(key, appID, !mockTee)
-	gateway.SetPinSource(broker.PinsFor)
+	gateway.SetPinSource(broker.PinsForRoute)
 	broker.SetGateway(gateway)
 	if err = broker.RejudgeStoredCode(ctx); err != nil {
 		return nil, err
@@ -582,6 +599,14 @@ func runListingPass(ctx context.Context, log *zap.Logger, every time.Duration, n
 		}
 	}
 }
+
+type feedPass struct {
+	t *passTracker
+}
+
+func (f feedPass) Begin() bool { return f.t.begin() }
+
+func (f feedPass) End() { f.t.end() }
 
 func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker) {
 	t := time.NewTicker(every)

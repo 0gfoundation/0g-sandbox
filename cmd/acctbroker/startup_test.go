@@ -602,6 +602,12 @@ func TestStartupAccountSecondsSettings(t *testing.T) {
 			env: map[string]string{"ACCOUNT_STALE_SECS": "599"}},
 		{name: "stale above the range", err: "ACCOUNT_STALE_SECS",
 			env: map[string]string{"ACCOUNT_STALE_SECS": "604801"}},
+		{name: "bad identity age", err: "IDENTITY_MAX_AGE_SECS",
+			env: map[string]string{"IDENTITY_MAX_AGE_SECS": "a day"}},
+		{name: "identity age below the range", err: "IDENTITY_MAX_AGE_SECS",
+			env: map[string]string{"IDENTITY_MAX_AGE_SECS": "-1"}},
+		{name: "identity age above the range", err: "IDENTITY_MAX_AGE_SECS",
+			env: map[string]string{"IDENTITY_MAX_AGE_SECS": "604801"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -622,17 +628,23 @@ func TestStartupAccountSecondsSettings(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		name  string
-		env   map[string]string
-		item  int64
-		stale int64
+		name   string
+		env    map[string]string
+		item   int64
+		stale  int64
+		age    int64
+		setAge bool
 	}{
 		{name: "both", item: 3600, stale: 604800,
-			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "3600", "ACCOUNT_STALE_SECS": "604800"}},
+			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "3600", "ACCOUNT_STALE_SECS": "604800"}, age: 86400},
 		{name: "item age alone", item: 2592000, stale: 0,
-			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "2592000"}},
+			env: map[string]string{"ACCOUNT_MAX_ITEM_AGE_SECS": "2592000"}, age: 86400},
 		{name: "stale alone", item: 604800, stale: 600,
-			env: map[string]string{"ACCOUNT_STALE_SECS": "600"}},
+			env: map[string]string{"ACCOUNT_STALE_SECS": "600"}, age: 86400},
+		{name: "identity age at the top", item: 604800, stale: 0,
+			env: map[string]string{"IDENTITY_MAX_AGE_SECS": "604800"}, age: 604800, setAge: true},
+		{name: "identity age at zero", item: 604800, stale: 0,
+			env: map[string]string{"IDENTITY_MAX_AGE_SECS": "0"}, age: 0, setAge: true},
 	} {
 		t.Run("sets "+tc.name, func(t *testing.T) {
 			env := mockEnv(t)
@@ -649,6 +661,10 @@ func TestStartupAccountSecondsSettings(t *testing.T) {
 			t.Cleanup(func() { app.CloseStores() })
 			if app.broker.MaxItemAge != tc.item || app.broker.AccountStaleSecs != tc.stale {
 				t.Fatalf("the broker kept %d and %d", app.broker.MaxItemAge, app.broker.AccountStaleSecs)
+			}
+			_ = tc.setAge
+			if app.broker.IdentityMaxAgeSecs != tc.age {
+				t.Fatalf("the broker kept the identity age %d, want %d", app.broker.IdentityMaxAgeSecs, tc.age)
 			}
 		})
 	}
@@ -708,14 +724,9 @@ func (r *recordingAlerter) Notify(ctx context.Context, kind alert.Kind, severity
 }
 
 func TestTheRegistrationRefusalAlertsOnceAnHour(t *testing.T) {
-	oldWindow := registrationAlertEvery
-	registrationAlertEvery = 500 * time.Millisecond
 	oldLate := accounthttp.RegisterRetryLate
-	accounthttp.RegisterRetryLate = 5 * time.Millisecond
-	t.Cleanup(func() {
-		registrationAlertEvery = oldWindow
-		accounthttp.RegisterRetryLate = oldLate
-	})
+	accounthttp.RegisterRetryLate = time.Millisecond
+	t.Cleanup(func() { accounthttp.RegisterRetryLate = oldLate })
 	env := mockEnv(t)
 	url, attempts := refusedRegistrationServer(t)
 	env["ACCOUNT_URL"] = url
@@ -728,16 +739,22 @@ func TestTheRegistrationRefusalAlertsOnceAnHour(t *testing.T) {
 	t.Cleanup(func() { app.CloseStores() })
 	rec := &recordingAlerter{}
 	app.broker.SetAlerter(rec)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	go func() {
+		for ctx.Err() == nil && atomic.LoadInt64(attempts) < 20 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
 	app.keepRegistered(ctx, zap.NewNop())
-	if atomic.LoadInt64(attempts) < 3 {
-		t.Fatalf("only %d registrations were tried", atomic.LoadInt64(attempts))
+	if n := atomic.LoadInt64(attempts); n < 20 {
+		t.Fatalf("only %d registrations were tried", n)
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if rec.alerts != 1 {
-		t.Fatalf("%d alerts came out of a hundred refused attempts", rec.alerts)
+		t.Fatalf("%d alerts came out of %d refused attempts", rec.alerts, atomic.LoadInt64(attempts))
 	}
 }
 

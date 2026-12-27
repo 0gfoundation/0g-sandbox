@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -142,7 +141,7 @@ func (b *Broker) serveUsageReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	known := func(appID string) bool { return b.takesReportsFrom(r.Context(), appID, true) }
-	view := &brokerAppView{b: b}
+	view := &brokerAppView{b: b, known: true}
 	providerAppID, body, err := b.verifyApp(w, r, usageBodyLimit, known, view)
 	if err == nil && !isEmptyReport(body) && !b.takesReportsFrom(r.Context(), providerAppID, false) {
 		err = appauth.ErrUntrustedApp
@@ -242,10 +241,12 @@ type resolveCall struct {
 	done     chan struct{}
 	err      error
 	resolved resolvedApp
+	void     bool
 }
 
 var (
 	errLookupTimedOut = errors.New("acctbroker: the app identity lookup did not answer in time")
+	errLookupResting  = errors.New("acctbroker: the app identity rests after a lookup that failed")
 
 	resolveWaitLimit       = 10 * time.Second
 	resolveLookupLimit     = 125 * time.Second
@@ -258,6 +259,7 @@ type brokerAppView struct {
 	b           *Broker
 	noLookup    bool
 	notVerified bool
+	known       bool
 }
 
 func (v *brokerAppView) refusal() int {
@@ -268,7 +270,13 @@ func (v *brokerAppView) refusal() int {
 }
 
 func (v *brokerAppView) Resolve(ctx context.Context, appID string) (common.Address, []string, time.Time, error) {
-	resolved, err := v.b.resolveApp(ctx, appID)
+	var resolved *resolvedApp
+	var err error
+	if v.known {
+		resolved, err = v.b.knownApp(ctx, appID)
+	} else {
+		resolved, err = v.b.resolveApp(ctx, appID)
+	}
 	if err != nil {
 		v.notVerified = errors.Is(err, ErrAppNotVerified)
 		v.noLookup = !v.notVerified
@@ -292,7 +300,16 @@ type Broker struct {
 	Alerter             alert.Alerter
 	PassDeadline        time.Duration
 	MaxItemAge          int64 // seconds the account service takes a usage item for
+	ChargeRetryAfter    time.Duration
 	AccountStaleSecs    int64 // seconds a stored verdict is believed for
+	IdentityMaxAgeSecs  int64 // seconds a verified identity still counts when no current one can be brought
+	identity            *identityBook
+	identityOnce        sync.Once
+	lastKeysMu          sync.Mutex
+	lastKeysLoaded      bool
+	lastKeysTold        sync.Once
+	lastKeysRows        map[string]LastKey
+	lastKeysWritten     map[string]time.Time
 	UsageKeepDays       int
 	Now                 func() time.Time
 	Key                 *ecdsa.PrivateKey
@@ -308,19 +325,14 @@ type Broker struct {
 	userNonces          appauth.NonceStore
 	appNonces           appauth.NonceStore
 	orderIDs            func() string
-	feedCursor          string
 	insecureListings    bool
 	refreshBackoff      refreshBackoff
-	refreshDeficit      atomic.Int64
 	listingStateMu      sync.Mutex
 	listingFailMu       sync.Mutex
 	listingFails        map[string]int
 	listingInFlight     sync.Map
 	reportLocks         sync.Map
-	feedStuckMu         sync.Mutex
-	feedStuckSince      map[string]time.Time
-	feedStuckAlerted    map[string]bool
-	feedApplied         map[string]bool
+	resending           sync.RWMutex
 	heldAlertsMu        sync.Mutex
 	heldAlerts          map[string]int64
 	waitingAlertsMu     sync.Mutex
@@ -350,6 +362,9 @@ type Broker struct {
 	reportCalls           int64
 	reportPasses          int64
 	chargesWaitingAlerted time.Time
+	unreachableToldMu     sync.Mutex
+	feedToldAt            time.Time
+	lookupsToldAt         time.Time
 	acctLocks             turns.Turns
 	startTurns            turns.Turns
 	enterMu               sync.Mutex
@@ -374,7 +389,7 @@ func (b *Broker) SetAlerter(a alert.Alerter) {
 
 const (
 	MaxItemAgeDefault       = 7 * 86400
-	AccountStaleSecsDefault = 15 * 60
+	AccountStaleSecsDefault = 86400
 )
 
 func NewBroker(store Store, appID string, resolver appauth.Resolver, owners OwnerReader, info InfoClient, accounts AccountClient, now func() time.Time) *Broker {
@@ -443,11 +458,11 @@ func (t *teeResolver) Resolve(ctx context.Context, appID string) (common.Address
 
 func (t *teeResolver) lookUp(ctx context.Context, appID string) (*tee.AppIdentity, error) {
 	id, err := t.resolve(ctx, uint64(t.chainID), t.registry, appID)
-	if status.Code(err) == codes.NotFound {
-		t.last.Delete(appID)
-		return nil, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
-	}
 	if err != nil {
+		if status.Code(err) == codes.NotFound || errors.Is(err, tee.ErrNotVerified) {
+			t.last.Delete(appID)
+			return nil, fmt.Errorf("%w: %v", ErrAppNotVerified, err)
+		}
 		return nil, err
 	}
 	t.last.Store(appID, id)

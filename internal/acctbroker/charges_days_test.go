@@ -252,7 +252,7 @@ func TestM15AnAccountsMinutesComeInTheirOrder(t *testing.T) {
 	}
 	k1InsertWindow(t, store, "prov-1", "sbx-9", "other", 9*60, k1Pending, [][2]int64{{1, 1}}, false)
 	read := func(after OutboxPlace, before int64, limit int) (got string, last OutboxPlace) {
-		rows, err := store.PendingOutboxForAccount(context.Background(), "acc", after, before, limit)
+		rows, err := store.PendingOutboxForAccount(context.Background(), "acc", after, before, 1<<62, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -273,16 +273,25 @@ func TestM15AnAccountsMinutesComeInTheirOrder(t *testing.T) {
 	}
 }
 
-func TestR4VerdictSixteenMinutesOldStopsWithAccountUnreachable(t *testing.T) {
+func TestR4VerdictADayOldStopsWithAccountUnreachable(t *testing.T) {
 	f, now := r4P3Fixture(t)
 	f.br.Accounts.(*stubAccount).failFor.Store(1)
-	seed := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now - 16*60}
+	seed := TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now - 86400 - 60}
 	if err := f.store.SetTripleVerdict(context.Background(), seed); err != nil {
 		t.Fatal(err)
 	}
 	a := r4P3Report(t, f.br, now-60)
 	if a.Verdict != "stop" || a.Reason != "account_unreachable" {
-		t.Fatalf("16-minute-old cached verdict answered %s %q, want stop account_unreachable", a.Verdict, a.Reason)
+		t.Fatalf("a day old cached verdict answered %s %q, want stop account_unreachable", a.Verdict, a.Reason)
+	}
+	if still := (TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true, RefreshedAt: now - 86400 + 60}); still.Serve {
+		if err := f.store.SetTripleVerdict(context.Background(), still); err != nil {
+			t.Fatal(err)
+		}
+		fresh := r4P3Report(t, f.br, now-60)
+		if fresh.Verdict != "continue" {
+			t.Fatalf("23 h 59 min old cached verdict answered %s %q, want continue", fresh.Verdict, fresh.Reason)
+		}
 	}
 }
 
@@ -307,16 +316,20 @@ func TestR5BogusOrderIdEverySixthMinuteDoesNotResetTheStopCap(t *testing.T) {
 
 func TestR5RefresherBackoffCapsAtFiveMinutes(t *testing.T) {
 	var rb refreshBackoff
-	k := tripleKey{"acc", "pr", "key"}
+	k := "key-1"
 	t0 := time.Unix(1800000000, 0)
-	for i := 0; i < 10; i++ {
-		rb.record(k, true, t0)
+	for _, want := range []time.Duration{1, 2, 4, 5, 5, 5} {
+		rb.record(k, true, "", t0)
+		if rb.due(k, false, t0.Add(want*time.Minute-time.Millisecond)) || !rb.due(k, false, t0.Add(want*time.Minute)) {
+			t.Fatalf("the back-off does not end after %d minutes", want)
+		}
+		if !rb.due(k, true, t0.Add(time.Millisecond)) {
+			t.Fatal("a marked key waits for its back-off")
+		}
 	}
-	if next := rb.next[k]; next.Sub(t0) > 5*time.Minute {
-		t.Fatalf("backoff = %s past the failure, want at most 5 minutes", next.Sub(t0))
-	}
-	if !rb.due(k, t0.Add(5*time.Minute)) {
-		t.Fatal("the backoff exceeded five minutes")
+	rb.record(k, false, "", t0)
+	if !rb.due(k, false, t0) {
+		t.Fatal("a key that was read well still waits")
 	}
 }
 

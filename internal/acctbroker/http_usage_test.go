@@ -27,6 +27,10 @@ func (httpStubAccount) LookupKey(ctx context.Context, address string) (Key, erro
 func (httpStubAccount) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	return Verdict{}, nil
 }
+
+func (a httpStubAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
 func (httpStubAccount) ReportUsage(ctx context.Context, items []UsageItemReport) ([]ItemOutcome, []Verdict, error) {
 	return nil, nil, nil
 }

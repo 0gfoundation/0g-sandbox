@@ -60,31 +60,45 @@ func (c *Client) LookupKey(ctx context.Context, address string) (acctbroker.Key,
 }
 
 func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID string) (acctbroker.Verdict, error) {
-	body := struct {
+	answers, err := c.Verdicts(ctx, []acctbroker.VerdictEntry{{AccountID: accountID, PrincipalID: principalID, KeyID: keyID}})
+	if err != nil {
+		return acctbroker.Verdict{}, err
+	}
+	return answers[0].Verdict, answers[0].Err
+}
+
+func (c *Client) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry) ([]acctbroker.VerdictAnswer, error) {
+	if len(entries) == 0 || len(entries) > acctbroker.VerdictsAtOnce {
+		return nil, fmt.Errorf("accounthttp: a verdict call has 1 to %d entries, not %d", acctbroker.VerdictsAtOnce, len(entries))
+	}
+	var body struct {
 		Entries []wireEntry `json:"entries"`
-	}{Entries: []wireEntry{{AccountID: accountID, PrincipalID: principalID, KeyID: keyID}}}
+	}
+	for _, e := range entries {
+		body.Entries = append(body.Entries, wireEntry(e))
+	}
 	var a struct {
 		Verdicts []wireVerdict `json:"verdicts"`
 		Cursor   int64         `json:"cursor"`
 	}
 	if err := c.call(ctx, http.MethodPost, "/v1/verdicts", nil, body, &a); err != nil {
-		return acctbroker.Verdict{}, err
+		return nil, err
 	}
-	if len(a.Verdicts) != 1 {
-		return acctbroker.Verdict{}, fmt.Errorf("%w: one entry was asked, %d verdicts came back",
-			ErrMalformedAnswer, len(a.Verdicts))
+	if len(a.Verdicts) != len(entries) {
+		return nil, fmt.Errorf("%w: %d entries were asked, %d verdicts came back", ErrMalformedAnswer, len(entries), len(a.Verdicts))
 	}
-	v := a.Verdicts[0]
-	if v.AccountID != accountID || v.PrincipalID != principalID || v.KeyID != keyID {
-		return acctbroker.Verdict{}, fmt.Errorf("%w: the verdict names another entry than the one asked",
-			ErrMalformedAnswer)
+	out := make([]acctbroker.VerdictAnswer, len(entries))
+	for i, v := range a.Verdicts {
+		switch {
+		case v.AccountID != entries[i].AccountID || v.PrincipalID != entries[i].PrincipalID || v.KeyID != entries[i].KeyID:
+			return nil, fmt.Errorf("%w: the verdict names another entry than the one asked", ErrMalformedAnswer)
+		case v.Error != "":
+			out[i].Err = fmt.Errorf("accounthttp: the account service answered %s for the entry", v.Error)
+		case !v.known():
+			out[i].Err = errUnknownVerdict
+		default:
+			out[i].Verdict = mapVerdict(v, a.Cursor)
+		}
 	}
-	if v.Error != "" {
-		return acctbroker.Verdict{}, fmt.Errorf("accounthttp: the account service answered %s for the entry",
-			v.Error)
-	}
-	if !v.known() {
-		return acctbroker.Verdict{}, errUnknownVerdict
-	}
-	return mapVerdict(v, a.Cursor), nil
+	return out, nil
 }

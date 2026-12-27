@@ -22,7 +22,7 @@ func TestGMatrixAnOrderTheReaperSettlesStillBelongsToTheApp(t *testing.T) {
 	heldUntil := now + 120
 	forward := []byte(`{"snapshot":"agentdna-base","name":"agent-1"}`)
 	payload, _ := json.Marshal(map[string]any{"account_id": "acc-1", "principal_id": "pr-1", "key_id": f.addr, "order_id": "ord-reap", "rate": f.prov1.rate})
-	if err := f.store.PlaceOrder(context.Background(), order, heldUntil, now-1200, forward, payload); err != nil {
+	if err := f.store.PlaceOrder(context.Background(), order, heldUntil, now-1200, forward, payload, KeyState{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.store.SetOrderOpen(context.Background(), "ord-reap", "sbx-reaped", 2, 4, 10, f.prov1.rate, f.br.Now().Unix()); err != nil {

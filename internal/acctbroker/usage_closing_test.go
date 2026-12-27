@@ -103,12 +103,13 @@ func TestL1CAnItemWithoutOutcomeLeavesOnlyItsWindowPending(t *testing.T) {
 		}
 	}
 	svc.resetCalls()
+	now += 700
 	if err := br.DrainOutbox(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
 	sent = svc.callEventCount()
 	if sent[first[0].EventID] != 1 {
-		t.Fatalf("the unanswered item was sent %d times in pass 2, want 1 per pass", sent[first[0].EventID])
+		t.Fatalf("the unanswered item was sent %d times after its ten minutes, want once more", sent[first[0].EventID])
 	}
 	for _, it := range second {
 		if it.AccountID != "acc-1" {
@@ -119,6 +120,7 @@ func TestL1CAnItemWithoutOutcomeLeavesOnlyItsWindowPending(t *testing.T) {
 		}
 	}
 	svc.drop[first[0].EventID] = false
+	now += 700
 	if err := br.DrainOutbox(ctx, 100); err != nil {
 		t.Fatal(err)
 	}

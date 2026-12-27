@@ -135,6 +135,18 @@ func (e *statusError) Error() string {
 	return s
 }
 
+// Is: what was sent is refused, however often it is sent. Any other status is about the caller, the service or something in between.
+func (e *statusError) Is(target error) bool {
+	if target != acctbroker.ErrRefused {
+		return false
+	}
+	switch e.Status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
+
 func itoa(n int) string { return fmt.Sprintf("%d", n) }
 
 const (

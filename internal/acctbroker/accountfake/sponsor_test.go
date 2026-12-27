@@ -22,7 +22,7 @@ func TestASponsorPaysAndAKeyHasAnIDOfItsOwn(t *testing.T) {
 		t.Fatalf("%+v", v)
 	}
 	outcomes, _, err := c.ReportUsage(ctx, []acctbroker.UsageItemReport{{EventID: "e1", AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1",
-		QuantityMicros: 1_000_000, RateMicros: 4_000, AmountMicros: 4_000}})
+		SKU: "cpu", QuantityMicros: 1_000_000, RateMicros: 4_000, AmountMicros: 4_000}})
 	if err != nil || outcomes[0].Outcome != "applied" {
 		t.Fatalf("%+v %v", outcomes, err)
 	}

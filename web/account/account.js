@@ -5,6 +5,7 @@ import {
   stoppedReasonWord, stopHint, orderedByLine,
   walletByRdns, agoWords as wordsAgo, adminAction, codeLine, otherAppsWords, stoppedLine,
   safeUrl as safeHref, cheapestThatTakes, sealedIsLocked,
+  leftToSpend, paysKey, accountNote, PAID_BY_LINE,
 } from './lib.js';
 
 const encoder = new TextEncoder();
@@ -599,19 +600,24 @@ function sandboxesView() {
       st.notice ? el('span', { class: 'notice' }, el('bdi', { text: st.notice })) : null,
       el('button', { class: 'btn primary small', type: 'button', text: 'New sandbox', onclick: () => openCreateDialog(null) })));
   const stats = el('div', { class: 'stats' },
-    statBlock('Left to spend', account.left_micros === null || account.left_micros === undefined ? 'No limit set' : sumMoney(account.left_micros)),
+    statBlock('Left to spend', leftToSpend(account.left_micros, account.sponsored)),
     statBlock('Running now', `${money(account.running_hourly_micros ?? 0)} per hour`),
     statBlock('Today', sumMoney(account.spent?.today_micros ?? 0)),
     statBlock('This month', sumMoney(account.spent?.month_micros ?? 0)));
+  const note = accountNote(account);
   const wrap = el('div', {}, head);
   if (st.refreshing) wrap.append(el('p', { class: 'view-note', text: 'Refreshing…' }));
   if (st.phase === 'failed' && st.data) {
     wrap.append(el('div', { class: 'msg bad' }, el('span', {}, el('bdi', { text: st.message }))));
   }
   if (account.serve === false) {
-    wrap.append(el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: notServed(account.reason) }))));
+    wrap.append(el('div', { class: 'msg warn' }, el('span', {}, el('bdi', { text: notServed(account.reason, account.resets_at) }))));
   }
   wrap.append(stats);
+  if (note) wrap.append(el('div', { class: 'account-line' },
+    el('span', { class: 'account-line-k', text: 'Account' }),
+    copyLine(note.id),
+    note.sponsored ? el('span', { class: 'account-line-note' }, el('bdi', { text: PAID_BY_LINE })) : null));
   if (!sandboxes.length && !(st.creating ?? []).length) {
     wrap.append(el('div', { class: 'msg' },
       el('span', { text: 'Nothing runs on your account.' }),
@@ -730,7 +736,7 @@ function sandboxRow(sb, providerRegion) {
       sealed && labels['0g-seal-id'] ? el('dt', { text: 'Seal id' }) : null,
       sealed && labels['0g-seal-id'] ? el('dd', {}, copyLine(labels['0g-seal-id'])) : null,
       el('dt', { text: 'Created' }), el('dd', { text: sb.createdAt ? fullLocal(sb.createdAt) : '' }),
-      el('dt', { text: 'Key' }), el('dd', {}, copyLine(S.acct.data?.key_id || '')))));
+      el('dt', { text: 'Key' }), el('dd', {}, copyLine(paysKey(S.acct.data?.key_address, S.acct.data?.key_id))))));
   return [main, detail];
 }
 

@@ -37,7 +37,7 @@ func appTestEngine(t *testing.T, resolver appauth.Resolver, trust func(string) b
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	r := gin.New()
-	r.POST("/api/x", AppMiddleware(rdb, "provider-app", resolver, trust, func() time.Time { return fixedAppNow }), func(c *gin.Context) {
+	r.POST("/api/x", AppMiddleware(rdb, "provider-app", resolver, resolver, trust, func() time.Time { return fixedAppNow }), func(c *gin.Context) {
 		payload, _ := c.Get("app_payload")
 		raw, _ := payload.(json.RawMessage)
 		c.JSON(http.StatusOK, gin.H{"app_id": c.GetString("app_id"), "payload": string(raw)})
@@ -284,7 +284,7 @@ func TestAppOrWalletMiddleware(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	wallet := MiddlewareWithOptions(rdb, Options{})
 	engine := gin.New()
-	engine.POST("/api/x", AppOrWalletMiddleware(wallet, rdb, "provider-app", resolver, trustBroker, func() time.Time { return fixedAppNow }), func(c *gin.Context) {
+	engine.POST("/api/x", AppOrWalletMiddleware(wallet, rdb, "provider-app", resolver, resolver, trustBroker, func() time.Time { return fixedAppNow }), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"wallet": c.GetString("wallet_address"), "app": c.GetString("app_id")})
 	})
 
@@ -306,7 +306,7 @@ func TestAppOrWallet_FailingResolverDoesNotAffectWalletRequests(t *testing.T) {
 	wallet := MiddlewareWithOptions(rdb, Options{})
 	resolver := failingResolver{}
 	engine := gin.New()
-	engine.POST("/api/x", AppOrWalletMiddleware(wallet, rdb, "provider-app", resolver, trustBroker, func() time.Time { return time.Now() }), func(c *gin.Context) {
+	engine.POST("/api/x", AppOrWalletMiddleware(wallet, rdb, "provider-app", resolver, resolver, trustBroker, func() time.Time { return time.Now() }), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"wallet": c.GetString("wallet_address")})
 	})
 

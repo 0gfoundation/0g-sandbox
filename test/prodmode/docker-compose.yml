@@ -56,6 +56,7 @@ services:
       ACCOUNT_PUBLIC_URL: https://${PRODMODE_NET:-45.90.11}.20:8443
       ACCOUNT_REGION: eu-west
       ACCOUNT_MAX_STALE_SECS: ${ACCOUNT_MAX_STALE_SECS:-180}
+      IDENTITY_MAX_AGE_SECS: ${IDENTITY_MAX_AGE_SECS:-86400}
       PRICE_USD_CPU_KSEC_MICROS: "1000"
       PRICE_USD_MEM_GB_KSEC_MICROS: "2000"
       PRICE_USD_DISK_GB_KMIN_MICROS: "3000"
@@ -81,6 +82,7 @@ services:
       ACCOUNT_FAKE_FILE: /etc/account/fake.json
       APPROVED_CODE_FILE: /etc/broker/approved-code.json
       GRANTEE_APPS: dna-app
+      IDENTITY_MAX_AGE_SECS: ${IDENTITY_MAX_AGE_SECS:-86400}
     volumes:
       - sock_broker:/run/tapp
       - broker_data:/data

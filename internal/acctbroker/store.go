@@ -284,26 +284,30 @@ type TripleVerdict struct {
 	KeyID       string
 	Serve       bool
 	Reason      string
-	PayerID     string // the sponsor whose account pays, "" while the account pays for itself
-	RefreshedAt int64
-	Cursor      int64 // of the account service's feed, read before the answer this was taken from
+	PayerID     string  // the sponsor whose account pays, "" while the account pays for itself
+	Scopes      []Scope // what each bound has left, as of the answer
+	RefreshedAt int64   // when the call of the answer began
+	WrittenAt   int64   // when it is stored
+	Cursor      int64   // of the account service's feed, read before the answer this was taken from
+}
+
+// KeyState is what the account service last said about a key.
+type KeyState struct {
+	KeyID     string
+	Usable    bool
+	ExpiresAt int64 // 0: never
+	BegunAt   int64 // when the call of the answer began
+	WrittenAt int64 // when it is stored
+	Cursor    int64 // as in TripleVerdict; 0 when the answer had none
+	MarkedAt  int64 // set while the key has to be read again; only read, never set, by writers
+}
+
+func (k KeyState) unusableAt(now int64) bool {
+	return !k.Usable || (k.ExpiresAt != 0 && k.ExpiresAt <= now)
 }
 
 func (t TripleVerdict) sameTriple(o TripleVerdict) bool {
 	return t.AccountID == o.AccountID && t.PrincipalID == o.PrincipalID && t.KeyID == o.KeyID
-}
-
-func eventNamesTriple(ev AccountEvent, t TripleVerdict) bool {
-	if ev.AccountID != "" && ev.AccountID != t.AccountID {
-		return false
-	}
-	if ev.PrincipalID != "" && ev.PrincipalID != t.PrincipalID {
-		return false
-	}
-	if ev.KeyID != "" && ev.KeyID != t.KeyID {
-		return false
-	}
-	return true
 }
 
 type OutboxEntry struct {
@@ -328,15 +332,29 @@ type AccountBacklog struct {
 	TooOld    bool  // has minutes that are not taken any more
 }
 
-type SentOutbox struct {
-	Seq        int64
-	RefusedIDs []string
+type WaitingCharge struct {
+	AccountID   string
+	PrincipalID string
+	KeyID       string
+	PayerID     string
+	Micros      int64
+}
+
+type OutboxResult struct {
+	Seq          int64
+	Sent         bool     // every item settled: the row goes out
+	Poisoned     bool     // every item refused for good and nothing taken
+	RefusedIDs   []string // refused for good; their spend comes off
+	TakenIDs     []string // applied or duplicate; never sent again
+	HeldIDs      []string // the answer holds them; they wait and count until it releases them
+	TryAgain     int64    // when the rest of the row goes out; 0 when settled
+	TryAgainSoon int64    // the oldest held minute of the account goes out again this long after the call began
 }
 
 type WaitingCharges struct {
 	Accounts int64
 	Minutes  int64
-	Oldest   int64
+	Since    int64 // when the first of them came in
 }
 
 var orderStateRank = map[OrderState]int{
@@ -373,18 +391,20 @@ type Store interface {
 	ReplaceProviderSnapshots(ctx context.Context, appID string, snaps []SnapshotSize) (string, error)
 	AllProviderSnapshots(ctx context.Context) (map[string]map[string]SnapshotSize, error)
 	CreateOrder(ctx context.Context, o *Order) error
-	PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte) error
+	PlaceOrder(ctx context.Context, o *Order, heldUntil, now int64, forwardBody, payload []byte, keyState KeyState) error
 	SetOrderOpen(ctx context.Context, id string, sandboxID string, cpu, memGB, diskGB int64, rate appauth.Rate, now int64) error
 	SetOrderForward(ctx context.Context, id string, state OrderState, now int64) error
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
 	StopPresses(ctx context.Context, sandboxID string) (map[string]int64, error)
-	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, address string, byItsApp bool, stopPresses int64) (before *Order, err error)
+	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (before *Order, err error)
 	UndoStart(ctx context.Context, before *Order, now int64) error
 	AskStop(ctx context.Context, orderID string, now int64) (nth int64, err error)
 	ConfirmStop(ctx context.Context, orderID string, nth, answeredAt int64) error
 	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
+	ListOrdersOfPayer(ctx context.Context, payerID string) ([]Order, error)
+	NewestOrderWindowsOfPayer(ctx context.Context, payerID string) (map[OrderWindowKey]OrderWindow, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)
 	SavePlacingForward(ctx context.Context, orderID, providerAppID string, forwardBody, payload []byte, sentAt int64) error
 	ListPlacingForwards(ctx context.Context) ([]PlacingForward, error)
@@ -405,16 +425,16 @@ type Store interface {
 	UsageSnapshot(ctx context.Context, providerAppID string, windowStart int64, orderIDs, sandboxIDs []string) (*snapshot, error)
 	InsertUsageWindowsBatch(ctx context.Context, providerAppID string, rowsIn []windowRow) ([]windowRow, error)
 	PendingOutbox(ctx context.Context, limit int) ([]OutboxEntry, error)
-	PendingOutboxAccounts(ctx context.Context, taken int64) ([]AccountBacklog, error)
-	PendingOutboxForAccount(ctx context.Context, accountID string, after OutboxPlace, before int64, limit int) ([]OutboxEntry, error)
-	MarkOutboxOutcomes(ctx context.Context, sent []SentOutbox, poisoned []int64) error
+	PendingOutboxAccounts(ctx context.Context, taken, now int64) ([]AccountBacklog, error)
+	PendingOutboxForAccount(ctx context.Context, accountID string, after OutboxPlace, before, now int64, limit int) ([]OutboxEntry, error)
+	MarkOutboxOutcomes(ctx context.Context, results []OutboxResult, verdicts []TripleVerdict, now int64) error
 	ResendUsage(ctx context.Context, since int64) (int64, error)
 	PendingOutboxWaiting(ctx context.Context) (WaitingCharges, error)
+	WaitingChargesByTriple(ctx context.Context) ([]WaitingCharge, error)
 	SetTripleVerdict(ctx context.Context, tv TripleVerdict) error
+	SetTripleVerdicts(ctx context.Context, tvs []TripleVerdict) error
 	AccountSpendSince(ctx context.Context, accountID, sinceDay string) (map[string]int64, error)
 	TripleVerdicts(ctx context.Context) ([]TripleVerdict, error)
-	OrderTriples(ctx context.Context, accountID string) ([]TripleVerdict, error)
-	OrderTriplesForPrincipal(ctx context.Context, principalID string) ([]TripleVerdict, error)
 	AbandonPlacing(ctx context.Context, orderID string, now int64) error
 	AbandonPlacingWithDelete(ctx context.Context, orderID string, now int64, providerAppID, sandboxID string, payload []byte) error
 	CloseOrderWithDelete(ctx context.Context, orderID, providerAppID, sandboxID string, payload []byte, now int64) (int64, int64, error)
@@ -426,11 +446,12 @@ type Store interface {
 	GranteeKnown(ctx context.Context, grantee string) (bool, error)
 	FindOrderByOrderer(ctx context.Context, orderer, sandboxID string) (*Order, error)
 	OpenOrdersFor(ctx context.Context, orderer, forKey string) ([]Order, error)
-	OpenOrderTriples(ctx context.Context, openedBefore int64) ([]TripleVerdict, error)
-	SetKeyUsable(ctx context.Context, keyID string, usable bool, readAt int64) error
-	KeyUnusable(ctx context.Context, keyID string) (bool, error)
+	OpenOrderPayers(ctx context.Context) ([]payer, error)
+	SetKeyState(ctx context.Context, state KeyState) error
+	StoredKeyState(ctx context.Context, keyID string) (KeyState, bool, error)
 	FeedCursor(ctx context.Context) (string, error)
 	SetFeedCursor(ctx context.Context, cursor string) error
+	MoveFeedCursor(ctx context.Context, place, next string, at int64, lost bool, events []AccountEvent) ([]payer, error)
 	CleanOldRows(ctx context.Context, usageKeepDays int, now int64) (int64, error)
 }
 

@@ -67,7 +67,7 @@ func newAccountRouteFixtureRaw(t *testing.T, srv *httptest.Server, captured *[][
 	f := &accountRouteFixture{mr: mr, rdb: rdb, h: h, captured: captured, key: keys}
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
-	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, resolver, func(id string) bool { return id == "broker" }, time.Now))
 	h.Register(group)
 	f.r = r
 	return f
@@ -554,7 +554,7 @@ func TestAccountRoute_OrderLedgerWrittenBeforeDaytona(t *testing.T) {
 	h.Account = &AccountRoute{Ledger: acctusage.NewLedger(rdb), Rate: accountTestRate}
 	r := gin.New()
 	walletMw := auth.MiddlewareWithOptions(rdb, auth.Options{})
-	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, func(id string) bool { return id == "broker" }, time.Now))
+	group := r.Group("/api", auth.AppOrWalletMiddleware(walletMw, rdb, "provider-app", resolver, resolver, func(id string) bool { return id == "broker" }, time.Now))
 	h.Register(group)
 
 	payloadJSON, _ := json.Marshal(createPayload("o-probe"))

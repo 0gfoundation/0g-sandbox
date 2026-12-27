@@ -93,7 +93,29 @@ func appAuthLogDetail(kind, detail string) {
 	log.Printf("appauth: verify failed: %s: %s", kind, detail)
 }
 
-func AppMiddleware(rdb *redis.Client, ownAppID string, resolver appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
+func WantsCurrentIdentity(method, fullPath, action string) bool {
+	pattern := fullPath
+	if i := strings.Index(pattern, "/sandbox"); i > 0 {
+		pattern = pattern[i:]
+	}
+	switch pattern {
+	case "/sandbox":
+		return method != http.MethodGet
+	case "/sandbox/:id":
+		return method != http.MethodGet && method != http.MethodDelete
+	case "/sandbox/:id/*action":
+		switch action {
+		case "/stop", "/archive", "/ssh-access":
+			return method != http.MethodPost
+		}
+		return true
+	case "/toolbox/:id/*action", "/api/toolbox/:id/*action":
+		return false
+	}
+	return true
+}
+
+func AppMiddleware(rdb *redis.Client, ownAppID string, current, known appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.GetHeader(appauth.AppIDHeader) == "" {
 			c.Next()
@@ -107,6 +129,10 @@ func AppMiddleware(rdb *redis.Client, ownAppID string, resolver appauth.Resolver
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAppBodyBytesFor(c.Request.URL.Path))
 		}
 		nonces := &appNonceStore{rdb: rdb}
+		resolver := current
+		if known != nil && current != nil && !WantsCurrentIdentity(c.Request.Method, c.FullPath(), c.Param("action")) {
+			resolver = known
+		}
 		appID, payload, err := appauth.Verify(c.Request, ownAppID, trust, resolver, nonces, now())
 		if err != nil {
 			status, text := appAuthFailure(err, nonces.failed)
@@ -120,8 +146,8 @@ func AppMiddleware(rdb *redis.Client, ownAppID string, resolver appauth.Resolver
 	}
 }
 
-func AppOrWalletMiddleware(wallet gin.HandlerFunc, rdb *redis.Client, ownAppID string, resolver appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
-	app := AppMiddleware(rdb, ownAppID, resolver, trust, now)
+func AppOrWalletMiddleware(wallet gin.HandlerFunc, rdb *redis.Client, ownAppID string, current, known appauth.Resolver, trust func(appID string) bool, now func() time.Time) gin.HandlerFunc {
+	app := AppMiddleware(rdb, ownAppID, current, known, trust, now)
 	return func(c *gin.Context) {
 		if c.GetHeader(appauth.AppIDHeader) != "" {
 			app(c)

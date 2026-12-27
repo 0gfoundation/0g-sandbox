@@ -539,7 +539,8 @@ func TestL1GTheWaitingAlertComesWhenThePassRanOutOfTime(t *testing.T) {
 	svc := l1Service(clock)
 	alerter := &l1Alerter{}
 	_, br := l1Broker(t, []string{"acc-1"}, svc, alerter, clock)
-	l1ReportMinute(t, br, now-2100, "acc-1")
+	l1ReportMinute(t, br, now-60, "acc-1")
+	now += 16 * 60
 	svc.hang["acc-1"] = true
 	if err := l1PassUntilTheFirstCall(br, svc); err == nil {
 		t.Fatal("the pass should end while the call hangs")

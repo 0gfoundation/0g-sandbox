@@ -176,7 +176,7 @@ func TestEnterAPlacingOrderIsNotFoundOnSshAccess(t *testing.T) {
 	order := &Order{ID: "ord-place", ProviderAppID: "prov-1", AccountID: "acc-1", PrincipalID: "pr-1",
 		KeyID: strings.ToLower(f.addr), CPU: 2, MemGB: 4, DiskGB: 10, Rate: b9Rate100(),
 		State: OrderPlacing, CreatedAt: now, UpdatedAt: now}
-	if err := f.store.PlaceOrder(t.Context(), order, now+600, now, []byte(`{}`), []byte(`{}`)); err != nil {
+	if err := f.store.PlaceOrder(t.Context(), order, now+600, now, []byte(`{}`), []byte(`{}`), KeyState{}); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/sandbox/ord-place/ssh-access"

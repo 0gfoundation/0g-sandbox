@@ -80,6 +80,7 @@ func (b *Broker) serveListingList(w http.ResponseWriter, r *http.Request) {
 type userContext struct {
 	address    string
 	key        Key
+	asked      int64 // when the lookup that brought key began
 	verdict    Verdict
 	orderer    string
 	granteeApp string
@@ -107,12 +108,12 @@ func (b *Broker) authenticateMessage(w http.ResponseWriter, r *http.Request) (*u
 	if !ok {
 		return nil, nil, false
 	}
-	key, refused := b.payingKey(r.Context(), caller)
+	key, asked, refused := b.payingKeyFor(r.Context(), caller, "enter")
 	if refused != nil {
 		refused.write(w)
 		return nil, nil, false
 	}
-	return &userContext{address: caller, key: key}, m, true
+	return &userContext{address: caller, key: key, asked: asked}, m, true
 }
 
 func (b *Broker) holdUserBody(w http.ResponseWriter, r *http.Request, m *walletMessage, bodyLimit int64) ([]byte, bool) {
@@ -289,15 +290,20 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		return writeJSON(http.StatusBadRequest, map[string]any{"error": "field is not accepted in a create", "field": unknown}), http.StatusBadRequest
 	}
 	req := split.req
-	verdict, err := b.verdictOf(ctx, uc.key)
+	verdict, begun, err := b.verdictToKeep(ctx, uc)
 	if err != nil {
 		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
 	}
-	b.seedTripleVerdict(ctx, uc.key, verdict)
+	b.seedTripleVerdict(ctx, uc.key, verdict, begun)
 	if !verdict.Serve {
-		return writeJSON(http.StatusForbidden, map[string]any{"error": "verdict", "reason": verdict.Reason}), http.StatusForbidden
+		refusal := map[string]any{"error": "verdict", "reason": verdict.Reason}
+		if verdict.ResetsAt != 0 {
+			refusal["resets_at"] = verdict.ResetsAt
+		}
+		return writeJSON(http.StatusForbidden, refusal), http.StatusForbidden
 	}
 	now := b.Now().Unix()
+	keyState := b.stateOf(uc.key, uc.asked)
 	snaps, err := b.Store.AllProviderSnapshots(ctx)
 	if err != nil {
 		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
@@ -354,21 +360,27 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 		heldUntil := sentAt + int64(orderClaimSpan/time.Second)
 		cover, err := func() (coverResult, error) {
 			defer b.lockAccount(uc.key.AccountID)()
+			if payer := verdictPayerWithLimit(verdict, uc.key.AccountID); payer != "" {
+				defer b.lockAccount(payerLockName(payer))()
+			}
 			cover := b.scopeCover(ctx, uc.key.AccountID, "", verdict, cost, costOK)
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
 			}
-			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload)
+			return cover, b.Store.PlaceOrder(ctx, order, heldUntil, sentAt, forwardBody, payload, keyState)
 		}()
 		if errors.Is(err, ErrNoGrant) {
 			gone := noGrant("create")
 			return userErrorBody(gone.status, gone.code, gone.extra), gone.status
 		}
+		if errors.Is(err, ErrKeyUnusable) {
+			return userErrorBody(http.StatusForbidden, "key_unusable", nil), http.StatusForbidden
+		}
 		if err != nil {
 			return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 		}
 		if cover.Short {
-			return insufficientBalanceBody(cover), http.StatusForbidden
+			return userErrorBody(http.StatusForbidden, "insufficient_balance", insufficientBalance(uc.key, verdict, cover)), http.StatusForbidden
 		}
 		logGrantee(uc, "create", orderID)
 		asked := b.Now()
@@ -516,10 +528,22 @@ func (b *Broker) handleCreate(ctx context.Context, uc *userContext, body []byte)
 	return writeJSON(http.StatusServiceUnavailable, map[string]any{"error": "create_failed", "tried": tried}), http.StatusServiceUnavailable
 }
 
-func (b *Broker) seedTripleVerdict(ctx context.Context, key Key, verdict Verdict) {
+// verdictToKeep is verdictOf for an answer that goes into the table. begun is
+// when the call that brought it began: of two answers the table keeps the later.
+func (b *Broker) verdictToKeep(ctx context.Context, uc *userContext) (verdict Verdict, begun int64, err error) {
+	begun = uc.asked
+	if uc.key.Verdict == nil {
+		begun = b.Now().Unix()
+	}
+	verdict, err = b.verdictOf(ctx, uc.key)
+	return verdict, begun, err
+}
+
+func (b *Broker) seedTripleVerdict(ctx context.Context, key Key, verdict Verdict, begun int64) {
 	tv := TripleVerdict{
 		AccountID: key.AccountID, PrincipalID: key.PrincipalID, KeyID: key.KeyID,
-		Serve: verdict.Serve, Reason: verdict.Reason, PayerID: sponsorOf(key.AccountID, verdict), RefreshedAt: b.Now().Unix(),
+		Serve: verdict.Serve, Reason: verdict.Reason, PayerID: sponsorOf(key.AccountID, verdict), Scopes: verdict.Scopes,
+		RefreshedAt: begun, WrittenAt: b.Now().Unix(), Cursor: verdict.Cursor,
 	}
 	if err := b.Store.SetTripleVerdict(ctx, tv); err != nil {
 		zap.L().Error("could not cache the create verdict", zap.Error(err))
@@ -722,7 +746,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		r = withoutClient(r)
 	}
-	uc, order, body, ok := b.payerAndOrder(w, r, start)
+	uc, order, body, ok := b.payerAndOrder(w, r, start, sandboxActionOf(r, start))
 	if !ok {
 		return
 	}
@@ -772,37 +796,43 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer done()
-		verdict, err := b.verdictOf(r.Context(), uc.key)
+		verdict, begun, err := b.verdictToKeep(r.Context(), uc)
 		if err != nil {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
 		}
-		b.seedTripleVerdict(r.Context(), uc.key, verdict)
+		b.seedTripleVerdict(r.Context(), uc.key, verdict, begun)
 		if !verdict.Serve {
-			writeUserError(w, http.StatusForbidden, "verdict", map[string]any{"reason": verdict.Reason})
-			return
-		}
-		if unusable, err := b.Store.KeyUnusable(r.Context(), uc.key.KeyID); err != nil {
-			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
-			return
-		} else if unusable {
-			writeUserError(w, http.StatusForbidden, "key_unusable", nil)
+			refusal := map[string]any{"reason": verdict.Reason}
+			if verdict.ResetsAt != 0 {
+				refusal["resets_at"] = verdict.ResetsAt
+			}
+			writeUserError(w, http.StatusForbidden, "verdict", refusal)
 			return
 		}
 		cost, costOK := checkedPrecheckCost(order.CPU, order.MemGB, order.DiskGB, &order.Rate)
 		payload["rate"] = order.Rate
 		cover, err := func() (coverResult, error) {
 			defer b.lockAccount(uc.key.AccountID)()
+			if payer := verdictPayerWithLimit(verdict, uc.key.AccountID); payer != "" {
+				defer b.lockAccount(payerLockName(payer))()
+			}
 			cover := b.scopeCover(r.Context(), uc.key.AccountID, order.ID, verdict, cost, costOK)
 			if cover.Short || cover.Err != nil {
 				return cover, cover.Err
 			}
-			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true, PayerID: sponsorOf(uc.key.AccountID, verdict), RefreshedAt: b.Now().Unix()}
-			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, uc.address, uc.orderer != "", uc.stops[order.ID])
+			now := b.Now().Unix()
+			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true,
+				PayerID: sponsorOf(uc.key.AccountID, verdict), Scopes: verdict.Scopes, RefreshedAt: begun, WrittenAt: now, Cursor: verdict.Cursor}
+			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, b.stateOf(uc.key, uc.asked), uc.address, uc.orderer != "", uc.stops[order.ID], now)
 			return cover, err
 		}()
 		if errors.Is(err, ErrNoGrant) {
 			noGrant("start").write(w)
+			return
+		}
+		if errors.Is(err, ErrKeyUnusable) {
+			writeUserError(w, http.StatusForbidden, "key_unusable", nil)
 			return
 		}
 		if errors.Is(err, ErrStoppedSince) {
@@ -814,7 +844,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if cover.Short {
-			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalanceExtra(cover))
+			writeUserError(w, http.StatusForbidden, "insufficient_balance", insufficientBalance(uc.key, verdict, cover))
 			return
 		}
 		if before == nil {
@@ -850,6 +880,10 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		if errors.Is(err, errIdentityUnavailable) {
+			writeUserError(w, http.StatusServiceUnavailable, "identity_unavailable", nil)
+			return
+		}
 		writeUserError(w, http.StatusBadGateway, "provider_unreachable", nil)
 		return
 	}

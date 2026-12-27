@@ -49,7 +49,7 @@ const (
 	KindProviderIgnoresStop       Kind = "provider_ignores_stop"
 	KindProviderDeleteGaveUp      Kind = "provider_delete_gave_up"
 	KindStuckOrderGiveUp          Kind = "stuck_order_give_up"
-	KindFeedEventStuck            Kind = "feed_event_stuck"
+	KindAccountUnreachable        Kind = "account_unreachable"
 	KindAccountItemHeld           Kind = "acct_item_held"
 	KindAccountItemsWaiting       Kind = "account_items_waiting"
 	KindIdempotencyConflict       Kind = "idempotency_conflict"
@@ -64,6 +64,7 @@ const (
 	KindProviderPriceRaised       Kind = "provider_price_raised"
 	KindProviderOtherApp          Kind = "provider_other_app"
 	KindBrokerScan                Kind = "broker_scan"
+	KindIdentityUnverified        Kind = "identity_unverified"
 
 	KindAccountRegistrationRefused Kind = "account_registration_refused"
 )

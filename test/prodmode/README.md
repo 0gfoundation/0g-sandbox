@@ -11,7 +11,7 @@ go run ./test/prodmode/drive -suites billing,grants      # some of them, with th
 |---|---|
 | `billing` | full minutes are billed to the micro-USD; a stopped sandbox pays its disk only; a delete closes the bill |
 | `restarts` | broker and provider restart while a sandbox runs: no charge is lost and the bill goes on |
-| `outages` | the identity lookup is down for `-outage` and the sandbox runs on. **Red with the default of 5 minutes**: a provider that has not heard from the broker for `ACCOUNT_MAX_STALE_SECS` (3 minutes here, 10 by default) stops what accounts pay for. `-outage 2m` passes |
+| `outages` | the scan is away for `-outage`, longer than `ACCOUNT_MAX_STALE_SECS` (3 minutes here): the sandbox runs on, also when the broker starts anew meanwhile, every minute is billed, it can be looked at and stopped; nothing is made or started until the scan is back |
 | `creates` | one create gives one sandbox; one whose container dies at its start is an error and leaves nothing behind |
 | `entry` | other code on a provider's machine pauses it, an approved release brings it back, another owner waits again, an admin stops it and lets it in |
 | `wishes` | an order by image finds the snapshot whatever it is called; a wish nobody fits says what was in the way |

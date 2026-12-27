@@ -323,7 +323,8 @@ func TestM6SomebodyIsToldWhenTheAccountsCannotBeListed(t *testing.T) {
 	clock := func() time.Time { return time.Unix(now, 0) }
 	alerter := &l1Alerter{}
 	_, br := l1Broker(t, []string{"acc-1"}, l1Service(clock), alerter, clock)
-	l1ReportMinute(t, br, now-2100, "acc-1")
+	l1ReportMinute(t, br, now-60, "acc-1")
+	now += 16 * 60
 	br.Store = &m6NoList{br.Store}
 	if err := br.DrainOutbox(context.Background(), 100); err == nil {
 		t.Fatal("the pass should fail")
@@ -487,13 +488,21 @@ func TestB11TheAccountServiceDownIsUnavailableOnEveryRoute(t *testing.T) {
 func TestD1ATransientReadErrorChangesNothing(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
+	d11Create(t, f)
 	f.accounts.lookupHook = func(addr string) (Key, error) {
 		return Key{}, context.DeadlineExceeded
 	}
-	if err := f.br.applyFeedEvent(context.Background(), AccountEvent{Type: "key", KeyID: f.addr}); err == nil {
-		t.Fatal("a transient account error must be reported, not swallowed")
+	if err := f.br.handleAccountEvents(context.Background(), []AccountEvent{{Type: "key", KeyID: f.addr}}); err != nil {
+		t.Fatal(err)
 	}
-	unusable, err := f.store.KeyUnusable(context.Background(), f.addr)
+	var marked int64
+	if err := f.store.db.QueryRow(`SELECT marked_at FROM key_states WHERE key_id=?`, f.addr).Scan(&marked); err != nil {
+		t.Fatalf("the payer that could not be read is not marked: %v", err)
+	}
+	if marked == 0 {
+		t.Fatal("nobody reads the payer of the failed lookup again")
+	}
+	unusable, err := f.store.KeyUnusable(context.Background(), f.addr, 1800000000)
 	if err != nil {
 		t.Fatal(err)
 	}
