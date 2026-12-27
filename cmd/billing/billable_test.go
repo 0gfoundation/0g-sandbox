@@ -20,7 +20,8 @@ func TestBillable_OnlyWhatMayRunIsCharged(t *testing.T) {
 		w.Write([]byte(`{"items":[
 			{"id":"a","state":"started"},{"id":"b","state":"stopped"},{"id":"c","state":"archived"},
 			{"id":"d","state":"starting"},{"id":"e","state":"error"},{"id":"f","state":"STOPPED"},
-			{"id":"g","state":"build_failed"},{"id":"h","state":"stopping"},{"id":"i","state":"a new one"}],"nextCursor":null}`)) //nolint:errcheck
+			{"id":"g","state":"build_failed"},{"id":"h","state":"stopping"},{"id":"i","state":"a new one"},
+			{"id":"j","state":"archiving"}],"nextCursor":null}`)) //nolint:errcheck
 	}))
 	t.Cleanup(srv.Close)
 
@@ -28,7 +29,7 @@ func TestBillable_OnlyWhatMayRunIsCharged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"a": true, "b": false, "c": false, "d": true, "e": false, "f": false, "g": false, "h": true, "i": true}
+	want := map[string]bool{"a": true, "b": false, "c": false, "d": true, "e": false, "f": false, "g": false, "h": true, "i": true, "j": false}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("billable = %v, want %v", got, want)
 	}

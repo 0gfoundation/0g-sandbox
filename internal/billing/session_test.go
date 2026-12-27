@@ -68,31 +68,6 @@ func TestGetSession_NotFound(t *testing.T) {
 	}
 }
 
-// ── UpdateNextVoucherAt ───────────────────────────────────────────────────────
-
-func TestUpdateNextVoucherAt(t *testing.T) {
-	rdb, _ := newTestRedis(t)
-	ctx := context.Background()
-
-	if err := CreateSession(ctx, rdb, testSession); err != nil {
-		t.Fatal(err)
-	}
-
-	newTs := int64(1_700_007_200)
-	if err := UpdateNextVoucherAt(ctx, rdb, testSession.SandboxID, newTs); err != nil {
-		t.Fatalf("UpdateNextVoucherAt: %v", err)
-	}
-
-	got, _ := GetSession(ctx, rdb, testSession.SandboxID)
-	if got.NextVoucherAt != newTs {
-		t.Errorf("NextVoucherAt: got %d want %d", got.NextVoucherAt, newTs)
-	}
-	// Other fields must be unchanged
-	if got.Owner != testSession.Owner {
-		t.Errorf("Owner changed unexpectedly: %q", got.Owner)
-	}
-}
-
 // ── DeleteSession ─────────────────────────────────────────────────────────────
 
 func TestDeleteSession(t *testing.T) {
@@ -238,6 +213,34 @@ func TestSkipUntil(t *testing.T) {
 	}
 	if err := SkipUntil(ctx, rdb, "sb-closed", 5000); err != nil {
 		t.Fatal(err)
+	}
+	if s, err := GetSession(ctx, rdb, "sb-closed"); err != nil || s != nil {
+		t.Errorf("a closed session came back: %+v, %v", s, err)
+	}
+}
+
+func TestMoveClock(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	ctx := context.Background()
+	if err := CreateSession(ctx, rdb, Session{SandboxID: "sb-1", Owner: "0xAAA", Provider: "0xPROV", NextVoucherAt: 1000, PricePerSec: "7"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		from, to int64
+		moved    bool
+		want     int64
+	}{{1000, 1060, true, 1060}, {1000, 1060, false, 1060}, {1060, 1000, true, 1000}, {1001, 1060, false, 1000}} {
+		moved, err := MoveClock(ctx, rdb, "sb-1", step.from, step.to)
+		if err != nil || moved != step.moved {
+			t.Fatalf("MoveClock(%d, %d) = %v, %v", step.from, step.to, moved, err)
+		}
+		s, err := GetSession(ctx, rdb, "sb-1")
+		if err != nil || s == nil || s.NextVoucherAt != step.want || s.Owner != "0xAAA" || s.PricePerSec != "7" {
+			t.Fatalf("after MoveClock(%d, %d): %+v, %v; want the clock at %d", step.from, step.to, s, err, step.want)
+		}
+	}
+	if moved, err := MoveClock(ctx, rdb, "sb-closed", 1000, 1060); err != nil || moved {
+		t.Errorf("a closed session was charged: %v, %v", moved, err)
 	}
 	if s, err := GetSession(ctx, rdb, "sb-closed"); err != nil || s != nil {
 		t.Errorf("a closed session came back: %+v, %v", s, err)

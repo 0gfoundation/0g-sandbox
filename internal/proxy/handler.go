@@ -781,7 +781,7 @@ func (h *Handler) handleStart(c *gin.Context) {
 	asleep := false
 	if sb, err := h.dtona.GetSandbox(c.Request.Context(), id); err == nil {
 		cpu, memGB = sb.CPU, sb.Memory
-		asleep = strings.EqualFold(sb.State, "stopped") || strings.EqualFold(sb.State, "archived")
+		asleep = !sb.MayRun()
 	}
 
 	// A start against an ALREADY-OPEN billing session (create-then-start with
@@ -790,14 +790,19 @@ func (h *Handler) handleStart(c *gin.Context) {
 	// would leak for its TTL, since OnStart's release only runs when it opens a
 	// session (review #116 F1). Redis error → treat as absent and gate as
 	// usual (safe direction).
-	sessionOpen := false
+	//
+	// A stop closes the session. One that is open for a sandbox asleep was left
+	// by a machine restart or a container that ended by itself. Its paid period
+	// still counts; after that a start is one like any other: gated here, and
+	// OnStart charges the period that begins.
+	sessionOpen, paid := false, false
 	if existing, gerr := billing.GetSession(c.Request.Context(), h.rdb, id); gerr == nil && existing != nil {
-		sessionOpen = true
-		// A stop closes the session. One that is open for a sandbox asleep was
-		// left by a machine restart, with a clock that stood still: without
-		// this the next tick would charge the whole time it did not run.
-		if asleep {
-			if err := billing.SkipUntil(c.Request.Context(), h.rdb, id, time.Now().Unix()); err != nil {
+		sessionOpen, paid = true, true
+		if now := time.Now().Unix(); asleep && existing.NextVoucherAt <= now {
+			paid = false
+			// Its clock stood still: without this the next tick would charge
+			// the whole time it did not run.
+			if err := billing.SkipUntil(c.Request.Context(), h.rdb, id, now); err != nil {
 				h.log.Error("start: move the billing clock of a sandbox that did not run", zap.String("id", id), zap.Error(err))
 			}
 		}
@@ -808,7 +813,7 @@ func (h *Handler) handleStart(c *gin.Context) {
 	// available = chainBalance - reserved prevents concurrent requests from double-spending.
 	var startRequired *big.Int
 	startReserved := false
-	if h.balCheck != nil && !sessionOpen {
+	if h.balCheck != nil && !paid {
 		startRequired = h.intervalCost(cpu, memGB)
 		held, pending := h.outstandingDebt(c.Request.Context(), wallet)
 		heldDebt := new(big.Int).Add(held, pending)
@@ -882,7 +887,11 @@ func (h *Handler) handleStart(c *gin.Context) {
 				}
 			}
 			h.billing.OnStart(ctx, id, wallet, cpu, memGB)
-			// OnStart enqueues voucher; reservation released there.
+			// OnStart enqueues voucher; reservation released there when it
+			// opened the session.
+			if startReserved && sessionOpen {
+				billing.Release(ctx, h.rdb, wallet, h.providerAddress, startRequired)
+			}
 			if h.Usage != nil {
 				h.Usage.OnStarted(ctx, sandboxID)
 			}

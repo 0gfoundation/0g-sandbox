@@ -50,6 +50,13 @@ func (s *staticBillable) ConfirmGone(_ context.Context, sandboxID string) bool {
 	return s.gone[sandboxID]
 }
 
+func setClock(t *testing.T, rdb *redis.Client, sandboxID string, at int64) {
+	t.Helper()
+	if err := rdb.HSet(context.Background(), sessionKey(sandboxID), "next_voucher_at", at).Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // phantomFixture opens sessions for the given sandboxes, all due to be billed.
 func phantomFixture(t *testing.T, sandboxes ...string) (*redis.Client, *EventHandler, *countingSigner) {
 	t.Helper()
@@ -139,9 +146,7 @@ func TestGenerator_TimeASandboxDoesNotRunIsNeverOwed(t *testing.T) {
 		}
 		return s.NextVoucherAt
 	}
-	if err := UpdateNextVoucherAt(ctx, rdb, "sb-error", time.Now().Unix()-3600); err != nil {
-		t.Fatal(err)
-	}
+	setClock(t, rdb, "sb-error", time.Now().Unix()-3600)
 
 	broken := &staticBillable{live: map[string]bool{"sb-error": false}, gone: map[string]bool{"sb-error": true}}
 	skips := map[string]int{}
@@ -170,9 +175,7 @@ func TestGenerator_APaidPeriodIsNotPaidAgainAfterAnError(t *testing.T) {
 	rdb, h, sig := phantomFixture(t, "sb-error")
 	ctx := context.Background()
 	paid := time.Now().Unix() + 40
-	if err := UpdateNextVoucherAt(ctx, rdb, "sb-error", paid); err != nil {
-		t.Fatal(err)
-	}
+	setClock(t, rdb, "sb-error", paid)
 	for _, runs := range []bool{false, true} {
 		runGeneration(ctx, rdb, h, &staticBillable{live: map[string]bool{"sb-error": runs}}, nil, map[string]int{}, zap.NewNop())
 		if s, err := GetSession(ctx, rdb, "sb-error"); err != nil || s == nil || s.NextVoucherAt != paid || sig.billed("sb-error") != 0 {
@@ -197,9 +200,7 @@ func TestGenerator_BacklogWaitsForTheSandboxList(t *testing.T) {
 		return s.NextVoucherAt
 	}
 	for _, id := range []string{"sb-ran", "sb-archived"} {
-		if err := UpdateNextVoucherAt(ctx, rdb, id, behind); err != nil {
-			t.Fatal(err)
-		}
+		setClock(t, rdb, id, behind)
 	}
 
 	skips := map[string]int{}
@@ -389,5 +390,80 @@ func TestGenerator_NoDeregisterWithoutConfirmedDeletion(t *testing.T) {
 
 	if fired != 0 {
 		t.Errorf("deregister fired %d times without a confirmed deletion", fired)
+	}
+}
+
+// midTick is a runtime whose list is asked for while something else happens.
+type midTick struct {
+	staticBillable
+	during func()
+}
+
+func (m *midTick) BillableSandboxIDs(ctx context.Context) (map[string]bool, error) {
+	m.during()
+	return m.staticBillable.BillableSandboxIDs(ctx)
+}
+
+// A sandbox lay still for an hour with its session open. Its owner starts it
+// while a tick is under way: the tick has read the old clock and the list
+// already shows it running.
+func TestGenerator_AStartDuringTheTickOwesNoBacklog(t *testing.T) {
+	rdb, h, sig := phantomFixture(t, "sb-1")
+	ctx := context.Background()
+	setClock(t, rdb, "sb-1", time.Now().Unix()-3600)
+	now := time.Now().Unix()
+	runtime := &midTick{staticBillable: staticBillable{live: map[string]bool{"sb-1": true}}, during: func() {
+		if err := SkipUntil(ctx, rdb, "sb-1", now); err != nil {
+			t.Error(err)
+		}
+	}}
+	runGeneration(ctx, rdb, h, runtime, nil, map[string]int{}, zap.NewNop())
+	total := new(big.Int)
+	for _, v := range sig.vouchers {
+		total.Add(total, v.TotalFee)
+	}
+	if total.Cmp(big.NewInt(1000*60)) > 0 {
+		t.Errorf("%s charged, want one period at most: the hour before the start was charged", total)
+	}
+	if s, err := GetSession(ctx, rdb, "sb-1"); err != nil || s == nil || s.NextVoucherAt < now {
+		t.Errorf("the clock went back: %+v, %v", s, err)
+	}
+}
+
+// The owner's stop closes the session while a tick is under way that still has
+// it in hand.
+func TestGenerator_AStopDuringTheTickIsNotUndone(t *testing.T) {
+	rdb, h, sig := phantomFixture(t, "sb-1")
+	ctx := context.Background()
+	runtime := &midTick{staticBillable: staticBillable{live: map[string]bool{"sb-1": true}}, during: func() {
+		h.OnStop(ctx, "sb-1")
+	}}
+	runGeneration(ctx, rdb, h, runtime, nil, map[string]int{}, zap.NewNop())
+	if n := sig.billed("sb-1"); n != 0 {
+		t.Errorf("%d vouchers after the stop", n)
+	}
+	if n, err := rdb.Exists(ctx, sessionKey("sb-1")).Result(); err != nil || n != 0 {
+		t.Errorf("the closed session came back (%d, %v)", n, err)
+	}
+}
+
+type refusingSigner struct{ countingSigner }
+
+func (refusingSigner) Enqueue(context.Context, *voucher.SandboxVoucher) error {
+	return errors.New("the queue does not answer")
+}
+
+func TestGenerator_AVoucherThatCannotBeQueuedStaysDue(t *testing.T) {
+	rdb, h, _ := phantomFixture(t, "sb-1")
+	ctx := context.Background()
+	before, err := GetSession(ctx, rdb, "sb-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.signer = &refusingSigner{}
+	runGeneration(ctx, rdb, h, &staticBillable{live: map[string]bool{"sb-1": true}}, nil, map[string]int{}, zap.NewNop())
+	after, err := GetSession(ctx, rdb, "sb-1")
+	if err != nil || after == nil || after.NextVoucherAt != before.NextVoucherAt {
+		t.Errorf("the clock stands at %+v (%v), want %d: that time would never be charged", after, err, before.NextVoucherAt)
 	}
 }

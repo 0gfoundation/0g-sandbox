@@ -45,10 +45,6 @@ func GetSession(ctx context.Context, rdb *redis.Client, sandboxID string) (*Sess
 	return sessionFromMap(vals)
 }
 
-func UpdateNextVoucherAt(ctx context.Context, rdb *redis.Client, sandboxID string, t int64) error {
-	return rdb.HSet(ctx, sessionKey(sandboxID), "next_voucher_at", t).Err()
-}
-
 var skipUntilScript = redis.NewScript(`
 local at = redis.call('HGET', KEYS[1], 'next_voucher_at')
 if at and tonumber(at) < tonumber(ARGV[1]) then
@@ -61,6 +57,22 @@ return 0`)
 // session that was closed meanwhile closed.
 func SkipUntil(ctx context.Context, rdb *redis.Client, sandboxID string, t int64) error {
 	return skipUntilScript.Run(ctx, rdb, []string{sessionKey(sandboxID)}, t).Err()
+}
+
+var moveClockScript = redis.NewScript(`
+local at = redis.call('HGET', KEYS[1], 'next_voucher_at')
+if at and tonumber(at) == tonumber(ARGV[1]) then
+  redis.call('HSET', KEYS[1], 'next_voucher_at', ARGV[2])
+  return 1
+end
+return 0`)
+
+// MoveClock moves the next charge of a session from one time to another, unless
+// somebody else has moved it or closed the session meanwhile. It tells whether
+// it did.
+func MoveClock(ctx context.Context, rdb *redis.Client, sandboxID string, from, to int64) (bool, error) {
+	n, err := moveClockScript.Run(ctx, rdb, []string{sessionKey(sandboxID)}, from, to).Int()
+	return n == 1, err
 }
 
 func DeleteSession(ctx context.Context, rdb *redis.Client, sandboxID string) error {

@@ -2,7 +2,6 @@ package billing
 
 import (
 	"context"
-	"math/big"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -143,14 +142,6 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 		}
 		delete(skips, s.SandboxID)
 
-		// Use per-sandbox rate stored in session; fall back to global flat rate.
-		price := h.computePricePerSec
-		if s.PricePerSec != "" {
-			if p, ok := new(big.Int).SetString(s.PricePerSec, 10); ok && p.Sign() > 0 {
-				price = p
-			}
-		}
-
 		// Catch-up: after downtime NextVoucherAt lags by many periods, and
 		// "one period per tick" can never close the gap (the tick interval
 		// equals the billing interval) — the missed compute would simply
@@ -170,14 +161,13 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 			if chunk > catchupChunkIntervals {
 				chunk = catchupChunkIntervals
 			}
-			nextVoucherAt, err := h.emitPeriodVoucher(ctx, s.SandboxID, s.Owner, price, periodStart, chunk)
+			nextVoucherAt, err := h.chargeSession(ctx, s, periodStart, chunk)
 			if err != nil {
 				log.Error("generator: emit period voucher", zap.String("sandbox", s.SandboxID), zap.Error(err))
 				break
 			}
-			if err := UpdateNextVoucherAt(ctx, rdb, s.SandboxID, nextVoucherAt); err != nil {
-				log.Error("generator: update next_voucher_at", zap.String("sandbox", s.SandboxID), zap.Error(err))
-				break
+			if nextVoucherAt == periodStart {
+				break // started, stopped or deleted since this tick read it
 			}
 			if chunk > 1 {
 				log.Info("generator: backlog catch-up voucher",
