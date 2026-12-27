@@ -56,6 +56,9 @@ Released together with AgentDNA 0.7.0, which needs it:
 - A signed message made for another purpose (it has a `type`) is not taken as a
   request, `on_behalf_of` is refused by a provider, and the labels that say how a
   sandbox is billed and whether it is sealed cannot be set by the caller (#190).
+- A request is at most 1 MiB. A command or a file sent to a sandbox through the
+  toolbox may have 32 MiB and take ten minutes; larger files go in over SSH
+  (#190).
 - `cmd/user deposit --amount` is exact to the last neuron (#41).
 
 ### For operators
@@ -65,6 +68,9 @@ Released together with AgentDNA 0.7.0, which needs it:
   (#170).
 - `docker/sandbox` passes `ALERT_WEBHOOK_URL` on: where the provider posts its
   alerts.
+- `SCAN_PUBLIC_KEY` names the scan that may say who the attestor and the broker
+  are, by the sha256 of its TLS key. It is required with `BROKER_APP_ID`; without
+  it a provider believes the scan its node's tapp names, as before (#190).
 - A connection to the chain that died without a word is noticed after about 30
   seconds instead of about 15 minutes.
 - `GET /api/snapshots` names the hash of each image, and `GET /api/info` has an
