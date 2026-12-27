@@ -4,7 +4,7 @@ Client libraries for [0G Private Sandbox](../README.md). They wrap the two thing
 must otherwise do by hand:
 
 1. **EIP-191 request signing** — each request carries a signed
-   `{action, expires_at, nonce, payload, resource_id}` message in the
+   `{action, body_sha256, expires_at, nonce, payload, provider, resource_id}` message in the
    `X-Wallet-Address` / `X-Signed-Message` / `X-Wallet-Signature` headers.
 2. **On-chain billing** — deposit / acknowledge / balance / refund against SandboxServing +
    TappRegistry.
@@ -45,11 +45,10 @@ still emits alphabetical order to match `cmd/user`). This is pinned by golden ve
 `ts/test/vectors.json`, which the Go test `internal/auth/sdk_vectors_test.go` re-verifies with
 the server's actual `auth.Recover` — if either side drifts, a test fails.
 
-## Note: server-side auth binding (not an SDK issue)
+## What a signature covers
 
-`auth.Middleware` verifies signature, expiry, and nonce, but does **not** bind the signed
-`action` / `resource_id` / `payload` to the actual route and body. Within the expiry window a
-captured header set authorizes any route as that wallet (nonce blocks replay of the *same*
-request; TLS prevents capture in practice). Tightening this server-side would be a breaking
-auth change — the SDKs already fill `action`/`resource_id` per route, so they are
-forward-compatible with such a check. Worth a follow-up issue.
+A signed message carries the request it stands for: `action` (`METHOD:/path`), `body_sha256`, the
+`provider` it is meant for and the `resource_id`. The server refuses it for any other request, and a
+second time. Messages without `body_sha256` or `provider`, from older clients, are taken until a
+provider sets `AUTH_REQUIRE_REQUEST_BINDING=true` and `AUTH_STRICT=true`; the SDK always sends both.
+See [API_REFERENCE.md](../docs/API_REFERENCE.md).

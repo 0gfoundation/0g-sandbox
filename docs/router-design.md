@@ -1,6 +1,6 @@
 # Broker 设计文档
 
-> 状态：设计完成，待实现
+> 状态：已实现（`cmd/broker`），§9 列出的除外。本文讲的是按链上预存付费的 broker；用 0G 账户付费的 broker 见 [ACCOUNT_BROKER.md](ACCOUNT_BROKER.md)
 > 关联 Issue：https://github.com/0gfoundation/0g-sandbox/issues/25
 
 ---

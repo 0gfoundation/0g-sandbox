@@ -258,12 +258,10 @@ services:
       # Image default is true (baked into Dockerfile); must explicitly set
       # to false to enable Docker CFS/memory cgroup limits on sandbox containers.
       - RESOURCE_LIMITS_DISABLED=false
-      # Native cross-sandbox network isolation (v0.179+). Runner spawns user
-      # containers on a dedicated bridge with icc disabled; direct L3 between
-      # sandbox IPs is dropped by dockerd. Verified end-to-end on wei-tapp2:
-      # docker0 → 172.20.0.0/16 bridge, curl/TCP between sandboxes times out.
-      # Supersedes the previous `runner-firewall` sidecar that relied on the
-      # host having br_netfilter loaded (unavailable on default GCP Ubuntu).
+      # The sandboxes get a bridge of their own with icc disabled, so Docker
+      # drops traffic straight from one sandbox to another. The host needs the
+      # kernel module br_netfilter for it (modprobe br_netfilter): without the
+      # module Docker refuses to make that network and the runner does not start.
       - INTER_SANDBOX_NETWORK_ENABLED=false
       - AWS_ENDPOINT_URL=http://minio:9000
       - AWS_REGION=us-east-1

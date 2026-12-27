@@ -30,7 +30,6 @@ USER_KEY=0x<your-private-key> go run ./cmd/user/ deposit \
   --provider 0x<provider-address> \
   --amount 0.01 \
   --rpc https://evmrpc-testnet.0g.ai \
-  --chain-id 16602 \
   --contract 0x<contract-address>
 ```
 
@@ -40,7 +39,6 @@ USER_KEY=0x<your-private-key> go run ./cmd/user/ deposit \
 USER_KEY=0x<your-private-key> go run ./cmd/user/ acknowledge \
   --provider 0x<provider-address> \
   --rpc https://evmrpc-testnet.0g.ai \
-  --chain-id 16602 \
   --contract 0x<contract-address>
 ```
 
@@ -48,7 +46,8 @@ USER_KEY=0x<your-private-key> go run ./cmd/user/ acknowledge \
 
 ```bash
 USER_KEY=0x<your-private-key> go run ./cmd/user/ create \
-  --api http://<0g-sandbox>:8080
+  --api http://<0g-sandbox>:8080 \
+  --snapshot <snapshot-name>        # one of: go run ./cmd/user/ snapshots --api …
 ```
 
 ### 4. Run a command in the sandbox
@@ -352,6 +351,93 @@ All monetary amounts are in **neuron** (1 0G = 10¹⁸ neuron).
 > (deregistered / superseded providers are dropped). Use the broker endpoint
 > for a market view; this billing endpoint only reports its own provider.
 
+#### `GET /api/snapshots`
+The provider's snapshots: what a sandbox can be created from.
+```json
+[
+  {
+    "id":         "d84f3918-...",
+    "name":       "ubuntu-2c",
+    "imageName":  "registry:6000/daytona/ubuntu:d-09cf0b5747d6a069",
+    "state":      "active",
+    "cpu":        2,
+    "mem":        4,
+    "disk":       10,
+    "image_hash": "sha256:..."
+  }
+]
+```
+`cpu` is in cores, `mem` and `disk` in GB; they are what a sandbox from it gets and is
+billed for. `image_hash` is the content digest of the image, the one a sealed container's
+certificate attests; it is empty while the image cannot be read.
+
+#### `GET /api/sandbox_list?wallet=0x…`
+The sandboxes of one wallet at this provider. `400` without `wallet`.
+
+#### `GET /api/registry/images`
+The images in the provider's internal registry, as `registry:6000/<name>:<tag>`.
+
+#### `GET /api/events` — Settlement events
+The `VoucherSettled` events of the settlement contract, newest first.
+
+**Query params:** `since` (unix seconds; default and `0`: the last 7 days; at most 31 days
+back), `page` (from `0`), `page_size` (default `50`, at most `500`). The answer names the
+`since` and the `page_size` it used.
+
+The chain is read for one caller at a time: `503` when the turn does not come within a
+minute, `502` when the chain could not be read.
+
+**Response `200`:**
+```json
+{
+  "current_block": 7700000,
+  "since":         1708895200,
+  "total":         1,
+  "page":          0,
+  "page_size":     50,
+  "events": [
+    {
+      "user":      "0x...",
+      "provider":  "0x...",
+      "total_fee": "60001200",
+      "nonce":     "42",
+      "status":    "SUCCESS",
+      "tx_hash":   "0x...",
+      "block":     7654321,
+      "timestamp": 1709500000
+    }
+  ]
+}
+```
+
+---
+
+### Balance (auth required)
+
+#### `GET /api/balance` — What the caller can spend
+
+**Headers:** auth headers (action = `"GET:/api/balance"`, resource_id = `""`)
+
+**Response `200`:**
+```json
+{
+  "provider":           "0x...",
+  "balance":            "100000000000000000",
+  "reserved":           "0",
+  "outstanding_debt":   "0",
+  "pending_settlement": "4000000000000000",
+  "available":          "96000000000000000"
+}
+```
+
+| Field | Meaning (all in neuron) |
+|---|---|
+| `balance` | On-chain balance at this provider |
+| `reserved` | Held by creates and starts that are under way |
+| `outstanding_debt` | Charges the balance could not pay; they wait for a deposit |
+| `pending_settlement` | Charges that are not on the chain yet |
+| `available` | `balance` less the other three, never below 0. Creates and starts go by it |
+
 ---
 
 ### Sandbox Endpoints (auth required)
@@ -405,8 +491,19 @@ with HTTP 400 (`{"error": "this provider only accepts sealed sandboxes; set \"se
 
 **Response `200`:** Sandbox object (see [Data Types](#data-types--objects))
 
-**Billing:** Deducts CREATE_FEE immediately. Minimum balance required:
-`CREATE_FEE + COMPUTE_PRICE_PER_SEC × VOUCHER_INTERVAL_SEC`
+**Response `402`:** TEE signer not acknowledged, or the balance is too low:
+```json
+{
+  "error":              "insufficient balance",
+  "available":          "1000000000000000",
+  "required":           "63999999999999840",
+  "outstanding_debt":   "0",
+  "pending_settlement": "0"
+}
+```
+
+**Billing:** Charges the create fee and the first billing period; `available` (see
+[`GET /api/balance`](#get-apibalance--what-the-caller-can-spend)) has to cover both. See [Minimum Balance](#minimum-balance).
 
 ---
 
@@ -425,7 +522,7 @@ Also available as `GET /api/sandbox/paginated` with the same semantics.
 **Headers:** auth headers (action = `"GET:/api/sandbox/:id"`, resource_id = `":id"`)
 
 **Response `200`:** Sandbox object
-**Response `403`:** Not the owner
+**Response `403`:** Not the owner, or no such sandbox
 
 ---
 
@@ -436,7 +533,7 @@ Also available as `GET /api/sandbox/paginated` with the same semantics.
 A grantee with a live grant naming `stop` acts as the owner; billing goes to the owner.
 
 **Response `200`:** Response from Daytona
-**Billing:** Emits a final compute voucher for elapsed time since last voucher.
+**Billing:** Closes the compute session. Nothing more is charged: a period is charged when it begins.
 
 ---
 
@@ -445,7 +542,7 @@ A grantee with a live grant naming `stop` acts as the owner; billing goes to the
 **Headers:** auth headers (action = `"DELETE:/api/sandbox/:id"`, resource_id = `":id"`)
 
 **Response `200`:** Response from Daytona
-**Billing:** Emits a final compute voucher before deletion.
+**Billing:** Closes the compute session; nothing more is charged.
 
 ---
 
@@ -456,8 +553,8 @@ A grantee with a live grant naming `stop` acts as the owner; billing goes to the
 A grantee with a live grant naming `start` acts as the owner; billing goes to the owner.
 
 **Response `200`:** Response from Daytona
-**Response `402`:** TEE signer not acknowledged
-**Billing:** Opens a new compute session.
+**Response `402`:** TEE signer not acknowledged, or the balance does not cover one billing period of this sandbox (body as at create)
+**Billing:** Opens a compute session and charges the first period. A sandbox that ended without a stop (its program exited, or the machine restarted) keeps its session: within the period already paid a start costs nothing, after it the start begins a new period.
 
 ---
 
@@ -466,7 +563,7 @@ A grantee with a live grant naming `start` acts as the owner; billing goes to th
 **Headers:** auth headers (action = `"POST:/api/sandbox/:id/archive"`, resource_id = `":id"`)
 
 **Response `200`:** Response from Daytona
-**Billing:** Emits a final compute voucher; closes compute session.
+**Billing:** Closes the compute session; nothing more is charged.
 
 ---
 
@@ -489,10 +586,14 @@ A grantee with a live grant naming `start` acts as the owner; billing goes to th
 **Response `200`:**
 ```json
 {
-  "sshCommand": "ssh -p 2222 user@<host> -i <key>",
-  "token":      "<short-lived-token>"
+  "id":         "...",
+  "sandboxId":  "...",
+  "token":      "<token>",
+  "expiresAt":  "2026-12-27T16:00:00.000Z",
+  "sshCommand": "ssh -p 2222 <token>@<host>"
 }
 ```
+The token is the SSH user name; there is no password and no key file.
 **Response `403`:** Sandbox is sealed (`"sealed": true` at create time) — SSH access is permanently blocked.
 
 ---
@@ -560,43 +661,16 @@ A grant only lets its grantee pass the owner gate on `POST /api/sandbox/:id/star
 
 ---
 
-### Event & Session Endpoints (auth required)
+### Admin Endpoints (auth required)
 
-#### `GET /api/events` — Query settlement events
+The caller has to be an admin: the owner of the provider's app on TappRegistry, or one of
+the wallets in `ADMIN_ADDRESSES`. Anybody else gets **403**.
 
-**Headers:** auth headers (action = `"GET:/api/events"`, resource_id = `""`)
-
-**Query params:** `?lookback=<blocks>` (default ≈ 43200, ~24h at 2s/block; `0` = all history)
-
-**Response `200`:**
-```json
-{
-  "current_block": 7700000,
-  "from_block":    7656800,
-  "events": [
-    {
-      "user":      "0x...",
-      "provider":  "0x...",
-      "total_fee": "60001200",
-      "nonce":     "42",
-      "status":    "SUCCESS",
-      "tx_hash":   "0x...",
-      "block":     7654321,
-      "timestamp": 1709500000
-    }
-  ]
-}
-```
-
----
-
-#### `GET /api/sessions` — Active billing sessions (admin only)
+#### `GET /api/sessions` — All sandboxes with their billing sessions (admin only)
 
 **Headers:** auth headers (action = `"GET:/api/sessions"`, resource_id = `""`)
 
-Caller wallet must be in `ADMIN_ADDRESSES`.
-
-**Response `200`:** Array of session objects (see [Data Types](#data-types--objects))
+**Response `200`:** One row for every sandbox of this provider, whoever owns it (see [Data Types](#data-types--objects))
 
 ---
 
@@ -630,7 +704,7 @@ Kept distinct from the standard delete (which also accepts admin via
 `withOwnerOrAdmin`) so operator overrides are easy to grep in audit logs.
 
 **Response `200`:** Response from Daytona
-**Billing:** Emits a final compute voucher.
+**Billing:** Closes the compute session; nothing more is charged.
 
 ---
 
@@ -647,12 +721,12 @@ follow-up start cannot race the in-progress stop.
 
 #### `GET /api/audit-log` — Local Redis billing event log (admin only)
 
-Append-only stream of billing-relevant events (created / stopped / auto_stopped /
-settled). Distinct from `GET /api/events`, which reads on-chain `VoucherSettled`
-logs — this one captures broker-proxy-side state changes that may never reach
-chain (e.g. stopped before first voucher).
+The newest 50 billing events of this server: `created`, `stopped`, `auto_stopped`,
+`settled`, `aggregated`, `order_retired`, `error`. Distinct from `GET /api/events`,
+which reads on-chain `VoucherSettled` logs: this one also has what never reaches the
+chain (e.g. stopped before the first voucher).
 
-**Response `200`:** Array of `{timestamp, kind, sandbox_id, owner, …}` entries.
+**Response `200`:** Array of `{time, type, message, sandbox_id, order_id, user, amount}`; empty fields are left out.
 
 ---
 
@@ -665,9 +739,27 @@ admin wallet.
 |---|---|
 | `GET /api/queue/summary` | Pending voucher count per `(user, provider)` |
 | `GET /api/queue/dlq` | Vouchers in the dead-letter queue (signature mismatch / provider mismatch) |
-| `POST /api/queue/dlq/discard` | Discard a DLQ entry by signature digest |
-| `POST /api/queue/aggregate` | Collapse pending vouchers for one `(user, provider)` into a single voucher |
+| `POST /api/queue/dlq/discard` | Discard one DLQ entry; body `{"user", "provider", "nonce"}` |
+| `POST /api/queue/aggregate` | Collapse pending vouchers for one `(user, provider)` into a single voucher; body `{"user", "provider"}` |
 | `GET /api/observability` | Queue depth + recent alert history |
+
+---
+
+#### Images, snapshots and maintenance (admin only)
+
+| Path | Purpose |
+|---|---|
+| `POST /api/registry/pull` | Import an image into the internal registry ([CLI.md](CLI.md#import-image-dashboard--http-api)) |
+| `POST /api/registry/gc` | Remove snapshot tags no snapshot uses any more; `?dry_run=true` only lists them |
+| `POST /api/snapshots` | Register an image of the internal registry as a snapshot; body `{"name", "imageName", "cpu", "memory", "disk"}` |
+| `DELETE /api/snapshots/:id` | Delete a snapshot by its id |
+| `GET /api/volumes` | Daytona's volumes |
+| `PUT /api/maintenance` | Announce a planned maintenance; body `{"at": "<RFC 3339>", "message": "…"}`, at most 30 days ahead |
+| `DELETE /api/maintenance` | Take the announcement back |
+| `GET /api/account/orders`, `POST /api/account/orders/:order_id/retire` | Sandboxes an account broker ordered ([ACCOUNT_ROUTE.md](ACCOUNT_ROUTE.md)) |
+
+`GET /api/maintenance` tells any signed caller the announced maintenance, or
+`{"maintenance": null}`.
 
 ---
 
@@ -736,14 +828,15 @@ USER_KEY=0x<key> go run ./cmd/user/ balance \
   [--address 0x<address>]           # defaults to key's address
   [--provider 0x<provider>]         # shows per-provider nonce and earnings if set
   [--rpc <url>]                     # default: https://evmrpc-testnet.0g.ai
-  [--chain-id <id>]                 # default: 16602
-  [--contract 0x<addr>]             # default: deployed contract on 0G Galileo
+  [--chain-id <id>]                 # default: the one the RPC endpoint names
+  [--contract 0x<addr>]             # default: SETTLEMENT_CONTRACT
 ```
 
 #### `deposit` — Deposit 0G tokens
 
 ```bash
 USER_KEY=0x<key> go run ./cmd/user/ deposit \
+  --provider 0x<provider-address> \
   --amount 0.01 \                   # in 0G (e.g., 0.01 = 10^16 neuron)
   [--rpc <url>] [--chain-id <id>] [--contract 0x<addr>]
 ```
@@ -755,6 +848,8 @@ Users must acknowledge a provider's TEE signer before the provider can charge th
 ```bash
 USER_KEY=0x<key> go run ./cmd/user/ acknowledge \
   --provider 0x<provider-address> \
+  [--tapp 0x<tapp-registry>]        # default: the one the contract names
+  [--yes]                           # do not ask before sending
   [--revoke]                        # pass to revoke instead of acknowledge
   [--rpc <url>] [--chain-id <id>] [--contract 0x<addr>]
 ```
@@ -767,7 +862,8 @@ Most API subcommands require `--api <0g-sandbox-url>` and `USER_KEY` env var. Ex
 
 #### `providers` — List available providers
 
-Reads on-chain service registrations directly — **no `--api` flag**, no authentication required.
+Reads on-chain service registrations directly — **no `--api` flag**, no authentication required. A provider
+that has removed its service, or whose node is no longer active, is left out.
 
 ```bash
 go run ./cmd/user/ providers \
@@ -785,7 +881,7 @@ Found 2 provider(s) on-chain:
     Create fee:  0.0600 0G
     CPU price:   0.000017 0G/CPU/sec  (0.0010 0G/CPU/min)
     Mem price:   0.000008 0G/GB/sec   (0.0005 0G/GB/min)
-    TEE signer:  0x3Dc1A35f37FBfDb82900A00d209b4f3a2124E99d (v5)
+    AppId:       0g-sandbox-provider
 ```
 
 Use the provider address shown here for `balance`, `acknowledge`, and `deposit`.
@@ -795,13 +891,14 @@ Use the provider address shown here for `balance`, `acknowledge`, and `deposit`.
 ```bash
 USER_KEY=0x<key> go run ./cmd/user/ create \
   --api http://<proxy>:8080 \
-  [--snapshot <snapshot-name>] \
-  [--name     <display-name>] \
-  [--class    small|medium|large] \
-  [--cpu      <cores>] \
-  [--memory   <gb>] \
-  [--disk     <gb>]
+  --snapshot <snapshot-name> \      # or --image-hash sha256:<hex>
+  [--name    <display-name>] \
+  [--sealed] \
+  [--ports   8080,3000] \           # ports to expose publicly
+  [--env     KEY=VALUE]             # repeatable
 ```
+The size (CPU, memory, disk) is the snapshot's. All flags, those for an account broker
+included: [CLI.md](CLI.md#create).
 
 #### `list` — List sandboxes
 
@@ -910,6 +1007,13 @@ Deposit 0G tokens into a user's account for a specific provider.
 payable; msg.value = amount in neuron (wei)
 ```
 
+#### `requestRefund(address provider, uint256 amount)` and `withdrawRefund(address provider)`
+
+Take a deposit back: `requestRefund` sets `amount` (neuron) of the caller's balance at this
+provider aside, two hours later `withdrawRefund` pays it out. A new request replaces the one
+before and starts the two hours anew. Charges that come in meanwhile and find too little
+balance are still taken from the amount set aside.
+
 #### Acknowledging a provider (TappRegistry)
 
 The provider's TEE trust root lives in TappRegistry, not in SandboxServing.
@@ -947,7 +1051,7 @@ struct Service {
 }
 ```
 
-#### `settleFeesWithTEE(SandboxVoucher[] vouchers, bytes[] signatures)`
+#### `settleFeesWithTEE(SandboxVoucher[] vouchers)`
 
 Called by the provider's settler. Users do not call this directly.
 
@@ -972,7 +1076,7 @@ Called by the provider's settler. Users do not call this directly.
 | Field | Type | Values |
 |-------|------|--------|
 | `id` | string | UUID |
-| `state` | string | `started`, `stopped`, `starting`, `stopping`, `archived`, `error` |
+| `state` | string | `started`, `stopped`, `archived`, `error`; on the way `creating`, `starting`, `restoring`, `stopping`, `archiving` |
 | `labels["daytona-owner"]` | string | Owner wallet address (hex) |
 | `labels["0g-sealed"]` | string | `"true"` if the sandbox was created with `sealed: true`; absent otherwise |
 | `labels["0g-seal-id"]` | string | 64-char lowercase hex identifier correlating the sandbox to its container certificate; absent for non-sealed sandboxes |
@@ -1040,11 +1144,13 @@ All monetary values in **neuron** (string).
   "sandbox_id":     "6f3a1b2c-...",
   "owner":          "0x...",
   "state":          "started",
-  "start_time":     1709490000,
-  "last_voucher_at":1709496000,
-  "accrued_neuron": "100002000"
+  "next_voucher_at":1709496000,
+  "price_per_sec":  "66666666666664"
 }
 ```
+
+`next_voucher_at` (unix seconds: when the next period is charged) and `price_per_sec`
+(neuron) are there only while a billing session is open.
 
 ---
 
@@ -1058,8 +1164,9 @@ All errors return JSON: `{ "error": "<message>" }`
 |------|-------|
 | `400 Bad Request` | Missing required fields or malformed request body |
 | `401 Unauthorized` | Missing/invalid auth headers, expired signature (`expires_at ≤ now`), signature too far in future (`expires_at > now + 5min`), nonce already used |
-| `402 Payment Required` | Insufficient balance to create sandbox, or TEE signer not acknowledged |
-| `403 Forbidden` | Sandbox is owned by a different wallet; or provider-only endpoint; or managed endpoint (`autostop`/`autoarchive`) |
+| `402 Payment Required` | Insufficient balance to create or start a sandbox, or TEE signer not acknowledged |
+| `403 Forbidden` | Sandbox is owned by a different wallet or does not exist; or it is sealed (SSH, toolbox); or admin-only endpoint; or managed endpoint (`autostop`/`autoarchive`) |
+| `413 Request Entity Too Large` | Body over 1 MiB, on a toolbox path over 32 MiB |
 | `500 Internal Server Error` | Redis error or unexpected failure |
 | `429 Too Many Requests` | `GET /api/attestor-tls`: no servable statement and the refresh-wait limit reached (`Retry-After: 1`) |
 | `502 Bad Gateway` | Upstream Daytona or chain RPC error |
@@ -1074,7 +1181,14 @@ All errors return JSON: `{ "error": "<message>" }`
 | `invalid signed message JSON` | JSON parse of decoded bytes failed |
 | `request expired` | `expires_at ≤ now` |
 | `expires_at too far in future` | `expires_at > now + 5min` |
+| `invalid signature hex` | `X-Wallet-Signature` is not hex |
 | `invalid signature` | ECDSA recovery failed or recovered address ≠ `X-Wallet-Address` |
+| `signed message bound to a different provider` | `provider` is not this provider's address |
+| `signed message bound to a different resource` | `resource_id` is not the `:id` of the path |
+| `signed message bound to a different request` | `action` is not this method and path |
+| `signed message bound to a different body` | `body_sha256` is not the hash of the body that arrived |
+| `signed message must include the provider address` / `… the resource id` | `AUTH_STRICT` is on and the field is missing |
+| `signed message must bind the request (action METHOD:path and body_sha256)` | `AUTH_REQUIRE_REQUEST_BINDING` is on and `body_sha256` is missing |
 | `nonce already used` | This nonce was seen before (replay protection) |
 
 ---
@@ -1094,15 +1208,20 @@ All API amounts use **neuron** as `string` (to avoid integer overflow in JSON).
 
 ```
 User calls POST /api/sandbox
-  → proxy checks min balance (CREATE_FEE + one interval worth of compute)
+  → proxy checks the available balance (create fee + one period of this snapshot)
   → forwards to Daytona with daytona-owner label injected
-  → billing.OnCreate() emits create-fee voucher + opens compute session in Redis
+  → billing.OnCreate() emits the create-fee voucher and the first period's voucher,
+    and opens the compute session in Redis
 
 Every VOUCHER_INTERVAL_SEC:
-  → RunGenerator() finds all open sessions
-  → emits compute vouchers: elapsed_sec × COMPUTE_PRICE_PER_SEC neuron each
+  → RunGenerator() goes over the open sessions
+  → charges the period that begins for each sandbox that runs:
+    price per second × VOUCHER_INTERVAL_SEC neuron
 
-settler.Run() drains voucher queue:
+On stop, archive and delete:
+  → the session closes; nothing more is charged
+
+settler.Run() drains voucher queue (as vouchers come, or every SETTLE_INTERVAL_SEC):
   → previews settlement status on-chain
   → submits SettleFeesWithTEE() in batches
   → on INSUFFICIENT_BALANCE: writes stop:sandbox:<id> key to Redis
@@ -1115,17 +1234,21 @@ runStopHandler():
 
 ### Minimum Balance
 
-A sandbox creation is rejected unless:
+A create is rejected unless:
 
 ```
-user_balance ≥ CREATE_FEE + COMPUTE_PRICE_PER_SEC × VOUCHER_INTERVAL_SEC
+available ≥ create fee + price per second × VOUCHER_INTERVAL_SEC
+price per second = cpu × price_per_cpu_per_sec + memory GB × price_per_mem_gb_per_sec
 ```
 
-With defaults (`CREATE_FEE=5000000`, `COMPUTE_PRICE_PER_SEC=16667`, `VOUCHER_INTERVAL_SEC=3600`):
+`available` is what `GET /api/balance` tells; the prices are those of `GET /api/providers`,
+cpu and memory those of the snapshot. A start needs the same without the create fee.
 
-```
-min_balance = 5_000_000 + 16_667 × 3_600 = 65_001_200 neuron ≈ 6.5 × 10⁻¹¹ 0G
-```
+With a create fee of 0.06 0G, 0.001 0G per CPU and minute, 0.0005 0G per GB and minute,
+`VOUCHER_INTERVAL_SEC=60` and a snapshot of 2 CPUs and 4 GB: 0.06 + 0.004 = 0.064 0G.
+
+Where neither per-resource price is set, the flat `COMPUTE_PRICE_PER_SEC` is the price per
+second of every sandbox.
 
 ### Settlement Status Codes
 
@@ -1133,10 +1256,10 @@ min_balance = 5_000_000 + 16_667 × 3_600 = 65_001_200 neuron ≈ 6.5 × 10⁻¹
 |------|------|---------|
 | `0` | `SUCCESS` | Settled; balance deducted |
 | `1` | `INSUFFICIENT_BALANCE` | Balance too low; sandbox will be auto-stopped |
-| `2` | `PROVIDER_MISMATCH` | Voucher's provider ≠ tx sender |
+| `2` | `PROVIDER_MISMATCH` | No service is registered for the voucher's provider |
 | `3` | `NOT_ACKNOWLEDGED` | User has not acknowledged this provider's TEE signer |
 | `4` | `INVALID_NONCE` | Nonce ≤ last settled nonce (must be strictly increasing) |
-| `5` | `INVALID_SIGNATURE` | TEE signature verification failed |
+| `5` | `INVALID_SIGNATURE` | Not signed by the voucher's provider, or the provider is no active node (KMS provider: no longer the app it was bound to) |
 
 ### Voucher Structure (EIP-712)
 
@@ -1146,23 +1269,25 @@ Vouchers are signed by the TEE key inside the enclave:
 SandboxVoucher {
     address user,
     address provider,
-    bytes32 usageHash,   // keccak256(sandboxID, periodStart, periodEnd, elapsedSec)
+    bytes32 usageHash,   // keccak256(sandboxID, periodStart, periodEnd, seconds)
     uint256 nonce,       // per-(user,provider) counter, strictly increasing
     uint256 totalFee     // charge in neuron
 }
 ```
 
+On chain the struct also carries `bytes signature`, which is not part of what is signed.
+
 | Field | Description |
 |-------|-------------|
 | `user` | The wallet address being charged |
-| `provider` | The provider's wallet address (identified from voucher, not checked against `msg.sender`) |
-| `usageHash` | Opaque usage fingerprint: `keccak256(sandboxID ‖ periodStart ‖ periodEnd ‖ elapsedSec)` |
+| `provider` | The provider's address, which is also the voucher's signer (not checked against `msg.sender`) |
+| `usageHash` | Opaque usage fingerprint: `keccak256(sandboxID ‖ periodStart ‖ periodEnd ‖ seconds)`, `seconds` being the length of one period, `0` for the create fee |
 | `nonce` | Strictly increasing per `(user, provider)` pair; seeded from chain on startup |
-| `totalFee` | `elapsedSec × COMPUTE_PRICE_PER_SEC` for compute vouchers; `CREATE_FEE` for create vouchers |
+| `totalFee` | Price per second × seconds of the periods covered for compute vouchers; the create fee for create vouchers |
 
 The domain separator uses:
 ```
-name    = "SandboxServing"
+name    = "0G Sandbox Serving"
 version = "1"
 chainId = <chain ID>
 verifyingContract = <settlement contract address>

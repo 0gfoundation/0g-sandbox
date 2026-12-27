@@ -88,13 +88,9 @@ claude
 
 ---
 
-Claude 会引导你完成后续所有步骤。需要填写配置时，你唯一需要提供的就是托管的测试网 Broker：
-
-| 项目 | 值 |
-|------|-----|
-| **测试网 Broker** | `https://private-sandbox-testnet.0g.ai` |
-
-Claude（或 CLI）会从 Broker 的 `GET /api/info` 读取其余信息：`contract_address`、`rpc_url`（`https://evmrpc-testnet.0g.ai`）和 `chain_id`（`16602`），因此无需手动填写其他内容。
+Claude 会引导你完成后续所有步骤。它先问有没有 Broker 地址。托管的测试网 Broker 是
+`https://private-sandbox-testnet.0g.ai`，合约、RPC 地址和 chain id 都会从它的 `GET /api/info`
+读取。没有 Broker 就回答 `no`，再选测试网或主网：两个网络的合约地址 skill 里都有。
 
 ---
 
@@ -106,10 +102,10 @@ Claude（或 CLI）会从 Broker 的 `GET /api/info` 读取其余信息：`contr
 
 ## 启动服务器
 
-将 `docker/sandbox/.env.dev` 复制为 `.env`，填入必要参数，然后：
+将 `docker/sandbox/.env.example` 复制为 `.env`，填入必要参数，然后：
 
 ```bash
-cp docker/sandbox/.env.dev .env
+cp docker/sandbox/.env.example .env
 # 编辑 .env
 go run ./cmd/billing/
 ```
@@ -127,7 +123,7 @@ go run ./cmd/billing/
 | `REDIS_ADDR` | `redis:6379` | Redis 地址 |
 | `COMPUTE_PRICE_PER_SEC` | `16667` | 计算费用 fallback（链上 Provider 注册后以链上值为准）|
 | `CREATE_FEE` | `5000000` | 创建沙盒固定费用 fallback（链上注册后以链上值为准）|
-| `VOUCHER_INTERVAL_SEC` | `60` | voucher 刷新间隔（秒）|
+| `VOUCHER_INTERVAL_SEC` | `3600` | 运行中的沙盒多久计费一次（秒），每个周期在开始时收费。`.env` 里没写时，compose 文件用 `60` |
 | `SSH_GATEWAY_HOST` | — | SSH 命令中重写的网关主机（如 `<provider-ip>`）；未设置时退回到浏览器 hostname |
 | `PROXY_DOMAIN` | — | 沙盒服务端口 URL 的域名模板：`http://<port>-<id>.<PROXY_DOMAIN>/<path>`。可用 `<your-ip>.nip.io:4000`（nip.io）或 `sandbox.yourdomain.com`（配合 nginx 的真实域名）。|
 | `PORT` | `8080` | HTTP 服务端口 |
@@ -193,6 +189,28 @@ tapp-cli -s http://<tapp-server>:50051 get-app-info --app-id 0g-sandbox
 > 若 TEE 密钥发生轮换（重新部署、手动 `addNode` / `removeNode`），TappRegistry 会
 > 自动递增 `ackVersion(appId)`，所有用户的旧 acknowledgement 都会失效，需通过
 > `cmd/user acknowledge` 重新签署后 voucher 才能继续结算。
+
+---
+
+## 用户操作
+
+用户有两种方式使用沙盒：下文 Broker 的网页，或命令行工具 `cmd/user`（见 [`docs/CLI.md`](docs/CLI.md)）。
+
+**创建沙盒的最低余额**：创建费加上第一个计费周期的计算费用。
+```
+创建费 + （CPU 数 × 每 CPU 单价 + 内存 GB × 每 GB 单价）× VOUCHER_INTERVAL_SEC
+```
+这里的单价按秒算，取自 Provider 在链上登记的价格（`GET /api/providers`）；CPU 和内存由 snapshot 决定。
+`GET /api/balance` 会告诉你钱包还能花多少。例子见
+[`docs/API_REFERENCE.zh.md`](docs/API_REFERENCE.zh.md#最低余额)。
+
+余额用完后，沙盒会自动停止。
+
+**用 0G 账户付款**：*account broker*（`cmd/acctbroker`）按美元从用户的 0G 账户扣沙盒的费用，
+不需要充值，也不需要 acknowledge，由 broker 在用户给出的限制内挑选 Provider。`cmd/user` 连它和连
+Provider 的用法一样。见 [`docs/ACCOUNT_BROKER.md`](docs/ACCOUNT_BROKER.md)；想在那里上架的
+Provider 见 [`docs/ACCOUNT_ROUTE.md`](docs/ACCOUNT_ROUTE.md)。它和下面的 Broker 不是同一个程序，
+下面的 Broker 花的是用户在链上的充值。
 
 ---
 

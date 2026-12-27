@@ -8,6 +8,10 @@ Command-line tools for operators and users:
 | `cmd/user` | End user: manage balance and sandboxes |
 | `billing cancel-pending-settlement` | Operator, inside the node: free the nonce of a settlement tx that never mines ([SETTLEMENT_RECOVERY.md](SETTLEMENT_RECOVERY.md)) |
 
+Each [release](https://github.com/0gfoundation/0g-sandbox/releases/latest) has both tools
+as ready files, `0g-provider_<os>_<arch>` and `0g-user_<os>_<arch>` (darwin or linux, amd64
+or arm64); `version` says which one you have. The examples below run them from the source.
+
 Private keys can be passed via `--key` flag or environment variable (`OWNER_KEY` / `USER_KEY`; `PROVIDER_KEY` is accepted as a legacy alias for `OWNER_KEY`). The `0x` prefix is optional.
 
 > **v2 identity model:** the *provider address* is the node's TEE signer
@@ -143,31 +147,26 @@ Full rotation runbook (rotate is step 4):
 
 ### `status`
 
-Show the current on-chain service registration, pricing, and earnings for a provider.
+Show the on-chain service registration, pricing and earnings of a provider. Reads
+the chain only; no key is needed.
 
 ```bash
-PROVIDER_KEY=0x<hex> go run ./cmd/provider/ status \
-  [--address  <provider-address>] \
+go run ./cmd/provider/ status \
+  --address   0x<provider-address> \
+  [--tapp     <tapp-registry-address>] \
   [--rpc      <rpc-url>] \
   [--contract <proxy-address>]
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--key` | `PROVIDER_KEY` env | Provider private key (address derived from it) |
-| `--address` | — | Provider address (alternative to `--key`) |
-
-TEE signer and per-node stake are managed in TappRegistry — query that
-contract directly for the cluster view.
+| `--address` | (required) | Provider address, from the node's `/api/info` (`provider_address`) |
+| `--tapp` | `TAPP_REGISTRY` env | TappRegistry address; with it the app's owner and the node's state are shown too |
 
 **Example**
 
-```bash
-PROVIDER_KEY=0x<hex> go run ./cmd/provider/ status
 ```
-
-```
-Provider:       0xea69...1837
+Provider:       0x59d1...44dd
 Contract:       0x<proxy-address>
 Registered:     true
 Contract owner: 0x...
@@ -179,7 +178,13 @@ Service:
   Mem price/min:    500000000000000 neuron/GB
   Create fee:       60000000000000000 neuron
   Earnings:         5000000000000000000 neuron
+  Can settle:       true
+  App owner:        0xea69...1837 (manages this service + withdraws earnings)
+  Node:             active (teeUrl http://<tapp-server>:50051, stake 1000000000000000000)
 ```
+
+A KMS provider has a line `KMS provider:` with the app instance it is bound to
+instead of `Node:`.
 
 ---
 
@@ -263,12 +268,12 @@ and fill in:
 | Target Name | Name under `registry:6000/daytona/`, e.g. `my-image` |
 | Target Tag | Version tag — must not be `latest` |
 
-**Via HTTP API** (provider-only, EIP-191 auth required):
+**Via HTTP API** (admins only — the app owner or an `ADMIN_ADDRESSES` wallet; EIP-191 auth required):
 
 ```bash
 curl -X POST http://<provider-host>:8080/api/registry/pull \
   -H "Content-Type: application/json" \
-  -H "X-Wallet-Address: 0x<provider-address>" \
+  -H "X-Wallet-Address: 0x<admin-address>" \
   -H "X-Signed-Message: <base64-signed-msg>" \
   -H "X-Wallet-Signature: <sig>" \
   -d '{
@@ -294,10 +299,11 @@ curl -X POST http://<provider-host>:8080/api/registry/pull \
 ### `snapshot`
 
 Register a Docker image (already in the internal registry) as a named Daytona
-snapshot. The snapshot becomes a base image users can choose when creating sandboxes.
+snapshot. The snapshot becomes a base image users can choose when creating sandboxes,
+and its size is the size of every sandbox made from it.
 
 ```bash
-PROVIDER_KEY=0x<hex> go run ./cmd/provider/ snapshot \
+OWNER_KEY=0x<hex> go run ./cmd/provider/ snapshot \
   --api    <0g-sandbox-url> \
   --image  <registry-image> \
   [--name   <snapshot-name>] \
@@ -315,13 +321,13 @@ PROVIDER_KEY=0x<hex> go run ./cmd/provider/ snapshot \
 | `--cpu` | `1` | CPU cores for sandboxes using this snapshot |
 | `--memory` | `1` | Memory in GB |
 | `--disk` | `3` | Disk in GB |
-| `--tiers` | false | Auto-create three variants: `<name>-small` (1C/1G/3G), `<name>-medium` (2C/4G/10G), `<name>-large` (4C/8G/20G) |
-| `--key` | `PROVIDER_KEY` env | Provider private key |
+| `--tiers` | false | Auto-create three variants (`--cpu`, `--memory` and `--disk` are ignored): `<name>-small` (1C/1G/10G), `<name>-medium` (2C/4G/30G), `<name>-large` (4C/8G/60G) |
+| `--key` | `OWNER_KEY` env | Key of an admin wallet: the app owner or one of `ADMIN_ADDRESSES` |
 
 **Example — single snapshot**
 
 ```bash
-PROVIDER_KEY=0x<hex> go run ./cmd/provider/ snapshot \
+OWNER_KEY=0x<hex> go run ./cmd/provider/ snapshot \
   --api    http://<provider-host>:8080 \
   --image  registry:6000/daytona/rust-sandbox:1.0.0 \
   --name   rust-sandbox \
@@ -333,7 +339,7 @@ PROVIDER_KEY=0x<hex> go run ./cmd/provider/ snapshot \
 **Example — tiered snapshots**
 
 ```bash
-PROVIDER_KEY=0x<hex> go run ./cmd/provider/ snapshot \
+OWNER_KEY=0x<hex> go run ./cmd/provider/ snapshot \
   --api   http://<provider-host>:8080 \
   --image registry:6000/daytona/rust-sandbox:1.0.0 \
   --name  rust-sandbox \
@@ -357,7 +363,7 @@ Delete a snapshot by its UUID. The UUID can be found via `provider snapshots` or
 the provider dashboard.
 
 ```bash
-PROVIDER_KEY=0x<hex> go run ./cmd/provider/ delete-snapshot \
+OWNER_KEY=0x<hex> go run ./cmd/provider/ delete-snapshot \
   --api <0g-sandbox-url> \
   --id  <snapshot-uuid>
 ```
@@ -366,12 +372,12 @@ PROVIDER_KEY=0x<hex> go run ./cmd/provider/ delete-snapshot \
 |------|---------|-------------|
 | `--api` | `http://localhost:8080` | 0G Sandbox service URL |
 | `--id` | (required) | Snapshot UUID (not name) |
-| `--key` | `PROVIDER_KEY` env | Provider private key |
+| `--key` | `OWNER_KEY` env | Key of an admin wallet: the app owner or one of `ADMIN_ADDRESSES` |
 
 **Example**
 
 ```bash
-PROVIDER_KEY=0x<hex> go run ./cmd/provider/ delete-snapshot \
+OWNER_KEY=0x<hex> go run ./cmd/provider/ delete-snapshot \
   --api http://<provider-host>:8080 \
   --id  a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ```
@@ -383,9 +389,33 @@ PROVIDER_KEY=0x<hex> go run ./cmd/provider/ delete-snapshot \
 List all available snapshots.
 
 ```bash
-PROVIDER_KEY=0x<hex> go run ./cmd/provider/ snapshots \
-  --api <0g-sandbox-url>
+go run ./cmd/provider/ snapshots \
+  --api <0g-sandbox-url> \
+  --key <hex>                       # or OWNER_KEY
 ```
+
+Prints the answer of `GET /api/snapshots` as it is. The route is public:
+`cmd/user snapshots` shows the same without a key.
+
+---
+
+### `gc-images`
+
+Remove the tags in the internal registry that no snapshot uses any more: registering
+a snapshot makes a tag `d-<digest>` of its image, and a deleted snapshot can leave it
+behind.
+
+```bash
+OWNER_KEY=0x<hex> go run ./cmd/provider/ gc-images \
+  --api <0g-sandbox-url> \
+  [--dry-run]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--api` | `http://localhost:8080` | 0G Sandbox service URL |
+| `--dry-run` | false | List what would be removed and remove nothing |
+| `--key` | `OWNER_KEY` env | Key of an admin wallet: the app owner or one of `ADMIN_ADDRESSES` |
 
 ---
 
@@ -490,7 +520,7 @@ prompting.
 ```bash
 go run ./cmd/user/ acknowledge \
   --provider <provider-address> \
-  --tapp     <tapp-registry-address> \
+  [--tapp    <tapp-registry-address>] \
   [--key     <hex>] \
   [--revoke] \
   [--yes] \
@@ -502,7 +532,7 @@ go run ./cmd/user/ acknowledge \
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--provider` | (required) | Sandbox-service provider address |
-| `--tapp` | `TAPP_REGISTRY` env | TappRegistry contract address (required) |
+| `--tapp` | `TAPP_REGISTRY` env, else the one the settlement contract names | TappRegistry contract address |
 | `--key` | `USER_KEY` env | User private key |
 | `--revoke` | false | Revoke instead of acknowledge (calls `revokeAcknowledgement`) |
 | `--yes` | false | Skip the interactive `[y/N]` prompt (use in scripts) |
@@ -511,8 +541,7 @@ go run ./cmd/user/ acknowledge \
 
 ```bash
 USER_KEY=0x<hex> go run ./cmd/user/ acknowledge \
-  --provider 0x<provider> \
-  --tapp     0x<tapp-registry>
+  --provider 0x<provider>
 ```
 
 ```
@@ -524,7 +553,8 @@ USER_KEY=0x<hex> go run ./cmd/user/ acknowledge \
   Mem price:     500000000000000 neuron/GB/min
 
 == Trust root (TappRegistry 0x...) ==
-  App owner:     0xea69...1837   (matches provider ✓)
+  App owner:     0xea69...1837
+  Provider node: 0x59d1...44dd   (active node of this app ✓)
   Registered:    2026-06-02T03:14:48Z
   Ack version:   0
   Compose hash:  0x...
@@ -545,6 +575,9 @@ Proceed? [y/N]: y
       confirmed ✓
 ```
 
+For a KMS provider the second line is `Provider: 0x… (the app's KMS key, bound to this
+app instance ✓)`. A provider that is neither is refused with `trust mismatch`.
+
 > Whenever the provider triggers a TEE node change (via `tapp-cli`) or a
 > price update in SandboxServing, the app's `ackVersion` bumps in
 > TappRegistry and every user's prior ack becomes stale — they must call
@@ -552,11 +585,44 @@ Proceed? [y/N]: y
 
 ---
 
+#### `providers`
+
+List the providers registered at the settlement contract, with their URLs and prices.
+One that has removed its service, or whose node is no longer active, is left out. Reads
+the chain only, from the contract's first block, which can take a minute; no key is
+needed.
+
+```bash
+go run ./cmd/user/ providers \
+  [--rpc      <rpc-url>] \
+  [--contract <proxy-address>]
+```
+
+```
+Found 1 provider(s) on-chain:
+
+[1] 0x59d1...44dd
+    URL:         https://<provider-host>
+    Create fee:  0.0600 0G
+    CPU price:   0.000017 0G/CPU/sec  (0.0010 0G/CPU/min)
+    Mem price:   0.000008 0G/GB/sec   (0.0005 0G/GB/min)
+    AppId:       my-sandbox-app
+
+# To use this provider:
+export PROVIDER=0x59d1...44dd
+export API=https://<provider-host>
+```
+
+The two `export` lines come only when there is exactly one provider.
+
+---
+
 ### API subcommands
 
 These call the billing proxy over HTTP using EIP-191 signed requests.
-All require `--api` — the URL of a provider **or** of an account broker — and
-the user's private key (`listings` needs no key).
+All take `--api` — the URL of a provider **or** of an account broker, by default
+`http://localhost:8080` — and the user's private key (`listings` and `snapshots`
+need no key).
 
 Every subcommand that takes `--api` also takes `--tls-pin` (or the
 `USER_TLS_PIN` environment variable): the SHA-256 of the server's TLS public
@@ -573,7 +639,7 @@ Authentication uses three HTTP headers injected automatically by the CLI:
 | Header | Content |
 |--------|---------|
 | `X-Wallet-Address` | User's Ethereum address |
-| `X-Signed-Message` | Base64-encoded JSON `{action, expires_at, nonce, payload, provider, resource_id}` (`provider` binds the signature to the destination provider; see API_REFERENCE) |
+| `X-Signed-Message` | Base64-encoded JSON `{action, body_sha256, expires_at, nonce, payload, provider, resource_id}`: the signature holds for this request at this provider only ([API_REFERENCE.md](API_REFERENCE.md#authentication)) |
 | `X-Wallet-Signature` | EIP-191 signature over the message |
 
 ---
@@ -586,13 +652,12 @@ balance and prior `acknowledge`; against an account broker the 0G account pays.
 ```bash
 go run ./cmd/user/ create \
   --api        <0g-sandbox-url> \
+  --snapshot   <snapshot-name> \      # at an account broker also --image-hash
   [--key       <hex>] \
-  [--snapshot  <snapshot-name>] \
   [--name      <display-name>] \
-  [--provider-app <provider-app-id>] \
-  [--providers <a,b,…>] \
-  [--max-hourly-usd <decimal>] \
-  [--size <cpu,mem_gb,disk_gb>]
+  [--sealed [--seal-id <64-hex>]] \
+  [--ports     <port,port,…>] \
+  [--env       KEY=VALUE]…
 ```
 
 | Flag | Default | Description |
@@ -600,13 +665,19 @@ go run ./cmd/user/ create \
 | `--api` | `http://localhost:8080` | 0G Sandbox service URL (a provider or an account broker) |
 | `--key` | `USER_KEY` env | User private key |
 | `--tls-pin` | `USER_TLS_PIN` env | SHA-256 of the server's TLS public key (see API subcommands) |
-| `--snapshot` | — | Snapshot name to use as the sandbox base |
-| `--name` | — | Sandbox display name |
+| `--snapshot` | — | Snapshot the sandbox is made from; its CPU, memory and disk are the sandbox's. Required, unless `--image-hash` is given |
+| `--name` | — | Sandbox display name; no `.` in it |
+| `--env` | — | Environment variable `KEY=VALUE` for the container; repeatable. A sealed sandbox takes [a few names only](API_REFERENCE.md#post-apisandbox--create-sandbox) |
+| `--image-hash` | — | Account broker only: a snapshot that runs this image (`sha256:<64 hex>`), whatever the provider calls it |
+| `--sealed-only` | `false` | Account broker only: only providers that take nothing but sealed sandboxes |
+| `--region` | — | Account broker only: regions the provider must claim, comma-separated (e.g. `eu-west,us-east`) |
 | `--provider-app` | — | Account broker only: create on this provider app id |
 | `--providers` | — | Account broker only: provider app ids the broker may choose from, comma-separated |
 | `--max-hourly-usd` | — | Account broker only: refuse a sandbox that costs more than this per hour, in US dollars; exact to six decimals (`0.1` = 100000 micro-dollars). Zero, negative, or finer values are refused before anything is sent |
 | `--size` | — | Account broker only: the exact size the sandbox must have, `cpu,mem_gb,disk_gb` (e.g. `2,4,10`) |
+| `--on-behalf-of` | — | Account broker only: order for this address, through a [`grant`](#grant) it gave |
 | `--sealed` | `false` | Create a sealed sandbox: injects TEE attestation, blocks SSH and toolbox access |
+| `--seal-id` | random | With `--sealed`: the seal id to use, 64 hex characters |
 | `--ports` | — | Comma-separated public port allowlist (e.g. `8080,3000`). Only these ports are publicly reachable; all others require preview auth. Empty = no port is public, of a sealed sandbox only 8080. Max 16; system ports 22222/2280/33333 rejected; immutable after create; a list for a sealed sandbox must include 8080 |
 
 Each broker flag sends exactly its own field: a flag that is not given sends
@@ -617,13 +688,13 @@ what it chose: `Provider <id>, $0.0829 per hour`.
 
 ```bash
 # Standard sandbox
-USER_KEY=0x<hex> go run ./cmd/user/ create --api http://<provider>:8080
+USER_KEY=0x<hex> go run ./cmd/user/ create --api http://<provider>:8080 --snapshot <name>
 
 # Sealed sandbox (SSH/toolbox blocked; TEE attestation injected)
-USER_KEY=0x<hex> go run ./cmd/user/ create --api http://<provider>:8080 --sealed
+USER_KEY=0x<hex> go run ./cmd/user/ create --api http://<provider>:8080 --snapshot <name> --sealed
 
 # Only port 8080 publicly reachable; 9090 etc. fall back to preview auth
-USER_KEY=0x<hex> go run ./cmd/user/ create --api http://<provider>:8080 --ports 8080
+USER_KEY=0x<hex> go run ./cmd/user/ create --api http://<provider>:8080 --snapshot <name> --ports 8080
 ```
 
 With `--ports`, the create response echoes `publicPorts` (confirmation the
@@ -647,7 +718,8 @@ List your sandboxes (filtered by owner — you only see your own).
 ```bash
 go run ./cmd/user/ list \
   --api  <0g-sandbox-url> \
-  [--key <hex>]
+  [--key <hex>] \
+  [--on-behalf-of <address>]        # account broker only: what your app ordered for it
 ```
 
 **Example**
@@ -666,9 +738,27 @@ USER_KEY=0x<hex> go run ./cmd/user/ list --api http://<provider-host>:8080
 
 ---
 
+#### `start`
+
+Start a stopped or archived sandbox. Against a provider the balance has to cover one
+billing period.
+
+```bash
+go run ./cmd/user/ start \
+  --api  <0g-sandbox-url> \
+  --id   <sandbox-id> \
+  [--key <hex>]
+```
+
+The command answers as soon as the start is accepted; `list` shows when the state is
+`started`. An archived sandbox takes longer: its files are restored first.
+
+---
+
 #### `stop`
 
-Stop a running sandbox. Only the sandbox owner can stop it.
+Stop a running sandbox. Its owner can stop it, a wallet with a [`grant`](#grant), and
+at a provider also an admin.
 
 ```bash
 go run ./cmd/user/ stop \
@@ -689,7 +779,8 @@ USER_KEY=0x<hex> go run ./cmd/user/ stop \
 
 #### `delete`
 
-Delete a sandbox. Only the sandbox owner can delete it.
+Delete a sandbox and its files, for good. Its owner can delete it, at a provider also an
+admin, and at a broker an app with a [`grant`](#grant) for it.
 
 ```bash
 go run ./cmd/user/ delete \
@@ -700,14 +791,74 @@ go run ./cmd/user/ delete \
 
 ---
 
+#### `exec`
+
+Run a command in a running sandbox and print its output. Not for a sealed sandbox.
+
+```bash
+go run ./cmd/user/ exec \
+  --api      <0g-sandbox-url> \
+  --id       <sandbox-id> \
+  --cmd      "<command>" \
+  [--timeout 30] \                 # seconds
+  [--key     <hex>]
+```
+
+The sandbox's shell runs the command, so pipes, `&&` and variables work; standard
+output and errors come together. The exit code of the command is the exit code of the
+tool.
+
+---
+
+#### `toolbox`
+
+Call any other route of the sandbox's toolbox (files, git, processes). Not for a
+sealed sandbox.
+
+```bash
+go run ./cmd/user/ toolbox \
+  --api     <0g-sandbox-url> \
+  --id      <sandbox-id> \
+  --action  <path> \               # e.g. files?path=/root, git/status?path=/root/app
+  [--method GET] \
+  [--body   '<json>'] \
+  [--key    <hex>]
+```
+
+A JSON answer is printed indented, anything else byte for byte.
+
+---
+
+#### `ssh-access`
+
+Get an SSH command for a running sandbox. Not for a sealed sandbox.
+
+```bash
+go run ./cmd/user/ ssh-access \
+  --api  <0g-sandbox-url> \
+  --id   <sandbox-id> \
+  [--key <hex>]
+```
+
+```
+ssh -p 2222 <token>@<provider-host>
+Token expires: 2026-12-27T16:00:00.000Z
+Password: <token>
+```
+
+The token is the user name, and that is all SSH needs. The last two lines go to
+stderr; `Password:` repeats the token for tools that insist on one.
+
+---
+
 #### `snapshots`
 
-List snapshots available for use when creating sandboxes.
+List the snapshots a sandbox can be created from; no key needed. The prices of a
+broker are in [`listings`](#listings).
 
 ```bash
 go run ./cmd/user/ snapshots \
-  --api  <0g-sandbox-url> \
-  [--key <hex>]
+  --api <0g-sandbox-url>
 ```
 
 ---
@@ -736,6 +887,35 @@ prov-3  suspended: the registry lookup failed
 ```
 
 `--json` prints the answer of the broker as it is.
+
+---
+
+#### `account`
+
+What your 0G account has at an account broker: what is left, what runs, what it cost.
+
+```bash
+go run ./cmd/user/ account \
+  --api  <broker-url> \
+  [--json] \
+  [--on-behalf-of <address>] \
+  [--key <hex>]
+```
+
+```
+Account <account-id>, principal <principal-id>
+Wallet: 0xdAc113A24f4c7c57792B67127D99Fdda258e1023
+Left: $19.9142
+Running: $0.0829 per hour
+Spent today: $0.0858
+Spent this month: $0.0858
+Open sandboxes: 1
+  9c1d0f45-d7da-485d-8c70-e7f928491c00  started
+```
+
+`--json` prints the answer of the broker as it is. With `--on-behalf-of` an app that
+holds a grant asks about its user: it learns whether they may run sandboxes and what is
+left, nothing else.
 
 ---
 
@@ -829,11 +1009,6 @@ go run ./cmd/user/ revoke-grant \
 
 ---
 
-> **Note on `providers`:** This subcommand reads directly from the chain (not the billing proxy),
-> so it takes `--rpc` / `--contract` / `--chain-id` instead of `--api`.
-
----
-
 ## Onboarding Flow
 
 Complete flow for a new user to start using sandboxes:
@@ -849,11 +1024,11 @@ USER_KEY=0x<hex> go run ./cmd/user/ deposit \
 # 3. Acknowledge the provider's trust root (lives in TappRegistry).
 #    CLI prints prices + composeHash + active TEE nodes, then prompts.
 USER_KEY=0x<hex> go run ./cmd/user/ acknowledge \
-  --provider 0x<provider-address> \
-  --tapp     0x<tapp-registry-address>
+  --provider 0x<provider-address>
 
-# 4. Create a sandbox
-USER_KEY=0x<hex> go run ./cmd/user/ create --api http://<0g-sandbox>:8080
+# 4. Choose a snapshot and create a sandbox
+go run ./cmd/user/ snapshots --api http://<0g-sandbox>:8080
+USER_KEY=0x<hex> go run ./cmd/user/ create --api http://<0g-sandbox>:8080 --snapshot <name>
 
 # 5. List your sandboxes
 USER_KEY=0x<hex> go run ./cmd/user/ list --api http://<0g-sandbox>:8080

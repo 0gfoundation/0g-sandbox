@@ -61,6 +61,23 @@ Released together with AgentDNA 0.7.0, which needs it:
   (#190).
 - `cmd/user deposit --amount` is exact to the last neuron (#41).
 
+### Command line tools, pages and documents (#190)
+
+- `0g-user` finds the chain id and the registry by itself; `--chain-id` and `--tapp`
+  are only for saying otherwise.
+- `0g-user providers` works on the public RPC endpoints, which answer for 100,000
+  blocks at a time. It lists a provider once and leaves out those that cannot
+  settle. The settlement history (`GET /api/events`, the dashboard) goes back a
+  month instead of about half a day, with at most 500 entries a page, and is read
+  for one caller at a time.
+- The dashboard and the user's page name the network they are on and link to its
+  explorer.
+- `version` tells the version of `0g-user` and `0g-provider`, and `make
+  release-tools VERSION=…` builds the files of a release. The skills replace a tool
+  that is older than this.
+- The skills, the command line's document and the API's were gone through against
+  the programs; a test holds them to the commands and flags that exist.
+
 ### For operators
 
 - The internal registry is cleaned once a day. Of every sandbox's backups the
@@ -85,7 +102,8 @@ Released together with AgentDNA 0.7.0, which needs it:
 
 **Users**: nothing to set. A provider that runs this version is a new version to the
 registry, so whoever pays from a deposit acknowledges it once more
-(`cmd/user acknowledge`, or AgentDNA asks).
+(`0g-user acknowledge`, or AgentDNA asks). Download `0g-user` anew: `providers` of
+the older one fails on the public networks.
 
 **Providers**, in this order:
 

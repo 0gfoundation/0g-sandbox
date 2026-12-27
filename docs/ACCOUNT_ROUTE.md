@@ -1,6 +1,6 @@
 # Account route (broker-placed sandboxes)
 
-Phase 1 account serving: the 0G broker (a tapp app) places sandboxes on this
+The 0G broker (a tapp app) places sandboxes on this
 provider for a 0G Account, and the provider reports each account sandbox's
 usage to the broker every minute instead of writing on-chain vouchers. The
 wallet (chain) path keeps its routes, its prices and its settlement.
@@ -302,8 +302,8 @@ the broker moves the create on to another provider instead of handing the
 | `auth:appnonce:<nonce>` | Seen app-request nonces (separate from the wallet store). |
 | `identity:broker:<chain>:<registry>:<appID>:instance` | The broker app's pinned registration instance. |
 
-The shared stop marker `stop:sandbox:<sandboxID>` also changes in this PR: its value
-is now `reason|token`, not a bare reason. The token lets a give-up delete only the
+The value of the shared stop marker `stop:sandbox:<sandboxID>` is `reason|token` since
+0.4.0, before it was the bare reason. The token lets a give-up delete only the
 marker its own signal chain owns. A stop queued by the account route appends a third
 segment (`reason|token|account`): the stop handler then stops, never archives, without
 asking anyone, also when the stop is picked up again after a restart; markers without it
@@ -311,7 +311,7 @@ are decided by labels plus the ledger as before.
 
 ### Rollback note
 
-A rollback to a build from before this PR must first let pending stops drain (an
+A rollback to a version before 0.4.0 must first let pending stops drain (an
 empty `stop:sandbox:*`): an old build reads the whole `reason|token` value as the
 reason, so a `disk_over_size|<token>` stop would be treated as an unknown, non-keep
 reason and archived — copying a disk-over-size sandbox's filesystem into the

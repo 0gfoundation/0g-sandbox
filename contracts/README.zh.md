@@ -254,28 +254,35 @@ Provider 的 trust root 存放在 **TappRegistry**：`appId` → composeHash、�
 完整 flag 说明见 [`CLI.md`](../docs/CLI.md)。
 
 ```bash
-# 1. 在 TappRegistry 中启动并注册 app（用 provider 钱包执行,使其成为 app owner）
+# 1. 启动 app，再把它和第一个节点登记到 TappRegistry；登记时用哪个钱包，app 就归哪个钱包
 tapp-cli -s http://<tapp-server>:50051 start-app \
   --app-id 0g-sandbox-provider \
   -f docker-compose.yml
+tapp-cli -s http://<tapp-server>:50051 -k 0x<owner-key> register-onchain \
+  --app-id 0g-sandbox-provider \
+  --rpc-url <rpc-url> --contract 0x<tapp-registry> --stake-wei <amount>
 
 # 2. 把 SandboxServing 加为该 app 的 invalidator
 #    （后续在 SandboxServing 改价格会自动 bump TappRegistry 的 ackVersion）
-tapp-cli authorize-invalidator-onchain \
-  --app-id    0g-sandbox-provider \
-  --contract  0x<sandbox-serving-proxy>
+tapp-cli -k 0x<owner-key> authorize-invalidator-onchain \
+  --app-id       0g-sandbox-provider \
+  --rpc-url      <rpc-url> \
+  --contract     0x<tapp-registry> \
+  --invalidator  0x<sandbox-serving-proxy>
 
 # 3. 在 SandboxServing 中把业务信息绑定到 appId
-PROVIDER_KEY=0x<provider-key> go run ./cmd/provider/ register \
-  --api            http://<billing-proxy>:8080 \
+OWNER_KEY=0x<owner-key> go run ./cmd/provider/ register \
+  --contract       0x<sandbox-serving-proxy> \
   --app-id         0g-sandbox-provider \
+  --signer         0x<node-tee-address> \
+  --url            https://<sandbox-host> \
   --price-per-cpu  <neuron/cpu/min> \
   --price-per-mem  <neuron/memGB/min> \
-  --create-fee     <neuron>
+  --fee            <neuron>
 ```
 
-完成后在 `.env` 中设置 `PROVIDER_ADDRESS` 与 `TAPP_REGISTRY`，并确保 provider 钱包
-持有足够 0G 用于结算 gas。
+结算的 gas 由 provider 地址（节点 `/api/info` 里的 `provider_address`）支付，要给它转一些 0G。
+这个地址不用配置；`.env` 里只写合约、注册表和 appId。
 
 **KMS provider**(节点设 `PROVIDER_KEY_SOURCE=kms`):第 3 步不用 `--signer`,provider 地址和
 节点背书从节点的 `/api/info` 读:

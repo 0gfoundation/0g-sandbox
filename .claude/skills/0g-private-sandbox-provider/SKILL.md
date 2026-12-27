@@ -1,7 +1,7 @@
 ---
 name: 0g-private-sandbox-provider
 description: Use this skill when a provider wants to deploy, register, or operate their 0G Private Sandbox service — covering tapp-cli deployment, on-chain registration, node rotation, snapshot management, resource quotas, earnings withdrawal, sandbox monitoring, and settlement history.
-version: 3.0.0
+version: 3.1.0
 author: 0G Labs
 tags: [0g, sandbox, provider, registration, snapshot, tapp]
 repository: https://github.com/0gfoundation/0g-sandbox
@@ -11,10 +11,15 @@ repository: https://github.com/0gfoundation/0g-sandbox
 
 ## Identity model (v2 — read this first)
 
-- The **provider address** on-chain is the node's **TEE signer address** — its
-  key lives inside the enclave, never leaves, and changes when the machine is
-  rebuilt (service restarts keep it). It is the ledger identity: voucher payee,
-  user balance bucket, earnings account.
+- The **provider address** on-chain is the ledger identity: voucher payee, user
+  balance bucket, earnings account. Its key lives inside the enclave and never
+  leaves. `PROVIDER_KEY_SOURCE` in `.env` says which key it is:
+  - `kms` — the app's KMS key: the same on every boot and every node of the app.
+    Sealed sandboxes and the account broker need it. Register it with
+    `register --kms`; a machine rebuild changes nothing (skip section C).
+  - `local` (default) — the node's **TEE signer**, a new one after every reboot of
+    the machine (service restarts keep it): balances, earnings and gas stay behind
+    at the old address until you rotate (section C).
 - The **app owner** (the appId's TappRegistry owner wallet) does ALL
   management: register/remove services, withdraw earnings, rotate nodes,
   dashboard/admin APIs. Export it as `OWNER_KEY` (legacy alias `PROVIDER_KEY`
@@ -35,15 +40,12 @@ First, set up the `0g-provider` CLI (run silently before asking anything):
 ```bash
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m); [ "$ARCH" = "x86_64" ] && ARCH=amd64; [ "$ARCH" = "aarch64" ] && ARCH=arm64
-if command -v 0g-provider &>/dev/null; then
-  export PROVIDER_CLI=0g-provider
-elif [ -x "$HOME/.local/bin/0g-provider" ]; then
+export PROVIDER_CLI=$(command -v 0g-provider || echo "$HOME/.local/bin/0g-provider")
+if ! "$PROVIDER_CLI" version 2>/dev/null; then   # not there, or older than 0.4.0
   export PROVIDER_CLI="$HOME/.local/bin/0g-provider"
-else
   mkdir -p ~/.local/bin
   curl -fsSL "https://github.com/0gfoundation/0g-sandbox/releases/latest/download/0g-provider_${OS}_${ARCH}" \
-    -o ~/.local/bin/0g-provider && chmod +x ~/.local/bin/0g-provider
-  export PROVIDER_CLI="$HOME/.local/bin/0g-provider"
+    -o "$PROVIDER_CLI" && chmod +x "$PROVIDER_CLI"
 fi
 echo "CLI ready: $PROVIDER_CLI"
 ```
@@ -91,6 +93,8 @@ Use the **0g-tapp-cli skill** to deploy. Key points:
 >   it is the same string as the TappRegistry appId.
 > - `.env` needs no wallet addresses (see Identity model). Optional:
 >   `ADMIN_ADDRESSES` for extra operator wallets.
+> - The host needs the kernel module `br_netfilter` (`modprobe br_netfilter`):
+>   without it Docker cannot keep the sandboxes apart and the runner does not start.
 > - ⚠ Every `.env` change alters the app's `volumesHash` → redeploy +
 >   `update-onchain` bumps `ackVersion` → **all users must re-acknowledge**.
 >   Batch config changes; don't drip them.
@@ -108,8 +112,8 @@ tapp-cli -s http://<tapp-server>:50051 -k 0x<owner-key> register-onchain \
   --app-id <app-id> --rpc-url <rpc> --contract <tapp-registry> --stake-wei <wei>
 
 # Authorize the settlement contract to bump ackVersion on price changes (once per contract)
-cast send <tapp-registry> "authorizeInvalidator(string,address)" "<app-id>" <settlement-contract> \
-  --rpc-url <rpc> --private-key 0x<owner-key> --legacy --gas-price 3000000000
+tapp-cli -k 0x<owner-key> authorize-invalidator-onchain \
+  --app-id <app-id> --rpc-url <rpc> --contract <tapp-registry> --invalidator <settlement-contract>
 ```
 
 ### Step 3 — Get the node's TEE signer (= the provider address)
@@ -119,7 +123,7 @@ Either of:
 ```bash
 tapp-cli -s http://<tapp-server>:50051 get-app-key --app-id <app-id>
 # or, once the billing service is up:
-curl -s http://<billing-proxy>:8082/api/info | grep provider_address
+curl -s http://<billing-proxy>:8080/api/info | grep provider_address
 ```
 
 ### Step 4 — Register the service on-chain (owner-signed)
@@ -139,6 +143,9 @@ OWNER_KEY=0x<owner-key> $PROVIDER_CLI register \
   --url <billing-proxy-public-url> \
   --price-per-cpu <neuron> --price-per-mem <neuron> --fee <neuron>
 ```
+
+With `PROVIDER_KEY_SOURCE=kms` give `--kms` instead of `--signer`: the address and the
+node's endorsement are read from `<url>/api/info`.
 
 Network presets: testnet `--rpc https://evmrpc-testnet.0g.ai --chain-id 16602`;
 mainnet `--rpc https://evmrpc.0g.ai --chain-id 16661`.
@@ -181,8 +188,8 @@ Re-run `register` (owner-signed) with new values — same `--signer`, same `--ap
 
 ## C — Rotate After a Machine Rebuild
 
-A rebuilt machine has a **new TEE signer** → new provider identity. The old
-signer's key is gone forever. Run these in order:
+For `PROVIDER_KEY_SOURCE=local` only. A rebuilt machine has a **new TEE signer** →
+new provider identity. The old signer's key is gone forever. Run these in order:
 
 ```
 1. Machine back up with the new key. The settler detects its signer is not a
@@ -240,12 +247,12 @@ credentials, target name + tag). Synchronous — large images take minutes.
 
 ```bash
 OWNER_KEY=0x<key> $PROVIDER_CLI snapshot \
-  --api http://<billing-proxy>:8082 \
+  --api http://<billing-proxy>:8080 \
   --image registry:6000/daytona/<image-name>:<version> \
   --name <snapshot-name> [--cpu N --memory N --disk N | --tiers]
 
-OWNER_KEY=0x<key> $PROVIDER_CLI snapshots --api http://<billing-proxy>:8082
-OWNER_KEY=0x<key> $PROVIDER_CLI delete-snapshot --api http://<billing-proxy>:8082 --id <name>
+OWNER_KEY=0x<key> $PROVIDER_CLI snapshots --api http://<billing-proxy>:8080
+OWNER_KEY=0x<key> $PROVIDER_CLI delete-snapshot --api http://<billing-proxy>:8080 --id <id from the list>
 ```
 
 `--tiers` sizes: small (1C/1GB/10GB), medium (2C/4GB/30GB), large (4C/8GB/60GB).
@@ -260,7 +267,7 @@ Setting up a domain for a provider is a MANUAL infra ritual (DNS/LB/certs live
 outside the deploy tooling). Five items — miss any and a whole feature dies
 silently (verified the hard way, 2026-07-20):
 
-1. Apex `domain` → `<host>:8082` (billing API + dashboard)
+1. Apex `domain` → `<host>:8080` (billing API + dashboard; `PORT` in `.env`)
 2. **Wildcard `*.domain` → `<host>:4000`** (daytona proxy; preserve Host
    header, WebSocket upgrade) — powers port previews (`8000-<id>.domain`)
 3. Wildcard TLS certificate covering `*.domain`
@@ -351,7 +358,8 @@ Or via dashboard: Earnings card → "Withdraw Earnings" (connect owner wallet).
 
 **Via dashboard:** `/dashboard` → Voucher Settlement History → time range → Load.
 
-**Via API:** `GET /api/events?since=<unix-ts>&page=<n>&page_size=50`
+**Via API:** `GET /api/events?since=<unix-ts>&page=<n>&page_size=50` (a week without
+`since`, 31 days at most; pages count from 0)
 Each event: `timestamp`, `user`, `total_fee`, `nonce`, `status`, `tx_hash`.
 
 ---
@@ -413,7 +421,7 @@ only reclaimed at the next registry cleanup.
 |---------|-------|-----|
 | `register` reverts: `not app owner` | Key isn't the appId's TappRegistry owner | Use the owner key (`OWNER_KEY`) |
 | `register` reverts: `signer not an active node` | Signer not added in TappRegistry | `tapp-cli add-node-onchain` first |
-| `register` reverts: invalidator error | Settlement contract not authorized for this appId | Run `authorizeInvalidator` (once per settlement contract — re-do after a contract migration) |
+| `register` reverts: invalidator error | Settlement contract not authorized for this appId | `tapp-cli authorize-invalidator-onchain` (once per settlement contract — re-do after a contract migration) |
 | Users suddenly get `NOT_ACKNOWLEDGED` / 402 | `ackVersion` bumped: price change, node change, or **any `.env` change + update-onchain** (volumesHash) | Users re-run `acknowledge`; batch config changes to avoid churn |
 | Vouchers pile up, nothing settles | Settler holds the queue while its signer isn't a registered node (rotation window) | `add-node-onchain` the new signer — settler resumes automatically |
 | Dashboard says "admin only" | Connected wallet is neither the app owner nor in `ADMIN_ADDRESSES` | Connect the owner wallet (App Owner row shows it) |
