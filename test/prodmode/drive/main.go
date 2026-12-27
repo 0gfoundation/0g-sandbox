@@ -434,6 +434,22 @@ func (r *run) becomes(state string, limit time.Duration) (provider, error) {
 	return p, err
 }
 
+// waits is the provider once it waits for the admin and the broker has read its code: it is listed a moment earlier.
+func (r *run) waits(limit time.Duration) (provider, error) {
+	p, err := r.becomes("pending", limit)
+	if err != nil {
+		return p, err
+	}
+	err = until(30*time.Second, func() error {
+		var err error
+		if p, err = r.atBroker(); err == nil && p.Code == "" {
+			err = fmt.Errorf("the provider is %s, its code not read yet", p)
+		}
+		return err
+	})
+	return p, err
+}
+
 func (r *run) decide(key *ecdsa.PrivateKey, action string, body map[string]any) (int, map[string]any, error) {
 	raw, _ := json.Marshal(body)
 	return r.callAs(key, http.MethodPost, "/v1/admin/providers/prov-app/"+action, raw)
@@ -511,7 +527,7 @@ func (r *run) join() bool {
 	var p provider
 	if !r.step("the provider checks in and waits", func() (string, error) {
 		var err error
-		if p, err = r.becomes("pending", 150*time.Second); err != nil {
+		if p, err = r.waits(150 * time.Second); err != nil {
 			return "provider log: " + lastLines(r.logs("provider", 200), 2, "check", "acctusage"), err
 		}
 		if p.Code != "release 1" || p.Region != "eu-west" || p.Owner != addr(r.owner) || p.URL != "https://"+r.net+".20:8443" || !p.SealedOnly {
