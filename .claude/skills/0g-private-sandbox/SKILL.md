@@ -259,7 +259,8 @@ $USER_CLIcreate --api $API --name <friendly-name> --snapshot <name>
 $USER_CLIcreate --api $API --name <friendly-name> --sealed --snapshot <name>
 
 # Restrict public ports — only listed ports are reachable without auth;
-# all other ports require the owner's preview token. Omit = all ports public.
+# all other ports require the owner's preview token. Omit = no port is public
+# (of a sealed sandbox: 8080 only).
 $USER_CLIcreate --api $API --name <friendly-name> --snapshot <name> --ports 8000,3000
 # Rules: max 16 ports; system ports 22222/2280/33333 rejected; immutable after
 # create; sealed + --ports must include 8080. The create response returns
@@ -275,12 +276,12 @@ Billing starts immediately. **Do NOT wait for the sandbox to be ready** — star
 
 ### Step 6b — Accessing sandbox service ports
 
-If the provider has `PROXY_DOMAIN` configured, user-defined service ports are reachable at:
+If the provider has `PROXY_DOMAIN` configured, the ports named in `--ports` at create (and 8080 of a sealed sandbox) are reachable without auth at:
 ```
 <protocol>://<port>-<sandboxId>.<PROXY_DOMAIN>/<path>
 ```
 The protocol matches the provider's setup (the hosted testnet uses **https**).
-For example, if a process listens on port 8000 inside the sandbox:
+For example, if a process listens on port 8000 inside the sandbox and `--ports 8000` was given:
 ```
 https://8000-<sandboxId>.provider-private-sandbox.0g.ai/
 ```

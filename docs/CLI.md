@@ -607,7 +607,7 @@ go run ./cmd/user/ create \
 | `--max-hourly-usd` | — | Account broker only: refuse a sandbox that costs more than this per hour, in US dollars; exact to six decimals (`0.1` = 100000 micro-dollars). Zero, negative, or finer values are refused before anything is sent |
 | `--size` | — | Account broker only: the exact size the sandbox must have, `cpu,mem_gb,disk_gb` (e.g. `2,4,10`) |
 | `--sealed` | `false` | Create a sealed sandbox: injects TEE attestation, blocks SSH and toolbox access |
-| `--ports` | — | Comma-separated public port allowlist (e.g. `8080,3000`). Only these ports are publicly reachable; all others require preview auth. Empty = all ports public. Max 16; system ports 22222/2280/33333 rejected; immutable after create; sealed sandboxes must include 8080 |
+| `--ports` | — | Comma-separated public port allowlist (e.g. `8080,3000`). Only these ports are publicly reachable; all others require preview auth. Empty = no port is public, of a sealed sandbox only 8080. Max 16; system ports 22222/2280/33333 rejected; immutable after create; a list for a sealed sandbox must include 8080 |
 
 Each broker flag sends exactly its own field: a flag that is not given sends
 nothing. A create answered by a broker prints, before the JSON, one line with

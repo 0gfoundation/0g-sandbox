@@ -525,7 +525,7 @@ func runCreate(args []string) {
 	name := fs.String("name", "", "Sandbox display name (optional; must not contain '.')")
 	sealed := fs.Bool("sealed", false, "Create a sealed sandbox (blocks SSH and toolbox access)")
 	sealID := fs.String("seal-id", "", "Optional caller-chosen seal_id (64 hex chars); random if unset")
-	ports := fs.String("ports", "", "Comma-separated ports to expose publicly (e.g. 8080,3000); others require auth. Empty = all ports public")
+	ports := fs.String("ports", "", "Comma-separated ports to expose publicly (e.g. 8080,3000); others require auth. Empty = none (a sealed sandbox: 8080)")
 	providerApp := fs.String("provider-app", "", "Create on this provider app id only (through an account broker)")
 	providers := fs.String("providers", "", "Comma-separated provider app ids the broker may choose from")
 	maxHourlyUSD := fs.String("max-hourly-usd", "", "Refuse a sandbox above this price per hour in US dollars (e.g. 0.1)")

@@ -377,7 +377,7 @@ The body may carry only these top-level fields (in any letter case): `snapshot`,
 | `snapshot` | string | Snapshot name or id to create from |
 | `name` | string | Display name; must not contain `.` |
 | `sealed` | bool | If `true`, creates a sealed sandbox (see below) |
-| `publicPorts` | int[] | Public port allowlist: only these ports are publicly reachable via the preview proxy; all others fall back to preview auth (owner tokens still work). Omit = all ports public. Max 16 entries, range 1-65535, system ports 22222/2280/33333 rejected, immutable after create. Sealed sandboxes must include 8080 |
+| `publicPorts` | int[] | Public port allowlist: only these ports are publicly reachable via the preview proxy; all others fall back to preview auth (owner tokens still work). Omit = no port is public, of a sealed sandbox only 8080. Max 16 entries, range 1-65535, system ports 22222/2280/33333 rejected, immutable after create. A list for a sealed sandbox must include 8080 |
 
 **Per-port public preview** (`"publicPorts": [...]`):
 - Requires the provider to run the 0g-daytona fork images; against stock
@@ -981,8 +981,8 @@ The `SANDBOX_SEAL_KEY` env var injected at create time is **stripped from all AP
 
 ### Proxy URL
 
-User-defined service ports inside a sandbox (e.g. 8080, 9090) are accessible via the Daytona
-proxy URL when the server is configured with `PROXY_DOMAIN`:
+The service ports a sandbox was created with in `publicPorts` (e.g. 8080, 9090) are accessible
+to everyone via the Daytona proxy URL when the server is configured with `PROXY_DOMAIN`:
 
 ```
 http://<port>-<sandboxId>.<PROXY_DOMAIN>/<path>
@@ -992,8 +992,8 @@ Examples:
 - `PROXY_DOMAIN=<your-ip>.nip.io:4000` → `http://8080-<id>.<your-ip>.nip.io:4000/`
 - `PROXY_DOMAIN=sandbox.yourdomain.com` → `http://8080-<id>.sandbox.yourdomain.com/`
 
-System ports (22222/TERMINAL, 2280/TOOLBOX, 33333/RECORDING) are not accessible via this URL
-regardless of the `public` flag.
+Any other port asks for the owner's preview token. System ports (22222/TERMINAL, 2280/TOOLBOX,
+33333/RECORDING) are not accessible via this URL regardless of the `public` flag.
 
 ---
 

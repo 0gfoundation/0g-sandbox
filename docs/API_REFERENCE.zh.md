@@ -356,7 +356,7 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 | `snapshot` | string | 用来创建的 snapshot 名或 id |
 | `name` | string | 显示名称;不能含 `.` |
 | `sealed` | bool | `true` 则创建 sealed 沙箱(见下) |
-| `publicPorts` | int[] | 公开端口白名单:只有名单内端口可经预览代理公开访问,其余端口回落到预览认证(owner 的 token 仍可用)。不传 = 全端口公开。最多 16 个,范围 1-65535,系统端口 22222/2280/33333 拒绝,创建后不可改。sealed 沙箱必须包含 8080 |
+| `publicPorts` | int[] | 公开端口白名单:只有名单内端口可经预览代理公开访问,其余端口回落到预览认证(owner 的 token 仍可用)。不传 = 不公开任何端口(sealed 沙箱只公开 8080)。最多 16 个,范围 1-65535,系统端口 22222/2280/33333 拒绝,创建后不可改。sealed 沙箱的名单必须包含 8080 |
 
 **端口级公开预览**(`"publicPorts": [...]`):
 - 要求 provider 运行 0g-daytona fork 镜像;对官方 Daytona 该请求返回 **502**
@@ -950,7 +950,7 @@ struct Service {
 
 ### 代理 URL
 
-当服务器配置了 `PROXY_DOMAIN` 时,沙箱内的用户自定义服务端口(如 8080、9090)可通过
+当服务器配置了 `PROXY_DOMAIN` 时,创建时写进 `publicPorts` 的服务端口(如 8080、9090)任何人都可通过
 Daytona 代理 URL 访问:
 
 ```
@@ -961,7 +961,7 @@ http://<port>-<sandboxId>.<PROXY_DOMAIN>/<path>
 - `PROXY_DOMAIN=<your-ip>.nip.io:4000` → `http://8080-<id>.<your-ip>.nip.io:4000/`
 - `PROXY_DOMAIN=sandbox.yourdomain.com` → `http://8080-<id>.sandbox.yourdomain.com/`
 
-系统端口(22222/TERMINAL、2280/TOOLBOX、33333/RECORDING)无论 `public` 标志如何都无法通过此 URL 访问。
+其他端口需要 owner 的预览 token。系统端口(22222/TERMINAL、2280/TOOLBOX、33333/RECORDING)无论 `public` 标志如何都无法通过此 URL 访问。
 
 ---
 
