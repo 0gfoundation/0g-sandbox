@@ -103,12 +103,13 @@ func TestL1CAnItemWithoutOutcomeLeavesOnlyItsWindowPending(t *testing.T) {
 		}
 	}
 	svc.resetCalls()
+	now += 700
 	if err := br.DrainOutbox(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
 	sent = svc.callEventCount()
 	if sent[first[0].EventID] != 1 {
-		t.Fatalf("the unanswered item was sent %d times in pass 2, want 1 per pass", sent[first[0].EventID])
+		t.Fatalf("the unanswered item was sent %d times after its ten minutes, want once more", sent[first[0].EventID])
 	}
 	for _, it := range second {
 		if it.AccountID != "acc-1" {
@@ -119,6 +120,7 @@ func TestL1CAnItemWithoutOutcomeLeavesOnlyItsWindowPending(t *testing.T) {
 		}
 	}
 	svc.drop[first[0].EventID] = false
+	now += 700
 	if err := br.DrainOutbox(ctx, 100); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +201,7 @@ func TestR4TenGBSixtyWindowsBill600MicroUSD(t *testing.T) {
 			t.Fatalf("test window %d not aligned", windowStart)
 		}
 		for _, it := range r4P1WindowReport(t, f.br, windowStart) {
-			if it.SKU == "sandbox.disk" {
+			if it.SKU == "disk" {
 				if firstDisk == nil {
 					firstDisk = &AccountItem{}
 					*firstDisk = it
@@ -230,7 +232,7 @@ func TestR4OutOfOrderArrivalBillsPerWindowLikeTheSequentialRun(t *testing.T) {
 			items := r4P1WindowReport(t, f.br, p-3600+60*int64(i))
 			amount := int64(0)
 			for _, it := range items {
-				if it.SKU == "sandbox.cpu" {
+				if it.SKU == "cpu" {
 					amount += it.AmountMicros
 				}
 			}

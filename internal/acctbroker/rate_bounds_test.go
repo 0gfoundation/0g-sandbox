@@ -98,7 +98,7 @@ func TestUsageRefusesOutOfAnyOrderRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, it := range items {
-		if it.SKU == "sandbox.cpu" || it.SKU == "sandbox.mem" {
+		if it.SKU == "cpu" || it.SKU == "mem" {
 			t.Fatalf("run item billed from a negative rate: %+v", it)
 		}
 	}

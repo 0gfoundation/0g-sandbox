@@ -66,7 +66,7 @@ type GatewayClient struct {
 	appID        string
 	pinned       bool
 	client       *http.Client
-	pinSource    func(ctx context.Context, appID string) ([]string, error)
+	pinSource    func(ctx context.Context, appID, method, pathAndQuery string) ([]string, error)
 	dialOverride func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
@@ -75,7 +75,7 @@ func NewGateway(key *ecdsa.PrivateKey, appID string, pinned bool) *GatewayClient
 		client: &http.Client{Transport: providerTransport(), CheckRedirect: noRedirect}}
 }
 
-func (g *GatewayClient) SetPinSource(fn func(ctx context.Context, appID string) ([]string, error)) {
+func (g *GatewayClient) SetPinSource(fn func(ctx context.Context, appID, method, pathAndQuery string) ([]string, error)) {
 	g.pinSource = fn
 }
 
@@ -99,9 +99,9 @@ func (g *GatewayClient) prepare(ctx context.Context, listing *Listing, method, p
 		if g.pinSource == nil {
 			return nil, nil, errNoTLSPins
 		}
-		pins, err := g.pinSource(ctx, listing.AppID)
+		pins, err := g.pinSource(ctx, listing.AppID, method, pathAndQuery)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("%w: %w", errIdentityUnavailable, err)
 		}
 		if len(pins) == 0 {
 			return nil, nil, errNoTLSPins

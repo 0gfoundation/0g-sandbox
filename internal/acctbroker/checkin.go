@@ -40,7 +40,7 @@ type checkinBody struct {
 }
 
 func validAppIDForm(appID string) bool {
-	if len(appID) < 1 || len(appID) > 128 {
+	if len(appID) < 1 || len(appID) > 64 {
 		return false
 	}
 	for _, c := range appID {

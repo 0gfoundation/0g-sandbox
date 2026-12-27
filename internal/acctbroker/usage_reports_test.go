@@ -107,7 +107,7 @@ func (s *failingForwardStore) SetOrderForward(ctx context.Context, id string, st
 
 func r4P4RunTotal(items []AccountItem) (windows, micros int64) {
 	for _, it := range items {
-		if it.SKU == "sandbox.cpu" {
+		if it.SKU == "cpu" {
 			windows++
 			micros += it.AmountMicros
 		}
@@ -159,7 +159,7 @@ func k3Logs(t *testing.T) *observer.ObservedLogs {
 func r5CpuWindows(items []AccountItem) int64 {
 	n := int64(0)
 	for _, it := range items {
-		if it.SKU == "sandbox.cpu" {
+		if it.SKU == "cpu" {
 			n++
 		}
 	}

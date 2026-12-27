@@ -431,7 +431,7 @@ func TestB3CreateAgainstAHangingLookupAnswers503InTime(t *testing.T) {
 		}
 	}
 	gw := NewGateway(f.br.Key, f.br.AppID, true)
-	gw.SetPinSource(f.br.PinsFor)
+	gw.SetPinSource(f.br.PinsForRoute)
 	f.br.ProviderGateway = gw
 	code := make(chan int, 1)
 	go func() {

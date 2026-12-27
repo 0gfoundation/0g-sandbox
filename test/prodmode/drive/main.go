@@ -930,27 +930,110 @@ func (r *run) restarts() {
 	})
 }
 
-func (r *run) outages() {
-	r.step(fmt.Sprintf("identity lookup down for %s", r.outage), func() (string, error) {
-		http.Post(r.control()+"/scan?down=1", "", nil)       //nolint:errcheck
-		defer http.Post(r.control()+"/scan?down=0", "", nil) //nolint:errcheck
-		began := time.Now()
-		for time.Since(began) < r.outage {
-			if got := r.sandboxState(); got != "started" {
-				return "provider log: " + lastLines(r.logs("provider", 200), 1, "acctusage"),
-					fmt.Errorf("the running sandbox was %s %s into the outage", got, time.Since(began).Round(time.Second))
-			}
-			time.Sleep(5 * time.Second)
+func (r *run) runsOn(span time.Duration) error {
+	began := time.Now()
+	for time.Since(began) < span {
+		if got := r.sandboxState(); got != "started" {
+			return fmt.Errorf("the running sandbox was %s after %s; provider: %s", got, time.Since(began).Round(time.Second),
+				lastLines(r.logs("provider", 200), 1, "acctusage"))
 		}
-		return "still running", nil
+		time.Sleep(5 * time.Second)
+	}
+	return nil
+}
+
+func (r *run) everyMinuteBilled(from, to int64) (string, error) {
+	first, last := (from/60+1)*60, to/60*60-60
+	var ws []window
+	err := until(3*time.Minute, func() error {
+		all, err := r.windows()
+		if err != nil {
+			return err
+		}
+		ws = nil
+		charged := map[int64]window{}
+		for _, w := range all {
+			if w.Start >= first && w.Start <= last {
+				ws = append(ws, w)
+				charged[w.Start] = w
+			}
+		}
+		for at := first; at <= last; at += 60 {
+			if w := charged[at]; w.RunSecs != 60 || w.Micros == 0 {
+				return fmt.Errorf("the minute from %s was billed with %d s and %dµ", time.Unix(at, 0).UTC().Format("15:04"), w.RunSecs, w.Micros)
+			}
+		}
+		return nil
+	})
+	return show(ws), err
+}
+
+func (r *run) outages() {
+	defer r.tell("/scan?down=0") //nolint:errcheck
+	began := time.Now()
+	r.step(fmt.Sprintf("runs on for %s without the scan", r.outage/2), func() (string, error) {
+		if err := r.tell("/scan?down=1"); err != nil {
+			return "", err
+		}
+		return "", r.runsOn(r.outage / 2)
+	})
+	r.step("a broker that starts now knows it too", func() (string, error) {
+		if err := r.restart("broker"); err != nil {
+			return "", err
+		}
+		return "", r.runsOn(r.outage - r.outage/2)
+	})
+	r.step("every minute of it is billed", func() (string, error) { return r.everyMinuteBilled(began.Unix(), time.Now().Unix()) })
+	r.step("nobody orders there meanwhile", func() (string, error) {
+		before, err := r.getState()
+		if err != nil {
+			return "", err
+		}
+		code, out, err := r.userCall(http.MethodPost, "/api/sandbox", createBody)
+		if err != nil {
+			return "", err
+		}
+		after, err := r.getState()
+		if err != nil {
+			return "", err
+		}
+		if code != 503 && code != 409 || len(after.Creates) != len(before.Creates) {
+			return "", fmt.Errorf("a create answered %d %v and reached Daytona %d times", code, out, len(after.Creates)-len(before.Creates))
+		}
+		return fmt.Sprintf("%d %v", code, out["error"]), nil
+	})
+	r.step("it can be looked at and stopped, not started", func() (string, error) {
+		if code, out, err := r.userCall(http.MethodGet, "/api/sandbox/"+r.sandbox, nil); err != nil || code != 200 || out["state"] != "started" {
+			return "", fmt.Errorf("a look answered %d %v %v", code, out, err)
+		}
+		if code, out, err := r.sandboxCall("stop"); err != nil || code != 200 {
+			return "", fmt.Errorf("stop answered %d %v %v", code, out, err)
+		}
+		if err := r.expectState("stopped", 20*time.Second); err != nil {
+			return "", err
+		}
+		code, out, err := r.sandboxCall("start")
+		if err != nil || code != 503 || out["error"] != "identity_unavailable" {
+			return "", fmt.Errorf("start answered %d %v %v, want 503 identity_unavailable", code, out, err)
+		}
+		return "", r.expectState("stopped", 0)
 	})
 	r.step("works again after the outage", func() (string, error) {
-		return "", until(3*time.Minute, func() error {
-			if r.sandboxState() != "started" {
-				return r.startSandbox()
-			}
-			return nil
-		})
+		if err := r.tell("/scan?down=0"); err != nil {
+			return "", err
+		}
+		back := time.Now()
+		if err := until(3*time.Minute, r.startSandbox); err != nil {
+			return "", err
+		}
+		took := time.Since(back).Round(time.Second)
+		return fmt.Sprintf("started after %s", took), r.billedSince(time.Now().Unix())
+	})
+	r.step("nobody was turned away on the way", func() (string, error) {
+		if n := strings.Count(r.logs("provider", 5000), "report refused by the broker"); n > 0 {
+			return "", fmt.Errorf("%d refused reports, each a critical alert", n)
+		}
+		return "", nil
 	})
 }
 

@@ -1,0 +1,18 @@
+{"outcomes":[
+  {"event_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","outcome":"applied"},
+  {"event_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outcome":"duplicate"},
+  {"event_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","outcome":"held"},
+  {"event_id":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","outcome":"event_id_collision"},
+  {"event_id":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","outcome":"rejected","reason":"too_old"}],
+ "verdicts":[
+  {"account_id":"0193a8f0-6c1e-7a00-8000-00000000000a",
+   "principal_id":"0193a8f0-6c1e-7a00-8000-00000000000c",
+   "key_id":"0193a8f0-6c1e-7a00-8000-00000000000b",
+   "product":"storage","verdict":"serve",
+   "payer_id":"0193a8f0-6c1e-7a00-8000-00000000000a",
+   "live_micros":12500000,"recurring_micros":1250000,"allowance_micros":400000,
+   "scopes":{"payer":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a","left_micros":12500000},
+             "account":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a"},
+             "principal":{"id":"0193a8f0-6c1e-7a00-8000-00000000000c"},
+             "key":{"id":"0193a8f0-6c1e-7a00-8000-00000000000b","left_micros":400000}}}],
+ "cursor":4714}

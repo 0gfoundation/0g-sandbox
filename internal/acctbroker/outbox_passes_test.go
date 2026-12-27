@@ -78,6 +78,10 @@ func (a *k2Account) Verdict(ctx context.Context, accountID, principalID, keyID s
 	return acctbroker.Verdict{}, nil
 }
 
+func (a *k2Account) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry) ([]acctbroker.VerdictAnswer, error) {
+	return acctbroker.VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func (a *k2Account) Feed(ctx context.Context, cursor string) ([]acctbroker.AccountEvent, string, error) {
 	return nil, "", nil
 }

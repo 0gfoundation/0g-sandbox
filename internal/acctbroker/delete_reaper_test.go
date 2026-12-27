@@ -219,7 +219,7 @@ func TestAR3TheReaperFindsAndDeletesTheSandboxOfAKilledCheck(t *testing.T) {
 	order := &Order{ID: "ord-ar3", ProviderAppID: "prov-1", AccountID: "acc-1", PrincipalID: "pr-1", KeyID: f.addr,
 		CPU: 2, MemGB: 4, DiskGB: 10, Rate: f.prov1.rate, State: OrderPlacing, CreatedAt: now, UpdatedAt: now}
 	payload, _ := json.Marshal(map[string]any{"account_id": "acc-1", "principal_id": "pr-1", "key_id": f.addr, "order_id": "ord-ar3"})
-	if err := f.store.PlaceOrder(context.Background(), order, now+300, now, split.forwardFor("agentdna-base"), payload); err != nil {
+	if err := f.store.PlaceOrder(context.Background(), order, now+300, now, split.forwardFor("agentdna-base"), payload, KeyState{}); err != nil {
 		t.Fatal(err)
 	}
 	f.br.ProviderGateway = NewGateway(f.br.Key, f.br.AppID, false)
@@ -246,6 +246,10 @@ func TestAR3TheReaperFindsAndDeletesTheSandboxOfAKilledCheck(t *testing.T) {
 
 func (a r7bPanicAccount) Verdict(ctx context.Context, accountID, principalID, keyID string) (Verdict, error) {
 	panic("account panic")
+}
+
+func (a r7bPanicAccount) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
 }
 
 func (g *b9Gateway) payloads() []byte {

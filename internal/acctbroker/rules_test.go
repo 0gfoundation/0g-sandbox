@@ -132,6 +132,14 @@ func accFixture(t *testing.T) (*userFixture, *accGateway, *accClock) {
 	return f, g, c
 }
 
+func accFixtureBig(t *testing.T) (*userFixture, *accGateway, *accClock) {
+	t.Helper()
+	f := newUserFixtureIn(t, diskTempDir(t))
+	f.addListings()
+	g, c := accOn(f)
+	return f, g, c
+}
+
 func (f *userFixture) accCreate(t *testing.T) string {
 	t.Helper()
 	code, id := f.createOne(t)
@@ -168,11 +176,11 @@ func (f *userFixture) accReport(t *testing.T, start int64, run map[string]int64)
 	mem := map[string]int64{}
 	for _, it := range billed {
 		switch it.SKU {
-		case "sandbox.cpu":
+		case "cpu":
 			secs[it.Resource] = it.QuantityMicros / 2000
-		case "sandbox.mem":
+		case "mem":
 			mem[it.Resource] = it.QuantityMicros / 4000
-		case "sandbox.disk":
+		case "disk":
 			disk[it.Resource] = it.QuantityMicros > 0
 		}
 	}
@@ -553,6 +561,7 @@ func TestRuleAStoppedSandboxNoLongerHoldsMoney(t *testing.T) {
 	id := f.accCreate(t)
 	clock.to(accT0 + 65)
 	f.accReport(t, accT0, map[string]int64{id: 60})
+	f.drainTaken(t)
 	if code, _ := f.createOne(t); code != http.StatusForbidden {
 		t.Fatalf("money for one, one runs: a second create answered %d", code)
 	}

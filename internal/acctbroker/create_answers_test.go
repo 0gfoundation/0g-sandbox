@@ -380,6 +380,10 @@ func (a accountInterrupted) Verdict(ctx context.Context, accountID, principalID,
 	return a.stubAccount.Verdict(ctx, accountID, principalID, keyID)
 }
 
+func (a accountInterrupted) Verdicts(ctx context.Context, entries []VerdictEntry) ([]VerdictAnswer, error) {
+	return VerdictsOneByOne(ctx, a.Verdict, entries)
+}
+
 func TestL3APrincipalScopeCountsOnlyItsOwnOrders(t *testing.T) {
 	f := newUserFixture(t)
 	ctx := context.Background()

@@ -42,6 +42,13 @@ func (f *userFixture) reportMinute(t *testing.T, provider string, start int64, r
 	}
 }
 
+func (f *userFixture) drainTaken(t *testing.T) {
+	t.Helper()
+	if err := f.br.DrainOutbox(context.Background(), 10000); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *userFixture) createOne(t *testing.T) (int, string) {
 	t.Helper()
 	code, body := f.call(t, http.MethodPost, "/api/sandbox", createBody(f, nil), nil)
@@ -71,14 +78,17 @@ func TestASandboxBeingCreatedCountsUntilItRan(t *testing.T) {
 	for ; minute < 1_800_000_000+5*60; minute += 60 {
 		clock.now = minute + 65
 		f.reportMinute(t, "prov-1", minute, map[string]int64{first: 0})
+		f.drainTaken(t)
 		if code, _ := f.createOne(t); code != http.StatusForbidden {
 			t.Fatalf("minute %d of a slow create: a second create answered %d", (minute-1_800_000_000)/60, code)
 		}
 	}
 	clock.now = minute + 65
 	f.reportMinute(t, "prov-1", minute, map[string]int64{first: 30})
+	f.drainTaken(t)
 	clock.now = minute + 125
 	f.reportMinute(t, "prov-1", minute+60, map[string]int64{first: 0})
+	f.drainTaken(t)
 	if code, _ := f.createOne(t); code != http.StatusOK {
 		t.Fatalf("the first sandbox ran and stopped: a second create answered %d", code)
 	}
@@ -92,6 +102,7 @@ func TestASandboxThatNeverCameUpStopsCountingAfterHalfAnHour(t *testing.T) {
 	for minute := int64(1_800_000_000); minute < 1_800_000_000+32*60; minute += 60 {
 		clock.now = minute + 65
 		f.reportMinute(t, "prov-1", minute, map[string]int64{first: 0})
+		f.drainTaken(t)
 	}
 	clock.now = created + comingUpSecs
 	if code, _ := f.createOne(t); code != http.StatusForbidden {
@@ -112,6 +123,7 @@ func TestASandboxBeingRestoredCountsUntilItRan(t *testing.T) {
 	}
 	clock.now += 65
 	f.reportMinute(t, "prov-1", 1_800_000_000, runs)
+	f.drainTaken(t)
 	answers := []int{}
 	for i, n := range []string{"a", "b", "c"} {
 		began := int64(1_800_000_000 + 120*(i+1))
@@ -121,6 +133,7 @@ func TestASandboxBeingRestoredCountsUntilItRan(t *testing.T) {
 		for k := int64(0); k < 2; k++ {
 			clock.now = began + 65 + k*60
 			f.reportMinute(t, "prov-1", began+k*60, runs)
+			f.drainTaken(t)
 		}
 	}
 	if !slices.Equal(answers, []int{200, 403, 403}) {
@@ -149,6 +162,7 @@ func TestARefusedStartFreesTheMoneyAndGivesTheOrderBack(t *testing.T) {
 			n1OpenOrder(t, f, "order-1", "sbx-1", "pr-1", f.addr)
 			clock.now += 65
 			f.reportMinute(t, "prov-1", 1_800_000_000, map[string]int64{"sbx-1": 0})
+			f.drainTaken(t)
 			f.br.ProviderGateway = forwardFunc(func(ctx context.Context, l *Listing, method, path string, body, payload []byte) (int, []byte, error) {
 				if strings.HasSuffix(path, "/start") {
 					return tc.status, []byte(`{"error":"no"}`), tc.err
@@ -231,7 +245,7 @@ func TestTheStoreTellsHowOldAnAccountsChargesAre(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := store.PendingOutboxAccounts(context.Background(), 600)
+	got, err := store.PendingOutboxAccounts(context.Background(), 600, 1<<62)
 	if err != nil {
 		t.Fatal(err)
 	}

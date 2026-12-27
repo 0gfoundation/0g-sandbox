@@ -18,6 +18,7 @@ import (
 
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker"
 	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accountfake"
+	"github.com/0gfoundation/0g-sandbox/internal/acctbroker/accounthttp"
 	"github.com/0gfoundation/0g-sandbox/internal/alert"
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/0gfoundation/0g-sandbox/internal/appcode"
@@ -66,6 +67,7 @@ func startupCall(ctx context.Context, log *zap.Logger, name string, fn func(cont
 
 type brokerApp struct {
 	broker         *acctbroker.Broker
+	httpAccounts   *accounthttp.Client
 	srv            *http.Server
 	listener       net.Listener
 	addr           string
@@ -119,7 +121,7 @@ func main() {
 
 	var passWG passTracker
 	go refreshLoop(ctx, broker, log, &passWG)
-	go runAccountPass(ctx, log, time.Minute, "feed", func(c context.Context) error { return broker.PollFeed(c) }, &passWG)
+	go func() { broker.FollowFeed(ctx, feedPass{&passWG}) }()
 	go runAccountPass(ctx, log, time.Minute, "reaper", func(c context.Context) error { return broker.ReapPlacingOrders(c) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "outbox", func(c context.Context) error { return broker.DrainOutbox(c, 1000) }, &passWG)
 	go runAccountPass(ctx, log, time.Minute, "deletes", func(c context.Context) error { return broker.ProcessProviderDeletes(c) }, &passWG)
@@ -130,6 +132,8 @@ func main() {
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- app.serve() }()
+	go app.keepRegistered(ctx, log)
+
 	select {
 	case err := <-serveErr:
 		if err != nil && err != http.ErrServerClosed {
@@ -275,16 +279,58 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	}
 
 	fakePath := envOrFunc(getenv, "ACCOUNT_FAKE_FILE", "")
-	if fakePath == "" {
-		return nil, errors.New("ACCOUNT_FAKE_FILE is required this round")
+	accountURL := envOrFunc(getenv, "ACCOUNT_URL", "")
+	if (fakePath == "") == (accountURL == "") {
+		return nil, errors.New("exactly one of ACCOUNT_URL and ACCOUNT_FAKE_FILE is required")
+	}
+	accountKind := acctbroker.AccountKindService
+	if fakePath != "" {
+		accountKind = acctbroker.AccountKindStandIn
+	}
+	if err = store.SettleAccountKind(ctx, dbPath, accountKind); err != nil {
+		return nil, err
 	}
 	usageKeepDays, err := parseUsageKeepDays(envOrFunc(getenv, "USAGE_KEEP_DAYS", "30"))
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := accountfake.Load(fakePath)
-	if err != nil {
-		return nil, err
+	var accounts acctbroker.AccountClient
+	var httpAccounts *accounthttp.Client
+	if fakePath != "" {
+		accounts, err = accountfake.Load(fakePath)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		httpAccounts, err = accounthttp.New(accounthttp.Config{
+			URL: accountURL, AllowHTTP: mockTee, Key: key, AppID: appID, Now: time.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("bad ACCOUNT_URL: %w", err)
+		}
+		accounts = httpAccounts
+	}
+	var maxItemAge, accountStaleSecs int64
+	if raw := envOrFunc(getenv, "ACCOUNT_MAX_ITEM_AGE_SECS", ""); raw != "" {
+		maxItemAge, err = parseAccountSeconds("ACCOUNT_MAX_ITEM_AGE_SECS", raw, 3600, 2592000)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if raw := envOrFunc(getenv, "ACCOUNT_STALE_SECS", ""); raw != "" {
+		accountStaleSecs, err = parseAccountSeconds("ACCOUNT_STALE_SECS", raw, 600, 604800)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var identityMaxAgeSecs int64
+	if raw := envOrFunc(getenv, "IDENTITY_MAX_AGE_SECS", ""); raw != "" {
+		identityMaxAgeSecs, err = parseAccountSeconds("IDENTITY_MAX_AGE_SECS", raw, 0, 604800)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		identityMaxAgeSecs = acctbroker.IdentityMaxAgeSecsDefault
 	}
 
 	alerter := alert.NewWebhook(envOrFunc(getenv, "ALERT_WEBHOOK_URL", ""), appID, nil, dedupWindow(), log)
@@ -321,6 +367,13 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		time.Now,
 	)
 	broker.UsageKeepDays = usageKeepDays
+	if maxItemAge > 0 {
+		broker.MaxItemAge = maxItemAge
+	}
+	if accountStaleSecs > 0 {
+		broker.AccountStaleSecs = accountStaleSecs
+	}
+	broker.IdentityMaxAgeSecs = identityMaxAgeSecs
 	broker.Approved = approved
 	broker.CodeReader = codeReader
 	broker.CodeUnchecked = mockTee
@@ -335,7 +388,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 		broker.SetInsecureListings(true)
 	}
 	gateway := acctbroker.NewGateway(key, appID, !mockTee)
-	gateway.SetPinSource(broker.PinsFor)
+	gateway.SetPinSource(broker.PinsForRoute)
 	broker.SetGateway(gateway)
 	if err = broker.RejudgeStoredCode(ctx); err != nil {
 		return nil, err
@@ -359,7 +412,7 @@ func startupBroker(ctx context.Context, log *zap.Logger, getenv func(string) str
 	if err != nil {
 		return nil, err
 	}
-	return &brokerApp{broker: broker, srv: srv, listener: ln, addr: ln.Addr().String(), store: store, dialer: dialer, tlsOn: !mockTee, restoreGlobals: restoreGlobals}, nil
+	return &brokerApp{broker: broker, httpAccounts: httpAccounts, srv: srv, listener: ln, addr: ln.Addr().String(), store: store, dialer: dialer, tlsOn: !mockTee, restoreGlobals: restoreGlobals}, nil
 }
 
 type passTracker struct {
@@ -413,9 +466,54 @@ func recoverPass(log *zap.Logger, name string, body func()) {
 }
 
 var (
-	listingRefreshEvery = 10 * time.Minute
-	listingRetryEvery   = time.Minute
+	listingRefreshEvery    = 10 * time.Minute
+	listingRetryEvery      = time.Minute
+	registrationAlertEvery = time.Hour
+	registrationLogEvery   = 10 * time.Minute
 )
+
+func parseAccountSeconds(setting, raw string, min, max int64) (int64, error) {
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < min || n > max {
+		return 0, fmt.Errorf("bad %s: it must be a whole number from %d to %d", setting, min, max)
+	}
+	return n, nil
+}
+
+func (a *brokerApp) keepRegistered(ctx context.Context, log *zap.Logger) {
+	if a.httpAccounts == nil {
+		return
+	}
+	c := a.httpAccounts
+	var waitsFor string
+	var saidAt time.Time
+	c.OnWaiting = func(err error, again time.Duration) {
+		if err.Error() == waitsFor && time.Since(saidAt) < registrationLogEvery {
+			return
+		}
+		waitsFor, saidAt = err.Error(), time.Now()
+		log.Warn("not registered with the account service yet", zap.Error(err), zap.Duration("again_in", again))
+	}
+	c.OnRegistered = func(product string, scopes []string) {
+		waitsFor = ""
+		log.Info("registered with the account service", zap.String("product", product),
+			zap.Strings("scopes", scopes))
+	}
+	var lastAlert time.Time
+	c.KeepRegistered(ctx, func(status int, code, message string) {
+		now := time.Now()
+		if !lastAlert.IsZero() && now.Sub(lastAlert) < registrationAlertEvery {
+			return
+		}
+		lastAlert = now
+		if a.broker.Alerter == nil {
+			return
+		}
+		a.broker.Alerter.Notify(context.Background(), alert.KindAccountRegistrationRefused,
+			alert.SeverityCritical, "the account service refuses the broker's registration",
+			map[string]any{"status": status, "code": code, "message": message})
+	})
+}
 
 func refreshLoop(ctx context.Context, b *acctbroker.Broker, log *zap.Logger, wg *passTracker) {
 	go runListingPass(ctx, log, listingRefreshEvery, "listings", b.RefreshListings, wg, true)
@@ -501,6 +599,14 @@ func runListingPass(ctx context.Context, log *zap.Logger, every time.Duration, n
 		}
 	}
 }
+
+type feedPass struct {
+	t *passTracker
+}
+
+func (f feedPass) Begin() bool { return f.t.begin() }
+
+func (f feedPass) End() { f.t.end() }
 
 func runAccountPass(ctx context.Context, log *zap.Logger, every time.Duration, name string, pass func(context.Context) error, wg *passTracker) {
 	t := time.NewTicker(every)

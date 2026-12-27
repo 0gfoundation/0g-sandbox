@@ -126,21 +126,21 @@ func TestUsageReportBillsAndAnswers(t *testing.T) {
 	for _, it := range items {
 		bySKU[it.Resource+"/"+it.SKU] = it
 	}
-	cpu := bySKU["sbx-1/sandbox.cpu"]
+	cpu := bySKU["sbx-1/cpu"]
 	if cpu.QuantityMicros != 2*45*1000 || cpu.AmountMicros != appauth.Amount(cpu.QuantityMicros, 1000) {
 		t.Fatalf("cpu item = %+v", cpu)
 	}
 	if cpu.RateMicros != 1000 || cpu.ProviderMicros != cpu.AmountMicros || cpu.AccountID != "acc-1" || cpu.KeyID != "key-1" || cpu.PrincipalID != "pr-1" {
 		t.Fatalf("cpu item = %+v", cpu)
 	}
-	if cpu.EventID != eventID("prov-1", "sbx-1", "sandbox.cpu", 1800000000-60) {
+	if cpu.EventID != eventID("prov-1", "sbx-1", "cpu", 1800000000-60) {
 		t.Fatalf("event id = %s", cpu.EventID)
 	}
-	mem := bySKU["sbx-1/sandbox.mem"]
+	mem := bySKU["sbx-1/mem"]
 	if mem.QuantityMicros != 4*45*1000 || mem.AmountMicros != appauth.Amount(mem.QuantityMicros, 2000) {
 		t.Fatalf("mem item = %+v", mem)
 	}
-	disk := bySKU["sbx-1/sandbox.disk"]
+	disk := bySKU["sbx-1/disk"]
 	if disk.QuantityMicros != 10*1000 || disk.AmountMicros != appauth.Amount(disk.QuantityMicros, 3000) {
 		t.Fatalf("disk item = %+v", disk)
 	}
@@ -314,7 +314,7 @@ func TestUsageHalfRoundsAwayFromZero(t *testing.T) {
 	var cpuItem *AccountItem
 	for i := range pending {
 		for j := range pending[i].Items {
-			if pending[i].Items[j].SKU == "sandbox.cpu" {
+			if pending[i].Items[j].SKU == "cpu" {
 				cpuItem = &pending[i].Items[j]
 			}
 		}
