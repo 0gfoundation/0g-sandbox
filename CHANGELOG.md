@@ -83,6 +83,10 @@ Released together with AgentDNA 0.7.0, which needs it:
 - The internal registry is cleaned once a day. Of every sandbox's backups the
   newest two stay: `REGISTRY_KEEP_BACKUPS`, `REGISTRY_CLEANUP_HOURS`, 0 = never
   (#170).
+- `docker/sandbox` runs the runtime `v0.189.0-0g.4`, whose runner keeps every
+  sandbox from private networks and from the runner's own ports. The networks
+  stand in the compose file: `docs/sandbox-egress-isolation.md`. Sandboxes and
+  images lie on a volume with a name, `runner_docker` (#190).
 - `docker/sandbox` passes on `ALERT_WEBHOOK_URL`, where the provider posts its
   alerts, `SETTLE_INTERVAL_SEC`, `AUTH_STRICT` and `AUTH_REQUIRE_REQUEST_BINDING`.
   In its `.env.example` a remark stands above its setting: behind an empty one
