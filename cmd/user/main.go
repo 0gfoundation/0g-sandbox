@@ -24,7 +24,7 @@
 //	go run ./cmd/user/ acknowledge --provider 0xB831...
 //
 //	# Create a sandbox
-//	go run ./cmd/user/ create --api http://<provider-host>:8080
+//	go run ./cmd/user/ create --api http://<provider-host>:8080 --snapshot <name>
 //
 //	# List sandboxes
 //	go run ./cmd/user/ list --api http://<provider-host>:8080
@@ -48,10 +48,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +68,8 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 )
+
+var version = "dev" // the released one is set by make release-tools
 
 func main() {
 	if len(os.Args) < 2 {
@@ -110,6 +114,8 @@ func main() {
 		runGrants(os.Args[2:])
 	case "revoke-grant":
 		runRevokeGrant(os.Args[2:])
+	case "version":
+		fmt.Println(version)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", os.Args[1])
 		printUsage()
@@ -121,6 +127,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "usage: user <subcommand> [flags]")
 	fmt.Fprintln(os.Stderr, "  chain:  balance | deposit | acknowledge")
 	fmt.Fprintln(os.Stderr, "  api:    providers | listings | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots | account | grant | grants | revoke-grant")
+	fmt.Fprintln(os.Stderr, "  other:  version")
 }
 
 // ── Shared chain flags ───────────────────────────────────────────────────────
@@ -142,10 +149,29 @@ func envOrDefault(key, def string) string {
 func addChainFlags(fs *flag.FlagSet) *chainFlags {
 	cf := &chainFlags{}
 	fs.StringVar(&cf.rpc, "rpc", envOrDefault("RPC_URL", "https://evmrpc-testnet.0g.ai"), "RPC endpoint")
-	fs.Int64Var(&cf.chainID, "chain-id", 16602, "Chain ID")
+	fs.Int64Var(&cf.chainID, "chain-id", 0, "Chain ID (default: the one the RPC endpoint names)")
 	fs.StringVar(&cf.contract, "contract", envOrDefault("SETTLEMENT_CONTRACT", ""), "Settlement contract address (required: set --contract or SETTLEMENT_CONTRACT env)")
-	fs.StringVar(&cf.tapp, "tapp", envOrDefault("TAPP_REGISTRY", ""), "TappRegistry contract address (required for ack)")
+	fs.StringVar(&cf.tapp, "tapp", envOrDefault("TAPP_REGISTRY", ""), "TappRegistry contract address (default: the one the settlement contract names)")
 	return cf
+}
+
+func (cf *chainFlags) networkID(ctx context.Context, eth interface {
+	ChainID(context.Context) (*big.Int, error)
+}) (*big.Int, error) {
+	if cf.chainID != 0 {
+		return big.NewInt(cf.chainID), nil
+	}
+	return eth.ChainID(ctx)
+}
+
+// registry is where an acknowledgement counts: the settlement contract asks no other.
+func (cf *chainFlags) registry(opts *bind.CallOpts, contract interface {
+	TappRegistry(*bind.CallOpts) (common.Address, error)
+}) (common.Address, error) {
+	if cf.tapp != "" {
+		return common.HexToAddress(cf.tapp), nil
+	}
+	return contract.TappRegistry(opts)
 }
 
 // ── balance ──────────────────────────────────────────────────────────────────
@@ -234,8 +260,12 @@ func runDeposit(args []string) {
 
 	eth, contract := mustDialContract(ctx, cf.rpc, cf.contract)
 	defer eth.Close()
+	chainID, err := cf.networkID(ctx, eth)
+	if err != nil {
+		fatalf("chain id: %v", err)
+	}
 
-	auth, err := bind.NewKeyedTransactorWithChainID(privKey, big.NewInt(cf.chainID))
+	auth, err := bind.NewKeyedTransactorWithChainID(privKey, chainID)
 	if err != nil {
 		fatalf("build transactor: %v", err)
 	}
@@ -286,9 +316,6 @@ func runAcknowledge(args []string) {
 	if *providerHex == "" {
 		fatalf("--provider is required")
 	}
-	if cf.tapp == "" {
-		fatalf("--tapp is required (or set TAPP_REGISTRY)")
-	}
 	privKey := mustLoadKey(*keyHex)
 	userAddr := crypto.PubkeyToAddress(privKey.PublicKey)
 	providerAddr := common.HexToAddress(*providerHex)
@@ -298,11 +325,19 @@ func runAcknowledge(args []string) {
 
 	eth, contract := mustDialContract(ctx, cf.rpc, cf.contract)
 	defer eth.Close()
-	tapp, err := chain.NewTappRegistry(common.HexToAddress(cf.tapp), eth)
+	opts := &bind.CallOpts{Context: ctx}
+	chainID, err := cf.networkID(ctx, eth)
+	if err != nil {
+		fatalf("chain id: %v", err)
+	}
+	registryAddr, err := cf.registry(opts, contract)
+	if err != nil {
+		fatalf("sandbox.tappRegistry: %v", err)
+	}
+	tapp, err := chain.NewTappRegistry(registryAddr, eth)
 	if err != nil {
 		fatalf("bind tappRegistry: %v", err)
 	}
-	opts := &bind.CallOpts{Context: ctx}
 
 	// ── (A) SandboxServing: commercial terms ─────────────────────────────────
 	svc, err := contract.Services(opts, providerAddr)
@@ -365,7 +400,7 @@ func runAcknowledge(args []string) {
 	fmt.Printf("  CPU price:     %s neuron/CPU/min\n", svc.PricePerCPUPerMin.String())
 	fmt.Printf("  Mem price:     %s neuron/GB/min\n", svc.PricePerMemGBPerMin.String())
 	fmt.Println()
-	fmt.Printf("== Trust root (TappRegistry %s) ==\n", cf.tapp)
+	fmt.Printf("== Trust root (TappRegistry %s) ==\n", registryAddr.Hex())
 	fmt.Printf("  App owner:     %s\n", appInfo.Owner.Hex())
 	if isKms {
 		fmt.Printf("  Provider:      %s   (the app's KMS key, bound to this app instance ✓)\n", providerAddr.Hex())
@@ -401,7 +436,7 @@ func runAcknowledge(args []string) {
 	if !accept {
 		verb = "tapp.revokeAcknowledgement"
 	}
-	fmt.Printf("→ %s(%q)   on chain %d\n", verb, svc.AppId, cf.chainID)
+	fmt.Printf("→ %s(%q)   on chain %s\n", verb, svc.AppId, chainID)
 
 	if !*yes {
 		fmt.Print("Proceed? [y/N]: ")
@@ -414,7 +449,7 @@ func runAcknowledge(args []string) {
 		}
 	}
 
-	auth, err := bind.NewKeyedTransactorWithChainID(privKey, big.NewInt(cf.chainID))
+	auth, err := bind.NewKeyedTransactorWithChainID(privKey, chainID)
 	if err != nil {
 		fatalf("build transactor: %v", err)
 	}
@@ -440,69 +475,74 @@ func runAcknowledge(args []string) {
 
 // runProviders discovers registered providers by scanning on-chain ServiceUpdated
 // events, then reads each provider's current service info from the contract.
-// No API URL required — only the RPC endpoint and contract address (both have
-// sensible defaults for 0G Galileo testnet).
+// No API URL required, only the RPC endpoint and the contract address.
 func runProviders(args []string) {
 	fs := flag.NewFlagSet("providers", flag.ExitOnError)
 	cf := addChainFlags(fs)
 	_ = fs.Parse(args)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
 	eth, contract := mustDialContract(ctx, cf.rpc, cf.contract)
 	defer eth.Close()
 
-	// Scan ServiceUpdated events from genesis to collect all provider addresses.
-	iter, err := contract.FilterServiceUpdated(nil, nil)
+	fmt.Fprintln(os.Stderr, "Reading the chain since the contract was made, up to a minute ...")
+	events, _, err := chain.ProviderEvents(ctx, eth, common.HexToAddress(cf.contract), 0)
 	if err != nil {
-		fatalf("filter ServiceUpdated: %v", err)
+		fatalf("providers: %v", err)
 	}
-	defer iter.Close()
-
-	seen := map[common.Address]struct{}{}
-	var providerAddrs []common.Address
-	for iter.Next() {
-		addr := iter.Event.Provider
-		if _, ok := seen[addr]; !ok {
-			seen[addr] = struct{}{}
-			providerAddrs = append(providerAddrs, addr)
-		}
-	}
-	if err := iter.Error(); err != nil {
-		fatalf("iterate events: %v", err)
-	}
-
-	if len(providerAddrs) == 0 {
-		fmt.Println("No providers found on-chain.")
-		return
-	}
-
 	opts := &bind.CallOpts{Context: ctx}
-	fmt.Printf("Found %d provider(s) on-chain:\n\n", len(providerAddrs))
-	for i, addr := range providerAddrs {
+	var found []listedProvider
+	for _, addr := range providersOf(events) {
 		svc, err := contract.Services(opts, addr)
 		if err != nil {
-			fmt.Printf("[%d] %s  (error reading service: %v)\n\n", i+1, addr.Hex(), err)
-			continue
+			fatalf("sandbox.services(%s): %v", addr.Hex(), err)
 		}
-		cpuPerSec := new(big.Int).Div(svc.PricePerCPUPerMin, big.NewInt(60))
-		memPerSec := new(big.Int).Div(svc.PricePerMemGBPerMin, big.NewInt(60))
-		fmt.Printf("[%d] %s\n", i+1, addr.Hex())
-		fmt.Printf("    URL:         %s\n", svc.Url)
-		fmt.Printf("    Create fee:  %.4f 0G\n", neuronTo0G(svc.CreateFee))
-		fmt.Printf("    CPU price:   %.6f 0G/CPU/sec  (%.4f 0G/CPU/min)\n",
-			neuronTo0G(cpuPerSec), neuronTo0G(svc.PricePerCPUPerMin))
-		fmt.Printf("    Mem price:   %.6f 0G/GB/sec   (%.4f 0G/GB/min)\n",
-			neuronTo0G(memPerSec), neuronTo0G(svc.PricePerMemGBPerMin))
-		fmt.Printf("    AppId:       %s\n", svc.AppId)
-		fmt.Println()
+		if svc.AppId == "" {
+			continue // removed since
+		}
+		if active, err := contract.IsActiveProvider(opts, addr); err == nil && !active {
+			continue // cannot be acknowledged, nor settle
+		}
+		found = append(found, listedProvider{addr, svc.Url, svc.AppId, svc.CreateFee, svc.PricePerCPUPerMin, svc.PricePerMemGBPerMin})
 	}
-	if len(providerAddrs) == 1 {
-		svc, _ := contract.Services(opts, providerAddrs[0])
-		fmt.Printf("# To use this provider:\n")
-		fmt.Printf("export PROVIDER=%s\n", providerAddrs[0].Hex())
-		fmt.Printf("export API=%s\n", svc.Url)
+	printProviders(os.Stdout, found)
+}
+
+type listedProvider struct {
+	address                              common.Address
+	url, appID                           string
+	createFee, perCPUPerMin, perGBPerMin *big.Int
+}
+
+func providersOf(events []chain.ProviderEvent) []common.Address {
+	var addrs []common.Address
+	for _, e := range events {
+		if !slices.Contains(addrs, e.Provider) {
+			addrs = append(addrs, e.Provider)
+		}
+	}
+	return addrs
+}
+
+func printProviders(w io.Writer, found []listedProvider) {
+	if len(found) == 0 {
+		fmt.Fprintln(w, "No providers found on-chain.")
+		return
+	}
+	perSec := func(perMin *big.Int) float64 { return neuronTo0G(new(big.Int).Div(perMin, big.NewInt(60))) }
+	fmt.Fprintf(w, "Found %d provider(s) on-chain:\n\n", len(found))
+	for i, p := range found {
+		fmt.Fprintf(w, "[%d] %s\n", i+1, p.address.Hex())
+		fmt.Fprintf(w, "    URL:         %s\n", p.url)
+		fmt.Fprintf(w, "    Create fee:  %.4f 0G\n", neuronTo0G(p.createFee))
+		fmt.Fprintf(w, "    CPU price:   %.6f 0G/CPU/sec  (%.4f 0G/CPU/min)\n", perSec(p.perCPUPerMin), neuronTo0G(p.perCPUPerMin))
+		fmt.Fprintf(w, "    Mem price:   %.6f 0G/GB/sec   (%.4f 0G/GB/min)\n", perSec(p.perGBPerMin), neuronTo0G(p.perGBPerMin))
+		fmt.Fprintf(w, "    AppId:       %s\n\n", p.appID)
+	}
+	if len(found) == 1 {
+		fmt.Fprintf(w, "# To use this provider:\nexport PROVIDER=%s\nexport API=%s\n", found[0].address.Hex(), found[0].url)
 	}
 }
 
@@ -536,7 +576,7 @@ func runCreate(args []string) {
 	_ = fs.Parse(args)
 
 	if *snapshot == "" && *imageHash == "" {
-		fatalf("--snapshot or --image-hash is required (custom cpu/memory is not supported; pick a snapshot from `list-snapshots`)")
+		fatalf("--snapshot or --image-hash is required (custom cpu/memory is not supported; pick one from `snapshots`)")
 	}
 
 	var maxHourlyMicros int64

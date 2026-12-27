@@ -1,4 +1,4 @@
-.PHONY: build test test-contracts docker-build up down abigen tidy
+.PHONY: build test test-contracts docker-build up down abigen tidy release-tools
 
 build:
 	go build ./cmd/billing/
@@ -36,6 +36,18 @@ build-contracts:
 
 tidy:
 	go mod tidy
+
+# The command line tools of a release, eight files in dist/: attach them to the
+# GitHub release under these names, the skills download the latest from there.
+release-tools:
+	@test -n "$(VERSION)" || { echo "usage: make release-tools VERSION=0.4.0"; exit 1; }
+	@mkdir -p dist
+	for tool in user provider; do for os in darwin linux; do for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
+			-ldflags "-s -w -X main.version=$(VERSION)" \
+			-o dist/0g-$${tool}_$${os}_$${arch} ./cmd/$$tool || exit 1; \
+	done; done; done
+	cd dist && shasum -a 256 0g-*
 
 docker-build:
 	docker build -t 0g-sandbox-billing .

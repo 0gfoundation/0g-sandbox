@@ -17,7 +17,9 @@
 //	push-image      Load a local Docker image into the internal registry via the runner
 //	snapshot        Register a registry image as a named Daytona snapshot
 //	snapshots       List all snapshots
-//	delete-snapshot Delete a snapshot by name
+//	delete-snapshot Delete a snapshot by its id
+//	gc-images       Delete image tags in the internal registry that no snapshot uses
+//	version         Show the version of this tool
 //
 // Examples:
 //
@@ -74,10 +76,12 @@ const (
 	defaultChainID = int64(16602)
 )
 
+var version = "dev" // the released one is set by make release-tools
+
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: provider <subcommand> [flags]")
-		fmt.Fprintln(os.Stderr, "  subcommands: register | remove-service | rotate | status | withdraw | push-image | snapshot | snapshots | delete-snapshot | gc-images")
+		fmt.Fprintln(os.Stderr, "  subcommands: register | remove-service | rotate | status | withdraw | push-image | snapshot | snapshots | delete-snapshot | gc-images | version")
 		os.Exit(1)
 	}
 
@@ -102,9 +106,11 @@ func main() {
 		runDeleteSnapshot(os.Args[2:])
 	case "gc-images":
 		runGCImages(os.Args[2:])
+	case "version":
+		fmt.Println(version)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", os.Args[1])
-		fmt.Fprintln(os.Stderr, "  subcommands: register | remove-service | rotate | status | withdraw | push-image | snapshot | snapshots | delete-snapshot | gc-images")
+		fmt.Fprintln(os.Stderr, "  subcommands: register | remove-service | rotate | status | withdraw | push-image | snapshot | snapshots | delete-snapshot | gc-images | version")
 		os.Exit(1)
 	}
 }
