@@ -3,12 +3,15 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/daytona"
 )
@@ -240,5 +243,50 @@ func TestForwardedGetSandbox_GzipCannotBypassScrub(t *testing.T) {
 	}
 	if !bytes.Contains(raw, []byte("SANDBOX_SEAL_ATTESTATION")) {
 		t.Error("attestation (public) must survive")
+	}
+}
+
+// What a program in a sandbox answers belongs to its user: it is passed on
+// unchanged, and while it is still being written.
+func TestToolboxAnswer_PassedOnAsItArrives(t *testing.T) {
+	const first, rest = `{"env":{"SANDBOX_SEAL_KEY":"the user's own",`, `"n":1}}`
+	more := make(chan struct{})
+	release := sync.OnceFunc(func() { close(more) })
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sandbox/sb-1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"sb-1","state":"started","labels":{"daytona-owner":"0xWALLET"}}`)
+	})
+	mux.HandleFunc("/api/toolbox/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, first)
+		w.(http.Flusher).Flush()
+		<-more
+		_, _ = io.WriteString(w, rest)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	front := httptest.NewServer(newTestEngine(daytona.NewClient(srv.URL, "test-key"), &mockBilling{}, "0xWALLET"))
+	t.Cleanup(front.Close)
+	t.Cleanup(release)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, front.URL+"/api/toolbox/sb-1/toolbox/files/download?path=a.json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("nothing arrives before the whole answer is there: %v", err)
+	}
+	defer resp.Body.Close()
+	got := make([]byte, len(first))
+	if _, err := io.ReadFull(resp.Body, got); err != nil || string(got) != first {
+		t.Fatalf("the first part: %q, %v", got, err)
+	}
+	release()
+	if end, err := io.ReadAll(resp.Body); err != nil || string(end) != rest {
+		t.Fatalf("the rest: %q, %v", end, err)
 	}
 }

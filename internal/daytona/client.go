@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -23,6 +22,16 @@ type Sandbox struct {
 	Memory   int               `json:"memory"` // GB
 	Disk     int               `json:"disk"`   // GiB requested; not enforced on ext4 (#148)
 	Snapshot string            `json:"snapshot,omitempty"`
+}
+
+// MayRun tells whether the sandbox may be using its CPU and memory. A state
+// this code does not know counts as running.
+func (s *Sandbox) MayRun() bool {
+	switch strings.ToLower(s.State) {
+	case "stopped", "archiving", "archived", "error", "build_failed":
+		return false
+	}
+	return true
 }
 
 // Snapshot represents a Daytona snapshot resource.
@@ -106,17 +115,13 @@ func (c *Client) GetSandbox(ctx context.Context, id string) (*Sandbox, error) {
 	}
 	var s Sandbox
 	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
-		return &s, err
+		return nil, err
 	}
-	// The runtime looks for a name when no sandbox has the id. Whoever names his
-	// sandbox like one that is gone must not be taken for it.
-	if s.ID != "" && !strings.EqualFold(s.ID, id) && uuidShaped.MatchString(id) {
-		return nil, fmt.Errorf("daytona GetSandbox %s: only a name: %w", id, ErrNotFound)
+	if s.ID != "" && s.ID != id {
+		return nil, fmt.Errorf("daytona GetSandbox %s: that is a name, not an id: %w", id, ErrNotFound)
 	}
 	return &s, nil
 }
-
-var uuidShaped = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // ListSandboxes returns every sandbox visible to the admin key. v0.189+
 // paginates the response as {items, nextCursor}; older versions returned a

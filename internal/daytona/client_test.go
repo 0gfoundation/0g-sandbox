@@ -63,13 +63,13 @@ func TestGetSandboxByIDNeverTakesANameForIt(t *testing.T) {
 		json.NewEncoder(w).Encode(Sandbox{ID: other, Name: gone, State: "started"}) //nolint:errcheck
 	})
 	c := NewClient(srv.URL, "key")
-	if sb, err := c.GetSandbox(context.Background(), gone); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a sandbox that only carries the id as its name was taken for it: %+v, %v", sb, err)
-	}
-	for _, asked := range []string{other, strings.ToUpper(other), "my-box"} {
-		if sb, err := c.GetSandbox(context.Background(), asked); err != nil || sb.ID != other {
-			t.Fatalf("%s: %+v, %v", asked, sb, err)
+	for _, asked := range []string{gone, strings.ToUpper(other), "my-box"} {
+		if sb, err := c.GetSandbox(context.Background(), asked); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s is not its id, yet it was taken for it: %+v, %v", asked, sb, err)
 		}
+	}
+	if sb, err := c.GetSandbox(context.Background(), other); err != nil || sb.ID != other {
+		t.Fatalf("by its id: %+v, %v", sb, err)
 	}
 }
 

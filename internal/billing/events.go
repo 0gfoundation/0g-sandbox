@@ -101,6 +101,30 @@ func (h *EventHandler) emitPeriodVoucher(ctx context.Context, sandboxID, ownerAd
 	return nextVoucherAt, nil
 }
 
+// chargeSession charges an open session for the periods that begin at from, and
+// tells until when it is paid: from itself when somebody else has charged that
+// time or closed the session. The clock moves before the voucher is queued, so
+// one period is never charged twice.
+func (h *EventHandler) chargeSession(ctx context.Context, s Session, from, intervals int64) (int64, error) {
+	until := from + h.voucherIntervalSec*intervals
+	moved, err := MoveClock(ctx, h.rdb, s.SandboxID, from, until)
+	if err != nil || !moved {
+		return from, err
+	}
+	// The rate is the session's own; one without a rate has the flat one.
+	price := h.computePricePerSec
+	if p, ok := new(big.Int).SetString(s.PricePerSec, 10); ok && p.Sign() > 0 {
+		price = p
+	}
+	if _, err := h.emitPeriodVoucher(ctx, s.SandboxID, s.Owner, price, from, intervals); err != nil {
+		if _, berr := MoveClock(context.WithoutCancel(ctx), h.rdb, s.SandboxID, until, from); berr != nil {
+			h.log.Error("a period without a voucher counts as charged", zap.String("sandbox", s.SandboxID), zap.Int64("from", from), zap.Int64("until", until), zap.Error(berr))
+		}
+		return from, err
+	}
+	return until, nil
+}
+
 // OnCreate handles POST /sandbox success: emit createFee voucher, pre-charge
 // the first compute period, and open the billing session.
 // cpu and memGB are the sandbox's allocated resources used to compute billing rate.
@@ -159,7 +183,8 @@ func (h *EventHandler) OnCreate(ctx context.Context, sandboxID, ownerAddr string
 
 // OnStart handles POST /sandbox/:id/start success: create billing session if
 // none exists (idempotent — OnCreate already opens a session on initial start).
-// Pre-charges the first compute period, same as OnCreate.
+// Pre-charges the first compute period, same as OnCreate, and releases its
+// reservation when it opens the session.
 // cpu and memGB are the sandbox's allocated resources used to compute billing rate.
 func (h *EventHandler) OnStart(ctx context.Context, sandboxID, ownerAddr string, cpu, memGB int) {
 	existing, err := GetSession(ctx, h.rdb, sandboxID)
@@ -168,7 +193,14 @@ func (h *EventHandler) OnStart(ctx context.Context, sandboxID, ownerAddr string,
 		return
 	}
 	if existing != nil {
-		return // session already open (created by OnCreate or a previous start)
+		// Opened by OnCreate or an earlier start. A sandbox that ended without a
+		// stop still has it; once its paid period is over, this start begins one.
+		if existing.NextVoucherAt <= time.Now().Unix() {
+			if _, err := h.chargeSession(ctx, *existing, existing.NextVoucherAt, 1); err != nil {
+				h.log.Error("OnStart: charge the period that begins", zap.String("sandbox", sandboxID), zap.Error(err))
+			}
+		}
+		return
 	}
 	price := h.computePrice(cpu, memGB)
 	now := time.Now().Unix()
