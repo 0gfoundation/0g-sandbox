@@ -6,7 +6,8 @@ build:
 test:
 	go test ./...
 
-# Run Solidity tests via Docker (requires Docker)
+# Run Solidity tests via Docker (requires Docker, and forge-std in contracts/lib:
+# git clone --depth 1 https://github.com/foundry-rs/forge-std contracts/lib/forge-std)
 test-contracts:
 	docker run --rm \
 		-v $(PWD)/contracts:/contracts \
@@ -31,6 +32,7 @@ build-contracts:
 	cat contracts/out/BeaconProxy.sol/BeaconProxy.json | \
 		python3 -c "import sys,json; d=json.load(sys.stdin); print(json.dumps(d['abi'], indent=2))" \
 		> contracts/abi/BeaconProxy.json
+	python3 contracts/simcode.py
 
 tidy:
 	go mod tidy
