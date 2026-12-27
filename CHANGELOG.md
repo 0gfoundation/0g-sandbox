@@ -66,8 +66,11 @@ Released together with AgentDNA 0.7.0, which needs it:
 - The internal registry is cleaned once a day. Of every sandbox's backups the
   newest two stay: `REGISTRY_KEEP_BACKUPS`, `REGISTRY_CLEANUP_HOURS`, 0 = never
   (#170).
-- `docker/sandbox` passes `ALERT_WEBHOOK_URL` on: where the provider posts its
-  alerts.
+- `docker/sandbox` passes on `ALERT_WEBHOOK_URL`, where the provider posts its
+  alerts, `SETTLE_INTERVAL_SEC`, `AUTH_STRICT` and `AUTH_REQUIRE_REQUEST_BINDING`.
+  In its `.env.example` a remark stands above its setting: behind an empty one
+  Docker Compose took it for the value. Look for that in an `.env` made from the
+  example before.
 - `SCAN_PUBLIC_KEY` names the scan that may say who the attestor and the broker
   are, by the sha256 of its TLS key. It is required with `BROKER_APP_ID`; without
   it a provider believes the scan its node's tapp names, as before (#190).

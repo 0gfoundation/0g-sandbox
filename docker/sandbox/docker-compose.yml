@@ -40,6 +40,10 @@ services:
       COMPUTE_PRICE_PER_SEC:   ${COMPUTE_PRICE_PER_SEC:-16667}
       CREATE_FEE:              ${CREATE_FEE:-5000000}
       VOUCHER_INTERVAL_SEC:    ${VOUCHER_INTERVAL_SEC:-60}
+      SETTLE_INTERVAL_SEC:     ${SETTLE_INTERVAL_SEC:-}
+      # What a signed request has to name (docs/API_REFERENCE.md, "Migration").
+      AUTH_STRICT:             ${AUTH_STRICT:-false}
+      AUTH_REQUIRE_REQUEST_BINDING: ${AUTH_REQUIRE_REQUEST_BINDING:-false}
       # Provider-wide gate: reject create requests without "sealed": true.
       SEALED_ONLY:             ${SEALED_ONLY:-false}
       SSH_GATEWAY_HOST:        ${SSH_GATEWAY_HOST:-}
