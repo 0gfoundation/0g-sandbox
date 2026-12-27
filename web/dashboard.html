@@ -336,7 +336,7 @@ tbody tr:hover td{background:var(--surf2)}
             <option value="3600">~Last 1h</option>
             <option value="86400" selected>~Last 24h</option>
             <option value="604800">~Last 7d</option>
-            <option value="0">All history</option>
+            <option value="2592000">~Last 30d</option>
           </select>
           <button class="btn btn-sm btn-ghost" onclick="loadEvents()">Load</button>
           <span id="evtMeta" style="font-size:11px;color:var(--muted)"></span>
@@ -655,12 +655,15 @@ async function initWallet(addr, prov) {
   } catch (_) {}
 }
 
+const network = () => info && info.chain_id === 16661
+  ? { name: '0G Mainnet', rpc: 'https://evmrpc.0g.ai', explorer: 'https://chainscan.0g.ai' }
+  : { name: '0G Galileo Testnet', rpc: 'https://evmrpc-testnet.0g.ai', explorer: 'https://chainscan-galileo.0g.ai' };
 async function ensureChain(prov) {
   if (!info) return;
   const hex = '0x' + info.chain_id.toString(16);
   try { await prov.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] }); }
   catch (e) {
-    if (e.code === 4902) await prov.request({ method: 'wallet_addEthereumChain', params: [{ chainId: hex, chainName: '0G Galileo Testnet', nativeCurrency: { name: '0G', symbol: '0G', decimals: 18 }, rpcUrls: [info.rpc_url || 'https://evmrpc-testnet.0g.ai'], blockExplorerUrls: ['https://chainscan-galileo.0g.ai'] }] });
+    if (e.code === 4902) await prov.request({ method: 'wallet_addEthereumChain', params: [{ chainId: hex, chainName: network().name, nativeCurrency: { name: '0G', symbol: '0G', decimals: 18 }, rpcUrls: [info.rpc_url || network().rpc], blockExplorerUrls: [network().explorer] }] });
   }
 }
 
@@ -919,7 +922,7 @@ async function loadEvents(page) {
   pager.style.display = 'none';
   try {
     const duration = parseInt(document.getElementById('evtRange').value);
-    const since = duration > 0 ? Math.floor(Date.now() / 1000) - duration : 0;
+    const since = Math.floor(Date.now() / 1000) - duration;
     const url = `/api/events?since=${since}&page=${page}&page_size=${EVT_PAGE_SIZE}`;
     // No wallet signature required — chain data is publicly queryable.
     const resp = await fetch(url);
@@ -928,9 +931,9 @@ async function loadEvents(page) {
     const evts = data.events || [];
     const total = data.total || 0;
     const totalPages = Math.max(1, Math.ceil(total / EVT_PAGE_SIZE));
-    meta.textContent = `block ${data.from_block} → ${data.current_block}`;
+    meta.textContent = `up to block ${data.current_block}`;
     if (!evts.length) { el.innerHTML = '<div class="empty"><div class="empty-icon">📋</div>No events in this range.</div>'; return; }
-    const exp = 'https://chainscan-galileo.0g.ai/tx/', byUser = {};
+    const exp = network().explorer + '/tx/', byUser = {};
     evts.forEach(e => { (byUser[e.user] = byUser[e.user] || []).push(e); });
     el.innerHTML = `<table><thead><tr><th>Time</th><th>User</th><th>Fee</th><th>Nonce</th><th>Status</th><th>Tx</th></tr></thead><tbody>${
       Object.entries(byUser).map(([user, ues]) =>
@@ -1000,7 +1003,7 @@ function updateToast(el, msg, type, hash, autoRemove) {
   el.className = 'toast' + (type && type !== 'info' ? ' ' + type : '');
   if (hash) {
     el.innerHTML = ''; const s = document.createElement('span'); s.textContent = msg; el.appendChild(s);
-    const a = document.createElement('a'); a.href = 'https://chainscan-galileo.0g.ai/tx/' + hash; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '↗ View tx'; el.appendChild(a);
+    const a = document.createElement('a'); a.href = network().explorer + '/tx/' + hash; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '↗ View tx'; el.appendChild(a);
   } else { el.textContent = msg; }
   if (autoRemove) setTimeout(() => el.remove(), type === 'error' ? 8000 : 6000);
 }

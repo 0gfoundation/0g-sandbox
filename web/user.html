@@ -1038,11 +1038,14 @@ async function ensureProviderAck(p) {
     "This provider's TEE signs the billing vouchers that settle against your on-chain balance.");
 }
 
+const network = () => info && info.chain_id === 16661
+  ? { name:'0G Mainnet', explorer:'https://chainscan.0g.ai' }
+  : { name:'0G Galileo Testnet', explorer:'https://chainscan-galileo.0g.ai' };
 async function ensureChain(prov) {
   if (!info) return;
   const hex = '0x'+info.chain_id.toString(16);
   try { await prov.request({ method:'wallet_switchEthereumChain', params:[{chainId:hex}] }); }
-  catch(e) { if(e.code===4902) await prov.request({ method:'wallet_addEthereumChain', params:[{chainId:hex,chainName:'0G Galileo Testnet',nativeCurrency:{name:'0G',symbol:'0G',decimals:18},rpcUrls:[info.rpc_url],blockExplorerUrls:['https://chainscan-galileo.0g.ai']}] }); }
+  catch(e) { if(e.code===4902) await prov.request({ method:'wallet_addEthereumChain', params:[{chainId:hex,chainName:network().name,nativeCurrency:{name:'0G',symbol:'0G',decimals:18},rpcUrls:[info.rpc_url],blockExplorerUrls:[network().explorer]}] }); }
 }
 
 async function logout() {
@@ -1582,7 +1585,7 @@ function pushToast(msg,type) {
 }
 function updateToast(el,msg,type,hash,autoRemove) {
   el.className='toast'+(type&&type!=='info'?' '+type:'');
-  if (hash) { el.innerHTML=''; const s=document.createElement('span'); s.textContent=msg; el.appendChild(s); const a=document.createElement('a'); a.href='https://chainscan-galileo.0g.ai/tx/'+hash; a.target='_blank'; a.rel='noopener'; a.textContent='↗ tx'; el.appendChild(a); }
+  if (hash) { el.innerHTML=''; const s=document.createElement('span'); s.textContent=msg; el.appendChild(s); const a=document.createElement('a'); a.href=network().explorer+'/tx/'+hash; a.target='_blank'; a.rel='noopener'; a.textContent='↗ tx'; el.appendChild(a); }
   else { el.textContent=msg; }
   if (autoRemove) setTimeout(()=>el.remove(),type==='error'?8000:6000);
 }
