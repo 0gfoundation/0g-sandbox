@@ -1521,8 +1521,12 @@ func (r *run) grants() {
 		return fmt.Sprint(out), nil
 	})
 	r.step("its minutes are charged to the user's key", func() (string, error) {
+		code, page, err := r.userCall(http.MethodGet, "/v1/account", nil)
+		if err != nil || code != 200 || page["key_id"] == nil {
+			return "", fmt.Errorf("the user's account answered %d %v %v", code, page, err)
+		}
 		var seen string
-		err := until(4*time.Minute, func() error {
+		err = until(4*time.Minute, func() error {
 			dir, err := r.copyDB()
 			if err != nil {
 				return err
@@ -1535,7 +1539,7 @@ func (r *run) grants() {
 			defer db.Close()
 			var items, others, micros int64
 			err = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(json_extract(e.value,'$.key_id') != ?),0), COALESCE(SUM(json_extract(e.value,'$.amount_micros')),0)
-				FROM usage_windows w, json_each(w.account_items) e WHERE w.sandbox_id=?`, user, box).Scan(&items, &others, &micros)
+				FROM usage_windows w, json_each(w.account_items) e WHERE w.sandbox_id=?`, page["key_id"], box).Scan(&items, &others, &micros)
 			if err != nil {
 				return err
 			}
