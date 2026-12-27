@@ -1,0 +1,90 @@
+# Changelog
+
+One section per version, newest first. A change is written here in the pull
+request that brings it, and the heading loses `(unreleased)` when the version is
+tagged. For 0.3.0 and earlier, see the tags.
+
+## 0.4.0 (unreleased)
+
+Private sandboxes can be paid from a 0G account, by the minute and without a deposit at a provider.
+
+Released together with AgentDNA 0.7.0, which needs it:
+
+| Repository | Pull request | What |
+|---|---|---|
+| 0g-sandbox | [#190](https://github.com/0gfoundation/0g-sandbox/pull/190) | broker, provider, command line |
+| 0g-daytona | [#27](https://github.com/0gfoundation/0g-daytona/pull/27) | the runtime, `v0.189.0-0g.4` |
+| 0g-agentic-id | [#339](https://github.com/0gfoundation/0g-agentic-id/pull/339) | AgentDNA's attestor |
+| 0g-agentic-id | [#331](https://github.com/0gfoundation/0g-agentic-id/pull/331) | AgentDNA's SDK and command line |
+
+### Paying from a 0G account (#190)
+
+- **The account broker** (`cmd/acctbroker`, new): a wallet that is a key of a 0G
+  account orders its sandboxes there. The broker takes the cheapest provider
+  within the user's limits (price, region, sealed only, image, named providers),
+  checks what the provider reports and charges the account in USD every minute.
+  Nothing goes on chain per sandbox. Its page shows the offers, my sandboxes, my
+  permissions and, for its admin, the providers. See `docs/ACCOUNT_BROKER.md`.
+- **Permissions for apps**: a user lets an app, AgentDNA for example, order,
+  start, stop and delete sandboxes for the account until a date, and takes that
+  back at any time.
+- **Providers**: with `BROKER_APP_ID` a provider checks in at the broker by itself,
+  with USD prices of its own. It is offered once its release is on the broker's
+  list (`docs/APPROVED_CODE.md`) and the broker's admin has let it in. Without
+  `BROKER_APP_ID` this route is off. See `docs/ACCOUNT_ROUTE.md`.
+- **What is charged**: CPU, memory and disk while a sandbox runs, the disk alone
+  while it is stopped or archived. The price is fixed when the sandbox is made.
+- **Outages**: while the account service or the scan does not answer, running
+  sandboxes go on for up to a day, and what they use is charged afterwards. A
+  provider that cannot reach the broker stops its account sandboxes after ten
+  minutes.
+- **`cmd/user`** works at a broker too: `--api <broker>` with `listings`, `account`,
+  `create`, `list`, `start`, `stop`, `delete`, `ssh-access`, `exec`, `toolbox` and the
+  grants. See `docs/CLI.md`.
+
+### Paying from a deposit, as before
+
+- A sandbox that does not run owes nothing: not the time its machine was down, and
+  not the time it stood in `error`. Its next start is one like any other (#178).
+- The output of a command and a file read from a sandbox arrive as they come,
+  no longer all at once at the end (#177).
+- A sandbox is addressed by its id only (#179).
+- Owner grants: let another wallet start and stop your sandboxes, with
+  `POST /api/grants` or `cmd/user grant`, `grants`, `revoke-grant` (#159).
+- A signed request is bound to its method, path and body. Older messages are
+  still taken until a provider sets `AUTH_REQUIRE_REQUEST_BINDING=true` (#140).
+- A signed message made for another purpose (it has a `type`) is not taken as a
+  request, `on_behalf_of` is refused by a provider, and the labels that say how a
+  sandbox is billed and whether it is sealed cannot be set by the caller (#190).
+- `cmd/user deposit --amount` is exact to the last neuron (#41).
+
+### For operators
+
+- The internal registry is cleaned once a day. Of every sandbox's backups the
+  newest two stay: `REGISTRY_KEEP_BACKUPS`, `REGISTRY_CLEANUP_HOURS`, 0 = never
+  (#170).
+- `docker/sandbox` passes `ALERT_WEBHOOK_URL` on: where the provider posts its
+  alerts.
+- A connection to the chain that died without a word is noticed after about 30
+  seconds instead of about 15 minutes.
+- `GET /api/snapshots` names the hash of each image, and `GET /api/info` has an
+  `account` part while the account route is on.
+- `GET /api/monitor` of `cmd/broker` needs an admin's signature, and is not there
+  without `ADMIN_ADDRESSES` (#140).
+
+### What to do
+
+**Users**: nothing to set. A provider that runs this version is a new version to the
+registry, so whoever pays from a deposit acknowledges it once more
+(`cmd/user acknowledge`, or AgentDNA asks).
+
+**Providers**, in this order:
+
+1. Stop and archive every running sandbox, and wait until each one says
+   `archived`. A complete backup alone is not enough: it can be older than the
+   last minutes before the stop.
+2. Update the provider, together with or before the runtime: API and runner of
+   0g-daytona `v0.189.0-0g.4`.
+3. The attestor of AgentDNA 0.7.0 comes after the provider.
+
+The account route stays off until `BROKER_APP_ID` is set.
