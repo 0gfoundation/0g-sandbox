@@ -14,8 +14,7 @@ Released together with AgentDNA 0.7.0, which needs it:
 |---|---|---|
 | 0g-sandbox | [#190](https://github.com/0gfoundation/0g-sandbox/pull/190) | broker, provider, command line |
 | 0g-daytona | [#27](https://github.com/0gfoundation/0g-daytona/pull/27) | the runtime, `v1.0.0` |
-| 0g-agentic-id | [#339](https://github.com/0gfoundation/0g-agentic-id/pull/339) | AgentDNA's attestor |
-| 0g-agentic-id | [#331](https://github.com/0gfoundation/0g-agentic-id/pull/331) | AgentDNA's SDK and command line |
+| 0g-agentic-id | [#323](https://github.com/0gfoundation/0g-agentic-id/pull/323) | AgentDNA 0.7.0 |
 
 ### Paying from a 0G account (#190)
 
