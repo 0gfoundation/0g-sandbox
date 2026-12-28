@@ -13,7 +13,7 @@ Released together with AgentDNA 0.7.0, which needs it:
 | Repository | Pull request | What |
 |---|---|---|
 | 0g-sandbox | [#190](https://github.com/0gfoundation/0g-sandbox/pull/190) | broker, provider, command line |
-| 0g-daytona | [#27](https://github.com/0gfoundation/0g-daytona/pull/27) | the runtime, `v0.189.0-0g.4` |
+| 0g-daytona | [#27](https://github.com/0gfoundation/0g-daytona/pull/27) | the runtime, `v1.0.0` |
 | 0g-agentic-id | [#339](https://github.com/0gfoundation/0g-agentic-id/pull/339) | AgentDNA's attestor |
 | 0g-agentic-id | [#331](https://github.com/0gfoundation/0g-agentic-id/pull/331) | AgentDNA's SDK and command line |
 
@@ -83,7 +83,7 @@ Released together with AgentDNA 0.7.0, which needs it:
 - The internal registry is cleaned once a day. Of every sandbox's backups the
   newest two stay: `REGISTRY_KEEP_BACKUPS`, `REGISTRY_CLEANUP_HOURS`, 0 = never
   (#170).
-- `docker/sandbox` runs the runtime `v0.189.0-0g.4`, whose runner keeps every
+- `docker/sandbox` runs the runtime `v1.0.0`, whose runner keeps every
   sandbox from private networks and from the runner's own ports. The networks
   stand in the compose file: `docs/sandbox-egress-isolation.md`. Sandboxes and
   images lie on a volume with a name, `runner_docker` (#190).
@@ -115,7 +115,7 @@ the older one fails on the public networks.
    `archived`. A complete backup alone is not enough: it can be older than the
    last minutes before the stop.
 2. Update the provider, together with or before the runtime: API and runner of
-   0g-daytona `v0.189.0-0g.4`.
+   0g-daytona `v1.0.0`.
 3. The attestor of AgentDNA 0.7.0 comes after the provider.
 
 The account route stays off until `BROKER_APP_ID` is set.

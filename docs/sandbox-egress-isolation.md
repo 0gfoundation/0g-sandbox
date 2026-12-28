@@ -45,7 +45,7 @@ operator-owned.
 
 ## Mitigation: the runner's own rules
 
-With `BLOCKED_EGRESS_CIDRS` set, the 0g-daytona runner (`v0.189.0-0g.4` and
+With `BLOCKED_EGRESS_CIDRS` set, the 0g-daytona runner (`v1.0.0` and
 later) puts two chains into its network namespace before it takes its first job.
 It does not start when it cannot set them. Every ten seconds it looks whether they
 are still whole and still asked first, and puts back in one step what others
