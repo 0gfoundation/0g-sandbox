@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/big"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +34,9 @@ type sealIssuerRPC struct {
 	stallMethod  string
 	arrived      chan struct{}
 	gate         chan struct{}
+	mu           sync.Mutex
 	blocks       []string
+	takes        time.Duration
 	sandboxABI   abi.ABI
 	tappABI      abi.ABI
 }
@@ -51,7 +54,10 @@ func (s *sealIssuerRPC) GetBlockByNumber(_ context.Context, number string, _ boo
 }
 
 func (s *sealIssuerRPC) Call(_ context.Context, args map[string]any, block string) (hexutil.Bytes, error) {
+	s.mu.Lock()
 	s.blocks = append(s.blocks, block)
+	s.mu.Unlock()
+	time.Sleep(s.takes)
 	data, _ := args["input"].(string)
 	if data == "" {
 		data, _ = args["data"].(string)
@@ -140,6 +146,18 @@ func TestGetSealedAppInstanceFixedBlock(t *testing.T) {
 		if block != "0x65" {
 			t.Fatalf("contract read at %s instead of fixed block 101", block)
 		}
+	}
+}
+
+func TestGetSealedAppInstanceAsksAtOnce(t *testing.T) {
+	c, s := newSealIssuerRPC(t)
+	s.takes = 200 * time.Millisecond
+	began := time.Now()
+	if _, err := c.GetSealedAppInstance(context.Background(), "sandbox-test"); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took > 3*s.takes {
+		t.Fatalf("five reads of %s took %s", s.takes, took)
 	}
 }
 

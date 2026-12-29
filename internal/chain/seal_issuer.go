@@ -9,7 +9,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"golang.org/x/sync/errgroup"
 )
 
 const sealIssuerTimeout = 5 * time.Second
@@ -30,51 +32,79 @@ func (c *Client) GetSealedAppInstance(ctx context.Context, appID string) (uint64
 	}
 	ctx, cancel := context.WithTimeout(ctx, sealIssuerTimeout)
 	defer cancel()
-	rpcChainID, err := c.eth.ChainID(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("sealed issuer chain ID: %w", err)
+	var rpcChainID *big.Int
+	var header *types.Header
+	first, firstCtx := errgroup.WithContext(ctx)
+	first.Go(func() (err error) {
+		if rpcChainID, err = c.eth.ChainID(firstCtx); err != nil {
+			return fmt.Errorf("sealed issuer chain ID: %w", err)
+		}
+		return nil
+	})
+	first.Go(func() (err error) {
+		if header, err = c.eth.HeaderByNumber(firstCtx, nil); err != nil {
+			return fmt.Errorf("sealed issuer block: %w", err)
+		}
+		return nil
+	})
+	if err := first.Wait(); err != nil {
+		return 0, err
 	}
 	if rpcChainID.Cmp(c.chainID) != 0 {
 		return 0, fmt.Errorf("sealed issuer RPC chain ID differs from configured chain")
 	}
-	header, err := c.eth.HeaderByNumber(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("sealed issuer block: %w", err)
+	var (
+		registry common.Address
+		info     TappRegistryAppInfo
+		appOf    string
+		epoch    *big.Int
+		appHash  [32]byte
+		active   bool
+	)
+	reads, readCtx := errgroup.WithContext(ctx)
+	read := func(what string, call func(*bind.CallOpts) error) {
+		reads.Go(func() error {
+			if err := call(&bind.CallOpts{Context: readCtx, BlockNumber: new(big.Int).Set(header.Number)}); err != nil {
+				return fmt.Errorf("sealed issuer %s: %w", what, err)
+			}
+			return nil
+		})
 	}
-	opts := &bind.CallOpts{Context: ctx, BlockNumber: new(big.Int).Set(header.Number)}
-	registry, err := c.contract.TappRegistry(opts)
-	if err != nil {
-		return 0, fmt.Errorf("sealed issuer registry: %w", err)
+	read("registry", func(o *bind.CallOpts) (err error) {
+		registry, err = c.contract.TappRegistry(o)
+		return err
+	})
+	read("app instance", func(o *bind.CallOpts) (err error) {
+		info, err = c.tapp.GetAppInfo(o, appID)
+		return err
+	})
+	read("service", func(o *bind.CallOpts) error {
+		service, err := c.contract.Services(o, c.providerAddr)
+		appOf = service.AppId
+		return err
+	})
+	read("KMS binding", func(o *bind.CallOpts) error {
+		binding, err := c.contract.KmsBindings(o, c.providerAddr)
+		epoch, appHash = binding.Epoch, binding.AppIdHash
+		return err
+	})
+	read("active provider", func(o *bind.CallOpts) (err error) {
+		active, err = c.contract.IsActiveProvider(o, c.providerAddr)
+		return err
+	})
+	if err := reads.Wait(); err != nil {
+		return 0, err
 	}
-	if registry != c.tappAddr {
+	switch {
+	case registry != c.tappAddr:
 		return 0, fmt.Errorf("sealed issuer contract registry differs from configured registry")
-	}
-	info, err := c.tapp.GetAppInfo(opts, appID)
-	if err != nil {
-		return 0, fmt.Errorf("sealed issuer app instance: %w", err)
-	}
-	if info.Owner == (common.Address{}) || info.RegisteredAt == nil || info.RegisteredAt.Sign() <= 0 || !info.RegisteredAt.IsUint64() {
+	case info.Owner == (common.Address{}) || info.RegisteredAt == nil || info.RegisteredAt.Sign() <= 0 || !info.RegisteredAt.IsUint64():
 		return 0, fmt.Errorf("sealed issuer app has no valid current registration")
-	}
-	service, err := c.contract.Services(opts, c.providerAddr)
-	if err != nil {
-		return 0, fmt.Errorf("sealed issuer service: %w", err)
-	}
-	if service.AppId != appID {
+	case appOf != appID:
 		return 0, fmt.Errorf("sealed issuer service app_id differs from configured app")
-	}
-	binding, err := c.contract.KmsBindings(opts, c.providerAddr)
-	if err != nil {
-		return 0, fmt.Errorf("sealed issuer KMS binding: %w", err)
-	}
-	if binding.Epoch == nil || binding.Epoch.Cmp(info.RegisteredAt) != 0 || binding.AppIdHash != crypto.Keccak256Hash([]byte(appID)) {
+	case epoch == nil || epoch.Cmp(info.RegisteredAt) != 0 || appHash != crypto.Keccak256Hash([]byte(appID)):
 		return 0, fmt.Errorf("sealed issuer KMS binding does not match current app instance")
-	}
-	active, err := c.contract.IsActiveProvider(opts, c.providerAddr)
-	if err != nil {
-		return 0, fmt.Errorf("sealed issuer active provider: %w", err)
-	}
-	if !active {
+	case !active:
 		return 0, fmt.Errorf("sealed issuer provider is not active")
 	}
 	// Detect a reorg during the number-pinned reads. Do not silently retry with

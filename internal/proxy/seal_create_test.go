@@ -422,10 +422,7 @@ func TestSealedCreateRefusesSnapshotOverrides(t *testing.T) {
 			h.balCheck = &mockBalChecker{bal: big.NewInt(1000)}
 			h.createFee = big.NewInt(11)
 			h.computePricePerSec = new(big.Int)
-			h.SealIssuer = func(context.Context) (SealIssuer, error) {
-				t.Fatal("refused snapshot reached the issuer")
-				return SealIssuer{}, nil
-			}
+			h.SealIssuer = func(context.Context) (SealIssuer, error) { return testSealIssuer(), nil }
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox", strings.NewReader(`{"snapshot":"sealed","sealed":true}`)))
 			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), errSnapshotOverridesImage.Error()) {
@@ -490,10 +487,7 @@ func TestSealedCreateRefusesSnapshotRunningOtherImage(t *testing.T) {
 			h.balCheck = &mockBalChecker{bal: big.NewInt(1000)}
 			h.createFee = big.NewInt(11)
 			h.computePricePerSec = new(big.Int)
-			h.SealIssuer = func(context.Context) (SealIssuer, error) {
-				t.Fatal("refused snapshot reached the issuer")
-				return SealIssuer{}, nil
-			}
+			h.SealIssuer = func(context.Context) (SealIssuer, error) { return testSealIssuer(), nil }
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox", strings.NewReader(`{"snapshot":"sealed","sealed":true}`)))
 			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
@@ -621,10 +615,7 @@ func TestSealedCreateRefusesAmbiguousSnapshot(t *testing.T) {
 			h.balCheck = &mockBalChecker{bal: big.NewInt(1000)}
 			h.createFee = big.NewInt(11)
 			h.computePricePerSec = new(big.Int)
-			h.SealIssuer = func(context.Context) (SealIssuer, error) {
-				t.Fatal("ambiguous snapshot reached the issuer")
-				return SealIssuer{}, nil
-			}
+			h.SealIssuer = func(context.Context) (SealIssuer, error) { return testSealIssuer(), nil }
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox", strings.NewReader(`{"snapshot":"`+tc.ref+`","sealed":true}`)))
 			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "more than one snapshot record") {

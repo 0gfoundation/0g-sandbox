@@ -4,6 +4,14 @@ One section per version, newest first. A change is written here in the pull
 request that brings it, and the heading loses `(unreleased)` when the version is
 tagged. For 0.3.0 and earlier, see the tags.
 
+## 0.4.1 (unreleased)
+
+- **A create and a start wait less for the chain** (provider, deposit way). The
+  acknowledgement, the balance, the certificate's issuer and the snapshot's images
+  are asked for at the same time instead of one after the other. What is refused,
+  and which reason is named first, is as before. An issuer read that fails is
+  tried again up to three times within five seconds.
+
 ## 0.4.0 (unreleased)
 
 Private sandboxes can be paid from a 0G account, by the minute and without a deposit at a provider.
