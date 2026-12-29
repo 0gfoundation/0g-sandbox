@@ -19,7 +19,7 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
 			return
 		}
-		serve, reason, left, err := b.verdictSeenBy(r.Context(), uc.key, verdict)
+		serve, reason, left, err := b.verdictSeenBy(&waitingSums{ctx: r.Context()}, uc.key, verdict)
 		if err != nil {
 			writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
 			return
@@ -32,13 +32,14 @@ func (b *Broker) serveAccount(w http.ResponseWriter, r *http.Request) {
 		}))
 		return
 	}
-	body, status := b.handleAccount(r.Context(), uc.key, uc.address)
+	body, status := b.handleAccount(r.Context(), uc)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(body)
 }
 
-func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]byte, int) {
+func (b *Broker) handleAccount(ctx context.Context, uc *userContext) ([]byte, int) {
+	key := uc.key
 	verdict, err := b.verdictOf(ctx, key)
 	if err != nil {
 		return userErrorBody(http.StatusServiceUnavailable, "account_unavailable", nil), http.StatusServiceUnavailable
@@ -63,7 +64,9 @@ func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]
 		}
 		running += appauth.HourlyCost(o.CPU, o.MemGB, o.DiskGB, &o.Rate)
 	}
-	serve, reason, left, err := b.verdictSeenBy(ctx, key, verdict)
+	sums := &waitingSums{ctx: ctx}
+	balance := b.balanceSeenBy(sums, key, verdict)
+	serve, reason, left, err := b.verdictSeenBy(sums, key, verdict)
 	if err != nil {
 		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 	}
@@ -86,16 +89,22 @@ func (b *Broker) handleAccount(ctx context.Context, key Key, address string) ([]
 	if err != nil {
 		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
 	}
+	more, err := b.sandboxesOfItsUser(ctx, uc)
+	if err != nil {
+		return userErrorBody(http.StatusInternalServerError, "internal_error", nil), http.StatusInternalServerError
+	}
+	sandboxes = append(sandboxes, more...)
 	body := map[string]any{
 		"account_id":            key.AccountID,
 		"principal_id":          key.PrincipalID,
-		"key_id":                key.KeyID,
-		"key_address":           address,
+		"key_id":                RegisteredKeyID(key.KeyID),
+		"key_address":           uc.address,
 		"sponsored":             sponsorOf(key.AccountID, verdict) != "",
 		"resets_at":             verdict.ResetsAt,
 		"key_expires_at":        key.ExpiresAt,
 		"serve":                 serve,
 		"reason":                reason,
+		"balance_micros":        balance,
 		"left_micros":           left,
 		"open_orders":           len(orders),
 		"running_hourly_micros": running,
@@ -112,10 +121,18 @@ func payerVisible(key Key, v Verdict) bool {
 	return key.Role == "owner" && (v.PayerID == "" || v.PayerID == key.AccountID)
 }
 
+// balanceSeenBy is what the account holds, the charges that wait here taken off, nil for a key that may not see it.
+func (b *Broker) balanceSeenBy(sums *waitingSums, key Key, v Verdict) *int64 {
+	if v.LiveMicros == nil || !payerVisible(key, v) {
+		return nil
+	}
+	balance := *v.LiveMicros - b.waitingOf(sums, "payer", key.AccountID)
+	return &balance
+}
+
 // verdictSeenBy is the verdict on the key's own account as a report would hear it now: what waits is taken off, and
 // once that uses up a scope nothing is served, also when the key may not see what that scope had left.
-func (b *Broker) verdictSeenBy(ctx context.Context, key Key, v Verdict) (serve bool, reason string, left *int64, err error) {
-	sums := &waitingSums{ctx: ctx}
+func (b *Broker) verdictSeenBy(sums *waitingSums, key Key, v Verdict) (serve bool, reason string, left *int64, err error) {
 	if left, err = b.verdictLeftFor(sums, key, key.AccountID, v); err != nil || !v.Serve {
 		return v.Serve, v.Reason, left, err
 	}

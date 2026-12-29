@@ -57,6 +57,7 @@ const (
 	KindInvalidSandboxID          Kind = "invalid_sandbox_id"
 	KindQueuedDeleteHitsOpenOrder Kind = "queued_delete_hits_open_order"
 	KindLeftoverDeleteCap         Kind = "leftover_delete_cap"
+	KindStartNotTakenBack         Kind = "start_not_taken_back"
 	KindWorkerPanic               Kind = "worker_panic"
 	KindProviderReportsRefused    Kind = "provider_reports_refused"
 	KindListingSuspended          Kind = "listing_suspended"

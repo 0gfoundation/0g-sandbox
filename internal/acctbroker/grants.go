@@ -163,8 +163,10 @@ func notSigned(err error) *userRefusal {
 }
 
 // payerByGrant is who pays for what caller asks for on behalf of owner. The
-// registry is not asked: it was when the grant was made.
-func (b *Broker) payerByGrant(ctx context.Context, caller, owner, action string) (*userContext, *userRefusal) {
+// registry is not asked: it was when the grant was made. order is the sandbox
+// that is to be started, nil when there is none yet: while its wallet is the same
+// user's it is paid for as it was ordered, though the wallet is a key by now.
+func (b *Broker) payerByGrant(ctx context.Context, caller, owner, action string, order *Order) (*userContext, *userRefusal) {
 	grant, err := b.Store.GetGrant(ctx, owner, caller)
 	if err != nil {
 		zap.L().Error("could not read a grant", zap.String("owner", owner), zap.String("grantee", caller), zap.Error(err))
@@ -183,7 +185,33 @@ func (b *Broker) payerByGrant(ctx context.Context, caller, owner, action string)
 	if refused != nil {
 		return nil, refused
 	}
-	return &userContext{address: owner, key: key, asked: asked, orderer: caller, granteeApp: grant.AppID, forKey: owner}, nil
+	paysNow := key.KeyID
+	if order != nil && IsWalletKeyID(order.KeyID) && order.KeyID != paysNow {
+		begun := b.Now().Unix()
+		lookup, cancel := context.WithTimeout(ctx, keyLookupLimit)
+		defer cancel()
+		switch user, err := b.lookUpWallet(lookup, owner, false); {
+		case err == nil:
+			key, asked = user, begun
+		case errors.Is(err, errKeyMarkUnwritten):
+			return nil, internalError()
+		case !errors.Is(err, ErrKeyUnknown):
+			return nil, orderNotRead(errUserNotRead)
+		}
+	}
+	if order != nil && key.AccountID != order.AccountID {
+		return nil, &userRefusal{status: http.StatusForbidden, code: "payer_moved"}
+	}
+	// A grant that was given while the wallet's key pays counts for what the wallet ordered before, too: no other can be
+	// given then. The key ends when its wallet leaves its user, so it is the same person's.
+	heldFor := key.KeyID
+	if !grant.HoldsFor(heldFor) {
+		heldFor = paysNow
+	}
+	if !grant.HoldsFor(heldFor) {
+		return nil, noGrant(action)
+	}
+	return &userContext{address: owner, key: key, asked: asked, orderer: caller, granteeApp: grant.AppID, forKey: owner, grantHeldFor: heldFor}, nil
 }
 
 // logGrantee: every order and every start an app makes for a key is one line.
@@ -246,7 +274,7 @@ func (b *Broker) authenticateUserRoute(w http.ResponseWriter, r *http.Request, b
 	case wants == "list":
 		uc = &userContext{address: owner, orderer: caller, forKey: owner}
 	default:
-		uc, refused = b.payerByGrant(r.Context(), caller, owner, wants)
+		uc, refused = b.payerByGrant(r.Context(), caller, owner, wants, nil)
 	}
 	if refused != nil {
 		refused.write(w)
@@ -297,15 +325,12 @@ func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start boo
 			refused = b.unknownKeyOrGrantee(ctx, caller, refused)
 		}
 	case order.State != OrderOpen:
-		b.answerGone(w, r, order.AccountID, id)
+		b.answerGone(w, r, id, order.AccountID)
 		return nil, nil, nil, false
 	case !slices.Contains(b.granteeApps, order.OrderedByApp):
 		refused = granteeNotAllowed()
 	case start:
-		uc, refused = b.payerByGrant(ctx, caller, order.ForKey, "start")
-		if refused == nil && uc.key.AccountID != order.AccountID {
-			refused = &userRefusal{status: http.StatusForbidden, code: "payer_moved"}
-		}
+		uc, refused = b.payerByGrant(ctx, caller, order.ForKey, "start", order)
 	default:
 		uc = &userContext{address: order.KeyAddress, orderer: caller, granteeApp: order.OrderedByApp, forKey: order.ForKey,
 			key: Key{AccountID: order.AccountID, PrincipalID: order.PrincipalID, KeyID: order.KeyID}}
@@ -322,16 +347,24 @@ func (b *Broker) payerAndOrder(w http.ResponseWriter, r *http.Request, start boo
 	if order != nil {
 		return uc, order, body, true
 	}
-	order, err = b.findOrderForAccount(ctx, uc.key.AccountID, id)
+	order, err = b.orderFor(ctx, uc, id, action)
 	if errors.Is(err, ErrNotFound) {
-		b.answerGone(w, r, uc.key.AccountID, id)
+		user, _ := b.lastUserOf(caller)
+		b.answerGone(w, r, id, uc.key.AccountID, user.AccountID)
 		return nil, nil, nil, false
 	}
 	if err != nil {
-		internalError().write(w)
+		orderNotRead(err).write(w)
 		return nil, nil, nil, false
 	}
 	return uc, order, body, true
+}
+
+func orderNotRead(err error) *userRefusal {
+	if errors.Is(err, errUserNotRead) {
+		return &userRefusal{status: http.StatusServiceUnavailable, code: "account_unavailable"}
+	}
+	return internalError()
 }
 
 // unknownKeyOrGrantee: to an app that somebody allowed, a sandbox it cannot
@@ -347,9 +380,9 @@ func (b *Broker) unknownKeyOrGrantee(ctx context.Context, caller string, unknown
 	return unknown
 }
 
-func (b *Broker) answerGone(w http.ResponseWriter, r *http.Request, accountID, id string) {
+func (b *Broker) answerGone(w http.ResponseWriter, r *http.Request, id string, accounts ...string) {
 	if r.Method == http.MethodDelete {
-		b.answerPendingDelete(w, r.Context(), accountID, id)
+		b.answerPendingDelete(w, r.Context(), id, accounts...)
 		return
 	}
 	writeUserError(w, http.StatusNotFound, "not_found", nil)
@@ -451,7 +484,8 @@ func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
 	if !forItself(w, r) {
 		return
 	}
-	if _, _, refused := b.payingKeyFor(r.Context(), owner, "grant"); refused != nil {
+	key, _, refused := b.payingKeyFor(r.Context(), owner, "grant")
+	if refused != nil {
 		refused.write(w)
 		return
 	}
@@ -487,7 +521,7 @@ func (b *Broker) serveGrantCreate(w http.ResponseWriter, r *http.Request) {
 		refused.write(w)
 		return
 	}
-	grant := Grant{Owner: owner, Grantee: grantee, AppID: appID, Actions: wanted.Actions, ValidUntil: wanted.ValidUntil, CreatedAt: now}
+	grant := Grant{Owner: owner, Grantee: grantee, AppID: appID, Actions: wanted.Actions, ValidUntil: wanted.ValidUntil, CreatedAt: now, KeyID: key.KeyID}
 	err = b.grantRequests.store(request, func() error { return b.Store.PutGrant(r.Context(), grant) })
 	if errors.Is(err, errOvertaken) {
 		writeUserError(w, http.StatusConflict, "superseded", nil)
@@ -566,14 +600,42 @@ func (b *Broker) serveGrantList(w http.ResponseWriter, r *http.Request) {
 		internalError().write(w)
 		return
 	}
-	now := b.Now().Unix()
-	live := []Grant{}
+	type listed struct {
+		Grant
+		InForce bool `json:"in_force"`
+	}
+	now, live := b.Now().Unix(), []listed{}
+	inForce, err := b.grantsInForce(r.Context(), owner, all)
+	if err != nil {
+		internalError().write(w)
+		return
+	}
 	for _, g := range all {
 		if !g.Ended(now) {
-			live = append(live, g)
+			live = append(live, listed{g, inForce(g)})
 		}
 	}
 	writeGrantJSON(w, http.StatusOK, map[string]any{"grants": live})
+}
+
+// grantsInForce says which grants of an owner count now: those given for the key
+// that pays for the owner now. All do while that cannot be asked, and while
+// nobody pays: then the grant is not what is missing.
+func (b *Broker) grantsInForce(ctx context.Context, owner string, grants []Grant) (func(Grant) bool, error) {
+	all := func(Grant) bool { return true }
+	if len(grants) == 0 {
+		return all, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, lastKeyWaitLimit)
+	defer cancel()
+	key, _, err := b.readKeyUsability(ctx, owner, true)
+	if errors.Is(err, errKeyMarkUnwritten) {
+		return nil, err
+	}
+	if err != nil || !keyUsableNow(key, b.Now().Unix()) {
+		return all, nil
+	}
+	return func(g Grant) bool { return g.HoldsFor(key.KeyID) }, nil
 }
 
 func (b *Broker) serveGrantRevoke(w http.ResponseWriter, r *http.Request) {
@@ -623,6 +685,16 @@ func (b *Broker) serveGrantLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if g == nil || g.Ended(b.Now().Unix()) {
+		none()
+		return
+	}
+	// One that is not in force is none: whoever asks has to know whether to ask the owner for another.
+	inForce, err := b.grantsInForce(r.Context(), owner, []Grant{*g})
+	if err != nil {
+		internalError().write(w)
+		return
+	}
+	if !inForce(*g) {
 		none()
 		return
 	}

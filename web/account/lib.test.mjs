@@ -9,7 +9,7 @@ import {
   offersOf, sortOffers, filterOffers, regionsOf, pausedListings, sizeLine, imagesOf, cheapestOf,
   errorSentence, notServed, parsePorts, parseEnv, dialogCheck, dialogBody,
   clockSkew, brokerNow, walletByRdns, agoWords, adminAction, codeLine, otherAppsWords, stoppedLine, safeUrl,
-  cheapestThatTakes, sealedIsLocked, stoppedReasonWord, stopHint, orderedByLine, leftToSpend,
+  cheapestThatTakes, sealedIsLocked, stoppedReasonWord, stopHint, orderedByLine, ownAccountLine, leftToSpend,
 } from './lib.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -185,7 +185,7 @@ const addr = '0xb502f2d58b3b4b7ad4c4e2a1d4c7b8e9f12360d6';
 
 test('error sentences: keys and account', () => {
   assert.equal(errorSentence({ json: { error: 'unknown_key' }, address: addr }),
-    '0xb502…60d6 is not a key of any 0G Account. Add this address as a key in your 0G Account, then try again.');
+    '0xb502…60d6 has no 0G Account. Open one with this wallet, or add the wallet to yours, then try again.');
   assert.equal(errorSentence({ json: { error: 'key_not_usable' } }),
     'This key cannot be used for sandboxes. It has expired, was revoked, or lacks the permission; look at it in your 0G Account.');
   assert.equal(errorSentence({ json: { error: 'insufficient_balance', needed_micros: 13810, left_micros: 4200 } }),
@@ -421,6 +421,8 @@ test('a row ordered by an app names its orderer and refuses a start by the key',
   const ordered = fixtures.sandboxes.find((s) => s.ordered_by);
   assert.ok(ordered);
   assert.equal(orderedByLine(ordered.ordered_by), 'Ordered by 0g-agentic-id');
+  assert.equal(ownAccountLine(ordered.account_id), '');
+  assert.equal(ownAccountLine('01a2c05f-0000-7000-8000-000000000001'), 'Paid by the 0G Account you sign in to with this wallet');
   const sentence = errorSentence({ status: 409, json: { error: 'ordered_by_app', app_id: '0g-agentic-id' }, address: '0xAbC' });
   assert.equal(sentence, 'This sandbox belongs to 0g-agentic-id. Start it there.');
 });

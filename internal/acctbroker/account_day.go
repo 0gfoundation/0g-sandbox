@@ -57,14 +57,15 @@ func (s *SQLiteStore) FirstStopOfOpenOrders(ctx context.Context, stale int64) (s
 	var orderID string
 	var stopped int64
 	err := s.db.QueryRowContext(ctx, `SELECT o.id,
-		MIN(COALESCE(NULLIF(t.refreshed_at, 0), ?), COALESCE(NULLIF(ks.marked_at, 0), ?)) AS first
+		MIN(COALESCE(NULLIF(t.refreshed_at, 0), ?), COALESCE(NULLIF(
+			CASE WHEN substr(o.key_id, 1, ?) = ? THEN ks.written_at ELSE ks.marked_at END, 0), ?)) AS first
 		FROM orders o
 		LEFT JOIN triple_verdicts t ON t.account_id = o.account_id AND t.principal_id = o.principal_id AND t.key_id = o.key_id
 		LEFT JOIN key_states ks ON ks.key_id = o.key_id
-		WHERE o.state = ?
+		WHERE o.state = ? AND COALESCE(ks.usable, 1) AND COALESCE(t.serve, 1)
 		GROUP BY o.id
 		ORDER BY first
-		LIMIT 1`, stopFarFuture, stopFarFuture, string(OrderOpen)).Scan(&orderID, &stopped)
+		LIMIT 1`, stopFarFuture, len(walletKeyPrefix), walletKeyPrefix, stopFarFuture, string(OrderOpen)).Scan(&orderID, &stopped)
 	if err == sql.ErrNoRows {
 		return "", 0, false
 	}

@@ -411,15 +411,15 @@ func TestAR4SixQueriesAndFiftyMillisAtScale(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("account view: code %d body %v", code, parsed)
 	}
-	if queries := f.store.QueryCount(); queries > 8 {
-		t.Fatalf("queries = %d of a wallet's first request, budget 8: six, the one that keeps what its key was and the one that reads the sums", queries)
+	if queries := f.store.QueryCount(); queries > 9 {
+		t.Fatalf("queries = %d of a wallet's first request, budget 9: six, the one that keeps what its key was, the one that reads the sums and the one for what the wallet ordered before it was a key", queries)
 	}
 	f.store.QueryCountReset()
 	if code, parsed := ar4Get(t, f); code != http.StatusOK {
 		t.Fatalf("the second account view: code %d body %v", code, parsed)
 	}
-	if queries := f.store.QueryCount(); queries > 7 {
-		t.Fatalf("queries = %d, budget 7 (with the one that reads the sums)", queries)
+	if queries := f.store.QueryCount(); queries > 8 {
+		t.Fatalf("queries = %d, budget 8 (with the ones for the sums and for what the wallet ordered before it was a key)", queries)
 	}
 	again := func() error {
 		if code, body := ar4Get(t, f); code != http.StatusOK {

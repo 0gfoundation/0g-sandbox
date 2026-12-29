@@ -225,13 +225,13 @@ func (b *Broker) serveSSHAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
+	order, err := b.orderFor(r.Context(), uc, id, "enter")
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeUserError(w, http.StatusNotFound, "not_found", nil)
 			return
 		}
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		orderNotRead(err).write(w)
 		return
 	}
 	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)
@@ -430,13 +430,13 @@ func (b *Broker) serveToolbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	order, err := b.findOrderForAccount(r.Context(), uc.key.AccountID, id)
+	order, err := b.orderFor(r.Context(), uc, id, "enter")
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeUserError(w, http.StatusNotFound, "not_found", nil)
 			return
 		}
-		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)
+		orderNotRead(err).write(w)
 		return
 	}
 	listing, err := b.Store.GetListing(r.Context(), order.ProviderAppID)

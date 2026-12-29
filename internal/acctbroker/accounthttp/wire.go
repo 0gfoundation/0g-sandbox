@@ -28,6 +28,7 @@ type wireVerdict struct {
 	Reason      string      `json:"reason,omitempty"`
 	ResetsAt    int64       `json:"resets_at,omitempty"`
 	PayerID     string      `json:"payer_id"`
+	LiveMicros  *int64      `json:"live_micros,omitempty"`
 	Scopes      *wireScopes `json:"scopes"`
 	Error       string      `json:"error,omitempty"`
 }
@@ -68,6 +69,7 @@ func mapVerdict(v wireVerdict, cursor int64) acctbroker.Verdict {
 		Reason:      v.Reason,
 		ResetsAt:    v.ResetsAt,
 		PayerID:     v.PayerID,
+		LiveMicros:  v.LiveMicros,
 		Cursor:      cursor,
 	}
 	if v.Scopes == nil {

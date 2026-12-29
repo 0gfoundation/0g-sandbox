@@ -38,7 +38,7 @@ func userErrorSentence(body []byte) (sentence, code string, ok bool) {
 	case "unauthorized":
 		return "the signature was not accepted: check the clock and that --api is the right server", answer.Error, true
 	case "unknown_key":
-		return "no 0G account knows this key", answer.Error, true
+		return "this wallet has no 0G account: open one with it, or add it to yours", answer.Error, true
 	case "verdict":
 		if answer.Reason == "no_funds" {
 			return goingOn("the account has no money left: top it up, then try again"), answer.Error, true

@@ -44,6 +44,7 @@ type Verdict struct {
 	Reason      string
 	ResetsAt    int64  // when a stop ends by itself; 0 when it does not
 	PayerID     string // the account that pays: the key's own or its sponsor's; empty means the key's own
+	LiveMicros  *int64 // what the account that pays holds; nil when the answer does not say
 	Scopes      []Scope
 	Cursor      int64 // of the feed, read before this answer
 }

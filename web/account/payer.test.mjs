@@ -24,6 +24,18 @@ test('Left to spend: not shown to you, and another account that pays', async () 
   assert.equal(leftToSpend(4982350, true), '$4.98');
 });
 
+test('the money: what the account holds and what sandboxes may use of it now', async () => {
+  const { moneyBlocks } = await import('./lib.js');
+  assert.deepEqual(moneyBlocks({ balance_micros: 19962609, left_micros: 4990652, sponsored: false }), [['Balance', '$19.96'], ['For sandboxes now', '$4.99']]);
+  assert.deepEqual(moneyBlocks({ balance_micros: 19962609, left_micros: null, sponsored: false }), [['Balance', '$19.96'], ['For sandboxes now', 'All of it']]);
+  assert.deepEqual(moneyBlocks({ balance_micros: 0, left_micros: 0, sponsored: false }), [['Balance', '$0.00'], ['For sandboxes now', '$0.00']]);
+  assert.deepEqual(moneyBlocks({ balance_micros: -1500, left_micros: 0, sponsored: false }), [['Balance', '-$0.0015'], ['For sandboxes now', '$0.00']]);
+  for (const balance of [null, undefined, 'x']) {
+    assert.deepEqual(moneyBlocks({ balance_micros: balance, left_micros: 4982350, sponsored: false }), [['Left to spend', '$4.98']]);
+    assert.deepEqual(moneyBlocks({ balance_micros: balance, left_micros: null, sponsored: true }), [['Left to spend', 'Paid by another account']]);
+  }
+});
+
 test('the Account line: the id, and who pays, only when the fields are readable', async () => {
   const { accountNote } = await import('./lib.js');
   assert.deepEqual(accountNote({ account_id: '5b1f0c1e', sponsored: true }), { id: '5b1f0c1e', sponsored: true });

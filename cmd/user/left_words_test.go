@@ -33,6 +33,24 @@ func TestAccountSaysTheTruthAboutMoneyItIsNotAllowedToShow(t *testing.T) {
 			has:     []string{"Left: $5.0000"},
 			missing: nil,
 		},
+		"what it holds, and the share for sandboxes": {
+			args:    []string{"account"},
+			answer:  `{"account_id":"acc-1","principal_id":"pr-1","sponsored":false,"balance_micros":19962609,"left_micros":4990652,"sandboxes":[]}`,
+			has:     []string{"Balance: $19.9626\nFor sandboxes now: $4.9907\n"},
+			missing: []string{"Left:"},
+		},
+		"it owes": {
+			args:    []string{"account"},
+			answer:  `{"account_id":"acc-1","principal_id":"pr-1","sponsored":false,"balance_micros":-1500,"left_micros":0,"sandboxes":[]}`,
+			has:     []string{"Balance: -$0.0015\nFor sandboxes now: $0.0000\n"},
+			missing: []string{"Left:"},
+		},
+		"what it holds, and no limit for sandboxes": {
+			args:    []string{"account"},
+			answer:  `{"account_id":"acc-1","principal_id":"pr-1","sponsored":false,"balance_micros":19962609,"left_micros":null,"sandboxes":[{"id":"sbx-1","state":"started"},{"id":"sbx-2","state":"stopped","account_id":"acc-2"}]}`,
+			has:     []string{"Balance: $19.9626\n", "Open sandboxes: 2\n  sbx-1  started\n  sbx-2  stopped  paid by account acc-2\n"},
+			missing: []string{"Left:", "For sandboxes now"},
+		},
 		"an amount, another account pays": {
 			args:    []string{"account"},
 			answer:  `{"account_id":"acc-1","principal_id":"pr-1","sponsored":true,"left_micros":5000000,"sandboxes":[]}`,

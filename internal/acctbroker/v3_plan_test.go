@@ -24,7 +24,7 @@ func v3StoreAt(t *testing.T, dir string) *SQLiteStore {
 func TestV3ThePlanOfEveryCleanUpStatementUsesAnIndex(t *testing.T) {
 	store := v3StoreAt(t, t.TempDir())
 	for _, q := range []string{cleanTripleVerdictsQuery, cleanKeyStatesQuery} {
-		rows, err := store.db.Query("EXPLAIN QUERY PLAN "+q, 1, string(OrderPlacing), string(OrderOpen), 500)
+		rows, err := store.db.Query("EXPLAIN QUERY PLAN "+q, 1, string(OrderPlacing), string(OrderOpen), 500, `["key-1"]`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +44,7 @@ func TestV3ThePlanOfEveryCleanUpStatementUsesAnIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, detail := range plans {
-			if strings.Contains(detail, "SCAN") {
+			if strings.Contains(detail, "SCAN") && !strings.Contains(detail, "json_each") { // the list of the starts under way
 				t.Fatalf("the plan of %s reads a whole table: %s", q, detail)
 			}
 		}

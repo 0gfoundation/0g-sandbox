@@ -280,6 +280,14 @@ export function leftToSpend(micros, sponsored) {
   return sumMoney(micros);
 }
 
+// moneyBlocks: what the account holds and what sandboxes may use of it now; one line when the broker names no balance.
+export function moneyBlocks(account) {
+  const left = leftToSpend(account.left_micros, account.sponsored);
+  if (!Number.isFinite(account.balance_micros)) return [['Left to spend', left]];
+  const balance = account.balance_micros < 0 ? `-${money(-account.balance_micros)}` : sumMoney(account.balance_micros);
+  return [['Balance', balance], ['For sandboxes now', account.left_micros == null ? 'All of it' : left]];
+}
+
 export function paysKey(address, id) {
   if (typeof address === 'string' && address) return address;
   return typeof id === 'string' ? id : '';
@@ -296,7 +304,7 @@ export function errorSentence({ status, json, address } = {}) {
     const code = json.error;
     const short = shortAddr(address);
     switch (code) {
-      case 'unknown_key': return `${short} is not a key of any 0G Account. Add this address as a key in your 0G Account, then try again.`;
+      case 'unknown_key': return `${short} has no 0G Account. Open one with this wallet, or add the wallet to yours, then try again.`;
       case 'verdict': return notServed(json.reason, json.resets_at);
       case 'key_unusable':
       case 'key_not_usable': return 'This key cannot be used for sandboxes. It has expired, was revoked, or lacks the permission; look at it in your 0G Account.';
@@ -421,4 +429,10 @@ export function stopHint(runChargedUntil) {
 
 export function orderedByLine(appId) {
   return `Ordered by ${appId}`;
+}
+
+// A wallet that is a key of an account by now still has what it ordered from its user's own account. The broker marks
+// those with that account.
+export function ownAccountLine(accountId) {
+  return accountId ? 'Paid by the 0G Account you sign in to with this wallet' : '';
 }

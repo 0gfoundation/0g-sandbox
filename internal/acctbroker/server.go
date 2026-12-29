@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/0gfoundation/0g-sandbox/internal/appauth"
@@ -308,8 +309,13 @@ type Broker struct {
 	lastKeysMu          sync.Mutex
 	lastKeysLoaded      bool
 	lastKeysTold        sync.Once
-	lastKeysRows        map[string]LastKey
-	lastKeysWritten     map[string]time.Time
+	walletsAnswered     atomic.Bool
+	walletsAnsweredKept atomic.Bool // the store has it too
+	walletsTold         atomic.Int64
+	lastKeysRows        map[string]heardKey
+	lastKeysTurn        [64]sync.Mutex
+	lastKeysNamed       map[string]feedWord // what the feed named lately
+	accountCalls        atomic.Int64        // about an address, numbered in the order they begin
 	UsageKeepDays       int
 	Now                 func() time.Time
 	Key                 *ecdsa.PrivateKey

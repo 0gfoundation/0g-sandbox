@@ -162,11 +162,11 @@ type l3Store struct {
 	onStartOrder func(orderID string)
 }
 
-func (s *l3Store) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (*Order, error) {
+func (s *l3Store) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address, grantHeldFor string, stopPresses, now int64) (*Order, error) {
 	if s.onStartOrder != nil {
 		s.onStartOrder(orderID)
 	}
-	return s.SQLiteStore.StartOrder(ctx, orderID, payer, keyState, address, byItsApp, stopPresses, now)
+	return s.SQLiteStore.StartOrder(ctx, orderID, payer, keyState, address, grantHeldFor, stopPresses, now)
 }
 
 func l3OrderCost(o *Order) int64 {

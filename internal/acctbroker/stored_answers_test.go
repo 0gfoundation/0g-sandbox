@@ -49,7 +49,7 @@ func TestWhatAnAnswerSaysAboutTheMoneyIsKept(t *testing.T) {
 		"a start": func(f *usageFixture, c *p1Client) error {
 			now := f.br.Now().Unix()
 			_, err := f.store.StartOrder(context.Background(), "ord-1", TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-1", Serve: true,
-				PayerID: "acc-9", Scopes: scopes, RefreshedAt: now, WrittenAt: now, Cursor: 9}, KeyState{}, "0xwallet-a", false, 0, now)
+				PayerID: "acc-9", Scopes: scopes, RefreshedAt: now, WrittenAt: now, Cursor: 9}, KeyState{}, "0xwallet-a", "", 0, now)
 			return err
 		},
 	} {
@@ -86,7 +86,7 @@ func TestWhenAKeyEndsIsKept(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := snap.keys["key-1"]; got != (storedKey{usable: true, expiresAt: key.ExpiresAt}) {
+		if got := snap.keys["key-1"]; got != (storedKey{usable: true, expiresAt: key.ExpiresAt, readAt: now}) {
 			t.Errorf("%s: a report sees %+v", name, got)
 		}
 	}

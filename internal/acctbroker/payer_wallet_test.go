@@ -34,7 +34,7 @@ func TestAnOlderDatabaseKnowsTheWalletOfItsOrders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.db.Exec(`ALTER TABLE orders DROP COLUMN key_address`); err != nil {
+	if _, err := store.db.Exec(`DROP INDEX orders_of_wallet; ALTER TABLE orders DROP COLUMN key_address`); err != nil {
 		t.Fatal(err)
 	}
 	store.Close()
@@ -59,7 +59,7 @@ func TestAStartWritesItsWalletAndARefusedOneGivesTheOldOneBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, err := store.StartOrder(ctx, "o1", TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-2", KeyID: "key-2",
-		Serve: true, PayerID: "acc-boss", RefreshedAt: 100}, KeyState{}, "0xsecond", false, 0, 100)
+		Serve: true, PayerID: "acc-boss", RefreshedAt: 100}, KeyState{}, "0xsecond", "", 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

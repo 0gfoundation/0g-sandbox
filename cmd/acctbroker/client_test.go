@@ -384,7 +384,7 @@ func TestTheUserCommandLineExplainsTheErrorsAPersonCanActOn(t *testing.T) {
 		says   []string
 	}{
 		{401, `{"error":"unauthorized"}`, []string{"the signature was not accepted", "check the clock", "(unauthorized)"}},
-		{403, `{"error":"unknown_key"}`, []string{"no 0G account knows this key", "(unknown_key)"}},
+		{403, `{"error":"unknown_key"}`, []string{"this wallet has no 0G account: open one with it, or add it to yours", "(unknown_key)"}},
 		{403, `{"error":"key_not_usable"}`, []string{"expired, suspended", "(key_not_usable)"}},
 		{409, `{"error":"no_provider","excluded":{"snapshot":2,"providers":1}}`, []string{"no provider can serve this create", "providers=1, snapshot=2"}},
 		{409, `{"error":"size_mismatch"}`, []string{"different size than ordered", "(size_mismatch)"}},

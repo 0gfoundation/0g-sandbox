@@ -327,7 +327,7 @@ func d1UsageVerdict(t *testing.T, f *userFixture, order *Order, at time.Time) st
 	body := map[string]any{
 		"window_start": at.Unix() - 60,
 		"window_end":   at.Unix(),
-		"items": []map[string]any{{"sandbox_id": order.SandboxID, "order_id": order.ID, "account_id": "acc-1",
+		"items": []map[string]any{{"sandbox_id": order.SandboxID, "order_id": order.ID, "account_id": order.AccountID,
 			"cpu": order.CPU, "mem_gb": order.MemGB, "disk_gb": order.DiskGB, "run_secs": 45, "present": true, "closed": false}},
 	}
 	raw, _ := json.Marshal(body)

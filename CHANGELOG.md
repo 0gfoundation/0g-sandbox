@@ -18,15 +18,18 @@ Released together with AgentDNA 0.7.0, which needs it:
 
 ### Paying from a 0G account (#190)
 
-- **The account broker** (`cmd/acctbroker`, new): a wallet that is a key of a 0G
-  account orders its sandboxes there. The broker takes the cheapest provider
+- **The account broker** (`cmd/acctbroker`, new): a wallet orders its sandboxes
+  there, and the 0G account that its user signs in to with it pays; nothing has to
+  be registered. A key registered for an account works too. A wallet without a 0G
+  account goes on paying from its deposit. The broker takes the cheapest provider
   within the user's limits (price, region, sealed only, image, named providers),
   checks what the provider reports and charges the account in USD every minute.
-  Nothing goes on chain per sandbox. Its page shows the offers, my sandboxes, my
-  permissions and, for its admin, the providers. See `docs/ACCOUNT_BROKER.md`.
+  Nothing goes on chain per sandbox. Its page shows the balance, the offers, my
+  sandboxes and, for its admin, the providers. See `docs/ACCOUNT_BROKER.md`.
 - **Permissions for apps**: a user lets an app, AgentDNA for example, order,
   start, stop and delete sandboxes for the account until a date, and takes that
-  back at any time.
+  back at any time. It counts for the account that paid when it was given: when
+  another account pays for the wallet, the user is asked again.
 - **Providers**: with `BROKER_APP_ID` a provider checks in at the broker by itself,
   with USD prices of its own. It is offered once its release is on the broker's
   list (`docs/APPROVED_CODE.md`) and the broker's admin has let it in. Without

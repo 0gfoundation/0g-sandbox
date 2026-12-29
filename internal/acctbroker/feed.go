@@ -64,6 +64,9 @@ func (b *Broker) feedTurn(ctx context.Context, tracked TurnTracker) (moved bool,
 		defer tracked.End()
 	}
 	if lost || len(answer.events) > 0 {
+		if err := b.forgetNamed(answer.events, lost); err != nil {
+			return false, err
+		}
 		named, err := b.Store.MoveFeedCursor(ctx, place, answer.next, b.Now().Unix(), lost, answer.events)
 		if err != nil {
 			return false, err

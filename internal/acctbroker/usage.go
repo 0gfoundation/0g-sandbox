@@ -37,6 +37,16 @@ type storedKey struct {
 	usable    bool
 	expiresAt int64 // 0: never
 	markedAt  int64 // since when something about it has to be read again; 0: nothing
+	readAt    int64 // when it was read last
+}
+
+// uncertainSince is since when nobody knows whether a key may still pay, 0 when that is known. No event tells that a
+// wallet has another user, so what is known of a wallet is as old as its last reading.
+func (k storedKey) uncertainSince(keyID string) int64 {
+	if IsWalletKeyID(keyID) {
+		return k.readAt
+	}
+	return k.markedAt
 }
 
 const windowGraceSecs = 120
@@ -335,8 +345,8 @@ func (b *Broker) tripleAnswer(sums *waitingSums, snap *snapshot, order *Order, n
 	staleFor := int64(0)
 	if ks, known := snap.keys[order.KeyID]; known && (!ks.usable || ks.expiresAt > 0 && ks.expiresAt <= now) {
 		return ItemAnswer{Verdict: "stop", Reason: "key_unusable"}
-	} else if known && ks.markedAt > 0 {
-		staleFor = now - ks.markedAt
+	} else if since := ks.uncertainSince(order.KeyID); known && since > 0 {
+		staleFor = now - since
 	}
 	key := [3]string{order.AccountID, order.PrincipalID, order.KeyID}
 	st, ok := snap.triples[key]

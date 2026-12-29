@@ -64,7 +64,12 @@ func (e *env) placed(t *testing.T, body string) string {
 
 func (e *env) orderOf(t *testing.T, id string) acctbroker.Order {
 	t.Helper()
-	orders, err := e.brok.store.ListOrdersByAccount(t.Context(), acctID)
+	return e.orderIn(t, acctID, id)
+}
+
+func (e *env) orderIn(t *testing.T, account, id string) acctbroker.Order {
+	t.Helper()
+	orders, err := e.brok.store.ListOrdersByAccount(t.Context(), account)
 	if err != nil {
 		t.Fatal(err)
 	}

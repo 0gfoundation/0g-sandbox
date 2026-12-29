@@ -110,7 +110,7 @@ func TestEachAnswerOfTheKeyAgainstItsStore(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.br.lastKeysMu.Lock()
-			f.br.lastKeysRows = map[string]LastKey{}
+			f.br.lastKeysRows = map[string]heardKey{}
 			f.br.lastKeysMu.Unlock()
 			f.accounts.failFor.Store(1)
 		}, http.StatusServiceUnavailable},
@@ -192,29 +192,26 @@ func TestTheBackgroundPassStoresTheAnswerOfAKey(t *testing.T) {
 	}
 }
 
-func TestALateOlderAnswerDoesNotReplaceARecentlyAskedOne(t *testing.T) {
-	f, _ := lastKeyFixture(t)
-	if _, err := f.store.db.Exec(`UPDATE last_keys SET asked_at = ?, key_id = ? WHERE address = ?`,
-		f.br.Now().Unix()+3600, "key-later", f.addr); err != nil {
+// The clock was set back: the answer that came last still counts, though the stored one seems to be from later.
+func TestAnAnswerFromAheadOfTheClockIsReplaced(t *testing.T) {
+	f, id := lastKeyFixture(t)
+	if _, err := f.store.db.Exec(`UPDATE last_keys SET asked_at = ? WHERE address = ?`, f.br.Now().Unix()+3600, f.addr); err != nil {
 		t.Fatal(err)
 	}
-	own := f.accounts.keys[f.addr]
-	f.accounts.lookupHook = func(string) (Key, error) {
-		k := own
-		k.KeyID = "key-older"
-		return k, nil
+	f.br = restarted(f)
+	revoked := f.accounts.keys[f.addr]
+	revoked.Suspended = true
+	f.accounts.lookupHook = func(string) (Key, error) { return revoked, nil }
+	if code, _ := f.call(t, http.MethodGet, "/api/sandbox/"+id, nil, nil); code != http.StatusForbidden {
+		t.Fatalf("a revoked key: %d", code)
 	}
-	old := f.br.Now
-	f.br.Now = func() time.Time { return old().Add(600 * time.Second) }
-	if code, _ := f.call(t, http.MethodGet, "/api/sandbox", nil, nil); code != http.StatusOK {
-		t.Fatalf("list: %d", code)
-	}
-	var keyID string
-	if err := f.store.db.QueryRow(`SELECT key_id FROM last_keys WHERE address = ?`, f.addr).Scan(&keyID); err != nil {
-		t.Fatal(err)
-	}
-	if keyID == "key-older" {
-		t.Fatal("an answer that was asked for earlier replaced the later one")
+	f.accounts.lookupHook = nil
+	f.accounts.failFor.Store(1)
+	for _, when := range []string{"at once", "after a restart"} {
+		if code, _ := f.call(t, http.MethodGet, "/api/sandbox/"+id, nil, nil); code != http.StatusServiceUnavailable {
+			t.Errorf("%s, by a key that was revoked: %d, want 503", when, code)
+		}
+		f.br = restarted(f)
 	}
 }
 

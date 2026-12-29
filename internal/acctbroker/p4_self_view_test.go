@@ -102,7 +102,7 @@ func TestP4AStartRefusalNamesWhenItEndsByItself(t *testing.T) {
 	}
 }
 
-func TestP4AnAccountThatPaysForItselfAnswersAsBeforeAndTheThreeFields(t *testing.T) {
+func TestP4AnAccountThatPaysForItselfAnswersAsBeforeAndTheFourFields(t *testing.T) {
 	f := newUserFixture(t)
 	f.addListings()
 	k := p3AddKey(f, "acc-view", "acc-view", "owner", Scope{Kind: "account", ID: "acc-view", LeftMicros: left(1_000_000_000)})
@@ -131,11 +131,12 @@ func TestP4AnAccountThatPaysForItselfAnswersAsBeforeAndTheThreeFields(t *testing
 	want["key_address"] = k.addr
 	want["sponsored"] = false
 	want["resets_at"] = float64(0)
+	want["balance_micros"] = nil
 	expected, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(raw, expected) {
-		t.Fatalf("an account that pays for itself changed its answer beyond the three new fields:\n%s\n%s", raw, expected)
+		t.Fatalf("an account that pays for itself changed its answer beyond the four new fields:\n%s\n%s", raw, expected)
 	}
 }

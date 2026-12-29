@@ -59,6 +59,60 @@ func (c *Client) LookupKey(ctx context.Context, address string) (acctbroker.Key,
 	return out, nil
 }
 
+// LookupWallet answers the user who signs in with a wallet: their personal account and their principal there.
+func (c *Client) LookupWallet(ctx context.Context, address string) (acctbroker.Key, error) {
+	if !common.IsHexAddress(address) {
+		return acctbroker.Key{}, errors.New("accounthttp: the wallet address is not an address")
+	}
+	type entry struct {
+		Wallet string `json:"wallet"`
+	}
+	body := struct {
+		Entries []entry `json:"entries"`
+	}{Entries: []entry{{Wallet: strings.ToLower(common.HexToAddress(address).Hex())}}}
+	var a struct {
+		Verdicts []struct {
+			wireVerdict
+			Wallet string `json:"wallet"`
+		} `json:"verdicts"`
+		Cursor int64 `json:"cursor"`
+	}
+	err := c.call(ctx, http.MethodPost, "/v1/verdicts", nil, body, &a)
+	var se *statusError
+	// A service that names nobody by a wallet yet finds the entry malformed.
+	if errors.As(err, &se) && (se.Status == http.StatusForbidden && se.Code == "missing_scope" || se.Status == http.StatusBadRequest) {
+		return acctbroker.Key{}, fmt.Errorf("%w: %w", acctbroker.ErrWalletsNotAnswered, err)
+	}
+	if err != nil {
+		return acctbroker.Key{}, err
+	}
+	if len(a.Verdicts) != 1 || !strings.EqualFold(a.Verdicts[0].Wallet, body.Entries[0].Wallet) {
+		return acctbroker.Key{}, fmt.Errorf("%w: the verdict names another wallet than the one asked", ErrMalformedAnswer)
+	}
+	v := a.Verdicts[0].wireVerdict
+	switch {
+	case v.Error == "not_found":
+		return acctbroker.Key{Cursor: a.Cursor}, fmt.Errorf("%w: nobody signs in with the wallet", acctbroker.ErrKeyUnknown)
+	case v.Error != "":
+		return acctbroker.Key{}, fmt.Errorf("accounthttp: the account service answered %s for the wallet", v.Error)
+	case !v.known():
+		return acctbroker.Key{}, errUnknownVerdict
+	case v.AccountID == "" || v.PrincipalID == "" || v.KeyID != "":
+		return acctbroker.Key{}, fmt.Errorf("%w: a wallet's verdict names its account, its principal and no key", ErrMalformedAnswer)
+	}
+	v.KeyID = acctbroker.WalletKeyID(v.AccountID, address)
+	verdict := mapVerdict(v, a.Cursor)
+	return acctbroker.Key{
+		AccountID:   v.AccountID,
+		PrincipalID: v.PrincipalID,
+		KeyID:       v.KeyID,
+		Role:        "owner",
+		Products:    []string{"sandbox"},
+		Cursor:      a.Cursor,
+		Verdict:     &verdict,
+	}, nil
+}
+
 func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID string) (acctbroker.Verdict, error) {
 	answers, err := c.Verdicts(ctx, []acctbroker.VerdictEntry{{AccountID: accountID, PrincipalID: principalID, KeyID: keyID}})
 	if err != nil {
@@ -75,7 +129,7 @@ func (c *Client) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry
 		Entries []wireEntry `json:"entries"`
 	}
 	for _, e := range entries {
-		body.Entries = append(body.Entries, wireEntry(e))
+		body.Entries = append(body.Entries, wireEntry{AccountID: e.AccountID, PrincipalID: e.PrincipalID, KeyID: acctbroker.RegisteredKeyID(e.KeyID)})
 	}
 	var a struct {
 		Verdicts []wireVerdict `json:"verdicts"`
@@ -90,13 +144,14 @@ func (c *Client) Verdicts(ctx context.Context, entries []acctbroker.VerdictEntry
 	out := make([]acctbroker.VerdictAnswer, len(entries))
 	for i, v := range a.Verdicts {
 		switch {
-		case v.AccountID != entries[i].AccountID || v.PrincipalID != entries[i].PrincipalID || v.KeyID != entries[i].KeyID:
+		case v.AccountID != entries[i].AccountID || v.PrincipalID != entries[i].PrincipalID || v.KeyID != acctbroker.RegisteredKeyID(entries[i].KeyID):
 			return nil, fmt.Errorf("%w: the verdict names another entry than the one asked", ErrMalformedAnswer)
 		case v.Error != "":
 			out[i].Err = fmt.Errorf("accounthttp: the account service answered %s for the entry", v.Error)
 		case !v.known():
 			out[i].Err = errUnknownVerdict
 		default:
+			v.KeyID = entries[i].KeyID
 			out[i].Verdict = mapVerdict(v, a.Cursor)
 		}
 	}

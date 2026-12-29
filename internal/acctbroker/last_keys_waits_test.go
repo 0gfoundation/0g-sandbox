@@ -111,7 +111,7 @@ func TestLastKeysThatCouldNotBeReadAreReadLater(t *testing.T) {
 	store.broken.Store(true)
 	f.br.Store = store
 	f.br.lastKeysMu.Lock()
-	f.br.lastKeysRows, f.br.lastKeysWritten, f.br.lastKeysLoaded = nil, nil, false
+	f.br.lastKeysRows, f.br.lastKeysLoaded = nil, false
 	f.br.lastKeysMu.Unlock()
 	f.accounts.failFor.Store(1)
 	if code, _ := f.call(t, http.MethodGet, "/api/sandbox/"+id, nil, nil); code != http.StatusServiceUnavailable {
@@ -126,7 +126,7 @@ func TestLastKeysThatCouldNotBeReadAreReadLater(t *testing.T) {
 func TestARestartedBrokerKnowsTheLastKeys(t *testing.T) {
 	f, id := lastKeyFixture(t)
 	f.br.lastKeysMu.Lock()
-	f.br.lastKeysRows, f.br.lastKeysWritten, f.br.lastKeysLoaded = nil, nil, false
+	f.br.lastKeysRows, f.br.lastKeysLoaded = nil, false
 	f.br.lastKeysMu.Unlock()
 	f.accounts.failFor.Store(1)
 	if code, body := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/stop", nil, nil); code != http.StatusOK {
@@ -171,8 +171,8 @@ func TestAnAnswerAskedForEarlierLosesInMemoryToo(t *testing.T) {
 	if code, _ := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/stop", nil, nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("a stop by a key that the later answer called revoked: %d, want 503", code)
 	}
-	if row, ok := f.br.lastKeyOf(strings.ToUpper(f.addr)); !ok || row.Usable {
-		t.Fatalf("what is remembered of the key: %+v %v", row, ok)
+	if row := f.br.lastKeyOf(strings.ToUpper(f.addr)); row.KeyID == "" || row.Usable {
+		t.Fatalf("what is remembered of the key: %+v", row)
 	}
 }
 
@@ -185,8 +185,8 @@ func TestTheDailyCleanupEndsWhatIsRememberedToo(t *testing.T) {
 	}
 	f.br.lastKeysMu.Lock()
 	defer f.br.lastKeysMu.Unlock()
-	if len(f.br.lastKeysRows) != 0 || len(f.br.lastKeysWritten) != 0 {
-		t.Fatalf("still remembered: %d answers, %d times", len(f.br.lastKeysRows), len(f.br.lastKeysWritten))
+	if len(f.br.lastKeysRows) != 0 {
+		t.Fatalf("still remembered: %d answers", len(f.br.lastKeysRows))
 	}
 }
 

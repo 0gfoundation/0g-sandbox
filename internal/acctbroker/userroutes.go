@@ -85,8 +85,10 @@ type userContext struct {
 	orderer    string
 	granteeApp string
 	forKey     string
-	arrived    time.Time
-	stops      map[string]int64 // for a start: Store.StopPresses when it came in
+	// grantHeldFor is the key that the app's grant was found to be for.
+	grantHeldFor string
+	arrived      time.Time
+	stops        map[string]int64 // for a start: Store.StopPresses when it came in
 }
 
 func userErrorBody(status int, code string, extra map[string]any) []byte {
@@ -731,9 +733,10 @@ func cleanProviderText(s string, limit int) string {
 }
 
 // A 5xx other than 503, like no answer at all, can hide a start that the runtime
-// accepted: then its sender stays the payer.
+// accepted: then its sender stays the payer. A status counts though the words
+// after it break off.
 func startRefused(status int, err error) bool {
-	if err != nil {
+	if status == 0 {
 		return errors.Is(err, ErrRequestUnsent)
 	}
 	return status == http.StatusServiceUnavailable || status/100 != 2 && status < 500
@@ -796,6 +799,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer done()
+		defer b.Store.EndStart(order.ID)
 		verdict, begun, err := b.verdictToKeep(r.Context(), uc)
 		if err != nil {
 			writeUserError(w, http.StatusServiceUnavailable, "account_unavailable", nil)
@@ -824,7 +828,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 			now := b.Now().Unix()
 			tv := TripleVerdict{AccountID: uc.key.AccountID, PrincipalID: uc.key.PrincipalID, KeyID: uc.key.KeyID, Serve: true,
 				PayerID: sponsorOf(uc.key.AccountID, verdict), Scopes: verdict.Scopes, RefreshedAt: begun, WrittenAt: now, Cursor: verdict.Cursor}
-			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, b.stateOf(uc.key, uc.asked), uc.address, uc.orderer != "", uc.stops[order.ID], now)
+			before, err = b.Store.StartOrder(r.Context(), order.ID, tv, b.stateOf(uc.key, uc.asked), uc.address, uc.grantHeldFor, uc.stops[order.ID], now)
 			return cover, err
 		}()
 		if errors.Is(err, ErrNoGrant) {
@@ -875,9 +879,7 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 		status, respBody, err = forward(r.Context())
 	}
 	if before != nil && startRefused(status, err) {
-		if uerr := b.Store.UndoStart(r.Context(), before, b.Now().Unix()); uerr != nil {
-			zap.L().Warn("could not take back a refused start", zap.String("order", order.ID), zap.Error(uerr))
-		}
+		b.takeBack(r.Context(), before)
 	}
 	if err != nil {
 		if errors.Is(err, errIdentityUnavailable) {
@@ -897,17 +899,38 @@ func (b *Broker) serveSandboxAction(w http.ResponseWriter, r *http.Request) {
 	b.writeProviderActionAnswer(w, r.Context(), uc, id, order, status, respBody, r.Method != http.MethodGet)
 }
 
-func (b *Broker) answerPendingDelete(w http.ResponseWriter, ctx context.Context, accountID, id string) {
-	pending, err := b.Store.PendingDeleteForAccount(ctx, accountID, id)
-	if err != nil {
-		internalError().write(w)
-		return
+// takeBack puts an order back as a refused start found it. It tries again when that fails: whoever sent the start would
+// pay for the sandbox from then on.
+func (b *Broker) takeBack(ctx context.Context, before *Order) {
+	for wait := 50 * time.Millisecond; ; wait *= 4 {
+		err := b.Store.UndoStart(ctx, before, b.Now().Unix())
+		if err == nil {
+			return
+		}
+		if wait > time.Second {
+			b.alertNow(alert.KindStartNotTakenBack, "a refused start could not be taken back: whoever sent it pays for the sandbox",
+				map[string]any{"sandbox": before.SandboxID, "order": before.ID, "account": before.AccountID,
+					"payer_before": before.KeyID, "error": err.Error()})
+			return
+		}
+		time.Sleep(wait)
 	}
-	if pending {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusAccepted)
-		w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
-		return
+}
+
+// answerPendingDelete answers about a sandbox that is not open: whether one of these accounts is having it deleted.
+func (b *Broker) answerPendingDelete(w http.ResponseWriter, ctx context.Context, id string, accounts ...string) {
+	for _, account := range accounts {
+		pending, err := b.Store.PendingDeleteForAccount(ctx, account, id)
+		if err != nil {
+			internalError().write(w)
+			return
+		}
+		if pending {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			w.Write(writeJSON(0, map[string]any{"id": id, "state": "deleting"}))
+			return
+		}
 	}
 	writeUserError(w, http.StatusNotFound, "not_found", nil)
 }
@@ -916,7 +939,7 @@ func (b *Broker) serveUserDelete(w http.ResponseWriter, r *http.Request, uc *use
 	rowID, _, cerr := b.Store.CloseOrderWithDelete(r.Context(), order.ID, order.ProviderAppID, order.SandboxID, payloadJSON, b.Now().Unix())
 	if cerr != nil {
 		if errors.Is(cerr, ErrBackwardState) {
-			b.answerPendingDelete(w, r.Context(), uc.key.AccountID, id)
+			b.answerPendingDelete(w, r.Context(), id, uc.key.AccountID)
 			return
 		}
 		writeUserError(w, http.StatusInternalServerError, "internal_error", nil)

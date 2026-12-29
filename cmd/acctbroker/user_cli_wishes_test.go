@@ -58,7 +58,7 @@ func TestAR7AccountShowsLeftRunningSpentAndSandboxes(t *testing.T) {
 		t.Fatalf("create: %s", out)
 	}
 	out = runUserWorld(t, append([]string{"account"}, base...)...)
-	for _, want := range []string{"Left: $", "Running: $0.0378 per hour", "Spent today: $", "Spent this month: $", "sbx-e2e"} {
+	for _, want := range []string{"Balance: $", "For sandboxes now: $", "Running: $0.0378 per hour", "Spent today: $", "Spent this month: $", "sbx-e2e"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("account view misses %q:\n%s", want, out)
 		}

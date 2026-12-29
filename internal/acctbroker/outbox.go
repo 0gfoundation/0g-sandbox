@@ -36,6 +36,7 @@ type payer struct {
 	account, principal, key, address string
 	refreshedAt                      int64
 	keyAt                            int64
+	keyReadAt                        int64
 	markedAt                         int64
 }
 
@@ -58,20 +59,29 @@ func (b *Broker) readPayer(ctx context.Context, p payer) error {
 	}
 	lookup, cancel := context.WithTimeout(ctx, keyLookupLimit)
 	defer cancel()
-	key, err := b.Accounts.LookupKey(lookup, p.address)
-	if errors.Is(err, ErrKeyUnknown) {
-		b.forgetLastKey(p.address)
-		return b.Store.SetKeyState(ctx, KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix()})
+	var key Key
+	var err error
+	if IsWalletKeyID(p.key) {
+		// What it says about this payer and every other of the wallet's orders is written with the answer.
+		key, err = b.lookUpWallet(lookup, p.address, true)
+	} else if key, err = b.lookUpKey(lookup, p.address); errors.Is(err, errKeyMarkUnwritten) {
+		err = ErrKeyUnknown // its state, below, says that it pays no longer
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrKeyUnknown) {
 		return err
 	}
-	if key.KeyID != p.key || key.AccountID != p.account || key.PrincipalID != p.principal {
-		return b.Store.SetKeyState(ctx, KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix(), Cursor: key.Cursor})
+	pays := err == nil && key.KeyID == p.key && key.AccountID == p.account && key.PrincipalID == p.principal
+	if !IsWalletKeyID(p.key) {
+		state := KeyState{KeyID: p.key, BegunAt: begun, WrittenAt: b.Now().Unix(), Cursor: key.Cursor}
+		if pays {
+			state = b.stateOf(key, begun)
+		}
+		if err := b.Store.SetKeyState(ctx, state); err != nil {
+			return fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+		}
 	}
-	b.keepLastKey(p.address, key, begun)
-	if err := b.Store.SetKeyState(ctx, b.stateOf(key, begun)); err != nil {
-		return fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+	if !pays {
+		return nil
 	}
 	if key.Verdict == nil {
 		return b.readTripleVerdict(ctx, p.account, p.principal, p.key, begun)
@@ -104,31 +114,30 @@ var errKeyMarkUnwritten = errors.New("acctbroker: the key mark could not be stor
 
 func (b *Broker) readKeyUsability(ctx context.Context, address string, mayGoByStored bool) (key Key, begun int64, err error) {
 	begun = b.Now().Unix()
-	lookup, cancel := context.WithTimeout(ctx, b.keyLookupLimitFor(address, mayGoByStored))
-	defer cancel()
-	key, err = b.Accounts.LookupKey(lookup, address)
-	if err != nil {
-		if errors.Is(err, ErrKeyUnknown) {
-			b.forgetLastKey(address)
-		}
+	key, err = b.lookUpSigner(ctx, address, mayGoByStored, begun)
+	if err != nil || IsWalletKeyID(key.KeyID) {
 		return key, begun, err
 	}
-	b.keepLastKey(address, key, begun)
+	return key, begun, b.storeNewKeyState(ctx, key, begun)
+}
+
+// storeNewKeyState writes what a lookup said about a key when it is not what is stored, though the one that asked has
+// left or waits no longer.
+func (b *Broker) storeNewKeyState(ctx context.Context, key Key, begun int64) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainWriteTimeout)
+	defer cancel()
 	state := b.stateOf(key, begun)
 	stored, ok, err := b.Store.StoredKeyState(ctx, key.KeyID)
 	if err != nil {
-		return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+		return fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
 	}
-	if ok && stored.Usable == state.Usable && stored.ExpiresAt == state.ExpiresAt && stored.MarkedAt == 0 {
-		return key, begun, nil
-	}
-	if !ok && state.Usable {
-		return key, begun, nil
+	if ok && stored.Usable == state.Usable && stored.ExpiresAt == state.ExpiresAt && stored.MarkedAt == 0 || !ok && state.Usable {
+		return nil
 	}
 	if err := b.Store.SetKeyState(ctx, state); err != nil {
-		return key, begun, fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
+		return fmt.Errorf("%w: %v", errKeyMarkUnwritten, err)
 	}
-	return key, begun, nil
+	return nil
 }
 
 type payerPanic struct{ v any }

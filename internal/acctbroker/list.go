@@ -30,6 +30,11 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 		out, err = b.granteeSandboxList(r.Context(), uc.orderer, uc.forKey)
 	} else {
 		out, err = b.accountSandboxList(r.Context(), uc.key, nil)
+		if err == nil {
+			var more []map[string]any
+			more, err = b.sandboxesOfItsUser(r.Context(), uc)
+			out = append(out, more...)
+		}
 	}
 	if errors.Is(err, errGranteeOffTheList) {
 		granteeNotAllowed().write(w)
@@ -41,6 +46,30 @@ func (b *Broker) serveListSandboxes(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(writeJSON(http.StatusOK, out))
+}
+
+// sandboxesOfItsUser are those that the wallet still pays for from its user's own account although a registered key pays
+// for what it signs now. When it cannot be said whose the wallet is, they are left out.
+func (b *Broker) sandboxesOfItsUser(ctx context.Context, uc *userContext) ([]map[string]any, error) {
+	orders, user, err := b.ordersOfItsUser(ctx, uc, true, func(Order) bool { return true })
+	if errors.Is(err, errKeyMarkUnwritten) {
+		return nil, err
+	}
+	if err != nil {
+		zap.L().Warn("the list leaves out what a wallet ordered before it was a key", zap.String("address", uc.address), zap.Error(err))
+		return nil, nil
+	}
+	if len(orders) == 0 {
+		return nil, nil
+	}
+	out, err := b.accountSandboxList(ctx, user, orders)
+	if err != nil {
+		zap.L().Error("could not list what a wallet ordered before it was a key", zap.String("address", uc.address), zap.Error(err))
+	}
+	for _, sb := range out {
+		sb["account_id"] = user.AccountID
+	}
+	return out, nil
 }
 
 var errGranteeOffTheList = errors.New("acctbroker: the app is not among those a key may allow")

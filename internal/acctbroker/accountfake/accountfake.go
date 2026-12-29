@@ -24,6 +24,12 @@ type KeyEntry struct {
 	Suspended   bool     `json:"suspended"`
 }
 
+// WalletEntry is a user who signs in with a wallet: their personal account and their principal there.
+type WalletEntry struct {
+	AccountID   string `json:"account_id"`
+	PrincipalID string `json:"principal_id"`
+}
+
 type FeedEvent struct {
 	AccountID   string `json:"account_id"`
 	PrincipalID string `json:"principal_id"`
@@ -50,23 +56,25 @@ type usageFingerprint struct {
 }
 
 type File struct {
-	Keys           map[string]KeyEntry `json:"keys"`
-	Balances       map[string]int64    `json:"balances"`
-	Stopped        map[string]string   `json:"stopped"`
-	StoppedKeys    map[string]string   `json:"stopped_keys"`
-	Sponsors       map[string]string   `json:"sponsors"` // the account that pays for another one
-	Reclaim        map[string]bool     `json:"reclaim"`
-	FailReports    int                 `json:"fail_report_calls"`
-	FeedEvents     []FeedEvent         `json:"feed_events"`
-	MaxItemAgeSecs int64               `json:"max_item_age_secs"`
-	MaxItemMicros  int64               `json:"max_item_micros"`
-	SkuList        []string            `json:"skus"`
+	Keys           map[string]KeyEntry    `json:"keys"`
+	Wallets        map[string]WalletEntry `json:"wallets"` // left out: nobody is told who signs in with a wallet
+	Balances       map[string]int64       `json:"balances"`
+	Stopped        map[string]string      `json:"stopped"`
+	StoppedKeys    map[string]string      `json:"stopped_keys"`
+	Sponsors       map[string]string      `json:"sponsors"` // the account that pays for another one
+	Reclaim        map[string]bool        `json:"reclaim"`
+	FailReports    int                    `json:"fail_report_calls"`
+	FeedEvents     []FeedEvent            `json:"feed_events"`
+	MaxItemAgeSecs int64                  `json:"max_item_age_secs"`
+	MaxItemMicros  int64                  `json:"max_item_micros"`
+	SkuList        []string               `json:"skus"`
 }
 
 type Client struct {
 	mu          sync.Mutex
 	now         func() int64
 	keys        map[string]KeyEntry
+	wallets     map[string]WalletEntry
 	balances    map[string]int64
 	stopped     map[string]string
 	stoppedKeys map[string]string
@@ -137,6 +145,13 @@ func NewFromAt(f File, now func() int64) *Client {
 		}
 		keys[lower(k)] = v
 	}
+	var wallets map[string]WalletEntry
+	if f.Wallets != nil {
+		wallets = map[string]WalletEntry{}
+		for k, v := range f.Wallets {
+			wallets[lower(k)] = v
+		}
+	}
 	sponsors := map[string]string{}
 	for k, v := range f.Sponsors {
 		sponsors[k] = v
@@ -157,6 +172,7 @@ func NewFromAt(f File, now func() int64) *Client {
 	return &Client{
 		now:         now,
 		keys:        keys,
+		wallets:     wallets,
 		balances:    balances,
 		stopped:     stopped,
 		stoppedKeys: stoppedKeys,
@@ -200,6 +216,29 @@ func (c *Client) LookupKey(ctx context.Context, address string) (acctbroker.Key,
 	}, nil
 }
 
+func (c *Client) LookupWallet(ctx context.Context, address string) (acctbroker.Key, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.wallets == nil {
+		return acctbroker.Key{}, acctbroker.ErrWalletsNotAnswered
+	}
+	user, ok := c.wallets[lower(address)]
+	if !ok {
+		return acctbroker.Key{}, acctbroker.ErrKeyUnknown
+	}
+	keyID := acctbroker.WalletKeyID(user.AccountID, address)
+	verdict := c.verdictFor(user.AccountID, user.PrincipalID, keyID, c.now())
+	return acctbroker.Key{
+		AccountID:   user.AccountID,
+		PrincipalID: user.PrincipalID,
+		KeyID:       keyID,
+		Role:        "owner",
+		Products:    []string{"sandbox"},
+		Cursor:      c.head(),
+		Verdict:     &verdict,
+	}, nil
+}
+
 func (c *Client) Verdict(ctx context.Context, accountID, principalID, keyID string) (acctbroker.Verdict, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -237,6 +276,11 @@ func (c *Client) knowsAccount(accountID string) bool {
 			return true
 		}
 	}
+	for _, user := range c.wallets {
+		if user.AccountID == accountID {
+			return true
+		}
+	}
 	return false
 }
 
@@ -255,7 +299,9 @@ func (c *Client) verdictFor(accountID, principalID, keyID string, now int64) acc
 		v.Serve = false
 		v.Reason = reason
 	}
-	left := c.balances[payer]
+	live := c.balances[payer]
+	v.LiveMicros = &live
+	left := live
 	if left <= 0 {
 		left = 0
 		if v.Serve {
@@ -504,6 +550,20 @@ func (c *Client) SetStopped(accountID string, stopped bool, reason string) {
 		c.stopped[accountID] = reason
 	} else {
 		delete(c.stopped, accountID)
+	}
+}
+
+// SetWallets says who signs in with which wallet from now on; nil: nobody is told any more.
+func (c *Client) SetWallets(wallets map[string]WalletEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.wallets = nil
+	if wallets == nil {
+		return
+	}
+	c.wallets = map[string]WalletEntry{}
+	for k, v := range wallets {
+		c.wallets[lower(k)] = v
 	}
 }
 

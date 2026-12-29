@@ -79,7 +79,7 @@ func TestAnAnswerOlderThanTheFeedLeavesItsKeyMarked(t *testing.T) {
 			},
 			"a start": func(f *usageFixture) error {
 				_, err := f.store.StartOrder(context.Background(), "ord-1", TripleVerdict{AccountID: "acc-1", PrincipalID: "pr-1", KeyID: "key-2", Serve: true,
-					RefreshedAt: now, WrittenAt: now}, state, "0xwallet-a", false, 0, now)
+					RefreshedAt: now, WrittenAt: now}, state, "0xwallet-a", "", 0, now)
 				return err
 			},
 		} {

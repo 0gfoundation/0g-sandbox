@@ -200,10 +200,20 @@ type Grant struct {
 	Actions    []string `json:"actions"`
 	ValidUntil int64    `json:"valid_until"`
 	CreatedAt  int64    `json:"created_at"`
+	KeyID      string   `json:"-"` // the key that paid for the owner when it was given; empty in rows from before
 }
 
 func (g Grant) Ended(now int64) bool {
 	return g.ValidUntil <= now
+}
+
+// HoldsFor says whether the grant lets an app order at the cost of this key. It was given for the one that paid then:
+// when another takes its place the owner is asked again. A row without one is of the time when only registered keys paid.
+func (g Grant) HoldsFor(keyID string) bool {
+	if g.KeyID == "" {
+		return !IsWalletKeyID(keyID)
+	}
+	return g.KeyID == keyID
 }
 
 type OrderWindowKey struct {
@@ -397,12 +407,14 @@ type Store interface {
 	GetOrder(ctx context.Context, id string) (*Order, error)
 	FindOrderBySandbox(ctx context.Context, providerAppID, sandboxID string) (*Order, error)
 	StopPresses(ctx context.Context, sandboxID string) (map[string]int64, error)
-	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (before *Order, err error)
+	StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address, grantHeldFor string, stopPresses, now int64) (before *Order, err error)
 	UndoStart(ctx context.Context, before *Order, now int64) error
+	EndStart(orderID string)
 	AskStop(ctx context.Context, orderID string, now int64) (nth int64, err error)
 	ConfirmStop(ctx context.Context, orderID string, nth, answeredAt int64) error
 	NewestOrderWindowsByAccount(ctx context.Context, accountID string) (map[OrderWindowKey]OrderWindow, error)
 	ListOrdersByAccount(ctx context.Context, accountID string, states ...OrderState) ([]Order, error)
+	OpenOrdersOfWallet(ctx context.Context, address string) ([]Order, error)
 	ListOrdersOfPayer(ctx context.Context, payerID string) ([]Order, error)
 	NewestOrderWindowsOfPayer(ctx context.Context, payerID string) (map[OrderWindowKey]OrderWindow, error)
 	ProviderHasOpenOrders(ctx context.Context, providerAppID string) (bool, error)

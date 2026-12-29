@@ -561,11 +561,11 @@ type storeWithAStop struct {
 	at int64
 }
 
-func (s *storeWithAStop) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (*Order, error) {
+func (s *storeWithAStop) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address, grantHeldFor string, stopPresses, now int64) (*Order, error) {
 	if _, err := s.Store.AskStop(ctx, orderID, s.at); err != nil {
 		return nil, err
 	}
-	return s.Store.StartOrder(ctx, orderID, payer, keyState, address, byItsApp, stopPresses, now)
+	return s.Store.StartOrder(ctx, orderID, payer, keyState, address, grantHeldFor, stopPresses, now)
 }
 
 func TestRuleAStopJustBeforeAStartIsWrittenStays(t *testing.T) {
@@ -833,7 +833,7 @@ func TestRuleAnAccountServiceThatHangsHoldsUpNoStopForLong(t *testing.T) {
 	defer func() { stopAnswerLimit, keyLookupLimit, lastKeyWaitLimit = oldAnswer, oldLookup, oldLastKey }()
 	hang := make(chan struct{})
 	defer close(hang)
-	f.br.forgetLastKey(f.addr)
+	f.forgets(t, f.addr)
 	f.br.Accounts = &hangingLookups{AccountClient: f.accounts, hang: hang}
 	begun := time.Now()
 	code, body := f.call(t, http.MethodPost, "/api/sandbox/"+id+"/stop", nil, nil)

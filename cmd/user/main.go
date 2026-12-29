@@ -744,6 +744,7 @@ func runAccount(args []string) {
 		ResetsAt    int64  `json:"resets_at"`
 		Serve       bool   `json:"serve"`
 		Reason      string `json:"reason"`
+		Balance     *int64 `json:"balance_micros"`
 		Left        *int64 `json:"left_micros"`
 		Running     int64  `json:"running_hourly_micros"`
 		Spent       struct {
@@ -751,8 +752,9 @@ func runAccount(args []string) {
 			MonthMicros int64 `json:"month_micros"`
 		} `json:"spent"`
 		Sandboxes []struct {
-			ID    string `json:"id"`
-			State string `json:"state"`
+			ID        string `json:"id"`
+			State     string `json:"state"`
+			AccountID string `json:"account_id"`
 		} `json:"sandboxes"`
 	}
 	if err := json.Unmarshal(respBody, &answer); err != nil {
@@ -781,15 +783,30 @@ func runAccount(args []string) {
 	if answer.ResetsAt != 0 {
 		fmt.Printf("Goes on by itself: %s\n", time.Unix(answer.ResetsAt, 0).Local().Format("2006-01-02 15:04"))
 	}
-	if !answer.Sponsored {
+	switch {
+	case answer.Sponsored:
+	case answer.Balance == nil:
 		fmt.Printf("Left: %s\n", left)
+	default:
+		sign, balance := "", *answer.Balance
+		if balance < 0 {
+			sign, balance = "-", -balance
+		}
+		fmt.Printf("Balance: %s$%s\n", sign, microsToDollars(balance))
+		if answer.Left != nil {
+			fmt.Printf("For sandboxes now: %s\n", left)
+		}
 	}
 	fmt.Printf("Running: $%s per hour\n", microsToDollars(answer.Running))
 	fmt.Printf("Spent today: $%s\n", microsToDollars(answer.Spent.TodayMicros))
 	fmt.Printf("Spent this month: $%s\n", microsToDollars(answer.Spent.MonthMicros))
 	fmt.Printf("Open sandboxes: %d\n", len(answer.Sandboxes))
 	for _, sb := range answer.Sandboxes {
-		fmt.Printf("  %s  %s\n", sb.ID, sb.State)
+		line := fmt.Sprintf("  %s  %s", sb.ID, sb.State)
+		if sb.AccountID != "" {
+			line += "  paid by account " + sb.AccountID
+		}
+		fmt.Println(line)
 	}
 }
 

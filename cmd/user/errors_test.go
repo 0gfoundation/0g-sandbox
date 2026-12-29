@@ -13,7 +13,7 @@ func TestUserErrorsSayWhatAPersonCanDo(t *testing.T) {
 	}{
 		{"unauthorized", `{"error":"unauthorized"}`,
 			"the signature was not accepted: check the clock and that --api is the right server"},
-		{"unknown_key", `{"error":"unknown_key"}`, "no 0G account knows this key"},
+		{"unknown_key", `{"error":"unknown_key"}`, "this wallet has no 0G account: open one with it, or add it to yours"},
 		{"key_not_usable", `{"error":"key_not_usable"}`,
 			"this key is expired, suspended, or not allowed to use sandboxes"},
 		{"no_provider", `{"error":"no_provider","excluded":{"snapshot":2,"providers":1}}`,

@@ -18,7 +18,7 @@ function fixtures() {
 // The broker names every rule, also those that left nobody out.
 const leftOut = (n) => ({ not_listed: 0, sealed: 0, sealed_only: 0, regions: 0, providers: 0, max_rate: 0, snapshot: 0, max_hourly: 0, ...n });
 
-export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'closed', 'refused', 'unanswered', 'silent', 'hostile', 'sponsored', 'resets'];
+export const SCENES = ['normal', 'empty', 'many', 'slow', 'down', 'unknown_key', 'key_not_usable', 'broke', 'closed', 'refused', 'unanswered', 'silent', 'hostile', 'sponsored', 'balance', 'resets'];
 export const WALLETS = ['user', 'admin', 'none', 'refuses', 'locked'];
 const keyOf = (who) => ethers.id(`stand-in ${who}`);
 export const addressOf = (who) => new ethers.Wallet(keyOf(who)).address.toLowerCase();
@@ -96,6 +96,7 @@ export function standin() {
       account: { ...state.account, key_address: addressOf('user'), sponsored: true, left_micros: null, resets_at: 0 },
       sandboxes: state.sandboxes.map((s, i) => (i === 0 ? { ...s, state: 'stopped', stop_reason: 'sponsor_cap' } : s)),
     };
+    if (scene === 'balance') return { ...state, account: { ...state.account, key_address: addressOf('user'), sponsored: false, resets_at: 0, balance_micros: 19929400 } };
     if (scene === 'resets') {
       const tomorrow = new Date();
       tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);

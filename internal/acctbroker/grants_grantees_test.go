@@ -338,6 +338,10 @@ func TestGMatrixTwoGrantsAtOnceLeaveOne(t *testing.T) {
 	if err != nil || len(grants) != 1 {
 		t.Fatalf("two grants at once left %d rows: %v", len(grants), err)
 	}
+	if grants[0].KeyID == "" {
+		t.Fatal("the grant does not say whose key paid when it was given")
+	}
+	grants[0].KeyID = "" // no answer names it
 	// The one that came in first is stored first, or is told that it is superseded.
 	for i, code := range results {
 		live := code == http.StatusOK && reflect.DeepEqual(stored[i], grants[0])

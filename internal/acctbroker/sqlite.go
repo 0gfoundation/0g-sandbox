@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +41,9 @@ type SQLiteStore struct {
 	db        *sql.DB
 	queries   atomic.Int64
 	cleanHook func() error
+
+	startsMu sync.Mutex
+	starts   map[string]string // by order, the key that pays again when the start under way is refused
 }
 
 const outboxSentKeepSecs = 3 * 86400
@@ -152,6 +157,7 @@ const cleanTripleVerdictsQuery = `DELETE FROM triple_verdicts WHERE rowid IN (
 		AND o.state IN (?2, ?3))
 	AND NOT EXISTS (SELECT 1 FROM waiting_sums w
 		WHERE w.account_id = t.account_id AND w.principal_id = t.principal_id AND w.key_id = t.key_id)
+	AND t.key_id NOT IN (SELECT value FROM json_each(?5))
 	LIMIT ?4)`
 
 const cleanKeyStatesQuery = `DELETE FROM key_states WHERE rowid IN (
@@ -159,6 +165,7 @@ const cleanKeyStatesQuery = `DELETE FROM key_states WHERE rowid IN (
 	WHERE ks.written_at < ?1
 	AND NOT EXISTS (SELECT 1 FROM orders o INDEXED BY orders_of_key
 		WHERE o.key_id = ks.key_id AND o.state IN (?2, ?3))
+	AND ks.key_id NOT IN (SELECT value FROM json_each(?5))
 	LIMIT ?4)`
 
 func (s *SQLiteStore) cleanForgottenPayers(ctx context.Context, deadline time.Time, now int64, total *int64) {
@@ -190,11 +197,29 @@ func (s *SQLiteStore) cleanPayerRowsBatch(ctx context.Context, query string, now
 	if err := s.cleanStatement(); err != nil {
 		return 0, err
 	}
-	res, err := s.exec(ctx, query, now-int64(payerForgetSecs), string(OrderPlacing), string(OrderOpen), cleanBatchRows)
+	// The transaction has the only connection, so no start is written down between the list and the delete.
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	defer tx.Rollback()
+	s.queries.Add(1)
+	res, err := tx.ExecContext(ctx, query, now-int64(payerForgetSecs), string(OrderPlacing), string(OrderOpen), cleanBatchRows, s.payersBeforeStarts())
+	if err != nil {
+		return 0, err
+	}
+	done, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return done, tx.Commit()
+}
+
+func (s *SQLiteStore) payersBeforeStarts() string {
+	s.startsMu.Lock()
+	defer s.startsMu.Unlock()
+	list, _ := json.Marshal(slices.AppendSeq([]string{}, maps.Values(s.starts)))
+	return string(list)
 }
 
 func (s *SQLiteStore) cleanStatement() error {
@@ -728,6 +753,8 @@ var migrations = []string{
 	`ALTER TABLE account_outbox ADD COLUMN item_held INTEGER NOT NULL DEFAULT 0`,
 	`CREATE INDEX IF NOT EXISTS account_outbox_held_due ON account_outbox(account_id, window_start, seq) WHERE sent_at=0 AND never_resend=0 AND item_held=1`,
 	`CREATE INDEX IF NOT EXISTS usage_windows_closed_items ON usage_windows(provider_app_id, window_start) WHERE item_closed=1 AND length(account_items)>2`,
+	`ALTER TABLE grants ADD COLUMN key_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE feed_state ADD COLUMN wallets_answered INTEGER NOT NULL DEFAULT 0`,
 }
 
 var entryListingColumns = []string{
@@ -1153,6 +1180,9 @@ func (s *SQLiteStore) Migrate() error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addKeyAddressColumn(); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS orders_of_wallet ON orders(key_address, state) WHERE key_address != ''`); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	if err := s.addRefusedItemsColumn(); err != nil {
@@ -1778,7 +1808,7 @@ func (s *SQLiteStore) PlaceOrder(ctx context.Context, o *Order, heldUntil, now i
 	}
 	defer tx.Rollback()
 	if o.OrderedBy != "" {
-		if err := s.grantAllowsTx(ctx, tx, o.ForKey, o.OrderedBy, "create", now); err != nil {
+		if err := s.grantAllowsTx(ctx, tx, o.ForKey, o.OrderedBy, "create", o.KeyID, now); err != nil {
 			return err
 		}
 	}
@@ -1894,11 +1924,11 @@ func (s *SQLiteStore) StopPresses(ctx context.Context, sandboxID string) (map[st
 }
 
 // StartOrder writes a start down and returns the order as it found it, nil when
-// it is not open. address is the payer's wallet. byItsApp: the app that placed the order starts it, through the
-// grant of the key it ordered for. stopPresses is what StopPresses said when the
+// it is not open. address is the payer's wallet. What an app placed is started through a grant of the wallet it
+// ordered for: grantHeldFor is the key that this grant was found to be for. stopPresses is what StopPresses said when the
 // start came in: ErrStoppedSince when a stop has come in after it. The start counts from now; payer may be from a
-// call that began before.
-func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address string, byItsApp bool, stopPresses, now int64) (before *Order, err error) {
+// call that began before. Until EndStart nothing is forgotten about who paid before.
+func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer TripleVerdict, keyState KeyState, address, grantHeldFor string, stopPresses, now int64) (before *Order, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -1912,8 +1942,8 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer Trip
 	if err != nil {
 		return nil, err
 	}
-	if byItsApp {
-		if err := s.grantAllowsTx(ctx, tx, before.ForKey, before.OrderedBy, "start", now); err != nil {
+	if before.OrderedBy != "" {
+		if err := s.grantAllowsTx(ctx, tx, before.ForKey, before.OrderedBy, "start", grantHeldFor, now); err != nil {
 			return nil, err
 		}
 	}
@@ -1938,7 +1968,20 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer Trip
 	if err := s.putVerdict(ctx, tx, payer); err != nil {
 		return nil, err
 	}
+	s.startsMu.Lock()
+	if s.starts == nil {
+		s.starts = map[string]string{}
+	}
+	s.starts[orderID] = before.KeyID
+	s.startsMu.Unlock()
 	return before, tx.Commit()
+}
+
+// EndStart is called when the provider has answered a start, and a refused one is taken back.
+func (s *SQLiteStore) EndStart(orderID string) {
+	s.startsMu.Lock()
+	defer s.startsMu.Unlock()
+	delete(s.starts, orderID)
 }
 
 // UndoStart puts the order back as a refused start found it. The stop that the
@@ -1946,16 +1989,42 @@ func (s *SQLiteStore) StartOrder(ctx context.Context, orderID string, payer Trip
 // under way stays when there was none before. With a stop in force this start
 // stays the last one: no report was answered "stop" while it was under way, so
 // what ran meanwhile is not free.
+//
+// What was heard meanwhile about the payer of before was not written for it when nothing else was its. So the next pass
+// reads it again, and a wallet is taken for what the last answer about it says: whether its user is the one of before,
+// and when that was. The mark of a registered key keeps its age, because one that cannot be read goes on for a day and
+// no longer. A key whose wallet is not known gets none: nobody can look it up.
 func (s *SQLiteStore) UndoStart(ctx context.Context, before *Order, now int64) error {
-	_, err := s.exec(ctx, `UPDATE orders SET principal_id=?2, key_id=?3, key_address=?9, updated_at=?5,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	s.queries.Add(1)
+	if _, err := tx.ExecContext(ctx, `UPDATE orders SET principal_id=?2, key_id=?3, key_address=?9, updated_at=?5,
 		started_at=CASE WHEN ?6>0 OR stop_asked_at>0 THEN started_at ELSE ?4 END,
 		stop_asked_at=CASE WHEN ?6>0 THEN ?6 ELSE stop_asked_at END,
 		stop_confirmed_at=CASE WHEN ?7>0 THEN ?7 ELSE stop_confirmed_at END,
 		stop_reason=CASE WHEN stop_reason='' THEN ?8 ELSE stop_reason END
 		WHERE id=?1`,
 		before.ID, before.PrincipalID, before.KeyID, before.StartedAt, now, before.StopAskedAt, before.StopConfirmedAt, before.StopReason,
-		before.KeyAddress)
-	return err
+		before.KeyAddress); err != nil {
+		return err
+	}
+	s.queries.Add(1)
+	switch {
+	case IsWalletKeyID(before.KeyID):
+		_, err = tx.ExecContext(ctx, `UPDATE key_states SET marked_at=?3,
+			usable=EXISTS(SELECT 1 FROM last_keys WHERE address=?2 AND key_id=?1),
+			written_at=max(written_at, COALESCE((SELECT asked_at FROM last_keys WHERE address=?2 AND key_id=?1), 0))
+			WHERE key_id=?1`, before.KeyID, walletRow(walletOf(before.KeyID)), now)
+	case before.KeyAddress != "":
+		_, err = tx.ExecContext(ctx, `UPDATE key_states SET marked_at=? WHERE key_id=? AND marked_at=0`, now, before.KeyID)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AskStop writes a stop down unless one is in force, and says which of the
@@ -2061,20 +2130,40 @@ func (s *SQLiteStore) ListOrdersByAccount(ctx context.Context, accountID string,
 	return out, rows.Err()
 }
 
+// OpenOrdersOfWallet are the open orders that a wallet made without being a registered key.
+func (s *SQLiteStore) OpenOrdersOfWallet(ctx context.Context, address string) ([]Order, error) {
+	rows, err := s.query(ctx, `SELECT `+orderCols+` FROM orders WHERE key_address=? AND key_address != '' AND state=?
+		AND substr(key_id,1,?)=? ORDER BY created_at`,
+		strings.ToLower(address), string(OrderOpen), len(walletKeyPrefix), walletKeyPrefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Order
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *o)
+	}
+	return out, rows.Err()
+}
+
 func (s *SQLiteStore) PutGrant(ctx context.Context, g Grant) error {
 	actions, err := json.Marshal(g.Actions)
 	if err != nil {
 		return err
 	}
-	_, err = s.exec(ctx, `INSERT INTO grants (owner,grantee,app_id,actions,valid_until,created_at) VALUES (?,?,?,?,?,?)
+	_, err = s.exec(ctx, `INSERT INTO grants (owner,grantee,app_id,actions,valid_until,created_at,key_id) VALUES (?,?,?,?,?,?,?)
 		ON CONFLICT(owner,grantee) DO UPDATE SET app_id=excluded.app_id,actions=excluded.actions,
-		valid_until=excluded.valid_until,created_at=excluded.created_at`,
-		strings.ToLower(g.Owner), strings.ToLower(g.Grantee), g.AppID, actions, g.ValidUntil, g.CreatedAt)
+		valid_until=excluded.valid_until,created_at=excluded.created_at,key_id=excluded.key_id`,
+		strings.ToLower(g.Owner), strings.ToLower(g.Grantee), g.AppID, actions, g.ValidUntil, g.CreatedAt, g.KeyID)
 	return err
 }
 
 func (s *SQLiteStore) grants(ctx context.Context, where string, args ...any) ([]Grant, error) {
-	rows, err := s.query(ctx, `SELECT owner,grantee,app_id,actions,valid_until,created_at FROM grants WHERE `+where, args...)
+	rows, err := s.query(ctx, `SELECT owner,grantee,app_id,actions,valid_until,created_at,key_id FROM grants WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2083,7 +2172,7 @@ func (s *SQLiteStore) grants(ctx context.Context, where string, args ...any) ([]
 	for rows.Next() {
 		var g Grant
 		var actions []byte
-		if err := rows.Scan(&g.Owner, &g.Grantee, &g.AppID, &actions, &g.ValidUntil, &g.CreatedAt); err != nil {
+		if err := rows.Scan(&g.Owner, &g.Grantee, &g.AppID, &actions, &g.ValidUntil, &g.CreatedAt, &g.KeyID); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actions, &g.Actions); err != nil {
@@ -2109,12 +2198,13 @@ func (s *SQLiteStore) GrantsOfOwner(ctx context.Context, owner string) ([]Grant,
 
 // grantAllowsTx looks at the grant once more in the transaction that writes what
 // it is needed for: a request can take minutes, and once a revocation is answered
-// nothing is ordered through the grant any more. No grant for it is ErrNoGrant.
-func (s *SQLiteStore) grantAllowsTx(ctx context.Context, tx *sql.Tx, owner, grantee, action string, now int64) error {
+// nothing is ordered through the grant any more. No grant for it, or one that was
+// given while another key paid, is ErrNoGrant.
+func (s *SQLiteStore) grantAllowsTx(ctx context.Context, tx *sql.Tx, owner, grantee, action, keyID string, now int64) error {
 	s.queries.Add(1)
 	var raw []byte
 	grant := Grant{Owner: strings.ToLower(owner), Grantee: strings.ToLower(grantee)}
-	err := tx.QueryRowContext(ctx, `SELECT actions,valid_until FROM grants WHERE owner=? AND grantee=?`, grant.Owner, grant.Grantee).Scan(&raw, &grant.ValidUntil)
+	err := tx.QueryRowContext(ctx, `SELECT actions,valid_until,key_id FROM grants WHERE owner=? AND grantee=?`, grant.Owner, grant.Grantee).Scan(&raw, &grant.ValidUntil, &grant.KeyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNoGrant
 	}
@@ -2124,7 +2214,7 @@ func (s *SQLiteStore) grantAllowsTx(ctx context.Context, tx *sql.Tx, owner, gran
 	if err := json.Unmarshal(raw, &grant.Actions); err != nil {
 		return err
 	}
-	if grant.Ended(now) || !slices.Contains(grant.Actions, action) {
+	if grant.Ended(now) || !slices.Contains(grant.Actions, action) || !grant.HoldsFor(keyID) {
 		return ErrNoGrant
 	}
 	return nil
@@ -3009,7 +3099,7 @@ func (s *SQLiteStore) PendingDeleteForAccount(ctx context.Context, accountID, sa
 }
 
 const openOrderPayersQuery = `SELECT o.account_id, o.principal_id, o.key_id, o.key_address,
-		COALESCE(tv.refreshed_at, 0), COALESCE(ks.refreshed_at, 0), COALESCE(ks.marked_at, 0)
+		COALESCE(tv.refreshed_at, 0), COALESCE(ks.refreshed_at, 0), COALESCE(ks.marked_at, 0), COALESCE(ks.written_at, 0)
 		FROM orders o
 		LEFT JOIN triple_verdicts tv
 		ON tv.account_id=o.account_id AND tv.principal_id=o.principal_id AND tv.key_id=o.key_id
@@ -3026,7 +3116,7 @@ func (s *SQLiteStore) OpenOrderPayers(ctx context.Context) ([]payer, error) {
 	var out []payer
 	for rows.Next() {
 		var p payer
-		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt, &p.keyAt, &p.markedAt); err != nil {
+		if err := rows.Scan(&p.account, &p.principal, &p.key, &p.address, &p.refreshedAt, &p.keyAt, &p.markedAt, &p.keyReadAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -3167,6 +3257,18 @@ func (s *SQLiteStore) takeKeyTx(ctx context.Context, tx *sql.Tx, k KeyState, now
 	}
 	if stored.unusableAt(now) {
 		return ErrKeyUnusable
+	}
+	if IsWalletKeyID(k.KeyID) {
+		// Another may have been heard to sign in with the wallet since, when nothing was ordered yet that is marked by it.
+		s.queries.Add(1)
+		var still bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM last_keys WHERE address=? AND key_id=?)`,
+			walletRow(walletOf(k.KeyID)), k.KeyID).Scan(&still); err != nil {
+			return err
+		}
+		if !still {
+			return ErrKeyUnusable
+		}
 	}
 	s.queries.Add(1)
 	_, err := tx.ExecContext(ctx, `UPDATE key_states SET marked_at=max(marked_at, ?) WHERE key_id=? AND
@@ -3510,7 +3612,7 @@ UNION ALL SELECT 3, tv.account_id, tv.principal_id, tv.key_id, tv.serve, tv.reas
 		(SELECT account_id, principal_id, key_id FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3)))
 UNION ALL SELECT 4, app_id, first_listed_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
 	FROM listings WHERE app_id=?1
-UNION ALL SELECT 5, key_id, usable, expires_at, marked_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
+UNION ALL SELECT 5, key_id, usable, expires_at, marked_at, written_at, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
 	FROM key_states WHERE key_id IN (SELECT key_id FROM orders WHERE provider_app_id=?1 AND id IN (SELECT value FROM json_each(?3)))
 UNION ALL SELECT 6, sandbox_id, 1, NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, 0
 	FROM usage_windows WHERE provider_app_id=?1 AND sandbox_id IN (SELECT value FROM json_each(?4)) AND item_closed=1
@@ -3579,7 +3681,7 @@ UNION ALL SELECT 7, order_id, counts_from, ended_at, NULL,NULL,NULL,NULL,NULL,NU
 			first := anyToInt(pad[1])
 			snap.firstListedAt = &first
 		case 5:
-			snap.keys[anyToString(pad[0])] = storedKey{usable: anyToInt(pad[1]) != 0, expiresAt: anyToInt(pad[2]), markedAt: anyToInt(pad[3])}
+			snap.keys[anyToString(pad[0])] = storedKey{usable: anyToInt(pad[1]) != 0, expiresAt: anyToInt(pad[2]), markedAt: anyToInt(pad[3]), readAt: anyToInt(pad[4])}
 		case 6:
 			snap.closedAccepted[anyToString(pad[0])] = true
 		case 7:

@@ -2,10 +2,10 @@ import {
   requestMessage, money, sumMoney, rateLine, stoppedDiskMonthMicros, clockTime, fullLocal, shortAddr,
   sandboxState, sandboxSealed, providerState, decisionWord, offersOf, filterOffers, regionsOf, pausedListings, sizeLine,
   imagesOf, errorSentence, notServed, dialogCheck, dialogBody, clockSkew, brokerNow,
-  stoppedReasonWord, stopHint, orderedByLine,
+  stoppedReasonWord, stopHint, orderedByLine, ownAccountLine,
   walletByRdns, agoWords as wordsAgo, adminAction, codeLine, otherAppsWords, stoppedLine,
   safeUrl as safeHref, cheapestThatTakes, sealedIsLocked,
-  leftToSpend, paysKey, accountNote, PAID_BY_LINE,
+  moneyBlocks, paysKey, accountNote, PAID_BY_LINE,
 } from './lib.js';
 
 const encoder = new TextEncoder();
@@ -394,7 +394,7 @@ function viewGate(view, note) {
       parts.push(el('div', { class: 'msg' }, el('span', { text: 'Not signed. Nothing was changed.' })));
     }
     parts.push(el('div', { class: 'msg' },
-      el('span', {}, el('bdi', { text: 'Connect a wallet whose address is a key of your 0G Account. Each action asks your wallet for a signature. A signature costs nothing and moves no money.' })),
+      el('span', {}, el('bdi', { text: 'Connect the wallet you sign in to your 0G Account with, or one that is a key of it. Each action asks your wallet for a signature. A signature costs nothing and moves no money.' })),
       (() => {
         const gateBtn = connectButton('btn primary');
         gateBtn.addEventListener('click', async () => {
@@ -600,7 +600,7 @@ function sandboxesView() {
       st.notice ? el('span', { class: 'notice' }, el('bdi', { text: st.notice })) : null,
       el('button', { class: 'btn primary small', type: 'button', text: 'New sandbox', onclick: () => openCreateDialog(null) })));
   const stats = el('div', { class: 'stats' },
-    statBlock('Left to spend', leftToSpend(account.left_micros, account.sponsored)),
+    ...moneyBlocks(account).map(([label, value]) => statBlock(label, value)),
     statBlock('Running now', `${money(account.running_hourly_micros ?? 0)} per hour`),
     statBlock('Today', sumMoney(account.spent?.today_micros ?? 0)),
     statBlock('This month', sumMoney(account.spent?.month_micros ?? 0)));
@@ -716,7 +716,8 @@ function sandboxRow(sb, providerRegion) {
       }, isOpen ? '▾' : '▸'),
       el('div', { class: 'cell' },
         el('bdi', { text: sb.name || sb.id }),
-        sb.ordered_by ? el('div', { class: 'line2' }, el('bdi', { text: orderedByLine(sb.ordered_by) })) : null)),
+        sb.ordered_by ? el('div', { class: 'line2' }, el('bdi', { text: orderedByLine(sb.ordered_by) })) : null,
+        sb.account_id ? el('div', { class: 'line2', text: ownAccountLine(sb.account_id) }) : null)),
     stateCell,
     el('span', { class: 'cell', role: 'cell', text: sizeLine({ cpu: sb.cpu, mem: sb.memory ?? sb.mem, disk: sb.disk }) }),
     el('span', { class: 'cell', role: 'cell' },

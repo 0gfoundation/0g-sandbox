@@ -109,6 +109,7 @@ func onePerTriple(payers []payer) []payer {
 
 func (b *Broker) RefreshOpenOrderTriples(ctx context.Context) error {
 	now := b.Now()
+	b.tidyLastKeys()
 	payers, err := b.Store.OpenOrderPayers(ctx)
 	if err != nil {
 		return err
@@ -298,11 +299,12 @@ func (b *Broker) alertLookupsUnreachable(ctx context.Context, payers []payer, re
 	oldestAt := int64(0)
 	oldestKey := ""
 	for _, p := range payers {
-		if p.markedAt == 0 || p.key == "" || read[p.key] || now.Unix()-p.markedAt <= int64(lookupFailsAlertAfter/time.Second) {
+		since := storedKey{markedAt: p.markedAt, readAt: p.keyReadAt}.uncertainSince(p.key)
+		if since == 0 || p.key == "" || read[p.key] || now.Unix()-since <= int64(lookupFailsAlertAfter/time.Second) {
 			continue
 		}
-		if oldestAt == 0 || p.markedAt < oldestAt {
-			oldestAt, oldestKey = p.markedAt, p.key
+		if oldestAt == 0 || since < oldestAt {
+			oldestAt, oldestKey = since, p.key
 		}
 	}
 	if oldestAt == 0 || !b.lookupsMayTell(now) {
