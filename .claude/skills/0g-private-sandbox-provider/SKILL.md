@@ -325,7 +325,9 @@ the limit held only where somebody had set it in the database. Without
 On a full machine a create and a start answer 503 `this provider has no room …`
 (nothing is billed). **A start counts too**: whoever sleeps cannot wake until
 somebody else stops, so leave room for the sandboxes you already host. CPU and
-memory count while a sandbox runs, disk until it is archived or deleted.
+memory count while a sandbox runs, disk until it is archived or deleted. A
+customer who stops one sandbox and creates or starts another right after it gets
+the place of the first: the provider waits for that stop, 12 seconds at the most.
 
 ---
 

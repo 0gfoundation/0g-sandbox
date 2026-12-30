@@ -285,6 +285,13 @@ it has no room — Daytona's 400 whose message says `No available runners`
 the broker moves the create on to another provider instead of handing the
 400 to the customer.
 
+A sandbox that is stopping counts for CPU and memory until it has stopped. So
+when Daytona refuses a create or a start for one of the two, the provider sends
+the same request once more a quarter of a second later, and while another sandbox
+of the same owner is stopping or being deleted it waits for that, 12 seconds at
+the most, and sends it again then. A stop frees no disk: a refusal for the disk
+is answered at once.
+
 ## Redis keys added
 
 | Key | Purpose |
