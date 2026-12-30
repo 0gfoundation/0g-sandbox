@@ -11,6 +11,10 @@ tagged. For 0.3.0 and earlier, see the tags.
   are asked for at the same time instead of one after the other. What is refused,
   and which reason is named first, is as before. An issuer read that fails is
   tried again up to three times within five seconds.
+- **A create or a start takes the place of a sandbox that is stopping** (provider,
+  both payment ways). On a full machine it was refused while the same owner's other
+  sandbox was still stopping, as in a reset of an AgentDNA agent. The provider now
+  waits for that place, 12 seconds at the most.
 
 ## 0.4.0 (unreleased)
 
