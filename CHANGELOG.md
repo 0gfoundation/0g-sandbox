@@ -15,6 +15,8 @@ tagged. For 0.3.0 and earlier, see the tags.
   both payment ways). On a full machine it was refused while the same owner's other
   sandbox was still stopping, as in a reset of an AgentDNA agent. The provider now
   waits for that place, 12 seconds at the most.
+- **A start is carried through to its end** (provider). Once it is with the runtime,
+  the provider waits for the result and keeps the books, for two minutes at the most.
 
 ## 0.4.0 (unreleased)
 
