@@ -213,8 +213,9 @@ func TestAPieceThatFailsIsNoShorterAnswer(t *testing.T) {
 	if err == nil || total != 0 || len(got) != 0 {
 		t.Fatalf("%d of %d events and %v from an endpoint that did not answer for all blocks", len(got), total, err)
 	}
-	e.brokenAt = 0
-	if _, total, _, err = clientOfEndpoint(t, e).GetVoucherEvents(context.Background(), e.timeOf(1_500_000), 0, 50); err != nil || total != 1 {
+	// An endpoint of its own: requests of the first call may still be on their way to the broken one.
+	whole := &endpoint{born: e.born, latest: e.latest, began: e.began, blockMs: e.blockMs, span: e.span, logs: e.logs}
+	if _, total, _, err = clientOfEndpoint(t, whole).GetVoucherEvents(context.Background(), whole.timeOf(1_500_000), 0, 50); err != nil || total != 1 {
 		t.Fatalf("%d events, %v", total, err)
 	}
 }
