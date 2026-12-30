@@ -34,6 +34,7 @@ type smallMachine struct {
 	refused  int
 	looks    int
 	then     func()
+	slowly   func(r *http.Request)
 }
 
 func newSmallMachine(t *testing.T, places int, boxes ...daytona.Sandbox) *smallMachine {
@@ -59,6 +60,9 @@ func (m *smallMachine) used(but string) int {
 }
 
 func (m *smallMachine) serve(w http.ResponseWriter, r *http.Request) {
+	if m.slowly != nil {
+		m.slowly(r)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
@@ -130,14 +134,20 @@ func waitsBriefly(t *testing.T, leaves, counted time.Duration) {
 	t.Cleanup(func() { leavesWithin, countedAfter, lookEvery = l, c, e })
 }
 
-func depositWay(t *testing.T, m *smallMachine, wallet string) (func(ctx context.Context, path string) *httptest.ResponseRecorder, *redis.Client) {
+func depositProvider(t *testing.T, m *smallMachine, wallet string) (*gin.Engine, *mockBilling, *redis.Client) {
 	t.Helper()
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-	r := gin.New()
+	r, bills := gin.New(), &mockBilling{}
 	api := r.Group("/api", func(c *gin.Context) { c.Set("wallet_address", wallet); c.Next() })
-	NewHandler(daytona.NewClient(m.URL, "test-key"), &mockBilling{}, &mockBalChecker{bal: big.NewInt(1_000_000)}, nil, nil,
+	NewHandler(daytona.NewClient(m.URL, "test-key"), bills, &mockBalChecker{bal: big.NewInt(1_000_000)}, nil, nil,
 		big.NewInt(100), big.NewInt(1), new(big.Int), new(big.Int), "0xPROV",
 		nil, "", rdb, zap.NewNop(), "", nil, nil, 60).Register(api)
+	return r, bills, rdb
+}
+
+func depositWay(t *testing.T, m *smallMachine, wallet string) (func(ctx context.Context, path string) *httptest.ResponseRecorder, *redis.Client) {
+	t.Helper()
+	r, _, rdb := depositProvider(t, m, wallet)
 	return func(ctx context.Context, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"snapshot":"snap-x","name":"n"}`)).WithContext(ctx)
@@ -303,19 +313,78 @@ func TestAWaitForAPlaceEnds(t *testing.T) {
 			t.Fatalf("answered %d %s", w.Code, w.Body.String())
 		}
 	})
-	t.Run("whoever asked for the start has gone", func(t *testing.T) {
-		waitsBriefly(t, time.Minute, time.Second)
-		m := newSmallMachine(t, 1, box("sb-one", "0xW", "stopping"), box("sb-two", "0xW", "stopped"))
-		start, _ := depositWay(t, m, "0xW")
-		ctx, leave := context.WithTimeout(context.Background(), 60*time.Millisecond)
-		defer leave()
-		began := time.Now()
-		start(ctx, "/api/sandbox/sb-two/start")
-		if time.Since(began) > 5*time.Second {
-			t.Fatalf("it went on for %s", time.Since(began))
-		}
-		if _, _, running := m.counts(); running != 1 {
-			t.Fatalf("%d running", running)
+	t.Run("whoever asked has gone", func(t *testing.T) {
+		waitsBriefly(t, 3*time.Second, time.Second)
+		for _, path := range []string{"/api/sandbox/sb-two/start", "/api/sandbox"} {
+			m := newSmallMachine(t, 1, box("sb-one", "0xW", "stopping"), box("sb-two", "0xW", "stopped"))
+			ask, _ := depositWay(t, m, "0xW")
+			ctx, leave := context.WithTimeout(context.Background(), 60*time.Millisecond)
+			began := time.Now()
+			ask(ctx, path)
+			leave()
+			if time.Since(began) > time.Second {
+				t.Fatalf("%s: it went on for %s", path, time.Since(began))
+			}
+			before, _, _ := m.counts()
+			m.becomes("sb-one", "stopped", 0)
+			time.Sleep(50 * time.Millisecond)
+			if after, _, running := m.counts(); len(after) != len(before) || running != 0 {
+				t.Fatalf("%s: asked %d times, then %d, %d running", path, len(before), len(after), running)
+			}
 		}
 	})
+	t.Run("the runtime does not say how its sandboxes are", func(t *testing.T) {
+		waitsBriefly(t, 100*time.Millisecond, time.Second)
+		m := newSmallMachine(t, 1, box("sb-old", "0xW", "stopping"))
+		m.slowly = func(r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/sandbox" {
+				time.Sleep(700 * time.Millisecond)
+			}
+		}
+		create, _ := depositWay(t, m, "0xW")
+		began := time.Now()
+		w := create(context.Background(), "/api/sandbox")
+		if w.Code != 503 || time.Since(began) > 500*time.Millisecond {
+			t.Fatalf("answered %d %s after %s", w.Code, w.Body.String(), time.Since(began))
+		}
+		if asked, _, _ := m.counts(); len(asked) != 1 {
+			t.Fatalf("asked %d times", len(asked))
+		}
+	})
+}
+
+func TestAStartIsCarriedThroughToItsEnd(t *testing.T) {
+	m := newSmallMachine(t, 1, box("sb-one", "0xW", "stopped"))
+	arrived := make(chan struct{})
+	m.slowly = func(r *http.Request) {
+		if r.Method == http.MethodPost {
+			close(arrived)
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	r, bills, _ := depositProvider(t, m, "0xW")
+	provider := httptest.NewServer(r)
+	defer provider.Close()
+	ctx, leave := context.WithCancel(context.Background())
+	go func() {
+		<-arrived
+		leave()
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.URL+"/api/sandbox/sb-one/start", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatalf("answered %d", resp.StatusCode)
+	}
+	var started []string
+	for until := time.Now().Add(3 * time.Second); time.Now().Before(until) && len(started) == 0; time.Sleep(10 * time.Millisecond) {
+		bills.mu.Lock()
+		started = append(started, bills.starts...)
+		bills.mu.Unlock()
+	}
+	if _, _, running := m.counts(); running != 1 || len(started) != 1 || started[0] != "sb-one" {
+		t.Fatalf("%d running, on the books: %v", running, started)
+	}
 }

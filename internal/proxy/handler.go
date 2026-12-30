@@ -622,7 +622,7 @@ func (h *Handler) handleCreate(c *gin.Context) {
 	// the response arrives (creation can take 30-90 s on first image pull).
 	// Without this, a client disconnect cancels the Daytona request and the
 	// proxy returns 502 even though the sandbox may have been created.
-	detachedReq := c.Request.Clone(context.WithoutCancel(c.Request.Context()))
+	detachedReq := c.Request.Clone(withoutItsCaller(c.Request.Context()))
 
 	// Use a plain httptest.Recorder to buffer the upstream response so we
 	// can extract the sandbox ID without wrapping gin.ResponseWriter
@@ -806,7 +806,9 @@ func (h *Handler) handleStart(c *gin.Context) {
 		}
 	}
 
-	h.rp.ServeHTTP(safeWriter{c.Writer}, c.Request)
+	goesOn, done := context.WithTimeout(withoutItsCaller(c.Request.Context()), startAnswersWithin)
+	defer done()
+	h.forwardWhole(c, c.Request.Clone(goesOn))
 	if c.Writer.Status() >= 200 && c.Writer.Status() < 300 {
 		ctx := context.WithoutCancel(c.Request.Context())
 		go func() {

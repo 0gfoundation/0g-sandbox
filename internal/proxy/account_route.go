@@ -384,7 +384,7 @@ func (h *Handler) accountCreate(c *gin.Context) {
 
 	c.Request.Body = io.NopCloser(bytes.NewReader(modified))
 	c.Request.ContentLength = int64(len(modified))
-	detached := c.Request.Clone(context.WithoutCancel(c.Request.Context()))
+	detached := c.Request.Clone(withoutItsCaller(c.Request.Context()))
 	upstream := httptest.NewRecorder()
 	h.rp.ServeHTTP(upstream, detached)
 
@@ -607,8 +607,12 @@ func (h *Handler) accountToolbox(c *gin.Context) {
 }
 
 func (h *Handler) forwardAccount(c *gin.Context) gin.ResponseWriter {
+	return h.forwardWhole(c, c.Request)
+}
+
+func (h *Handler) forwardWhole(c *gin.Context, req *http.Request) gin.ResponseWriter {
 	upstream := httptest.NewRecorder()
-	h.rp.ServeHTTP(upstream, c.Request)
+	h.rp.ServeHTTP(upstream, req)
 	result := upstream.Result()
 	for k, vs := range result.Header {
 		if strings.EqualFold(k, "Content-Length") {
