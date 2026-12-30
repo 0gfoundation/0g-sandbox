@@ -301,7 +301,9 @@ Sizing rule of thumb: usable = host − stack overhead (~2C/6G); then CPU ×4
 (compressible), memory ×1.5 (OOM risk — add swap), disk ×2. Per-sandbox max
 should stay small relative to the total.
 
-**Fresh install:** set in `.env` (compose passes them through):
+Set it in `.env`; every deployment writes it into the runtime's database
+(`apply-org-quota` in the compose), so a changed value takes effect with the next
+deployment:
 
 ```bash
 DEFAULT_REGION_ENFORCE_QUOTAS=true
@@ -313,19 +315,17 @@ DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX=8
 DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX=50
 ```
 
-**Existing install:** env seeds are ignored (rows already exist) — update the DB
-directly, effective immediately, no restart:
+Before 0.4.0 these values did not reach the account that all sandboxes run under:
+the limit held only where somebody had set it in the database. Without
+`DEFAULT_REGION_ENFORCE_QUOTAS` in `.env` the database keeps what it has.
 
-```sql
-UPDATE region SET "enforceQuotas"=true WHERE id='us';
--- INSERT the region_quota row first if the table is empty:
-INSERT INTO region_quota ("organizationId","regionId",total_cpu_quota,total_memory_quota,
-  total_disk_quota,max_cpu_per_sandbox,max_memory_per_sandbox,max_disk_per_sandbox,"sandboxClass")
-VALUES ('<org-uuid>','us',<cpu>,<mem>,<disk>,4,8,50,'container');
-```
+**Check:** `get-app-logs --service apply-org-quota` ends with `UPDATE 1` and
+`INSERT 0 1`. Then open sandboxes up to the limit: the next one is refused.
 
-Over-limit creates fail with `Total CPU limit exceeded` (nothing is billed).
-Stopped-but-not-deleted sandboxes still occupy quota (they can be started back).
+On a full machine a create and a start answer 503 `this provider has no room …`
+(nothing is billed). **A start counts too**: whoever sleeps cannot wake until
+somebody else stops, so leave room for the sandboxes you already host. CPU and
+memory count while a sandbox runs, disk until it is archived or deleted.
 
 ---
 
@@ -428,7 +428,7 @@ only reclaimed at the next registry cleanup.
 | `/api/info` signer.status `mismatch` | On-chain service appId ≠ `BACKEND_APP_NAME`, or node removed | Check registration; see startup log "appId drift" |
 | On-chain `imageHashes` empty (`0x`) | Old tapp-server parses `docker compose images` wrong | Upgrade tapp-server, then `update-onchain` (bumps ackVersion) |
 | Snapshot stays `pending` | Daytona can't pull the image | registry:6000 reachable? tag must not be `:latest` |
-| Everyone can create unlimited sandboxes | Org quota not enforced | See Resource Quotas — `enforceQuotas` + region_quota row |
+| Everyone can create unlimited sandboxes | Org quota not enforced | See Resource Quotas: set it in `.env` and deploy again |
 | SSH shows IP instead of domain | `SSH_GATEWAY_HOST` set to IP | Set it to the domain (confirm the LB forwards :2222 first) |
 | Broker frontend shows provider "offline" | Broker's server-side health check blocked: Cloudflare orange-cloud WAF 403, or container DNS can't resolve a fresh domain | Grey-cloud the DNS record (or WAF-whitelist the broker IP); fresh domains: wait out propagation |
 | Port preview URL shows an OpenResty/nginx default page | Wildcard `*.domain` traffic not forwarded to the daytona proxy | Add the wildcard→4000 rule (see New Provider Domain Checklist) |

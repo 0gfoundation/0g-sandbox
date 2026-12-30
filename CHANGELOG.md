@@ -103,6 +103,14 @@ Released together with AgentDNA 0.7.0, which needs it:
   `account` part while the account route is on.
 - `GET /api/monitor` of `cmd/broker` needs an admin's signature, and is not there
   without `ADMIN_ADDRESSES` (#140).
+- **The machine-wide limit works from `.env`** (#190): `DEFAULT_REGION_ENFORCE_QUOTAS`
+  and `DEFAULT_ORG_QUOTA_*` are written into the runtime's database on every
+  deployment. Before, they did not reach the account that all sandboxes run under,
+  and there was no limit unless it had been set in the database. Not set in `.env`:
+  the database keeps what it has.
+- **A full machine answers 503** (#190) to a create and a start, on both payment
+  ways, and says that there is no room, instead of a 400 in the runtime's own
+  words. The account broker asks the next provider.
 
 ### What to do
 
@@ -119,5 +127,8 @@ the older one fails on the public networks.
 2. Update the provider, together with or before the runtime: API and runner of
    0g-daytona `v1.0.0`.
 3. The attestor of AgentDNA 0.7.0 comes after the provider.
+
+Whoever has the limit in `.env` already: it holds from this version on, also for a
+start. Choose it so that the sandboxes hosted now still find room.
 
 The account route stays off until `BROKER_APP_ID` is set.

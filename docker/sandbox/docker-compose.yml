@@ -185,29 +185,32 @@ services:
       # host's actual 14GiB), so MEM/DISK overrides are effectively ignored.
       # The scheduler also does not hard-cap concurrency (it overcommits: 90×
       # 1C/1G scheduled onto a 12-core runner in testing). To actually bound
-      # concurrent sandboxes, enforce org quotas (DEFAULT_REGION_ENFORCE_QUOTAS
-      # + DEFAULT_ORG_QUOTA_TOTAL_*), not these vars.
+      # concurrent sandboxes, set DEFAULT_REGION_ENFORCE_QUOTAS=true and
+      # DEFAULT_ORG_QUOTA_TOTAL_* in .env, not these vars.
       - DEFAULT_RUNNER_CPU=${DEFAULT_RUNNER_CPU:-4}
       - DEFAULT_RUNNER_MEMORY=${DEFAULT_RUNNER_MEMORY:-8}
       - DEFAULT_RUNNER_DISK=${DEFAULT_RUNNER_DISK:-50}
       - DEFAULT_RUNNER_NAME=default
       - DEFAULT_REGION_ID=us
       - DEFAULT_REGION_NAME=us
-      - DEFAULT_REGION_ENFORCE_QUOTAS=false
-      - DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA=10000
-      - DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA=10000
-      - DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA=100000
-      - DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX=100
-      - DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX=100
-      - DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX=1000
+      # The machine-wide limit. The API reads these when it creates its database;
+      # apply-org-quota below writes them on every deployment. Every sandbox belongs
+      # to the admin's organization, so the ADMIN_* values are the same.
+      - DEFAULT_REGION_ENFORCE_QUOTAS=${DEFAULT_REGION_ENFORCE_QUOTAS:-false}
+      - DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA:-10000}
+      - DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA:-10000}
+      - DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA:-100000}
+      - DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX:-100}
+      - DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX:-100}
+      - DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX:-1000}
       - DEFAULT_ORG_QUOTA_SNAPSHOT_QUOTA=1000
       - DEFAULT_ORG_QUOTA_MAX_SNAPSHOT_SIZE=1000
-      - ADMIN_MAX_CPU_PER_SANDBOX=100
-      - ADMIN_MAX_MEMORY_PER_SANDBOX=100
-      - ADMIN_MAX_DISK_PER_SANDBOX=1000
-      - ADMIN_TOTAL_CPU_QUOTA=10000
-      - ADMIN_TOTAL_MEMORY_QUOTA=10000
-      - ADMIN_TOTAL_DISK_QUOTA=100000
+      - ADMIN_MAX_CPU_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX:-100}
+      - ADMIN_MAX_MEMORY_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX:-100}
+      - ADMIN_MAX_DISK_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX:-1000}
+      - ADMIN_TOTAL_CPU_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA:-10000}
+      - ADMIN_TOTAL_MEMORY_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA:-10000}
+      - ADMIN_TOTAL_DISK_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA:-100000}
       - ADMIN_SNAPSHOT_QUOTA=1000
       - ADMIN_VOLUME_QUOTA=10000
       - DEFAULT_ORG_QUOTA_VOLUME_QUOTA=10000
@@ -388,6 +391,50 @@ services:
         UPDATE api_key
            SET permissions = '{write:registries,delete:registries,write:snapshots,delete:snapshots,write:sandboxes,delete:sandboxes,read:volumes,write:volumes,delete:volumes,write:regions,delete:regions,read:runners,write:runners,delete:runners,read:audit_logs}'
          WHERE name = 'daytona-admin' AND permissions = '{}';
+    networks:
+      - app-net
+    restart: on-failure:5
+
+  # Writes the machine-wide limit of .env into the database on every deployment: the API
+  # itself reads it only when it creates the database. Without DEFAULT_REGION_ENFORCE_QUOTAS
+  # in .env it changes nothing, so a limit set in the database by hand stays.
+  apply-org-quota:
+    image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${DAYTONA_DB_PASSWORD}
+    command:
+      - psql
+      - -h
+      - db
+      - -U
+      - ${DAYTONA_DB_USER}
+      - -d
+      - ${DAYTONA_DB_NAME}
+      - -v
+      - ON_ERROR_STOP=1
+      - -c
+      - |
+        SELECT 1 / count(*) AS admin_organization FROM organization WHERE "createdBy" = 'daytona-admin' AND personal;
+        SELECT 1 / count(*) AS region FROM region WHERE id = 'us';
+        UPDATE region SET "enforceQuotas" = ('${DEFAULT_REGION_ENFORCE_QUOTAS:-}' = 'true')
+         WHERE id = 'us' AND '${DEFAULT_REGION_ENFORCE_QUOTAS:-}' <> '';
+        INSERT INTO region_quota ("organizationId", "regionId", "sandboxClass", total_cpu_quota, total_memory_quota,
+               total_disk_quota, max_cpu_per_sandbox, max_memory_per_sandbox, max_disk_per_sandbox)
+        SELECT id, 'us', 'container',
+               ${DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA:-10000}, ${DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA:-10000},
+               ${DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA:-100000}, ${DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX:-100},
+               ${DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX:-100}, ${DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX:-1000}
+          FROM organization
+         WHERE "createdBy" = 'daytona-admin' AND personal AND '${DEFAULT_REGION_ENFORCE_QUOTAS:-}' = 'true'
+        ON CONFLICT ("organizationId", "regionId", "sandboxClass") DO UPDATE
+           SET total_cpu_quota = EXCLUDED.total_cpu_quota, total_memory_quota = EXCLUDED.total_memory_quota,
+               total_disk_quota = EXCLUDED.total_disk_quota, max_cpu_per_sandbox = EXCLUDED.max_cpu_per_sandbox,
+               max_memory_per_sandbox = EXCLUDED.max_memory_per_sandbox, max_disk_per_sandbox = EXCLUDED.max_disk_per_sandbox;
     networks:
       - app-net
     restart: on-failure:5

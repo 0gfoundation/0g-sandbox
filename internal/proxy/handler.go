@@ -209,6 +209,10 @@ func NewHandler(dtona *daytona.Client, bh BillingHooks, balCheck BalanceChecker,
 		resp.Header.Del("Access-Control-Allow-Methods")
 		resp.Header.Del("Access-Control-Allow-Headers")
 
+		if err := sayNoRoom(resp); err != nil {
+			return err
+		}
+
 		// Scrub the sealed-container private key from forwarded JSON bodies.
 		// InjectSeal puts SANDBOX_SEAL_KEY into the container's env map, and
 		// endpoints that forward Daytona's sandbox object verbatim (GET

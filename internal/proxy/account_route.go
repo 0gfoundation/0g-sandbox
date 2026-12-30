@@ -432,10 +432,6 @@ func (h *Handler) accountCreate(c *gin.Context) {
 		}
 	} else {
 		freeOrder()
-		if result.StatusCode == http.StatusBadRequest && saysNoAvailableRunners(respBytes) {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "this provider has no room for another sandbox right now"})
-			return
-		}
 	}
 
 	if _, requestedPorts, _ := parsePublicPorts(modified); requestedPorts && result.StatusCode >= 200 && result.StatusCode < 300 {
@@ -837,13 +833,4 @@ func providerAnswerTexts(body []byte) []string {
 		}
 	}
 	return out
-}
-
-func saysNoAvailableRunners(body []byte) bool {
-	for _, text := range providerAnswerTexts(body) {
-		if strings.HasPrefix(text, "No available runners") {
-			return true
-		}
-	}
-	return false
 }
