@@ -19,6 +19,21 @@ var (
 	lookEvery    = 250 * time.Millisecond
 )
 
+const startAnswersWithin = 2 * time.Minute
+
+type callerKey struct{}
+
+func withoutItsCaller(ctx context.Context) context.Context {
+	return context.WithValue(context.WithoutCancel(ctx), callerKey{}, ctx)
+}
+
+func callerOf(ctx context.Context) context.Context {
+	if caller, goesOnWithout := ctx.Value(callerKey{}).(context.Context); goesOnWithout {
+		return caller
+	}
+	return ctx
+}
+
 type roomTransport struct {
 	next    http.RoundTripper
 	runtime *daytona.Client
@@ -57,16 +72,17 @@ func (t *roomTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil || !stopHelps {
 		return resp, err
 	}
-	ctx := req.Context()
-	until := time.Now().Add(leavesWithin)
-	leaving := t.leaving(ctx, t.ownerOf(ctx, req, body))
-	if pause(ctx, lookEvery) {
+	caller := callerOf(req.Context())
+	waits, done := context.WithTimeout(caller, leavesWithin)
+	defer done()
+	leaving := t.leaving(waits, t.ownerOf(waits, req, body))
+	if pause(waits, lookEvery) {
 		if resp, stopHelps, err = send(); err != nil {
 			return nil, err
 		}
 	}
-	for stopHelps && len(leaving) > 0 && time.Now().Before(until) && pause(ctx, lookEvery) {
-		still := t.stillLeaving(ctx, leaving)
+	for stopHelps && len(leaving) > 0 && pause(waits, lookEvery) {
+		still := t.stillLeaving(waits, leaving)
 		if len(still) == len(leaving) {
 			continue
 		}
@@ -75,7 +91,7 @@ func (t *roomTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			if resp, stopHelps, err = send(); err != nil {
 				return nil, err
 			}
-			if !stopHelps || time.Now().After(counted) || !pause(ctx, lookEvery) {
+			if !stopHelps || time.Now().After(counted) || !pause(caller, lookEvery) {
 				break
 			}
 		}

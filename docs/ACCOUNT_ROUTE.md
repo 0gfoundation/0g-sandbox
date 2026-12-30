@@ -289,8 +289,8 @@ A sandbox that is stopping counts for CPU and memory until it has stopped. So
 when Daytona refuses a create or a start for one of the two, the provider sends
 the same request once more a quarter of a second later, and while another sandbox
 of the same owner is stopping or being deleted it waits for that, 12 seconds at
-the most, and sends it again then. A stop frees no disk: a refusal for the disk
-is answered at once.
+the most, and sends it again then. It stops waiting when the caller hangs up. A
+stop frees no disk: a refusal for the disk is answered at once.
 
 ## Redis keys added
 
