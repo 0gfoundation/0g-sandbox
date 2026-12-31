@@ -495,163 +495,74 @@ func (h *Handler) handleCreate(c *gin.Context) {
 		return
 	}
 
-	// Pre-check: reject if user has not acknowledged the TEE signer.
-	if h.ackCheck != nil {
-		acked, err := h.ackCheck.IsAcknowledged(c.Request.Context(), common.HexToAddress(wallet))
-		if err != nil {
-			h.log.Error("ack check", zap.String("wallet", wallet), zap.Error(err))
-			c.JSON(http.StatusBadGateway, gin.H{"error": "acknowledgement check failed"})
-			return
-		}
-		if !acked {
-			c.JSON(http.StatusPaymentRequired, gin.H{"error": "TEE signer not acknowledged"})
-			return
-		}
+	ctx, giveUp := context.WithCancel(c.Request.Context())
+	defer giveUp()
+
+	// Reject if the on-chain balance is below the minimum required: createFee
+	// + one voucher interval of compute for the requested spec.
+	//
+	// Reserve FIRST, judge against the post-increment total, roll back on
+	// failure. Check-then-reserve had a TOCTOU window: N concurrent creates
+	// all read the pre-reservation total, all passed, and N sandboxes started
+	// on a balance that covered one (#74). The INCRBY inside Reserve is the
+	// serialization point. The debt is read after it and before the balance: a
+	// voucher that is queued or settled meanwhile then counts once or twice,
+	// never not at all. TTL is a safety net: if the process crashes before
+	// OnCreate fires, the reservation auto-expires after 2 voucher intervals.
+	var money *claim
+	if h.balCheck != nil {
+		money = h.claimBalance(ctx, wallet, new(big.Int).Add(h.createFee, h.intervalCost(reqCPU, reqMemGB)))
+	}
+	ack := h.acknowledges(ctx, wallet)
+	var asked *soon[issuerRead]
+	var found *soon[sealedImage]
+	if sealed {
+		asked = begin(h.log, func() (issuerRead, error) { return h.readIssuer(ctx) })
+		found = begin(h.log, func() (sealedImage, error) { return h.sealedImageOf(ctx, body, snap, snapName) })
+	}
+	refuse := func(err error) {
+		giveUp()
+		money.release()
+		answer(c, err)
 	}
 
-	// Pre-check: reject if on-chain balance is below the minimum required.
-	// create requires createFee + one voucher interval of compute for the requested spec.
-	// available = chainBalance - reserved prevents concurrent requests from double-spending.
-	var createRequired *big.Int
-	createReserved := false
-	if h.balCheck != nil {
-		createRequired = new(big.Int).Add(h.createFee, h.intervalCost(reqCPU, reqMemGB))
-		held, pending := h.outstandingDebt(c.Request.Context(), wallet)
-		heldDebt := new(big.Int).Add(held, pending)
-		balance, err := h.balCheck.GetBalance(c.Request.Context(), common.HexToAddress(wallet), common.HexToAddress(h.providerAddress))
-		if err != nil {
-			h.log.Error("balance check", zap.String("wallet", wallet), zap.Error(err))
-			c.JSON(http.StatusBadGateway, gin.H{"error": "balance check failed"})
-			return
-		}
-		// Reserve FIRST, judge against the post-increment total, roll back on
-		// failure. Check-then-reserve had a TOCTOU window: N concurrent creates
-		// all read the pre-reservation total, all passed, and N sandboxes
-		// started on a balance that covered one (#74). The INCRBY inside
-		// Reserve is the serialization point — under any interleaving, request
-		// k sees k×required reserved and judges accordingly. TTL is a safety
-		// net: if the process crashes before OnCreate fires, the reservation
-		// auto-expires after 2 voucher intervals.
-		ttl := time.Duration(h.voucherIntervalSec*2) * time.Second
-		totalReserved, rerr := billing.Reserve(c.Request.Context(), h.rdb, wallet, h.providerAddress, createRequired, ttl)
-		if rerr != nil {
-			// Redis unavailable: fall back to the advisory (racy) check rather
-			// than blocking all creates — billing is degraded anyway and the
-			// debt ledger still catches overspend after the fact.
-			h.log.Warn("balance reservation failed; advisory check only", zap.String("wallet", wallet), zap.Error(rerr))
-			totalReserved = new(big.Int).Add(billing.GetReserved(c.Request.Context(), h.rdb, wallet, h.providerAddress), createRequired)
-		} else {
-			createReserved = true
-		}
-		// shortfall = balance − heldDebt − totalReserved (totalReserved already
-		// includes THIS request); negative → cannot afford.
-		shortfall := new(big.Int).Sub(new(big.Int).Sub(balance, heldDebt), totalReserved)
-		if shortfall.Sign() < 0 && h.broker != nil {
+	if err := h.refuseWithoutAck(wallet, ack); err != nil {
+		refuse(err)
+		return
+	}
+	if money != nil {
+		var topUp func() error
+		if h.broker != nil {
 			// Ask the broker to top up the user's balance (funding-only call:
 			// sandbox_id="" means no monitoring session is registered yet).
-			if berr := h.broker.registerSession(c.Request.Context(), "", wallet, int64(reqCPU), int64(reqMemGB)); berr != nil {
-				h.log.Warn("broker pre-create fund", zap.String("wallet", wallet), zap.Error(berr))
-			} else {
-				// Re-read balance after top-up (the reservation stays put).
-				balance, err = h.balCheck.GetBalance(c.Request.Context(), common.HexToAddress(wallet), common.HexToAddress(h.providerAddress))
+			topUp = func() error {
+				err := h.broker.registerSession(ctx, "", wallet, int64(reqCPU), int64(reqMemGB))
 				if err != nil {
-					if createReserved {
-						billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, createRequired)
-					}
-					h.log.Error("balance re-check", zap.String("wallet", wallet), zap.Error(err))
-					c.JSON(http.StatusBadGateway, gin.H{"error": "balance check failed"})
-					return
+					h.log.Warn("broker pre-create fund", zap.String("wallet", wallet), zap.Error(err))
 				}
-				shortfall = new(big.Int).Sub(new(big.Int).Sub(balance, heldDebt), totalReserved)
+				return err
 			}
 		}
-		if shortfall.Sign() < 0 {
-			if createReserved {
-				billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, createRequired)
-				createReserved = false
-			}
-			// Spendable BEFORE this request's own reservation, floored at 0.
-			display := new(big.Int).Add(shortfall, createRequired)
-			if display.Sign() < 0 {
-				display = new(big.Int)
-			}
-			c.JSON(http.StatusPaymentRequired, gin.H{
-				"error":              "insufficient balance",
-				"available":          display.String(),
-				"required":           createRequired.String(),
-				"outstanding_debt":   held.String(),    // parked debt — must be topped up
-				"pending_settlement": pending.String(), // queued usage — charged on next settle
-			})
+		if _, err := money.refuseWithoutMoney(ctx, topUp); err != nil {
+			refuse(err)
 			return
 		}
 	}
 
-	// An issuer refusal must release only this request's reservation. The
-	// caller may already be cancelled; cleanup has its own bounded context and
-	// Redis I/O timeout. Clearing the flag first makes this cleanup idempotent.
-	releaseRejectedSeal := func() {
-		if !createReserved {
-			return
-		}
-		createReserved = false
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Second)
-		defer cancel()
-		billing.Release(ctx, h.rdb.WithTimeout(2*time.Second), wallet, h.providerAddress, createRequired)
-	}
-
-	// Sealed containers: resolve image hash and inject the container
-	// certificate + keypair before forwarding to Daytona.
-	var imageHash, snapshotID string
+	var image sealedImage
+	var issuer SealIssuer
 	if sealed {
-		src, err := h.resolveImageRef(c.Request.Context(), body)
-		if err != nil {
-			releaseRejectedSeal()
-			if errors.Is(err, errSnapshotOverridesImage) {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-			c.JSON(http.StatusBadRequest, gin.H{"error": "sealed containers require an image or snapshot: " + err.Error()})
+		if image, err = found.wait(); err != nil {
+			refuse(err)
 			return
-		}
-		snapshotID = src.snapshotID
-		imageRef := src.image
-		// The billed spec came from GET /api/snapshots/<name>, which resolves
-		// ids before names. It must be the record the certificate covers.
-		if snapshotID != "" && snap != nil && snap.ID != snapshotID {
-			releaseRejectedSeal()
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("snapshot %q matches more than one snapshot record", snapName)})
-			return
-		}
-		imageHash, err = registry.GetDigest(c.Request.Context(), imageRef)
-		if err != nil {
-			releaseRejectedSeal()
-			c.JSON(http.StatusUnprocessableEntity, gin.H{
-				"error":  "sealed containers require the image to be present in the registry",
-				"detail": err.Error(),
-			})
-			return
-		}
-		if snapshotID != "" {
-			if status, err := checkSnapshotRunsImage(c.Request.Context(), src, imageHash); err != nil {
-				releaseRejectedSeal()
-				if status == http.StatusBadRequest {
-					c.JSON(status, gin.H{"error": err.Error()})
-				} else {
-					c.JSON(status, gin.H{
-						"error":  "sealed containers require the snapshot's images to be readable",
-						"detail": err.Error(),
-					})
-				}
-				return
-			}
 		}
 		// Pin the forwarded image to the attested digest. The attestation is
-		// signed over imageHash, but a mutable TAG forwarded to Daytona can be
-		// re-pointed between resolution and the runner's pull — the container
-		// would then run code the attestation never covered (attestation-
-		// identity forgery; the whole sealed trust chain gates on this digest).
-		// Rewriting to repo@sha256:<digest> makes the pulled image byte-
-		// identical to the attested one by content addressing.
+		// signed over the image's hash, but a mutable TAG forwarded to Daytona
+		// can be re-pointed between resolution and the runner's pull — the
+		// container would then run code the attestation never covered
+		// (attestation-identity forgery; the whole sealed trust chain gates on
+		// this digest). Rewriting to repo@sha256:<digest> makes the pulled image
+		// byte-identical to the attested one by content addressing.
 		//
 		// Snapshot creates are not rewritten: Daytona resolves the snapshot
 		// internally (rewriting to an image would drop the snapshot's resource
@@ -659,57 +570,46 @@ func (h *Handler) handleCreate(c *gin.Context) {
 		// re-tagging would require push access to the internal registry, which
 		// tenants cannot reach.
 		if hasDirectImage(body) {
-			pinned, perr := registry.PinRef(imageRef, imageHash)
-			if perr != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid image reference"})
-				return
-			}
-			body, err = rewriteImage(body, pinned)
+			pinned, err := registry.PinRef(image.ref, image.hash)
 			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+				refuse(refused(http.StatusBadRequest, "invalid image reference"))
 				return
 			}
+			if body, err = rewriteImage(body, pinned); err != nil {
+				refuse(refused(http.StatusBadRequest, "invalid request body"))
+				return
+			}
+		}
+		// Read anew right before signing when the images took long to resolve.
+		// A failed lookup never creates a new sealed workload.
+		if issuer, err = h.currentIssuer(ctx, asked); err != nil {
+			refuse(err)
+			return
 		}
 	}
 
 	modified, err := InjectOwner(body, wallet)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		refuse(refused(http.StatusBadRequest, "invalid request body"))
 		return
 	}
 	// Forward the certified snapshot record by id, so Daytona cannot resolve
 	// the name to another record. The 0g-image label keeps the name.
-	if snapshotID != "" {
-		modified, err = setCreateField(modified, "snapshot", snapshotID)
-		if err != nil {
-			releaseRejectedSeal()
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+	if image.snapshotID != "" {
+		if modified, err = setCreateField(modified, "snapshot", image.snapshotID); err != nil {
+			refuse(refused(http.StatusBadRequest, "invalid request body"))
 			return
 		}
 	}
-
 	if sealed {
-		// Resolve immediately before signing, after potentially slow image
-		// resolution. A failed lookup never creates a new sealed workload.
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-		issuer, issuerErr := h.SealIssuer(ctx)
-		ctxErr := ctx.Err()
-		cancel()
-		if issuerErr != nil || ctxErr != nil {
-			releaseRejectedSeal()
-			h.log.Warn("sealed issuer authentication failed", zap.Error(issuerErr), zap.Error(ctxErr))
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "sealed issuer authentication unavailable"})
-			return
-		}
-		modified, err = InjectSeal(modified, h.sealKey, imageHash, issuer)
+		modified, err = InjectSeal(modified, h.sealKey, image.hash, issuer)
 		if err != nil {
-			releaseRejectedSeal()
 			if strings.HasPrefix(err.Error(), "seal_id must be") || errors.Is(err, ErrCallerEnvKey) {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				refuse(refused(http.StatusBadRequest, "%v", err))
 				return
 			}
 			h.log.Error("InjectSeal failed", zap.Error(err))
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "seal initialization failed"})
+			refuse(refused(http.StatusInternalServerError, "seal initialization failed"))
 			return
 		}
 	}
@@ -758,6 +658,7 @@ func (h *Handler) handleCreate(c *gin.Context) {
 					}
 				}()
 			}
+			money.release()
 			h.log.Error("publicPorts requested but Daytona backend dropped the field — fork images not deployed?", zap.String("id", id))
 			c.JSON(http.StatusBadGateway, gin.H{
 				"error": "publicPorts is not supported by this provider's Daytona backend; the sandbox was not started",
@@ -806,13 +707,13 @@ func (h *Handler) handleCreate(c *gin.Context) {
 				h.billing.OnCreate(ctx, id, wallet, cpu, memGB)
 				// OnCreate enqueues vouchers; reservation released there.
 			}()
-		} else if createReserved {
+		} else {
 			// 2xx but no sandbox ID extracted — release reservation immediately.
-			billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, createRequired)
+			money.release()
 		}
-	} else if createReserved {
+	} else {
 		// Daytona returned an error — release reservation immediately.
-		billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, createRequired)
+		money.release()
 	}
 }
 
@@ -824,19 +725,9 @@ func (h *Handler) handleStart(c *gin.Context) {
 	id := c.Param("id")
 	wallet := c.GetString("wallet_address")
 
-	// Pre-check: reject if user has not acknowledged the TEE signer.
-	if h.ackCheck != nil {
-		acked, err := h.ackCheck.IsAcknowledged(c.Request.Context(), common.HexToAddress(wallet))
-		if err != nil {
-			h.log.Error("ack check", zap.String("wallet", wallet), zap.Error(err))
-			c.JSON(http.StatusBadGateway, gin.H{"error": "acknowledgement check failed"})
-			return
-		}
-		if !acked {
-			c.JSON(http.StatusPaymentRequired, gin.H{"error": "TEE signer not acknowledged"})
-			return
-		}
-	}
+	ctx, giveUp := context.WithCancel(c.Request.Context())
+	defer giveUp()
+	ack := h.acknowledges(ctx, wallet)
 
 	// Fetch sandbox spec once; used for both broker registration and balance check.
 	cpu, memGB := 0, 0
@@ -874,70 +765,44 @@ func (h *Handler) handleStart(c *gin.Context) {
 		}
 	}
 
-	// Pre-check: reject if on-chain balance is below one voucher interval for this sandbox's spec.
-	// If insufficient and broker is configured, request a top-up and wait for it to land.
-	// available = chainBalance - reserved prevents concurrent requests from double-spending.
-	var startRequired *big.Int
-	startReserved := false
+	// Reject if the on-chain balance is below one voucher interval for this
+	// sandbox's spec. Reserve-first, as at the create (#74). If insufficient and
+	// a broker is configured, request a top-up and wait for it to land.
+	var money *claim
 	if h.balCheck != nil && !paid {
-		startRequired = h.intervalCost(cpu, memGB)
-		held, pending := h.outstandingDebt(c.Request.Context(), wallet)
-		heldDebt := new(big.Int).Add(held, pending)
-		balance, err := h.balCheck.GetBalance(c.Request.Context(), common.HexToAddress(wallet), common.HexToAddress(h.providerAddress))
-		if err != nil {
-			h.log.Error("balance check (start)", zap.String("wallet", wallet), zap.Error(err))
-			c.JSON(http.StatusBadGateway, gin.H{"error": "balance check failed"})
-			return
+		money = h.claimBalance(ctx, wallet, h.intervalCost(cpu, memGB))
+	}
+	refuse := func(err error) {
+		giveUp()
+		money.release()
+		answer(c, err)
+	}
+	if err := h.refuseWithoutAck(wallet, ack); err != nil {
+		refuse(err)
+		return
+	}
+	if money != nil {
+		register := func(ctx context.Context) error {
+			return h.broker.registerSession(ctx, id, wallet, int64(cpu), int64(memGB))
 		}
-		// Reserve-first, same TOCTOU shape as the create gate (#74): judge
-		// against the post-increment total, roll back the reservation on
-		// rejection.
-		ttl := time.Duration(h.voucherIntervalSec*2) * time.Second
-		totalReserved, rerr := billing.Reserve(c.Request.Context(), h.rdb, wallet, h.providerAddress, startRequired, ttl)
-		if rerr != nil {
-			h.log.Warn("balance reservation failed; advisory check only", zap.String("wallet", wallet), zap.Error(rerr))
-			totalReserved = new(big.Int).Add(billing.GetReserved(c.Request.Context(), h.rdb, wallet, h.providerAddress), startRequired)
-		} else {
-			startReserved = true
-		}
-		shortfall := new(big.Int).Sub(new(big.Int).Sub(balance, heldDebt), totalReserved)
-		if shortfall.Sign() < 0 && h.broker != nil {
-			if berr := h.broker.registerSession(c.Request.Context(), id, wallet, int64(cpu), int64(memGB)); berr != nil {
-				h.log.Warn("broker pre-start fund", zap.String("id", id), zap.Error(berr))
-			} else {
-				// Re-check balance after broker waited for deposit.
-				balance, err = h.balCheck.GetBalance(c.Request.Context(), common.HexToAddress(wallet), common.HexToAddress(h.providerAddress))
+		var topUp func() error
+		if h.broker != nil {
+			topUp = func() error {
+				err := register(ctx)
 				if err != nil {
-					if startReserved {
-						billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, startRequired)
-					}
-					h.log.Error("balance re-check (start)", zap.String("wallet", wallet), zap.Error(err))
-					c.JSON(http.StatusBadGateway, gin.H{"error": "balance check failed"})
-					return
+					h.log.Warn("broker pre-start fund", zap.String("id", id), zap.Error(err))
 				}
-				shortfall = new(big.Int).Sub(new(big.Int).Sub(balance, heldDebt), totalReserved)
+				return err
 			}
-		} else if h.broker != nil {
-			// Balance sufficient: register for monitoring only (non-blocking).
-			go h.broker.registerSession(context.WithoutCancel(c.Request.Context()), id, wallet, int64(cpu), int64(memGB))
 		}
-		if shortfall.Sign() < 0 {
-			if startReserved {
-				billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, startRequired)
-				startReserved = false
-			}
-			display := new(big.Int).Add(shortfall, startRequired)
-			if display.Sign() < 0 {
-				display = new(big.Int)
-			}
-			c.JSON(http.StatusPaymentRequired, gin.H{
-				"error":              "insufficient balance",
-				"available":          display.String(),
-				"required":           startRequired.String(),
-				"outstanding_debt":   held.String(),    // parked debt — must be topped up
-				"pending_settlement": pending.String(), // queued usage — charged on next settle
-			})
+		covered, err := money.refuseWithoutMoney(ctx, topUp)
+		if err != nil {
+			refuse(err)
 			return
+		}
+		if covered && h.broker != nil {
+			// Balance sufficient: register for monitoring only (non-blocking).
+			go register(context.WithoutCancel(c.Request.Context()))
 		}
 	}
 
@@ -957,15 +822,15 @@ func (h *Handler) handleStart(c *gin.Context) {
 			h.billing.OnStart(ctx, id, wallet, cpu, memGB)
 			// OnStart enqueues voucher; reservation released there when it
 			// opened the session.
-			if startReserved && sessionOpen {
-				billing.Release(ctx, h.rdb, wallet, h.providerAddress, startRequired)
+			if sessionOpen {
+				money.release()
 			}
 			if h.Usage != nil {
 				h.Usage.OnStarted(ctx, sandboxID)
 			}
 		}()
-	} else if startReserved {
-		billing.Release(c.Request.Context(), h.rdb, wallet, h.providerAddress, startRequired)
+	} else {
+		money.release()
 	}
 }
 
