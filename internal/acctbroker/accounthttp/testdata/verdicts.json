@@ -1,0 +1,14 @@
+{"verdicts":[
+  {"account_id":"0193a8f0-6c1e-7a00-8000-00000000000a",
+   "principal_id":"0193a8f0-6c1e-7a00-8000-00000000000c",
+   "key_id":"0193a8f0-6c1e-7a00-8000-00000000000b",
+   "product":"storage","verdict":"stop","reason":"key_budget","resets_at":1800086400,
+   "payer_id":"0193a8f0-6c1e-7a00-8000-00000000000e",
+   "live_micros":50000000,"recurring_micros":0,"allowance_micros":0,
+   "scopes":{"payer":{"id":"0193a8f0-6c1e-7a00-8000-00000000000e","left_micros":50000000},
+             "sponsorship":{"id":"0193a8f0-6c1e-7a00-8000-00000000000f","left_micros":3000000},
+             "account":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a"},
+             "principal":{"id":"0193a8f0-6c1e-7a00-8000-00000000000c"},
+             "key":{"id":"0193a8f0-6c1e-7a00-8000-00000000000b","left_micros":0}}},
+  {"account_id":"0193a8f0-6c1e-7a00-8000-0000000000ff","principal_id":"","key_id":"","error":"not_found"}],
+ "cursor":4713}

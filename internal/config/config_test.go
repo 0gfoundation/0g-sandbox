@@ -18,6 +18,13 @@ func setRequiredEnv(t *testing.T) {
 	}
 }
 
+func setPrices(t *testing.T) {
+	t.Helper()
+	for _, env := range priceSettings {
+		t.Setenv(env, "100")
+	}
+}
+
 func TestAttestorAppIDStartsWithWarnings(t *testing.T) {
 	for _, tc := range []struct {
 		name, keySource, tls string

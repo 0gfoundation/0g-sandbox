@@ -6,16 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/0gfoundation/0g-sandbox/internal/config"
 	"github.com/0gfoundation/0g-sandbox/internal/voucher"
@@ -70,8 +72,28 @@ type Client struct {
 	blockTimeAt  time.Time // when the cache was populated
 }
 
+var (
+	rpcSilence   = 15 * time.Second
+	rpcCallLimit = 2 * time.Minute
+)
+
+// dialRPC connects like ethclient.Dial, and notices a connection that died
+// without a word (a NAT or load balancer restarts): HTTP/2 pings close it, and
+// no call waits longer than rpcCallLimit. Without them the kernel gives up after
+// about 15 minutes, and most calls here have no deadline of their own.
+func dialRPC(url string, base *http.Transport) (*ethclient.Client, error) {
+	transport := base.Clone()
+	transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: rpcSilence, PingTimeout: rpcSilence}
+	c, err := rpc.DialOptions(context.Background(), url,
+		rpc.WithHTTPClient(&http.Client{Transport: transport, Timeout: rpcCallLimit}))
+	if err != nil {
+		return nil, err
+	}
+	return ethclient.NewClient(c), nil
+}
+
 func NewClient(cfg *config.Config) (*Client, error) {
-	eth, err := ethclient.Dial(cfg.Chain.RPCURL)
+	eth, err := dialRPC(cfg.Chain.RPCURL, http.DefaultTransport.(*http.Transport))
 	if err != nil {
 		return nil, fmt.Errorf("dial rpc: %w", err)
 	}
@@ -521,9 +543,36 @@ func (c *Client) getAvgBlockTime(ctx context.Context, latest uint64) float64 {
 	return avg
 }
 
+// blockTimes tells when the blocks of these logs were made; one that cannot be
+// read is missing.
+func (c *Client) blockTimes(ctx context.Context, logs []types.Log) map[uint64]uint64 {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	times, asked := make(map[uint64]uint64), make(map[uint64]bool)
+	var mu sync.Mutex
+	var g errgroup.Group
+	g.SetLimit(logsAtOnce)
+	for _, l := range logs {
+		if asked[l.BlockNumber] {
+			continue
+		}
+		asked[l.BlockNumber] = true
+		g.Go(func() error {
+			if h, err := c.eth.HeaderByNumber(ctx, new(big.Int).SetUint64(l.BlockNumber)); err == nil {
+				mu.Lock()
+				times[l.BlockNumber] = h.Time
+				mu.Unlock()
+			}
+			return nil
+		})
+	}
+	g.Wait() //nolint:errcheck
+	return times
+}
+
 // GetVoucherEvents queries VoucherSettled logs from the contract.
 // sinceTimestamp is a Unix timestamp (seconds); only events with block.timestamp >= sinceTimestamp
-// are returned. sinceTimestamp=0 means all history (from block 1).
+// are returned. sinceTimestamp=0 means all history.
 // page/pageSize control which slice to return (page is 0-indexed, newest-first).
 // pageSize=0 returns all events without pagination.
 // Returns the page of events, the total count, the current (latest) block number, and any error.
@@ -532,81 +581,17 @@ func (c *Client) GetVoucherEvents(ctx context.Context, sinceTimestamp uint64, pa
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("get block number: %w", err)
 	}
-
-	var fromBlock uint64 = 1
+	var fromBlock uint64
 	if sinceTimestamp > 0 {
-		now := uint64(time.Now().Unix())
-		if sinceTimestamp < now {
-			duration := now - sinceTimestamp
-
-			avgBlockTimeSec := c.getAvgBlockTime(ctx, latest)
-			lookback := uint64(float64(duration) / avgBlockTimeSec)
-			if lookback < latest {
-				fromBlock = latest - lookback
-			}
+		if fromBlock, err = c.firstBlockSince(ctx, sinceTimestamp, latest); err != nil {
+			return nil, 0, latest, err
 		}
+	} else {
+		fromBlock = firstBlockOf(ctx, c.eth, c.contractAddr, latest)
 	}
-
-	query := ethereum.FilterQuery{
-		FromBlock: new(big.Int).SetUint64(fromBlock),
-		Addresses: []common.Address{c.contractAddr},
-		Topics:    [][]common.Hash{{voucherSettledTopic}},
-	}
-	logs, err := c.eth.FilterLogs(ctx, query)
+	logs, err := logsBetween(ctx, c.eth, c.contractAddr, voucherSettledTopic, fromBlock, latest)
 	if err != nil {
 		return nil, 0, latest, fmt.Errorf("FilterLogs: %w", err)
-	}
-
-	type tsResult struct {
-		bn uint64
-		ts uint64
-	}
-	fetchTimestamps := func(blockSet map[uint64]uint64) {
-		fetchCtx, fetchCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer fetchCancel()
-		sem := make(chan struct{}, 5)
-		ch := make(chan tsResult, len(blockSet))
-		var wg sync.WaitGroup
-		for bn := range blockSet {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func(bn uint64) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				hdr, err := c.eth.HeaderByNumber(fetchCtx, new(big.Int).SetUint64(bn))
-				if err == nil {
-					ch <- tsResult{bn, hdr.Time}
-				} else {
-					ch <- tsResult{bn, 0}
-				}
-			}(bn)
-		}
-		wg.Wait()
-		close(ch)
-		for r := range ch {
-			blockSet[r.bn] = r.ts
-		}
-	}
-
-	// When filtering by time, fetch timestamps for all logs so we can filter before paginating.
-	var blockNums map[uint64]uint64
-	if sinceTimestamp > 0 {
-		blockNums = make(map[uint64]uint64, len(logs))
-		for _, l := range logs {
-			blockNums[l.BlockNumber] = 0
-		}
-		fetchTimestamps(blockNums)
-
-		filtered := logs[:0]
-		for _, l := range logs {
-			ts := blockNums[l.BlockNumber]
-			// Include events whose timestamp is unavailable (ts==0 means the
-			// HeaderByNumber call failed); exclude only confirmed-older events.
-			if ts == 0 || ts >= sinceTimestamp {
-				filtered = append(filtered, l)
-			}
-		}
-		logs = filtered
 	}
 
 	total := len(logs)
@@ -614,26 +599,16 @@ func (c *Client) GetVoucherEvents(ctx context.Context, sinceTimestamp uint64, pa
 	// Determine the slice of logs for this page (logs are ascending; we want newest-first).
 	pageLogs := logs
 	if pageSize > 0 {
-		start := page * pageSize
-		end := start + pageSize
-		if start >= total {
+		if page > (total-1)/pageSize {
 			return []VoucherEvent{}, total, latest, nil
 		}
-		if end > total {
-			end = total
-		}
+		start := page * pageSize
+		end := min(start+pageSize, total)
 		// Slice from the end (newest logs are at the tail).
 		pageLogs = logs[total-end : total-start]
 	}
 
-	// Fetch timestamps for page blocks (reuse already-fetched map when available).
-	if blockNums == nil {
-		blockNums = make(map[uint64]uint64)
-		for _, l := range pageLogs {
-			blockNums[l.BlockNumber] = 0
-		}
-		fetchTimestamps(blockNums)
-	}
+	blockTimes := c.blockTimes(ctx, pageLogs)
 
 	events := make([]VoucherEvent, 0, len(pageLogs))
 	for i := len(pageLogs) - 1; i >= 0; i-- {
@@ -650,7 +625,7 @@ func (c *Client) GetVoucherEvents(ctx context.Context, sinceTimestamp uint64, pa
 			Status:    SettlementStatus(ev.Status),
 			TxHash:    l.TxHash.Hex(),
 			Block:     l.BlockNumber,
-			Timestamp: blockNums[l.BlockNumber],
+			Timestamp: blockTimes[l.BlockNumber],
 		})
 	}
 	return events, total, latest, nil
@@ -753,43 +728,9 @@ type ProviderEvent struct {
 	TxHash   string
 }
 
-// GetServiceUpdatedEvents queries ServiceUpdated logs starting at fromBlock.
-// fromBlock=0 scans from block 1. Returns events, the current latest block, and any error.
+// GetServiceUpdatedEvents is ProviderEvents of this client's contract.
 func (c *Client) GetServiceUpdatedEvents(ctx context.Context, fromBlock uint64) ([]ProviderEvent, uint64, error) {
-	latest, err := c.eth.BlockNumber(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("get block number: %w", err)
-	}
-	start := fromBlock
-	if start == 0 {
-		start = 1
-	}
-	opts := &bind.FilterOpts{
-		Start:   start,
-		End:     &latest,
-		Context: ctx,
-	}
-	iter, err := c.contract.FilterServiceUpdated(opts, nil)
-	if err != nil {
-		return nil, latest, fmt.Errorf("FilterServiceUpdated: %w", err)
-	}
-	defer iter.Close()
-
-	var events []ProviderEvent
-	for iter.Next() {
-		e := iter.Event
-		events = append(events, ProviderEvent{
-			Provider: e.Provider,
-			URL:      e.Url,
-			AppId:    e.AppId,
-			Block:    e.Raw.BlockNumber,
-			TxHash:   e.Raw.TxHash.Hex(),
-		})
-	}
-	if err := iter.Error(); err != nil {
-		return nil, latest, fmt.Errorf("iterate ServiceUpdated: %w", err)
-	}
-	return events, latest, nil
+	return ProviderEvents(ctx, c.eth, c.contractAddr, fromBlock)
 }
 
 // GetBalanceBatch returns the on-chain balances for a list of users with a

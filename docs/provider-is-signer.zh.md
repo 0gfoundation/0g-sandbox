@@ -1,6 +1,7 @@
 # V2 设计:provider = TEE signer
 
-> 状态:设计稿,待评审。分支 `feat/provider-is-signer`。
+> 状态:已实现(v0.1.1 起)。之后又加了另一种 provider 身份:`PROVIDER_KEY_SOURCE=kms` 时用 app 的 KMS 密钥,
+> 重启机器不会变,见 [contracts/README.zh.md](../contracts/README.zh.md)。
 > 前置结论(已确认):机器重启会换 TEE key,服务重启不会,频率不高。
 
 ## 一句话

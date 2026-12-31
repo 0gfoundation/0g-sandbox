@@ -29,7 +29,6 @@ USER_KEY=0x<your-private-key> go run ./cmd/user/ deposit \
   --provider 0x<provider-address> \
   --amount 0.01 \
   --rpc https://evmrpc-testnet.0g.ai \
-  --chain-id 16602 \
   --contract 0x<contract-address>
 ```
 
@@ -39,7 +38,6 @@ USER_KEY=0x<your-private-key> go run ./cmd/user/ deposit \
 USER_KEY=0x<your-private-key> go run ./cmd/user/ acknowledge \
   --provider 0x<provider-address> \
   --rpc https://evmrpc-testnet.0g.ai \
-  --chain-id 16602 \
   --contract 0x<contract-address>
 ```
 
@@ -47,7 +45,8 @@ USER_KEY=0x<your-private-key> go run ./cmd/user/ acknowledge \
 
 ```bash
 USER_KEY=0x<your-private-key> go run ./cmd/user/ create \
-  --api http://<0g-sandbox>:8080
+  --api http://<0g-sandbox>:8080 \
+  --snapshot <snapshot-name>        # 从这里选: go run ./cmd/user/ snapshots --api …
 ```
 
 ### 4. 在沙箱里执行命令
@@ -331,6 +330,90 @@ service 注册(例如调用 `removeService` 之后),返回 `[]`。
 > (已注销 / 被取代的会被剔除)。市场视图用 broker 端点;本 billing 端点只报告自己的
 > provider。
 
+#### `GET /api/snapshots`
+provider 的 snapshot 列表,沙箱只能从这里面选一个来创建。
+```json
+[
+  {
+    "id":         "d84f3918-...",
+    "name":       "ubuntu-2c",
+    "imageName":  "registry:6000/daytona/ubuntu:d-09cf0b5747d6a069",
+    "state":      "active",
+    "cpu":        2,
+    "mem":        4,
+    "disk":       10,
+    "image_hash": "sha256:..."
+  }
+]
+```
+`cpu` 单位是核,`mem` 和 `disk` 单位是 GB;由它创建的沙箱就是这个规格,也按这个规格计费。
+`image_hash` 是镜像的内容摘要,sealed 容器的证书证明的就是它;镜像暂时读不到时为空。
+
+#### `GET /api/sandbox_list?wallet=0x…`
+某个钱包在该 provider 的沙箱。不带 `wallet` 返回 `400`。
+
+#### `GET /api/registry/images`
+provider 内部 registry 里的镜像,形如 `registry:6000/<name>:<tag>`。
+
+#### `GET /api/events` — 结算事件
+结算合约的 `VoucherSettled` 事件,最新的在前。
+
+**Query 参数:** `since`(unix 秒;默认和 `0` 都是最近 7 天;最多往前 31 天)、`page`(从 `0` 起)、
+`page_size`(默认 `50`，最多 `500`)。回答里会写明实际用的 `since` 和 `page_size`。
+
+链上记录一次只为一个调用者读取：一分钟内没轮到返回 `503`，链读不出来返回 `502`。
+
+**响应 `200`:**
+```json
+{
+  "current_block": 7700000,
+  "since":         1708895200,
+  "total":         1,
+  "page":          0,
+  "page_size":     50,
+  "events": [
+    {
+      "user":      "0x...",
+      "provider":  "0x...",
+      "total_fee": "60001200",
+      "nonce":     "42",
+      "status":    "SUCCESS",
+      "tx_hash":   "0x...",
+      "block":     7654321,
+      "timestamp": 1709500000
+    }
+  ]
+}
+```
+
+---
+
+### 余额(需认证)
+
+#### `GET /api/balance` — 调用者能花多少
+
+**Headers:** 认证头(action = `"GET:/api/balance"`,resource_id = `""`)
+
+**响应 `200`:**
+```json
+{
+  "provider":           "0x...",
+  "balance":            "100000000000000000",
+  "reserved":           "0",
+  "outstanding_debt":   "0",
+  "pending_settlement": "4000000000000000",
+  "available":          "96000000000000000"
+}
+```
+
+| 字段 | 含义(单位都是 neuron) |
+|---|---|
+| `balance` | 在该 provider 的链上余额 |
+| `reserved` | 正在进行的创建和启动所占用的 |
+| `outstanding_debt` | 余额付不起的费用,等充值后补扣 |
+| `pending_settlement` | 还没有上链的费用 |
+| `available` | `balance` 减去其余三项,最低为 0。创建和启动看的就是它 |
+
 ---
 
 ### 沙箱端点(需认证)
@@ -356,7 +439,7 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 | `snapshot` | string | 用来创建的 snapshot 名或 id |
 | `name` | string | 显示名称;不能含 `.` |
 | `sealed` | bool | `true` 则创建 sealed 沙箱(见下) |
-| `publicPorts` | int[] | 公开端口白名单:只有名单内端口可经预览代理公开访问,其余端口回落到预览认证(owner 的 token 仍可用)。不传 = 全端口公开。最多 16 个,范围 1-65535,系统端口 22222/2280/33333 拒绝,创建后不可改。sealed 沙箱必须包含 8080 |
+| `publicPorts` | int[] | 公开端口白名单:只有名单内端口可经预览代理公开访问,其余端口回落到预览认证(owner 的 token 仍可用)。不传 = 不公开任何端口(sealed 沙箱只公开 8080)。最多 16 个,范围 1-65535,系统端口 22222/2280/33333 拒绝,创建后不可改。sealed 沙箱的名单必须包含 8080 |
 
 **端口级公开预览**(`"publicPorts": [...]`):
 - 要求 provider 运行 0g-daytona fork 镜像;对官方 Daytona 该请求返回 **502**
@@ -382,8 +465,19 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 
 **响应 `200`:** Sandbox 对象(见 [数据类型](#数据类型与对象))
 
-**计费:** 立即扣除 CREATE_FEE。所需最低余额:
-`CREATE_FEE + COMPUTE_PRICE_PER_SEC × VOUCHER_INTERVAL_SEC`
+**响应 `402`:** 未 acknowledge TEE signer,或余额不足:
+```json
+{
+  "error":              "insufficient balance",
+  "available":          "1000000000000000",
+  "required":           "63999999999999840",
+  "outstanding_debt":   "0",
+  "pending_settlement": "0"
+}
+```
+
+**计费:** 收取创建费和第一个计费周期;`available`(见
+[`GET /api/balance`](#get-apibalance--调用者能花多少))要够付这两项。见[最低余额](#最低余额)。
 
 ---
 
@@ -402,7 +496,7 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 **Headers:** 认证头(action = `"GET:/api/sandbox/:id"`,resource_id = `":id"`)
 
 **响应 `200`:** Sandbox 对象
-**响应 `403`:** 非 owner
+**响应 `403`:** 非 owner,或没有这个沙箱
 
 ---
 
@@ -413,7 +507,7 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 持有生效 grant 且包含 `stop` 的 grantee 可以像 owner 一样操作,费用计入 owner。
 
 **响应 `200`:** 来自 Daytona 的响应
-**计费:** 为上次 voucher 以来的时长出一张最终 compute voucher。
+**计费:** 关闭 compute session,不再收费:每个计费周期都在开始时就已收取。
 
 ---
 
@@ -422,7 +516,7 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 **Headers:** 认证头(action = `"DELETE:/api/sandbox/:id"`,resource_id = `":id"`)
 
 **响应 `200`:** 来自 Daytona 的响应
-**计费:** 删除前出一张最终 compute voucher。
+**计费:** 关闭 compute session,不再收费。
 
 ---
 
@@ -433,8 +527,8 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 持有生效 grant 且包含 `start` 的 grantee 可以像 owner 一样操作,费用计入 owner。
 
 **响应 `200`:** 来自 Daytona 的响应
-**响应 `402`:** 未 acknowledge TEE signer
-**计费:** 开启新的 compute session。
+**响应 `402`:** 未 acknowledge TEE signer,或余额不够付该沙箱的一个计费周期(响应体同创建)
+**计费:** 开启 compute session 并收取第一个周期。没有经过 stop 就停下的沙箱(程序自己退出,或机器重启)会保留原来的 session:在已付的周期内重新启动不收费,过了之后,这次启动开始一个新周期。
 
 ---
 
@@ -443,7 +537,7 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 **Headers:** 认证头(action = `"POST:/api/sandbox/:id/archive"`,resource_id = `":id"`)
 
 **响应 `200`:** 来自 Daytona 的响应
-**计费:** 出一张最终 compute voucher;关闭 compute session。
+**计费:** 关闭 compute session,不再收费。
 
 ---
 
@@ -466,10 +560,14 @@ body 只能包含以下顶层字段(任意大小写):`snapshot`、`name`、`env`
 **响应 `200`:**
 ```json
 {
-  "sshCommand": "ssh -p 2222 user@<host> -i <key>",
-  "token":      "<short-lived-token>"
+  "id":         "...",
+  "sandboxId":  "...",
+  "token":      "<token>",
+  "expiresAt":  "2026-12-27T16:00:00.000Z",
+  "sshCommand": "ssh -p 2222 <token>@<host>"
 }
 ```
+token 就是 SSH 用户名;不需要密码,也不需要密钥文件。
 **响应 `403`:** 沙箱是 sealed 的(创建时 `"sealed": true`)—— SSH 访问被永久阻断。
 
 ---
@@ -535,43 +633,16 @@ Grant 只让 grantee 通过 `POST /api/sandbox/:id/start` 和 `POST /api/sandbox
 
 ---
 
-### 事件与 Session 端点(需认证)
+### 管理员端点(需认证)
 
-#### `GET /api/events` — 查询结算事件
+调用者必须是管理员:该 provider 的 app 在 TappRegistry 上的 owner,或 `ADMIN_ADDRESSES`
+里的钱包。其他人一律得到 **403**。
 
-**Headers:** 认证头(action = `"GET:/api/events"`,resource_id = `""`)
-
-**Query 参数:** `?lookback=<blocks>`(默认 ≈ 43200,按 2s/块约 24h;`0` = 全部历史)
-
-**响应 `200`:**
-```json
-{
-  "current_block": 7700000,
-  "from_block":    7656800,
-  "events": [
-    {
-      "user":      "0x...",
-      "provider":  "0x...",
-      "total_fee": "60001200",
-      "nonce":     "42",
-      "status":    "SUCCESS",
-      "tx_hash":   "0x...",
-      "block":     7654321,
-      "timestamp": 1709500000
-    }
-  ]
-}
-```
-
----
-
-#### `GET /api/sessions` — 活跃计费 session(仅管理员)
+#### `GET /api/sessions` — 所有沙箱及其计费 session(仅管理员)
 
 **Headers:** 认证头(action = `"GET:/api/sessions"`,resource_id = `""`)
 
-调用者钱包必须在 `ADMIN_ADDRESSES` 中。
-
-**响应 `200`:** session 对象数组(见 [数据类型](#数据类型与对象))
+**响应 `200`:** 该 provider 的每个沙箱一行,不论属于谁(见 [数据类型](#数据类型与对象))
 
 ---
 
@@ -601,7 +672,7 @@ billing 代理控制路径之外被归档的沙箱遗留的孤儿 session。幂�
 `withOwnerOrAdmin` 接受管理员)区分开,便于在审计日志里 grep 出运营方覆盖操作。
 
 **响应 `200`:** 来自 Daytona 的响应
-**计费:** 出一张最终 compute voucher。
+**计费:** 关闭 compute session,不再收费。
 
 ---
 
@@ -617,11 +688,11 @@ stopped/archived/error 状态,这样后续 start 不会和进行中的 stop 竞�
 
 #### `GET /api/audit-log` — 本地 Redis 计费事件日志(仅管理员)
 
-只追加的计费相关事件流(created / stopped / auto_stopped / settled)。与 `GET /api/events`
-(读链上 `VoucherSettled` 日志)不同 —— 这个捕获 broker-proxy 侧可能永远不上链的状态变化
-(例如首张 voucher 之前就被停止)。
+本服务器最近的 50 条计费事件:`created`、`stopped`、`auto_stopped`、`settled`、
+`aggregated`、`order_retired`、`error`。与 `GET /api/events`(读链上 `VoucherSettled`
+日志)不同,这里也有永远不会上链的事件(例如首张 voucher 之前就被停止)。
 
-**响应 `200`:** `{timestamp, kind, sandbox_id, owner, …}` 条目数组。
+**响应 `200`:** `{time, type, message, sandbox_id, order_id, user, amount}` 数组;空字段不出现。
 
 ---
 
@@ -633,9 +704,26 @@ stopped/archived/error 状态,这样后续 start 不会和进行中的 stop 竞�
 |---|---|
 | `GET /api/queue/summary` | 每个 `(user, provider)` 的待结算 voucher 数 |
 | `GET /api/queue/dlq` | 死信队列中的 voucher(签名不符 / provider 不符) |
-| `POST /api/queue/dlq/discard` | 按签名摘要丢弃一条 DLQ 条目 |
-| `POST /api/queue/aggregate` | 把某个 `(user, provider)` 的待结算 voucher 合并成一张 |
+| `POST /api/queue/dlq/discard` | 丢弃一条 DLQ 条目;请求体 `{"user", "provider", "nonce"}` |
+| `POST /api/queue/aggregate` | 把某个 `(user, provider)` 的待结算 voucher 合并成一张;请求体 `{"user", "provider"}` |
 | `GET /api/observability` | 队列深度 + 最近告警历史 |
+
+---
+
+#### 镜像、snapshot 与维护(仅管理员)
+
+| 路径 | 用途 |
+|---|---|
+| `POST /api/registry/pull` | 把镜像导入内部 registry([CLI.md](CLI.md#import-image-dashboard--http-api)) |
+| `POST /api/registry/gc` | 清掉已经没有 snapshot 使用的 snapshot 标签;`?dry_run=true` 只列出不删 |
+| `POST /api/snapshots` | 把内部 registry 里的镜像注册成 snapshot;请求体 `{"name", "imageName", "cpu", "memory", "disk"}` |
+| `DELETE /api/snapshots/:id` | 按 id 删除 snapshot |
+| `GET /api/volumes` | Daytona 的 volume |
+| `PUT /api/maintenance` | 预告一次计划内维护;请求体 `{"at": "<RFC 3339>", "message": "…"}`,最多提前 30 天 |
+| `DELETE /api/maintenance` | 撤回预告 |
+| `GET /api/account/orders`、`POST /api/account/orders/:order_id/retire` | 由 account broker 下单的沙箱([ACCOUNT_ROUTE.md](ACCOUNT_ROUTE.md)) |
+
+`GET /api/maintenance` 对任何签名的调用者返回已预告的维护,没有则为 `{"maintenance": null}`。
 
 ---
 
@@ -704,14 +792,15 @@ USER_KEY=0x<key> go run ./cmd/user/ balance \
   [--address 0x<address>]           # 默认 key 对应地址
   [--provider 0x<provider>]         # 设置后显示该 provider 的 nonce 和 earnings
   [--rpc <url>]                     # 默认: https://evmrpc-testnet.0g.ai
-  [--chain-id <id>]                 # 默认: 16602
-  [--contract 0x<addr>]             # 默认: 0G Galileo 上已部署的合约
+  [--chain-id <id>]                 # 默认: RPC 节点所在的链
+  [--contract 0x<addr>]             # 默认: SETTLEMENT_CONTRACT
 ```
 
 #### `deposit` — 充值 0G 代币
 
 ```bash
 USER_KEY=0x<key> go run ./cmd/user/ deposit \
+  --provider 0x<provider-address> \
   --amount 0.01 \                   # 单位 0G(如 0.01 = 10^16 neuron)
   [--rpc <url>] [--chain-id <id>] [--contract 0x<addr>]
 ```
@@ -723,6 +812,8 @@ USER_KEY=0x<key> go run ./cmd/user/ deposit \
 ```bash
 USER_KEY=0x<key> go run ./cmd/user/ acknowledge \
   --provider 0x<provider-address> \
+  [--tapp 0x<tapp-registry>]        # 默认: 结算合约里登记的那个
+  [--yes]                           # 发送前不再询问
   [--revoke]                        # 传此参数则改为撤销
   [--rpc <url>] [--chain-id <id>] [--contract 0x<addr>]
 ```
@@ -735,7 +826,7 @@ USER_KEY=0x<key> go run ./cmd/user/ acknowledge \
 
 #### `providers` — 列出可用 provider
 
-直接读链上 service 注册 —— **无需 `--api`**,无需认证。
+直接读链上 service 注册 —— **无需 `--api`**,无需认证。已经撤下服务、或节点不再有效的 provider 不会列出。
 
 ```bash
 go run ./cmd/user/ providers \
@@ -753,7 +844,7 @@ Found 2 provider(s) on-chain:
     Create fee:  0.0600 0G
     CPU price:   0.000017 0G/CPU/sec  (0.0010 0G/CPU/min)
     Mem price:   0.000008 0G/GB/sec   (0.0005 0G/GB/min)
-    TEE signer:  0x3Dc1A35f37FBfDb82900A00d209b4f3a2124E99d (v5)
+    AppId:       0g-sandbox-provider
 ```
 
 用这里显示的 provider 地址来做 `balance`、`acknowledge`、`deposit`。
@@ -763,13 +854,13 @@ Found 2 provider(s) on-chain:
 ```bash
 USER_KEY=0x<key> go run ./cmd/user/ create \
   --api http://<proxy>:8080 \
-  [--snapshot <snapshot-name>] \
-  [--name     <display-name>] \
-  [--class    small|medium|large] \
-  [--cpu      <cores>] \
-  [--memory   <gb>] \
-  [--disk     <gb>]
+  --snapshot <snapshot-name> \      # 或 --image-hash sha256:<hex>
+  [--name    <display-name>] \
+  [--sealed] \
+  [--ports   8080,3000] \           # 要对公网开放的端口
+  [--env     KEY=VALUE]             # 可重复
 ```
+规格(CPU、内存、磁盘)由 snapshot 决定。全部参数(包括用于 account broker 的)见 [CLI.md](CLI.md#create)。
 
 #### `list` — 列出沙箱
 
@@ -880,6 +971,12 @@ rsync -avz --delete -e "ssh -p $PORT -o StrictHostKeyChecking=no" \
 payable; msg.value = 充值额(neuron / wei)
 ```
 
+#### `requestRefund(address provider, uint256 amount)` 和 `withdrawRefund(address provider)`
+
+取回充值:`requestRefund` 把调用者在该 provider 的余额里的 `amount`(neuron)单独划出,两小时后用
+`withdrawRefund` 取走。再次 request 会替换前一次,并重新计两小时。期间到来的费用如果余额不够付,
+仍会从划出的这部分里扣。
+
 #### Acknowledge 一个 provider(TappRegistry)
 
 provider 的 TEE trust root 存在 TappRegistry,而非 SandboxServing。用户调用
@@ -916,7 +1013,7 @@ struct Service {
 }
 ```
 
-#### `settleFeesWithTEE(SandboxVoucher[] vouchers, bytes[] signatures)`
+#### `settleFeesWithTEE(SandboxVoucher[] vouchers)`
 
 由 provider 的 settler 调用。用户不直接调用。
 
@@ -941,7 +1038,7 @@ struct Service {
 | 字段 | 类型 | 取值 |
 |------|------|------|
 | `id` | string | UUID |
-| `state` | string | `started`、`stopped`、`starting`、`stopping`、`archived`、`error` |
+| `state` | string | `started`、`stopped`、`archived`、`error`;过程中为 `creating`、`starting`、`restoring`、`stopping`、`archiving` |
 | `labels["daytona-owner"]` | string | owner 钱包地址(hex) |
 | `labels["0g-sealed"]` | string | 若以 `sealed: true` 创建则为 `"true"`;否则不存在 |
 | `labels["0g-seal-id"]` | string | 64 字符小写 hex,关联沙箱到其容器证书;非 sealed 沙箱无此项 |
@@ -950,7 +1047,7 @@ struct Service {
 
 ### 代理 URL
 
-当服务器配置了 `PROXY_DOMAIN` 时,沙箱内的用户自定义服务端口(如 8080、9090)可通过
+当服务器配置了 `PROXY_DOMAIN` 时,创建时写进 `publicPorts` 的服务端口(如 8080、9090)任何人都可通过
 Daytona 代理 URL 访问:
 
 ```
@@ -961,7 +1058,7 @@ http://<port>-<sandboxId>.<PROXY_DOMAIN>/<path>
 - `PROXY_DOMAIN=<your-ip>.nip.io:4000` → `http://8080-<id>.<your-ip>.nip.io:4000/`
 - `PROXY_DOMAIN=sandbox.yourdomain.com` → `http://8080-<id>.sandbox.yourdomain.com/`
 
-系统端口(22222/TERMINAL、2280/TOOLBOX、33333/RECORDING)无论 `public` 标志如何都无法通过此 URL 访问。
+其他端口需要 owner 的预览 token。系统端口(22222/TERMINAL、2280/TOOLBOX、33333/RECORDING)无论 `public` 标志如何都无法通过此 URL 访问。
 
 ---
 
@@ -1008,11 +1105,13 @@ http://<port>-<sandboxId>.<PROXY_DOMAIN>/<path>
   "sandbox_id":     "6f3a1b2c-...",
   "owner":          "0x...",
   "state":          "started",
-  "start_time":     1709490000,
-  "last_voucher_at":1709496000,
-  "accrued_neuron": "100002000"
+  "next_voucher_at":1709496000,
+  "price_per_sec":  "66666666666664"
 }
 ```
+
+`next_voucher_at`(unix 秒,下一个周期收费的时间)和 `price_per_sec`(neuron)只有在计费
+session 开着时才出现。
 
 ---
 
@@ -1026,8 +1125,9 @@ http://<port>-<sandboxId>.<PROXY_DOMAIN>/<path>
 |----|------|
 | `400 Bad Request` | 缺必填字段或请求体格式错误 |
 | `401 Unauthorized` | 缺失/无效认证头、签名过期(`expires_at ≤ now`)、签名时间过于超前(`expires_at > now + 5min`)、nonce 已用过 |
-| `402 Payment Required` | 余额不足以创建沙箱,或未 acknowledge TEE signer |
-| `403 Forbidden` | 沙箱归属于其他钱包;或仅 provider 端点;或受管端点(`autostop`/`autoarchive`) |
+| `402 Payment Required` | 余额不足以创建或启动沙箱,或未 acknowledge TEE signer |
+| `403 Forbidden` | 沙箱归属于其他钱包,或不存在;或沙箱是 sealed 的(SSH、toolbox);或仅管理员端点;或受管端点(`autostop`/`autoarchive`) |
+| `413 Request Entity Too Large` | 请求体超过 1 MiB(toolbox 路径为 32 MiB) |
 | `500 Internal Server Error` | Redis 错误或意外失败 |
 | `429 Too Many Requests` | `GET /api/attestor-tls`:没有可提供的声明,且等待刷新的限额已满(`Retry-After: 1`) |
 | `502 Bad Gateway` | 上游 Daytona 或链 RPC 错误 |
@@ -1042,7 +1142,14 @@ http://<port>-<sandboxId>.<PROXY_DOMAIN>/<path>
 | `invalid signed message JSON` | 解码后字节 JSON 解析失败 |
 | `request expired` | `expires_at ≤ now` |
 | `expires_at too far in future` | `expires_at > now + 5min` |
+| `invalid signature hex` | `X-Wallet-Signature` 不是 hex |
 | `invalid signature` | ECDSA 恢复失败,或恢复出的地址 ≠ `X-Wallet-Address` |
+| `signed message bound to a different provider` | `provider` 不是该 provider 的地址 |
+| `signed message bound to a different resource` | `resource_id` 不是路径中的 `:id` |
+| `signed message bound to a different request` | `action` 不是本次请求的方法和路径 |
+| `signed message bound to a different body` | `body_sha256` 不是收到的请求体的哈希 |
+| `signed message must include the provider address` / `… the resource id` | 开启了 `AUTH_STRICT`,而该字段缺失 |
+| `signed message must bind the request (action METHOD:path and body_sha256)` | 开启了 `AUTH_REQUIRE_REQUEST_BINDING`,而 `body_sha256` 缺失 |
 | `nonce already used` | 该 nonce 之前见过(防重放) |
 
 ---
@@ -1062,15 +1169,20 @@ http://<port>-<sandboxId>.<PROXY_DOMAIN>/<path>
 
 ```
 用户调用 POST /api/sandbox
-  → 代理检查最低余额(CREATE_FEE + 一个 interval 的 compute)
+  → 代理检查可用余额(创建费 + 该 snapshot 的一个计费周期)
   → 注入 daytona-owner 标签后转发给 Daytona
-  → billing.OnCreate() 出 create-fee voucher + 在 Redis 开 compute session
+  → billing.OnCreate() 出创建费 voucher 和第一个周期的 voucher,
+    并在 Redis 开 compute session
 
 每隔 VOUCHER_INTERVAL_SEC:
-  → RunGenerator() 找出所有开着的 session
-  → 出 compute voucher:每张 elapsed_sec × COMPUTE_PRICE_PER_SEC neuron
+  → RunGenerator() 遍历开着的 session
+  → 对每个正在运行的沙箱,收取刚开始的这个周期:
+    每秒价格 × VOUCHER_INTERVAL_SEC neuron
 
-settler.Run() 排空 voucher 队列:
+停止、归档、删除时:
+  → 关闭 session,不再收费
+
+settler.Run() 排空 voucher 队列(voucher 一到就提交,或每隔 SETTLE_INTERVAL_SEC):
   → 在链上预览结算状态
   → 分批提交 SettleFeesWithTEE()
   → 遇 INSUFFICIENT_BALANCE:向 Redis 写 stop:sandbox:<id> 键
@@ -1083,17 +1195,20 @@ runStopHandler():
 
 ### 最低余额
 
-沙箱创建被拒,除非:
+创建会被拒绝,除非:
 
 ```
-user_balance ≥ CREATE_FEE + COMPUTE_PRICE_PER_SEC × VOUCHER_INTERVAL_SEC
+available ≥ 创建费 + 每秒价格 × VOUCHER_INTERVAL_SEC
+每秒价格 = cpu × price_per_cpu_per_sec + 内存 GB × price_per_mem_gb_per_sec
 ```
 
-按默认值(`CREATE_FEE=5000000`、`COMPUTE_PRICE_PER_SEC=16667`、`VOUCHER_INTERVAL_SEC=3600`):
+`available` 即 `GET /api/balance` 返回的值;价格见 `GET /api/providers`,cpu 和内存取
+snapshot 的规格。启动的要求相同,只是没有创建费。
 
-```
-min_balance = 5_000_000 + 16_667 × 3_600 = 65_001_200 neuron ≈ 6.5 × 10⁻¹¹ 0G
-```
+例:创建费 0.06 0G,每核每分钟 0.001 0G,每 GB 每分钟 0.0005 0G,`VOUCHER_INTERVAL_SEC=60`,
+snapshot 为 2 核 4 GB:0.06 + 0.004 = 0.064 0G。
+
+如果两种按资源的价格都没设,每个沙箱的每秒价格就是固定的 `COMPUTE_PRICE_PER_SEC`。
 
 ### 结算状态码
 
@@ -1101,10 +1216,10 @@ min_balance = 5_000_000 + 16_667 × 3_600 = 65_001_200 neuron ≈ 6.5 × 10⁻¹
 |----|------|------|
 | `0` | `SUCCESS` | 已结算;余额已扣 |
 | `1` | `INSUFFICIENT_BALANCE` | 余额过低;沙箱将被自动停止 |
-| `2` | `PROVIDER_MISMATCH` | voucher 的 provider ≠ tx 发送者 |
+| `2` | `PROVIDER_MISMATCH` | voucher 的 provider 没有注册服务 |
 | `3` | `NOT_ACKNOWLEDGED` | 用户未 acknowledge 该 provider 的 TEE signer |
 | `4` | `INVALID_NONCE` | nonce ≤ 最后结算 nonce(必须严格递增) |
-| `5` | `INVALID_SIGNATURE` | TEE 签名验证失败 |
+| `5` | `INVALID_SIGNATURE` | 不是 voucher 的 provider 自己签的,或该 provider 不是活跃节点(KMS provider:app 已不是当初绑定的那个) |
 
 ### Voucher 结构(EIP-712)
 
@@ -1114,23 +1229,25 @@ Voucher 由 enclave 内的 TEE key 签名:
 SandboxVoucher {
     address user,
     address provider,
-    bytes32 usageHash,   // keccak256(sandboxID, periodStart, periodEnd, elapsedSec)
+    bytes32 usageHash,   // keccak256(sandboxID, periodStart, periodEnd, seconds)
     uint256 nonce,       // per-(user,provider) 计数器,严格递增
     uint256 totalFee     // 收费,单位 neuron
 }
 ```
 
+链上的 struct 还带有 `bytes signature`,它不在被签名的内容里。
+
 | 字段 | 说明 |
 |------|------|
 | `user` | 被扣费的钱包地址 |
-| `provider` | provider 钱包地址(从 voucher 识别,不校验 `msg.sender`) |
-| `usageHash` | 不透明用量指纹:`keccak256(sandboxID ‖ periodStart ‖ periodEnd ‖ elapsedSec)` |
+| `provider` | provider 的地址,同时也是 voucher 的签名者(不校验 `msg.sender`) |
+| `usageHash` | 不透明用量指纹:`keccak256(sandboxID ‖ periodStart ‖ periodEnd ‖ seconds)`,`seconds` 是一个周期的长度,创建费为 `0` |
 | `nonce` | 每 `(user, provider)` 对严格递增;启动时从链上 seed |
-| `totalFee` | compute voucher 为 `elapsedSec × COMPUTE_PRICE_PER_SEC`;create voucher 为 `CREATE_FEE` |
+| `totalFee` | compute voucher 为每秒价格 × 所含周期的秒数;create voucher 为创建费 |
 
 domain separator 使用:
 ```
-name    = "SandboxServing"
+name    = "0G Sandbox Serving"
 version = "1"
 chainId = <chain ID>
 verifyingContract = <结算合约地址>

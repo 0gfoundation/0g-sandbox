@@ -178,16 +178,19 @@ func TestSealedCreateIssuerFailureNeverCreates(t *testing.T) {
 	for _, name := range []string{"missing_callback", "chain_error", "invalid_scope", "deadline"} {
 		t.Run(name, func(t *testing.T) {
 			h, r, _, created := newSealedCreateFixture(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
 			switch name {
 			case "chain_error":
 				h.SealIssuer = func(context.Context) (SealIssuer, error) { return SealIssuer{}, errors.New("binding mismatch") }
 			case "invalid_scope":
 				h.SealIssuer = func(context.Context) (SealIssuer, error) { return SealIssuer{}, nil }
 			case "deadline":
-				h.SealIssuer = func(ctx context.Context) (SealIssuer, error) { <-ctx.Done(); return SealIssuer{}, ctx.Err() }
+				h.SealIssuer = func(ctx context.Context) (SealIssuer, error) {
+					cancel()
+					return SealIssuer{}, ctx.Err()
+				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-			defer cancel()
 			request := httptest.NewRequest(http.MethodPost, "/api/sandbox", strings.NewReader(`{"snapshot":"sealed","sealed":true}`)).WithContext(ctx)
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, request)
@@ -219,7 +222,7 @@ func TestSealedCreateIssuerRejectionReleasesOnlyThisReservation(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				if name != "missing_callback" {
 					h.SealIssuer = func(ctx context.Context) (SealIssuer, error) {
@@ -233,7 +236,7 @@ func TestSealedCreateIssuerRejectionReleasesOnlyThisReservation(t *testing.T) {
 							cancel()
 							return SealIssuer{}, context.Canceled
 						case "deadline":
-							<-ctx.Done()
+							cancel()
 							return SealIssuer{}, ctx.Err()
 						default:
 							return SealIssuer{}, errors.New("chain unavailable")

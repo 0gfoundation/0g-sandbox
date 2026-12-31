@@ -6,12 +6,14 @@ User sandboxes run untrusted, tenant-supplied code. By default a container's
 **outbound network** is unrestricted — Docker isolates filesystem, process, and
 cgroup resources, but not egress. In the 0G single-host deployment the runner
 and every control-plane service share one Docker network (`app-net`,
-`172.25.0.0/24`), so a sandbox could reach far beyond the public internet.
+`172.25.0.0/24` on our nodes), so a sandbox could reach far beyond the public
+internet.
 
-This document records the exposure, why it exists, and the mitigation
-(a `runner-firewall` sidecar that installs a per-sandbox egress denylist).
+This document records the exposure, why it exists, and the mitigation: the
+runner keeps every sandbox to the internet, with a denylist of private networks
+(`BLOCKED_EGRESS_CIDRS`).
 
-## What a sandbox could reach (confirmed on dev)
+## What a sandbox could reach without it (confirmed on dev)
 
 Probed from inside a running sandbox (`172.20.0.x`, the runner's inner bridge):
 
@@ -41,92 +43,106 @@ operator-owned.
    express "allow all public, block the internal ranges" (that needs ~26 CIDRs
    as an allow-list). The block has to be an explicit firewall rule.
 
-## Mitigation: `runner-firewall` sidecar
+## Mitigation: the runner's own rules
 
-A sidecar container that shares the runner's network namespace
-(`network_mode: "service:runner"`) and installs a denylist in the runner's inner
-`DOCKER-USER` chain — the chain every sandbox FORWARD packet transits. It reuses
-the runner image so the `iptables-nft` binary matches the runner's backend.
+With `BLOCKED_EGRESS_CIDRS` set, the 0g-daytona runner (`v1.0.0` and
+later) puts two chains into its network namespace before it takes its first job.
+It does not start when it cannot set them. Every ten seconds it looks whether they
+are still whole and still asked first, and puts back in one step what others
+changed; its log then says so. The runner needs no container beside it for this,
+and the rules are there again after every restart of the runner.
 
-Resulting chain (order matters):
+`SANDBOX-EGRESS`, asked first in `DOCKER-USER` — the chain every sandbox FORWARD
+packet transits. Only the runner's own lists for single sandboxes (`DAYTONA-SB-…`)
+may stand before it; they let nothing pass by themselves:
 
 ```
--A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
--A DOCKER-USER -d 192.168.0.0/16 -j DROP
--A DOCKER-USER -d 172.16.0.0/12  -j DROP
--A DOCKER-USER -d 10.0.0.0/8     -j DROP
--A DOCKER-USER -d 169.254.0.0/16 -j DROP
+-A SANDBOX-EGRESS -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A SANDBOX-EGRESS -d 169.254.0.0/16 -j DROP
+-A SANDBOX-EGRESS -d 100.64.0.0/10 -j DROP
+-A SANDBOX-EGRESS -d 10.0.0.0/8 -j DROP
+-A SANDBOX-EGRESS -d 172.16.0.0/12 -j DROP
+-A SANDBOX-EGRESS -d 192.168.0.0/16 -j DROP
 ```
 
-The blocked set (`BLOCKED_EGRESS_CIDRS`, default all four RFC1918 + link-local)
-is a **denylist** — only four entries, versus the ~26 an allow-list would need.
-It covers metadata (`169.254`), host + lateral (`10/8`), control plane + inner
-sandbox bridge (`172.16/12`), and the remaining private range (`192.168/16`).
+`SANDBOX-TO-RUNNER`, asked first in `INPUT` — for what a sandbox sends to an
+address of the runner itself, which never passes FORWARD. `eth0` is the interface
+of the runner's default route, the control plane's side:
 
-### Why the ESTABLISHED,RELATED ACCEPT is mandatory
+```
+-A SANDBOX-TO-RUNNER -i lo -j RETURN
+-A SANDBOX-TO-RUNNER -i eth0 -j RETURN
+-A SANDBOX-TO-RUNNER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A SANDBOX-TO-RUNNER -p udp -m udp --dport 53 -j RETURN
+-A SANDBOX-TO-RUNNER -p tcp -m tcp --dport 53 -j RETURN
+-A SANDBOX-TO-RUNNER -j DROP
+```
 
-Without it, the denylist also breaks **all** sandbox egress, including public.
-A sandbox (`172.20.0.x`) opening a connection to a public host receives the
-reply addressed back to its own private client address (`172.20.0.x`, inside
-`172.16/12`). On the FORWARD path that reply matches `-d 172.16.0.0/12 -j DROP`,
-so the SYN-ACK is dropped and the handshake never completes — the sandbox
-appears to have no internet at all. The stateful ACCEPT, inserted **above** the
-DROPs, lets replies to sandbox-initiated flows back in. NEW connections the
+The blocked set is a **denylist** — five entries, versus the ~26 an allow-list
+would need. It covers the clouds' metadata services (`169.254/16`, `100.64/10`),
+host + lateral (`10/8`), control plane + inner sandbox bridge (`172.16/12`), and
+the remaining private range (`192.168/16`). Sandboxes that are linked with each
+other are inside it too: they do not reach each other while the rules are on.
+
+### Why answers have to pass
+
+Without the first rule, the denylist also breaks **all** sandbox egress,
+including public. A sandbox (`172.20.0.x`) opening a connection to a public host
+receives the reply addressed back to its own private client address
+(`172.20.0.x`, inside `172.16/12`). On the FORWARD path that reply matches
+`-d 172.16.0.0/12 -j DROP`, so the SYN-ACK is dropped and the handshake never
+completes — the sandbox appears to have no internet at all. NEW connections the
 sandbox opens *to* a private destination are still dropped, so the block holds.
-
-This return-path failure is the subtle bug: the block looks like an
-"outbound to private" rule, but a naive denylist silently kills legitimate
-outbound-to-public too.
 
 ### What stays reachable
 
 - **Public internet** — sandbox-initiated flows and their replies.
 - **Preview / exposed ports** — external → daytona-proxy → runner → sandbox. The
   final hop is runner-originated (or established return traffic), not a NEW
-  forwarded packet to `172.20.0.x`, so `DOCKER-USER` DROP never matches it.
-  Verified: a sandbox's `:8080` preview URL loads with the firewall active.
+  forwarded packet to `172.20.0.x`, so the DROP never matches it.
 - **Runner's own control-plane connections** (registry/minio/api) — these leave
   via the runner's OUTPUT chain, not FORWARD, so the DROP does not apply.
 
+### What the list does not cover
+
+- **The machine's own address when it is a public one** on its own network card:
+  a sandbox then reaches the machine's services (SSH, tapp on 50051) from inside,
+  past a firewall that stands in front of the machine. Add the address to the list.
+  Where the card has a private address and the provider of the machine translates
+  it, as on GCP, the list covers it.
+- **A cloud's service address outside the private ranges**, Azure's
+  `168.63.129.16` for example. Add it.
+- **Neighbours on one bridge**: they are kept apart by
+  `INTER_SANDBOX_NETWORK_ENABLED=false`, which has to stand beside the list.
+- **IPv6**, when an operator turns it on in a `daemon.json` of their own.
+
 ## Deployment
 
-The sidecar lives inline in the **ops repo's** sandbox-stack
-`docker-compose.yml` (`runner-firewall` service) — this repo's compose does not
-carry it; the deployment compose is the source of truth. It is kept in the base
-compose rather than a separate named override because tapp deploys one compose
-plus the FDE-generated `docker-compose.override.yml` and cannot load a second
-named override.
+`docker/sandbox/docker-compose.yml` sets `BLOCKED_EGRESS_CIDRS` for the runner to
+the five networks above. They cover any private assignment of `app-net`, so the
+mitigation does not depend on its subnet. The list stands in the compose file
+and not in `.env`, because the app's registration on chain covers the first and
+not the second.
 
-Note the `172.25.0.0/24` subnet used throughout is the dev deployment's
-assignment — this repo's compose does not pin `app-net` to a subnet. The
-default `BLOCKED_EGRESS_CIDRS` (all RFC1918 + link-local) covers any private
-assignment, so the mitigation does not depend on that specific subnet.
-
-**IPv6**: the rules are IPv4-only by design. IPv6 is not routed on the inner
-sandbox bridge or the host network in this deployment (docker's bridge IPv6 is
-off by default; the GCP metadata service is IPv4-only), so no ip6tables rules
-are needed. If a future deployment enables IPv6 on those paths, mirror the
-denylist with `ip6tables` (ULA fc00::/7 + link-local fe80::/10).
-
-`BLOCKED_EGRESS_CIDRS` is set in the deployment env
-(`169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`). The sidecar
-re-asserts the rules every 10s so they self-heal if the runner's own
-`DOCKER-USER` reconcile flushes the chain.
+**IPv6**: the rules are IPv4-only by design, and the runner refuses an IPv6
+network in the list. Docker gives a container on a bridge without IPv6 no IPv6
+address, not even a link-local one, and the runner makes no bridge with IPv6.
 
 ## Verification
 
-1. From a sandbox, the metadata token endpoint returns `200` + a `ya29.` token
-   **before** the sidecar; **blocked** after.
-2. Control plane (`minio:9000`, `redis:6379`, `api:3000`), host, and other VMs:
-   reachable before; blocked after.
-3. Public egress (`1.1.1.1:443`, DNS, github/npm by name) stays reachable after.
-4. Sandbox preview URL (`http://<port>-<id>.<PROXY_DOMAIN>/…`) loads after.
+1. From a sandbox, the metadata service, the control plane (`minio:9000`,
+   `redis:6379`, `api:3000`, by address), the runner's own ports at the bridge
+   (`3003`, `2220`, `2376`), the host and another sandbox: nothing answers.
+2. Public egress (`1.1.1.1:443`, DNS, github/npm by name) stays reachable.
+3. Sandbox preview URL (`http://<port>-<id>.<PROXY_DOMAIN>/…`), commands and SSH
+   work.
+4. The same after `docker compose restart runner`.
 
 ## Residual hardening (defense-in-depth, optional)
 
-The firewall closes the sandbox-reachable path. The following weak configs are
-now **unreachable from a sandbox** but remain as belt-and-suspenders items,
-valuable only if the firewall is bypassed (e.g. a sandbox escape to the runner
+The rules close the sandbox-reachable path. The following weak configs are
+**unreachable from a sandbox** but remain as belt-and-suspenders items,
+valuable only if the rules are bypassed (e.g. a sandbox escape to the runner
 host, where FORWARD rules do not apply):
 
 - **Passwordless redis** — `sandbox-redis` runs `--requirepass "${REDIS_PASSWORD}"`

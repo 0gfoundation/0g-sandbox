@@ -1,0 +1,16 @@
+{"events":[
+  {"seq":4701,"kind":"key","id":"0193a8f0-6c1e-7a00-8000-00000000000b","at":1800000001},
+  {"seq":4702,"kind":"principal","id":"0193a8f0-6c1e-7a00-8000-00000000000c","at":1800000002},
+  {"seq":4703,"kind":"account","id":"0193a8f0-6c1e-7a00-8000-00000000000a","at":1800000003},
+  {"seq":4704,"kind":"product","id":"storage","at":1800000004},
+  {"seq":4705,"kind":"verdict","id":"0193a8f0-6c1e-7a00-8000-00000000000a","at":1800000005,
+   "verdict":{"account_id":"0193a8f0-6c1e-7a00-8000-00000000000a","principal_id":"","key_id":"",
+              "product":"storage","verdict":"stop","reason":"no_funds",
+              "payer_id":"0193a8f0-6c1e-7a00-8000-00000000000a",
+              "live_micros":0,"recurring_micros":0,"allowance_micros":0,
+              "scopes":{"payer":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a","left_micros":0},
+                        "account":{"id":"0193a8f0-6c1e-7a00-8000-00000000000a"}}}},
+  {"seq":4706,"kind":"suspension","id":"0193a8f0-6c1e-7a00-8000-00000000000a","at":1800000006,
+   "suspension":{"account_id":"0193a8f0-6c1e-7a00-8000-00000000000a","product":"storage",
+                 "unpaid_since":1800000000,"reclaim_at":1802592000}}],
+ "cursor":4706}

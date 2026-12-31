@@ -3,9 +3,11 @@ package daytona
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -52,6 +54,22 @@ func TestGetSandbox_NotFound(t *testing.T) {
 	_, err := c.GetSandbox(context.Background(), "sb-missing")
 	if err == nil {
 		t.Fatal("expected error for 404, got nil")
+	}
+}
+
+func TestGetSandboxByIDNeverTakesANameForIt(t *testing.T) {
+	const gone, other = "0b0c6d2e-6c8f-4f0a-9d53-0a2f1c1f7a11", "7e6f5d4c-1111-4222-8333-444455556666"
+	srv := mockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(Sandbox{ID: other, Name: gone, State: "started"}) //nolint:errcheck
+	})
+	c := NewClient(srv.URL, "key")
+	for _, asked := range []string{gone, strings.ToUpper(other), "my-box"} {
+		if sb, err := c.GetSandbox(context.Background(), asked); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s is not its id, yet it was taken for it: %+v, %v", asked, sb, err)
+		}
+	}
+	if sb, err := c.GetSandbox(context.Background(), other); err != nil || sb.ID != other {
+		t.Fatalf("by its id: %+v, %v", sb, err)
 	}
 }
 

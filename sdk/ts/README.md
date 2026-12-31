@@ -62,7 +62,7 @@ await broker.providers();                                   // on-chain-indexed 
 // Operate with an optional target. The returned Sandbox is pinned to the
 // provider it was created on — exec/stop/delete auto-route back to it.
 const sb = await broker.sandbox.create({ snapshot: '0g-openclaw' });        // no provider → picks one that has the snapshot
-const sb2 = await broker.sandbox.create({}, { provider: '0xa19c…' });        // explicit provider
+const sb2 = await broker.sandbox.create({ snapshot: '0g-ubuntu22' }, { provider: '0xa19c…' }); // explicit provider
 await broker.chain.deposit({ og: 0.5 }, { provider: '0xa19c…' });
 ```
 
@@ -72,7 +72,6 @@ await broker.chain.deposit({ og: 0.5 }, { provider: '0xa19c…' });
 |---|---|
 | `{ provider: '0x…' }` | that address |
 | omitted + `create({ snapshot })` | a provider with that snapshot **active** (else `NO_PROVIDER`) |
-| omitted, no snapshot | first indexed provider |
 | `{ strategy: … }` | reserved — throws `NOT_IMPLEMENTED` until broker-side routing lands |
 
 On-chain **write** operations (`chain.deposit` / `requestRefund` / `withdrawRefund` /
@@ -91,7 +90,7 @@ All failures throw `SandboxSDKError` with a stable `code` — branch on it, not 
 ```ts
 import { SandboxSDKError } from '@0gfoundation/sandbox-sdk';
 try {
-  await sdk.sandbox.create();
+  await sdk.sandbox.create({ snapshot: '0g-ubuntu22' });
 } catch (e) {
   if (e instanceof SandboxSDKError && e.code === 'INSUFFICIENT_BALANCE') {
     await sdk.chain.deposit({ og: 0.1 });
@@ -130,9 +129,9 @@ boundaries.
 
 ## Preview URLs
 
-The server attaches `preview_urls` to the create response only when `publicPorts` is set. For
-all-ports-public creates, give the SDK the provider's proxy domain so `previewUrl()` can build
-URLs locally:
+Only the ports in `publicPorts` are open to everybody, and of a sealed sandbox without them port
+8080. The server attaches `preview_urls` to the create response only when `publicPorts` is set;
+otherwise give the SDK the provider's proxy domain so `previewUrl()` can build the URL locally:
 
 ```ts
 createSandboxSDK({ providerUrl, signer, preview: { domain: 'provider-private-sandbox.0g.ai' } });

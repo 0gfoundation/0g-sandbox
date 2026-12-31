@@ -24,7 +24,7 @@
 //	go run ./cmd/user/ acknowledge --provider 0xB831...
 //
 //	# Create a sandbox
-//	go run ./cmd/user/ create --api http://<provider-host>:8080
+//	go run ./cmd/user/ create --api http://<provider-host>:8080 --snapshot <name>
 //
 //	# List sandboxes
 //	go run ./cmd/user/ list --api http://<provider-host>:8080
@@ -51,7 +51,9 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +68,8 @@ import (
 	"github.com/0gfoundation/0g-sandbox/internal/chain"
 	"github.com/0gfoundation/0g-sandbox/internal/tee"
 )
+
+var version = "dev" // the released one is set by make release-tools
 
 func main() {
 	if len(os.Args) < 2 {
@@ -98,6 +102,10 @@ func main() {
 		runSSHAccess(os.Args[2:])
 	case "providers":
 		runProviders(os.Args[2:])
+	case "listings":
+		runListings(os.Args[2:])
+	case "account":
+		runAccount(os.Args[2:])
 	case "snapshots":
 		runListSnapshots(os.Args[2:])
 	case "grant":
@@ -106,6 +114,8 @@ func main() {
 		runGrants(os.Args[2:])
 	case "revoke-grant":
 		runRevokeGrant(os.Args[2:])
+	case "version":
+		fmt.Println(version)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", os.Args[1])
 		printUsage()
@@ -116,7 +126,8 @@ func main() {
 func printUsage() {
 	fmt.Fprintln(os.Stderr, "usage: user <subcommand> [flags]")
 	fmt.Fprintln(os.Stderr, "  chain:  balance | deposit | acknowledge")
-	fmt.Fprintln(os.Stderr, "  api:    providers | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots | grant | grants | revoke-grant")
+	fmt.Fprintln(os.Stderr, "  api:    providers | listings | create | list | start | stop | delete | exec | toolbox | ssh-access | snapshots | account | grant | grants | revoke-grant")
+	fmt.Fprintln(os.Stderr, "  other:  version")
 }
 
 // ── Shared chain flags ───────────────────────────────────────────────────────
@@ -138,10 +149,29 @@ func envOrDefault(key, def string) string {
 func addChainFlags(fs *flag.FlagSet) *chainFlags {
 	cf := &chainFlags{}
 	fs.StringVar(&cf.rpc, "rpc", envOrDefault("RPC_URL", "https://evmrpc-testnet.0g.ai"), "RPC endpoint")
-	fs.Int64Var(&cf.chainID, "chain-id", 16602, "Chain ID")
+	fs.Int64Var(&cf.chainID, "chain-id", 0, "Chain ID (default: the one the RPC endpoint names)")
 	fs.StringVar(&cf.contract, "contract", envOrDefault("SETTLEMENT_CONTRACT", ""), "Settlement contract address (required: set --contract or SETTLEMENT_CONTRACT env)")
-	fs.StringVar(&cf.tapp, "tapp", envOrDefault("TAPP_REGISTRY", ""), "TappRegistry contract address (required for ack)")
+	fs.StringVar(&cf.tapp, "tapp", envOrDefault("TAPP_REGISTRY", ""), "TappRegistry contract address (default: the one the settlement contract names)")
 	return cf
+}
+
+func (cf *chainFlags) networkID(ctx context.Context, eth interface {
+	ChainID(context.Context) (*big.Int, error)
+}) (*big.Int, error) {
+	if cf.chainID != 0 {
+		return big.NewInt(cf.chainID), nil
+	}
+	return eth.ChainID(ctx)
+}
+
+// registry is where an acknowledgement counts: the settlement contract asks no other.
+func (cf *chainFlags) registry(opts *bind.CallOpts, contract interface {
+	TappRegistry(*bind.CallOpts) (common.Address, error)
+}) (common.Address, error) {
+	if cf.tapp != "" {
+		return common.HexToAddress(cf.tapp), nil
+	}
+	return contract.TappRegistry(opts)
 }
 
 // ── balance ──────────────────────────────────────────────────────────────────
@@ -230,8 +260,12 @@ func runDeposit(args []string) {
 
 	eth, contract := mustDialContract(ctx, cf.rpc, cf.contract)
 	defer eth.Close()
+	chainID, err := cf.networkID(ctx, eth)
+	if err != nil {
+		fatalf("chain id: %v", err)
+	}
 
-	auth, err := bind.NewKeyedTransactorWithChainID(privKey, big.NewInt(cf.chainID))
+	auth, err := bind.NewKeyedTransactorWithChainID(privKey, chainID)
 	if err != nil {
 		fatalf("build transactor: %v", err)
 	}
@@ -282,9 +316,6 @@ func runAcknowledge(args []string) {
 	if *providerHex == "" {
 		fatalf("--provider is required")
 	}
-	if cf.tapp == "" {
-		fatalf("--tapp is required (or set TAPP_REGISTRY)")
-	}
 	privKey := mustLoadKey(*keyHex)
 	userAddr := crypto.PubkeyToAddress(privKey.PublicKey)
 	providerAddr := common.HexToAddress(*providerHex)
@@ -294,11 +325,19 @@ func runAcknowledge(args []string) {
 
 	eth, contract := mustDialContract(ctx, cf.rpc, cf.contract)
 	defer eth.Close()
-	tapp, err := chain.NewTappRegistry(common.HexToAddress(cf.tapp), eth)
+	opts := &bind.CallOpts{Context: ctx}
+	chainID, err := cf.networkID(ctx, eth)
+	if err != nil {
+		fatalf("chain id: %v", err)
+	}
+	registryAddr, err := cf.registry(opts, contract)
+	if err != nil {
+		fatalf("sandbox.tappRegistry: %v", err)
+	}
+	tapp, err := chain.NewTappRegistry(registryAddr, eth)
 	if err != nil {
 		fatalf("bind tappRegistry: %v", err)
 	}
-	opts := &bind.CallOpts{Context: ctx}
 
 	// ── (A) SandboxServing: commercial terms ─────────────────────────────────
 	svc, err := contract.Services(opts, providerAddr)
@@ -361,7 +400,7 @@ func runAcknowledge(args []string) {
 	fmt.Printf("  CPU price:     %s neuron/CPU/min\n", svc.PricePerCPUPerMin.String())
 	fmt.Printf("  Mem price:     %s neuron/GB/min\n", svc.PricePerMemGBPerMin.String())
 	fmt.Println()
-	fmt.Printf("== Trust root (TappRegistry %s) ==\n", cf.tapp)
+	fmt.Printf("== Trust root (TappRegistry %s) ==\n", registryAddr.Hex())
 	fmt.Printf("  App owner:     %s\n", appInfo.Owner.Hex())
 	if isKms {
 		fmt.Printf("  Provider:      %s   (the app's KMS key, bound to this app instance ✓)\n", providerAddr.Hex())
@@ -397,7 +436,7 @@ func runAcknowledge(args []string) {
 	if !accept {
 		verb = "tapp.revokeAcknowledgement"
 	}
-	fmt.Printf("→ %s(%q)   on chain %d\n", verb, svc.AppId, cf.chainID)
+	fmt.Printf("→ %s(%q)   on chain %s\n", verb, svc.AppId, chainID)
 
 	if !*yes {
 		fmt.Print("Proceed? [y/N]: ")
@@ -410,7 +449,7 @@ func runAcknowledge(args []string) {
 		}
 	}
 
-	auth, err := bind.NewKeyedTransactorWithChainID(privKey, big.NewInt(cf.chainID))
+	auth, err := bind.NewKeyedTransactorWithChainID(privKey, chainID)
 	if err != nil {
 		fatalf("build transactor: %v", err)
 	}
@@ -436,69 +475,74 @@ func runAcknowledge(args []string) {
 
 // runProviders discovers registered providers by scanning on-chain ServiceUpdated
 // events, then reads each provider's current service info from the contract.
-// No API URL required — only the RPC endpoint and contract address (both have
-// sensible defaults for 0G Galileo testnet).
+// No API URL required, only the RPC endpoint and the contract address.
 func runProviders(args []string) {
 	fs := flag.NewFlagSet("providers", flag.ExitOnError)
 	cf := addChainFlags(fs)
 	_ = fs.Parse(args)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
 	eth, contract := mustDialContract(ctx, cf.rpc, cf.contract)
 	defer eth.Close()
 
-	// Scan ServiceUpdated events from genesis to collect all provider addresses.
-	iter, err := contract.FilterServiceUpdated(nil, nil)
+	fmt.Fprintln(os.Stderr, "Reading the chain since the contract was made, up to a minute ...")
+	events, _, err := chain.ProviderEvents(ctx, eth, common.HexToAddress(cf.contract), 0)
 	if err != nil {
-		fatalf("filter ServiceUpdated: %v", err)
+		fatalf("providers: %v", err)
 	}
-	defer iter.Close()
-
-	seen := map[common.Address]struct{}{}
-	var providerAddrs []common.Address
-	for iter.Next() {
-		addr := iter.Event.Provider
-		if _, ok := seen[addr]; !ok {
-			seen[addr] = struct{}{}
-			providerAddrs = append(providerAddrs, addr)
-		}
-	}
-	if err := iter.Error(); err != nil {
-		fatalf("iterate events: %v", err)
-	}
-
-	if len(providerAddrs) == 0 {
-		fmt.Println("No providers found on-chain.")
-		return
-	}
-
 	opts := &bind.CallOpts{Context: ctx}
-	fmt.Printf("Found %d provider(s) on-chain:\n\n", len(providerAddrs))
-	for i, addr := range providerAddrs {
+	var found []listedProvider
+	for _, addr := range providersOf(events) {
 		svc, err := contract.Services(opts, addr)
 		if err != nil {
-			fmt.Printf("[%d] %s  (error reading service: %v)\n\n", i+1, addr.Hex(), err)
-			continue
+			fatalf("sandbox.services(%s): %v", addr.Hex(), err)
 		}
-		cpuPerSec := new(big.Int).Div(svc.PricePerCPUPerMin, big.NewInt(60))
-		memPerSec := new(big.Int).Div(svc.PricePerMemGBPerMin, big.NewInt(60))
-		fmt.Printf("[%d] %s\n", i+1, addr.Hex())
-		fmt.Printf("    URL:         %s\n", svc.Url)
-		fmt.Printf("    Create fee:  %.4f 0G\n", neuronTo0G(svc.CreateFee))
-		fmt.Printf("    CPU price:   %.6f 0G/CPU/sec  (%.4f 0G/CPU/min)\n",
-			neuronTo0G(cpuPerSec), neuronTo0G(svc.PricePerCPUPerMin))
-		fmt.Printf("    Mem price:   %.6f 0G/GB/sec   (%.4f 0G/GB/min)\n",
-			neuronTo0G(memPerSec), neuronTo0G(svc.PricePerMemGBPerMin))
-		fmt.Printf("    AppId:       %s\n", svc.AppId)
-		fmt.Println()
+		if svc.AppId == "" {
+			continue // removed since
+		}
+		if active, err := contract.IsActiveProvider(opts, addr); err == nil && !active {
+			continue // cannot be acknowledged, nor settle
+		}
+		found = append(found, listedProvider{addr, svc.Url, svc.AppId, svc.CreateFee, svc.PricePerCPUPerMin, svc.PricePerMemGBPerMin})
 	}
-	if len(providerAddrs) == 1 {
-		svc, _ := contract.Services(opts, providerAddrs[0])
-		fmt.Printf("# To use this provider:\n")
-		fmt.Printf("export PROVIDER=%s\n", providerAddrs[0].Hex())
-		fmt.Printf("export API=%s\n", svc.Url)
+	printProviders(os.Stdout, found)
+}
+
+type listedProvider struct {
+	address                              common.Address
+	url, appID                           string
+	createFee, perCPUPerMin, perGBPerMin *big.Int
+}
+
+func providersOf(events []chain.ProviderEvent) []common.Address {
+	var addrs []common.Address
+	for _, e := range events {
+		if !slices.Contains(addrs, e.Provider) {
+			addrs = append(addrs, e.Provider)
+		}
+	}
+	return addrs
+}
+
+func printProviders(w io.Writer, found []listedProvider) {
+	if len(found) == 0 {
+		fmt.Fprintln(w, "No providers found on-chain.")
+		return
+	}
+	perSec := func(perMin *big.Int) float64 { return neuronTo0G(new(big.Int).Div(perMin, big.NewInt(60))) }
+	fmt.Fprintf(w, "Found %d provider(s) on-chain:\n\n", len(found))
+	for i, p := range found {
+		fmt.Fprintf(w, "[%d] %s\n", i+1, p.address.Hex())
+		fmt.Fprintf(w, "    URL:         %s\n", p.url)
+		fmt.Fprintf(w, "    Create fee:  %.4f 0G\n", neuronTo0G(p.createFee))
+		fmt.Fprintf(w, "    CPU price:   %.6f 0G/CPU/sec  (%.4f 0G/CPU/min)\n", perSec(p.perCPUPerMin), neuronTo0G(p.perCPUPerMin))
+		fmt.Fprintf(w, "    Mem price:   %.6f 0G/GB/sec   (%.4f 0G/GB/min)\n", perSec(p.perGBPerMin), neuronTo0G(p.perGBPerMin))
+		fmt.Fprintf(w, "    AppId:       %s\n\n", p.appID)
+	}
+	if len(found) == 1 {
+		fmt.Fprintf(w, "# To use this provider:\nexport PROVIDER=%s\nexport API=%s\n", found[0].address.Hex(), found[0].url)
 	}
 }
 
@@ -512,22 +556,55 @@ func mustParseBigInt(s string) *big.Int {
 
 func runCreate(args []string) {
 	fs := flag.NewFlagSet("create", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	snapshot := fs.String("snapshot", "", "Snapshot name to use as the sandbox base (optional)")
+	imageHash := fs.String("image-hash", "", "Create from a snapshot that runs this image, whatever the provider calls it (sha256:64 hex)")
+	sealedOnly := fs.Bool("sealed-only", false, "Create only on providers that take nothing but sealed sandboxes")
+	regions := fs.String("region", "", "Comma-separated regions the provider must claim (e.g. eu-west,us-east)")
 	name := fs.String("name", "", "Sandbox display name (optional; must not contain '.')")
 	sealed := fs.Bool("sealed", false, "Create a sealed sandbox (blocks SSH and toolbox access)")
 	sealID := fs.String("seal-id", "", "Optional caller-chosen seal_id (64 hex chars); random if unset")
-	ports := fs.String("ports", "", "Comma-separated ports to expose publicly (e.g. 8080,3000); others require auth. Empty = all ports public")
+	ports := fs.String("ports", "", "Comma-separated ports to expose publicly (e.g. 8080,3000); others require auth. Empty = none (a sealed sandbox: 8080)")
+	providerApp := fs.String("provider-app", "", "Create on this provider app id only (through an account broker)")
+	providers := fs.String("providers", "", "Comma-separated provider app ids the broker may choose from")
+	maxHourlyUSD := fs.String("max-hourly-usd", "", "Refuse a sandbox above this price per hour in US dollars (e.g. 0.1)")
+	size := fs.String("size", "", "The exact size of the sandbox: cpu,mem_gb,disk_gb (e.g. 2,4,10)")
 	var envArgs multiString
 	fs.Var(&envArgs, "env", "Env var KEY=VAL injected into container; repeatable")
+	onBehalf := fs.String("on-behalf-of", "", "Order for this key, through a grant an app holds (an address)")
 	_ = fs.Parse(args)
 
-	if *snapshot == "" {
-		fatalf("--snapshot is required (custom cpu/memory is not supported; pick a snapshot from `list-snapshots`)")
+	if *snapshot == "" && *imageHash == "" {
+		fatalf("--snapshot or --image-hash is required (custom cpu/memory is not supported; pick one from `snapshots`)")
+	}
+
+	var maxHourlyMicros int64
+	if *maxHourlyUSD != "" {
+		var err error
+		maxHourlyMicros, err = parseHourlyMicros(*maxHourlyUSD)
+		if err != nil {
+			fatalf("--max-hourly-usd: %v", err)
+		}
+	}
+	if *size != "" {
+		if _, _, _, err := parseSizeSpec(*size); err != nil {
+			fatalf("--size: %v", err)
+		}
+	}
+	var regionList []string
+	if *regions != "" {
+		for _, r := range strings.Split(*regions, ",") {
+			r = strings.TrimSpace(r)
+			if r == "" {
+				fatalf("--region must be a comma list of region names, got %q", *regions)
+			}
+			regionList = append(regionList, r)
+		}
 	}
 
 	privKey := mustLoadKey(*keyHex)
+	client := userHTTPClient(*tlsPin, createWait)
 
 	body := map[string]any{}
 	if *name != "" {
@@ -541,6 +618,37 @@ func runCreate(args []string) {
 	}
 	if *sealID != "" {
 		body["seal_id"] = *sealID
+	}
+	if *imageHash != "" {
+		body["image_hash"] = *imageHash
+	}
+	if *sealedOnly {
+		body["sealed_only"] = true
+	}
+	if len(regionList) > 0 {
+		body["regions"] = regionList
+	}
+	if *providerApp != "" {
+		body["provider_app_id"] = *providerApp
+	}
+	if *providers != "" {
+		var allowed []string
+		for _, p := range strings.Split(*providers, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				allowed = append(allowed, p)
+			}
+		}
+		if len(allowed) == 0 {
+			fatalf("--providers must name at least one provider app id")
+		}
+		body["providers"] = allowed
+	}
+	if *maxHourlyUSD != "" {
+		body["max_hourly_micros"] = maxHourlyMicros
+	}
+	if *size != "" {
+		cpu, mem, disk, _ := parseSizeSpec(*size)
+		body["size"] = map[string]any{"cpu": cpu, "mem_gb": mem, "disk_gb": disk}
 	}
 	if *ports != "" {
 		var portList []int
@@ -566,9 +674,11 @@ func runCreate(args []string) {
 	}
 	payloadBytes, _ := json.Marshal(body)
 
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodPost, "/api/sandbox", "", payloadBytes)
+	createPath := "/api/sandbox"
+	createPath += onBehalfOfQuery(client, *apiURL, *onBehalf)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, createPath, "", payloadBytes)
 
-	req, err := http.NewRequest(http.MethodPost, *apiURL+"/api/sandbox", bytes.NewReader(payloadBytes))
+	req, err := http.NewRequest(http.MethodPost, *apiURL+createPath, bytes.NewReader(payloadBytes))
 	if err != nil {
 		fatalf("build request: %v", err)
 	}
@@ -577,34 +687,43 @@ func runCreate(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("create sandbox: %v", err)
-	}
-	defer resp.Body.Close()
+	respBody := readBody("create sandbox", sendRequest(client, req, "create sandbox"))
 
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("create sandbox: HTTP %d: %s", resp.StatusCode, respBody)
+	if summary, ok := createSummary(respBody); ok {
+		fmt.Println(summary)
 	}
-
 	var result map[string]any
 	json.Unmarshal(respBody, &result) //nolint:errcheck
 	fmt.Printf("Created sandbox: %s\n", prettyJSON(result))
 }
 
-// ── list ─────────────────────────────────────────────────────────────────────
+// ── account ──────────────────────────────────────────────────────────────────
 
-func runList(args []string) {
-	fs := flag.NewFlagSet("list", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+func leftToSpendWords(left *int64, sponsored bool) string {
+	if left == nil {
+		if sponsored {
+			return "Paid by another account"
+		}
+		return "Only the account's owner sees what is left"
+	}
+	return "$" + microsToDollars(*left)
+}
+
+func runAccount(args []string) {
+	fs := flag.NewFlagSet("account", flag.ExitOnError)
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
+	jsonOut := fs.Bool("json", false, "Print the broker's answer as it came")
+	onBehalf := fs.String("on-behalf-of", "", "Read the account of this key, through a grant an app holds (an address)")
 	_ = fs.Parse(args)
 
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodGet, "/api/sandbox", "", nil)
+	client := userHTTPClient(*tlsPin, otherWait)
 
-	req, err := http.NewRequest(http.MethodGet, *apiURL+"/api/sandbox", nil)
+	accountPath := "/v1/account"
+	accountPath += onBehalfOfQuery(client, *apiURL, *onBehalf)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, accountPath, "", nil)
+	req, err := http.NewRequest(http.MethodGet, *apiURL+accountPath, nil)
 	if err != nil {
 		fatalf("build request: %v", err)
 	}
@@ -612,16 +731,109 @@ func runList(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("list sandboxes: %v", err)
+	respBody := readBody("account", sendRequest(client, req, "account"))
+	if *jsonOut {
+		fmt.Println(string(respBody))
+		return
 	}
-	defer resp.Body.Close()
+	var answer struct {
+		AccountID   string `json:"account_id"`
+		PrincipalID string `json:"principal_id"`
+		KeyAddress  string `json:"key_address"`
+		Sponsored   bool   `json:"sponsored"`
+		ResetsAt    int64  `json:"resets_at"`
+		Serve       bool   `json:"serve"`
+		Reason      string `json:"reason"`
+		Balance     *int64 `json:"balance_micros"`
+		Left        *int64 `json:"left_micros"`
+		Running     int64  `json:"running_hourly_micros"`
+		Spent       struct {
+			TodayMicros int64 `json:"today_micros"`
+			MonthMicros int64 `json:"month_micros"`
+		} `json:"spent"`
+		Sandboxes []struct {
+			ID        string `json:"id"`
+			State     string `json:"state"`
+			AccountID string `json:"account_id"`
+		} `json:"sandboxes"`
+	}
+	if err := json.Unmarshal(respBody, &answer); err != nil {
+		fatalf("the broker's answer cannot be read: %v", err)
+	}
+	left := leftToSpendWords(answer.Left, answer.Sponsored)
+	if *onBehalf != "" {
+		// All that an app learns about the key it orders for.
+		if answer.Serve {
+			fmt.Println("May run sandboxes: yes")
+		} else {
+			fmt.Printf("May run sandboxes: no (%s)\n", answer.Reason)
+		}
+		if !answer.Sponsored && answer.Left != nil {
+			fmt.Printf("Left: %s\n", left)
+		}
+		return
+	}
+	fmt.Printf("Account %s, principal %s\n", answer.AccountID, answer.PrincipalID)
+	if answer.KeyAddress != "" {
+		fmt.Printf("Wallet: %s\n", answer.KeyAddress)
+	}
+	if answer.Sponsored {
+		fmt.Println("Paid by: another 0G account")
+	}
+	if answer.ResetsAt != 0 {
+		fmt.Printf("Goes on by itself: %s\n", time.Unix(answer.ResetsAt, 0).Local().Format("2006-01-02 15:04"))
+	}
+	switch {
+	case answer.Sponsored:
+	case answer.Balance == nil:
+		fmt.Printf("Left: %s\n", left)
+	default:
+		sign, balance := "", *answer.Balance
+		if balance < 0 {
+			sign, balance = "-", -balance
+		}
+		fmt.Printf("Balance: %s$%s\n", sign, microsToDollars(balance))
+		if answer.Left != nil {
+			fmt.Printf("For sandboxes now: %s\n", left)
+		}
+	}
+	fmt.Printf("Running: $%s per hour\n", microsToDollars(answer.Running))
+	fmt.Printf("Spent today: $%s\n", microsToDollars(answer.Spent.TodayMicros))
+	fmt.Printf("Spent this month: $%s\n", microsToDollars(answer.Spent.MonthMicros))
+	fmt.Printf("Open sandboxes: %d\n", len(answer.Sandboxes))
+	for _, sb := range answer.Sandboxes {
+		line := fmt.Sprintf("  %s  %s", sb.ID, sb.State)
+		if sb.AccountID != "" {
+			line += "  paid by account " + sb.AccountID
+		}
+		fmt.Println(line)
+	}
+}
 
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("list sandboxes: HTTP %d: %s", resp.StatusCode, respBody)
+// ── list ─────────────────────────────────────────────────────────────────────
+
+func runList(args []string) {
+	fs := flag.NewFlagSet("list", flag.ExitOnError)
+	apiURL, tlsPin := addAPIFlags(fs)
+	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
+	onBehalf := fs.String("on-behalf-of", "", "List what this app ordered for this key (an address)")
+	_ = fs.Parse(args)
+
+	privKey := mustLoadKey(*keyHex)
+	client := userHTTPClient(*tlsPin, otherWait)
+	listPath := "/api/sandbox"
+	listPath += onBehalfOfQuery(client, *apiURL, *onBehalf)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, listPath, "", nil)
+
+	req, err := http.NewRequest(http.MethodGet, *apiURL+listPath, nil)
+	if err != nil {
+		fatalf("build request: %v", err)
 	}
+	req.Header.Set("X-Wallet-Address", walletAddr)
+	req.Header.Set("X-Signed-Message", msg)
+	req.Header.Set("X-Wallet-Signature", sig)
+
+	respBody := readBody("list sandboxes", sendRequest(client, req, "list sandboxes"))
 
 	var result []any
 	if err := json.Unmarshal(respBody, &result); err != nil {
@@ -641,7 +853,7 @@ func runList(args []string) {
 
 func runStop(args []string) {
 	fs := flag.NewFlagSet("stop", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	id := fs.String("id", "", "Sandbox ID (required)")
 	_ = fs.Parse(args)
@@ -650,7 +862,8 @@ func runStop(args []string) {
 		fatalf("--id is required")
 	}
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodPost, "/api/sandbox/"+*id+"/stop", *id, nil)
+	client := userHTTPClient(*tlsPin, otherWait)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, "/api/sandbox/"+*id+"/stop", *id, nil)
 
 	req, err := http.NewRequest(http.MethodPost, *apiURL+"/api/sandbox/"+*id+"/stop", nil)
 	if err != nil {
@@ -660,16 +873,13 @@ func runStop(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("stop sandbox: %v", err)
+	resp := sendRequest(client, req, "stop sandbox")
+	if resp.StatusCode == http.StatusAccepted {
+		resp.Body.Close()
+		fmt.Println("The provider has not confirmed the stop yet; running is not charged any more.")
+		return
 	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("stop sandbox: HTTP %d: %s", resp.StatusCode, respBody)
-	}
+	readBody("stop sandbox", resp)
 	fmt.Printf("Stopped sandbox %s\n", *id)
 }
 
@@ -677,7 +887,7 @@ func runStop(args []string) {
 
 func runDelete(args []string) {
 	fs := flag.NewFlagSet("delete", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	id := fs.String("id", "", "Sandbox ID (required)")
 	_ = fs.Parse(args)
@@ -686,7 +896,8 @@ func runDelete(args []string) {
 		fatalf("--id is required")
 	}
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodDelete, "/api/sandbox/"+*id, *id, nil)
+	client := userHTTPClient(*tlsPin, otherWait)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodDelete, "/api/sandbox/"+*id, *id, nil)
 
 	req, err := http.NewRequest(http.MethodDelete, *apiURL+"/api/sandbox/"+*id, nil)
 	if err != nil {
@@ -696,16 +907,13 @@ func runDelete(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("delete sandbox: %v", err)
+	resp := sendRequest(client, req, "delete sandbox")
+	if resp.StatusCode == http.StatusAccepted {
+		resp.Body.Close()
+		fmt.Printf("Deleting sandbox %s: the provider has not confirmed it yet\n", *id)
+		return
 	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("delete sandbox: HTTP %d: %s", resp.StatusCode, respBody)
-	}
+	readBody("delete sandbox", resp)
 	fmt.Printf("Deleted sandbox %s\n", *id)
 }
 
@@ -714,7 +922,7 @@ func runDelete(args []string) {
 // runExec runs a shell command inside a sandbox via the toolbox API and prints stdout/stderr.
 func runExec(args []string) {
 	fs := flag.NewFlagSet("exec", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	id := fs.String("id", "", "Sandbox ID (required)")
 	command := fs.String("cmd", "", "Shell command to run (required)")
@@ -729,9 +937,10 @@ func runExec(args []string) {
 	}
 
 	privKey := mustLoadKey(*keyHex)
+	client := userHTTPClient(*tlsPin, execWait(*timeout))
 	body, _ := json.Marshal(map[string]any{"command": *command, "timeout": *timeout})
 	path := "/api/toolbox/" + *id + "/toolbox/process/execute"
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodPost, path, *id, body)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, path, *id, body)
 
 	req, err := http.NewRequest(http.MethodPost, *apiURL+path, bytes.NewReader(body))
 	if err != nil {
@@ -742,16 +951,7 @@ func runExec(args []string) {
 	req.Header.Set("X-Wallet-Signature", sig)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("exec: %v", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("exec: HTTP %d: %s", resp.StatusCode, respBody)
-	}
+	respBody := readBody("exec", sendRequest(client, req, "exec"))
 
 	var result struct {
 		ExitCode int    `json:"exitCode"`
@@ -823,7 +1023,7 @@ func printSandboxOutput(id, command, output string, exitCode int) {
 // runToolbox makes an arbitrary toolbox API call and prints the response.
 func runToolbox(args []string) {
 	fs := flag.NewFlagSet("toolbox", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	id := fs.String("id", "", "Sandbox ID (required)")
 	action := fs.String("action", "", "Toolbox action path, e.g. files, git/status (required)")
@@ -839,8 +1039,14 @@ func runToolbox(args []string) {
 	}
 
 	privKey := mustLoadKey(*keyHex)
-	path := "/api/toolbox/" + *id + "/toolbox/" + strings.TrimPrefix(*action, "/")
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), strings.ToUpper(*method), path, *id, []byte(*body))
+	client := userHTTPClient(*tlsPin, 0)
+	target, err := url.ParseRequestURI("/api/toolbox/" + *id + "/toolbox/" + strings.TrimPrefix(*action, "/"))
+	if err != nil {
+		fatalf("--action: %v", err)
+	}
+	target.RawQuery = strings.NewReplacer(" ", "%20", "#", "%23").Replace(target.RawQuery)
+	path := target.RequestURI() // as it is sent: what is signed must be the same
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), strings.ToUpper(*method), path, *id, []byte(*body))
 
 	req, err := http.NewRequest(strings.ToUpper(*method), *apiURL+path, strings.NewReader(*body))
 	if err != nil {
@@ -853,24 +1059,20 @@ func runToolbox(args []string) {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("toolbox: %v", err)
+	resp := sendRequest(client, req, "toolbox")
+	respBody := readBody("toolbox", resp)
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && json.Valid(respBody) {
+		fmt.Println(prettyJSON(json.RawMessage(respBody)))
+		return
 	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("toolbox: HTTP %d: %s", resp.StatusCode, respBody)
-	}
-	fmt.Println(prettyJSON(json.RawMessage(respBody)))
+	os.Stdout.Write(respBody) //nolint:errcheck
 }
 
 // ── start ─────────────────────────────────────────────────────────────────────
 
 func runStart(args []string) {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	id := fs.String("id", "", "Sandbox ID (required)")
 	_ = fs.Parse(args)
@@ -880,7 +1082,8 @@ func runStart(args []string) {
 	}
 
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodPost, "/api/sandbox/"+*id+"/start", *id, nil)
+	client := userHTTPClient(*tlsPin, otherWait)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, "/api/sandbox/"+*id+"/start", *id, nil)
 
 	url := *apiURL + "/api/sandbox/" + *id + "/start"
 	req, err := http.NewRequest(http.MethodPost, url, nil)
@@ -891,24 +1094,25 @@ func runStart(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("start: %v", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("start: HTTP %d: %s", resp.StatusCode, body)
-	}
+	readBody("start", sendRequest(client, req, "start"))
 	fmt.Printf("Started sandbox %s\n", *id)
 }
 
 // ── ssh-access ────────────────────────────────────────────────────────────────
 
+// sshCommandAt puts the server's own host where the runtime wrote localhost.
+func sshCommandAt(command, apiURL string) string {
+	server, err := url.Parse(apiURL)
+	if err != nil || server.Hostname() == "" || !strings.HasSuffix(command, "@localhost") {
+		return command
+	}
+	return strings.TrimSuffix(command, "localhost") + server.Hostname()
+}
+
 // runSSHAccess fetches a temporary SSH token and prints the connect command.
 func runSSHAccess(args []string) {
 	fs := flag.NewFlagSet("ssh-access", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	id := fs.String("id", "", "Sandbox ID (required)")
 	_ = fs.Parse(args)
@@ -918,7 +1122,8 @@ func runSSHAccess(args []string) {
 	}
 
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodPost, "/api/sandbox/"+*id+"/ssh-access", *id, nil)
+	client := userHTTPClient(*tlsPin, otherWait)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodPost, "/api/sandbox/"+*id+"/ssh-access", *id, nil)
 
 	url := *apiURL + "/api/sandbox/" + *id + "/ssh-access"
 	req, err := http.NewRequest(http.MethodPost, url, nil)
@@ -929,16 +1134,7 @@ func runSSHAccess(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("ssh-access: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("ssh-access: HTTP %d: %s", resp.StatusCode, body)
-	}
+	body := readBody("ssh-access", sendRequest(client, req, "ssh-access"))
 
 	var result struct {
 		Token      string `json:"token"`
@@ -949,40 +1145,66 @@ func runSSHAccess(args []string) {
 		fatalf("parse response: %v", err)
 	}
 
-	// Replace localhost with the actual host from the API URL
-	apiHost := strings.TrimPrefix(strings.TrimPrefix(*apiURL, "https://"), "http://")
-	apiHost = strings.Split(apiHost, ":")[0]
-	sshCmd := strings.ReplaceAll(result.SSHCommand, "localhost", apiHost)
-
-	fmt.Println(sshCmd)
+	fmt.Println(sshCommandAt(result.SSHCommand, *apiURL))
 	if result.ExpiresAt != "" {
 		fmt.Fprintf(os.Stderr, "Token expires: %s\n", result.ExpiresAt)
 	}
 	fmt.Fprintf(os.Stderr, "Password: %s\n", result.Token)
 }
 
+func runListings(args []string) {
+	fs := flag.NewFlagSet("listings", flag.ExitOnError)
+	apiURL, tlsPin := addAPIFlags(fs)
+	jsonOut := fs.Bool("json", false, "Print the answer of the broker as it is")
+	_ = fs.Parse(args)
+
+	client := userHTTPClient(*tlsPin, otherWait)
+
+	req, err := http.NewRequest(http.MethodGet, *apiURL+"/v1/listings", nil)
+	if err != nil {
+		fatalf("build request: %v", err)
+	}
+
+	resp := sendRequest(client, req, "listings")
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		fatalf("this address is not an account broker: it does not offer /v1/listings")
+	}
+	respBody := readBody("listings", resp)
+
+	if *jsonOut {
+		fmt.Println(string(respBody))
+		return
+	}
+	lines, err := listingsLines(respBody)
+	if err != nil {
+		fmt.Println(string(respBody))
+		return
+	}
+	if len(lines) == 0 {
+		fmt.Println("No listings.")
+		return
+	}
+	for _, line := range lines {
+		fmt.Println(line)
+	}
+}
+
 // runListSnapshots lists available Daytona snapshots.
 // The /api/snapshots endpoint is public — no auth required.
 func runListSnapshots(args []string) {
 	fs := flag.NewFlagSet("snapshots", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "0G Sandbox service URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	_ = fs.Parse(args)
+
+	client := userHTTPClient(*tlsPin, otherWait)
 
 	req, err := http.NewRequest(http.MethodGet, *apiURL+"/api/snapshots", nil)
 	if err != nil {
 		fatalf("build request: %v", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("snapshots: %v", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("snapshots: HTTP %d: %s", resp.StatusCode, respBody)
-	}
+	respBody := readBody("snapshots", sendRequest(client, req, "snapshots"))
 
 	var result struct {
 		Items []any `json:"items"`
@@ -1003,11 +1225,11 @@ func runListSnapshots(args []string) {
 
 func runGrant(args []string) {
 	fs := flag.NewFlagSet("grant", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	grantee := fs.String("grantee", "", "Grantee wallet address (required)")
-	actions := fs.String("actions", "start,stop", "Comma-separated actions to allow (start, stop)")
-	validUntil := fs.Int64("valid-until", 0, "Grant end as unix seconds; 0 means no end")
+	actions := fs.String("actions", "start,stop", "Comma-separated actions to allow (create, start, stop, delete)")
+	validUntil := fs.Int64("valid-until", 0, "Grant end as unix seconds; 0 means no end, which a broker does not take")
 	_ = fs.Parse(args)
 
 	if *grantee == "" {
@@ -1023,7 +1245,11 @@ func runGrant(args []string) {
 	payload, _ := json.Marshal(map[string]any{"actions": allowed, "valid_until": *validUntil})
 
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodPost, "/api/grants", *grantee, payload)
+	client := userHTTPClient(*tlsPin, otherWait)
+	if *validUntil == 0 && serverInfoFor(client, *apiURL).isBroker() {
+		fatalf("a broker takes only a grant with an end: give --valid-until, unix seconds, at most 366 days ahead")
+	}
+	msg, sig, walletAddr := signRequestPayload(privKey, providerAddressFor(client, *apiURL), http.MethodPost, "/api/grants", *grantee, payload, payload)
 
 	req, err := http.NewRequest(http.MethodPost, *apiURL+"/api/grants", bytes.NewReader(payload))
 	if err != nil {
@@ -1034,27 +1260,19 @@ func runGrant(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("grant: %v", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("grant: HTTP %d: %s", resp.StatusCode, respBody)
-	}
+	respBody := readBody("grant", sendRequest(client, req, "grant"))
 	fmt.Printf("Granted: %s\n", prettyJSON(json.RawMessage(respBody)))
 }
 
 func runGrants(args []string) {
 	fs := flag.NewFlagSet("grants", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	_ = fs.Parse(args)
 
 	privKey := mustLoadKey(*keyHex)
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodGet, "/api/grants", "", nil)
+	client := userHTTPClient(*tlsPin, otherWait)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodGet, "/api/grants", "", nil)
 
 	req, err := http.NewRequest(http.MethodGet, *apiURL+"/api/grants", nil)
 	if err != nil {
@@ -1064,16 +1282,7 @@ func runGrants(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("grants: %v", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("grants: HTTP %d: %s", resp.StatusCode, respBody)
-	}
+	respBody := readBody("grants", sendRequest(client, req, "grants"))
 	var result struct {
 		Grants []any `json:"grants"`
 	}
@@ -1088,7 +1297,7 @@ func runGrants(args []string) {
 
 func runRevokeGrant(args []string) {
 	fs := flag.NewFlagSet("revoke-grant", flag.ExitOnError)
-	apiURL := fs.String("api", "http://localhost:8080", "Billing proxy URL")
+	apiURL, tlsPin := addAPIFlags(fs)
 	keyHex := fs.String("key", "", "User private key (hex); or set USER_KEY env")
 	grantee := fs.String("grantee", "", "Grantee wallet address (required)")
 	_ = fs.Parse(args)
@@ -1097,8 +1306,9 @@ func runRevokeGrant(args []string) {
 		fatalf("--grantee is required")
 	}
 	privKey := mustLoadKey(*keyHex)
+	client := userHTTPClient(*tlsPin, otherWait)
 	path := "/api/grants/" + *grantee
-	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(*apiURL), http.MethodDelete, path, *grantee, nil)
+	msg, sig, walletAddr := signRequest(privKey, providerAddressFor(client, *apiURL), http.MethodDelete, path, *grantee, nil)
 
 	req, err := http.NewRequest(http.MethodDelete, *apiURL+path, nil)
 	if err != nil {
@@ -1108,48 +1318,14 @@ func runRevokeGrant(args []string) {
 	req.Header.Set("X-Signed-Message", msg)
 	req.Header.Set("X-Wallet-Signature", sig)
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		fatalf("revoke-grant: %v", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		fatalf("revoke-grant: HTTP %d: %s", resp.StatusCode, respBody)
-	}
+	respBody := readBody("revoke-grant", sendRequest(client, req, "revoke-grant"))
 	fmt.Printf("Revoked: %s\n", string(respBody))
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-// providerAddressFor resolves (and caches) the destination provider's on-chain
-// address from GET /api/info, to bind signed requests to that provider —
-// without the binding a captured signature replays at any other provider.
-// Returns "" if the lookup fails; the server accepts unbound messages while
-// AUTH_STRICT is off, so a flaky info endpoint degrades rather than bricks.
-var providerAddrCache = map[string]string{}
-
-func providerAddressFor(apiBase string) string {
-	if v, ok := providerAddrCache[apiBase]; ok {
-		return v
-	}
-	addr := ""
-	resp, err := http.Get(strings.TrimRight(apiBase, "/") + "/api/info")
-	if err == nil {
-		defer resp.Body.Close()
-		var info struct {
-			ProviderAddress string `json:"provider_address"`
-		}
-		if json.NewDecoder(resp.Body).Decode(&info) == nil {
-			addr = info.ProviderAddress
-		}
-	}
-	if addr == "" {
-		fmt.Fprintln(os.Stderr, "warn: could not resolve provider_address from /api/info; signing without provider binding")
-	}
-	providerAddrCache[apiBase] = addr
-	return addr
+func signRequestPayload(privKey *ecdsa.PrivateKey, provider, method, path, resourceID string, body, messagePayload []byte) (signedMsg, sig, walletAddr string) {
+	return signRequestCore(privKey, provider, method, path, resourceID, body, messagePayload)
 }
 
 // signRequest builds the three auth headers required by the billing proxy,
@@ -1158,6 +1334,10 @@ func providerAddressFor(apiBase string) string {
 // (nil for none) — the server rejects the signature for any other request.
 // Returns (X-Signed-Message value, X-Wallet-Signature value, X-Wallet-Address value).
 func signRequest(privKey *ecdsa.PrivateKey, provider, method, path, resourceID string, body []byte) (signedMsg, sig, walletAddr string) {
+	return signRequestCore(privKey, provider, method, path, resourceID, body, nil)
+}
+
+func signRequestCore(privKey *ecdsa.PrivateKey, provider, method, path, resourceID string, body, messagePayload []byte) (signedMsg, sig, walletAddr string) {
 	addr := crypto.PubkeyToAddress(privKey.PublicKey)
 
 	nonceBuf := make([]byte, 16)
@@ -1183,6 +1363,9 @@ func signRequest(privKey *ecdsa.PrivateKey, provider, method, path, resourceID s
 		Payload:    json.RawMessage(`{}`),
 		Provider:   provider,
 		ResourceID: resourceID,
+	}
+	if len(messagePayload) > 0 {
+		reqObj.Payload = json.RawMessage(messagePayload)
 	}
 	msgBytes, err := json.Marshal(reqObj)
 	if err != nil {

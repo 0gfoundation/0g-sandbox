@@ -41,7 +41,8 @@ Solidity: BeaconProxy ──► UpgradeableBeacon ──► SandboxServing impl
 
 ```
 cmd/
-  billing/    main server entry point
+  billing/    the provider's server
+  acctbroker/ the account broker's server (docs/ACCOUNT_BROKER.md)
   deploy/     deploy beacon-proxy stack (3 steps: impl → beacon → proxy)
   upgrade/    upgrade via beacon.upgradeTo(newImpl)
   verify/     verify contracts on block explorer
@@ -49,9 +50,14 @@ cmd/
   user/       user CLI: create/stop/delete sandbox, exec, balance
   checkbal/   quick balance/nonce/earnings check for a private key
 internal/
+  acctbroker/ account broker: orders, routing, prices, charges, grants, admission
+  acctusage/  provider side of the account route: usage per minute, reports, stops
+  appauth/    requests signed by a tapp app
+  appcode/    which code an app runs, read from the scan
   auth/       EIP-191 signature verification, nonce replay protection
   billing/    OnCreate/OnStart/OnStop voucher handlers + periodic compute generator
   chain/      go-ethereum binding wrapper; SettleFeesWithTEE, nonce seeding from chain
+    simchain/ tests only: a chain of its own with SandboxServing and TappRegistry
   config/     env-var config loading (viper)
   daytona/    Daytona HTTP client (create/stop/list sandboxes)
   events/     event log (audit trail for billing actions)
@@ -71,6 +77,7 @@ contracts/
   src/        SandboxServing.sol, proxy/UpgradeableBeacon.sol, proxy/BeaconProxy.sol
   abi/        extracted ABIs (input to abigen)
   out/        Foundry build artifacts (gitignored — run `make build-contracts` to populate)
+  simcode.py  hands the compiled code to internal/chain/simchain (last step of `make build-contracts`)
 ```
 
 ---
@@ -183,7 +190,7 @@ Signed by the TEE key. Nonce is per `(user, provider)` pair; must be strictly in
 | `billing:compute:<sandboxID>` | Open compute session (JSON) |
 | `billing:nonce:<user>:<provider>` | In-memory nonce counter (seeded from chain on startup) |
 | `voucher:<providerAddr>` | Redis list queue of pending vouchers |
-| `stop:sandbox:<sandboxID>` | Pending stop signal (value = reason string) |
+| `stop:sandbox:<sandboxID>` | Pending stop signal (value = `reason|token`; the token makes the delete owner-checked) |
 | `usage:disk_stop:<sandboxID>` | A stop of a sandbox past its disk size: why, and its phase, `queued` → `stopped` → `grace`, each set by the event itself (JSON, 30-day TTL) |
 | `auth:nonce:<nonce>` | Seen request nonces (replay protection, TTL-based) |
 | `identity:attestor:<chain>:<registry>:<appId>:instance` | Authorized attestor registration instance (`registeredAt:owner`); `ATTESTOR_INSTANCE` replaces it |
@@ -265,6 +272,16 @@ HTTP 400 before any work happens (no balance reservation, no Daytona call). Use 
 for providers that only host attested workloads (e.g. an AgenticID-only operator).
 The current setting is also surfaced through `GET /api/info` as `sealed_only`, so
 clients can pre-check.
+
+**Account-route env** — `BROKER_APP_ID` (empty: the account route is off), with it
+`ACCOUNT_BROKER_URL` (where the check-in and usage reports go), `ACCOUNT_PUBLIC_URL`
+(the public address users and the broker reach this provider by — the rule is
+`appauth.CheckPublicURL`, shared with the broker), `ACCOUNT_REGION` (one of the names
+in docs/ACCOUNT_ROUTE.md, empty = not named), `ACCOUNT_PAYOUT` (an address, empty =
+the app's owner is paid) and the three `PRICE_USD_*` micro-USD prices, which have to be
+set, 0 included. Nobody signs
+a listing: the provider checks in with the broker when it starts
+(`docs/ACCOUNT_ROUTE.md`, "Joining the broker").
 
 **sealdebug build tag** — for development/inspection of sealed containers:
 - Default (production) build: `sealed: true` → blocks SSH and toolbox
@@ -402,7 +419,7 @@ The `PROXY_DOMAIN` env var controls the URL format. Examples:
 ```bash
 export PATH=$PATH:/usr/local/go/bin
 
-# Compile contracts (requires Docker)
+# Compile contracts (requires Docker); needed after a change in contracts/src only
 make build-contracts
 
 # Regenerate Go bindings from ABI
@@ -411,22 +428,21 @@ make abigen
 # Build Go
 go build ./...
 
-# Unit tests (no external dependencies)
+# All tests (no external dependencies; 4–6 minutes)
 go test ./...
 
-# Chain integration tests (requires make build-contracts)
+# Parts of it: the real contracts on a simulated chain …
 go test ./internal/chain/... -v
 
-# Component tests — simulated chain + miniredis + mock Daytona (requires make build-contracts)
+# … the deposit way from the signed request to the settlement (miniredis, made-up Daytona)
 go test ./cmd/billing/ -v -run TestComponent
 
-# E2E tests — real chain + Redis + Daytona
-MOCK_TEE=true MOCK_APP_PRIVATE_KEY=0x<key> \
-go test -v -tags e2e ./cmd/billing/ -run TestE2E -timeout 10m
+# … the account way, broker and provider in one process
+go test ./internal/acctbroker/e2e
 
 # sealdebug build — attestation injected but SSH/toolbox remain open (dev/inspection)
 go build -tags sealdebug ./...
-go test -tags sealdebug ./...
+go test -tags sealdebug ./internal/proxy/
 ```
 
 See `docs/TESTING.md` for full test documentation.
@@ -465,13 +481,15 @@ The server starts on port 8080 (`PORT` env var) and exposes:
 **Public / unauthenticated:**
 - `GET /healthz` — liveness probe
 - `GET /dashboard` — operator dashboard (embedded HTML)
-- `GET /api/info` — provider info (address, contract, pricing, `sealed_only`)
+- `GET /api/events` — on-chain VoucherSettled events of the last 7 days, or since `?since=` (a month at most)
+- `GET /api/maintenance` — the provider's planned maintenance, if any
+- `GET /api/info` — provider info (address, contract, pricing, `sealed_only`; with `BROKER_APP_ID` set also `account` — broker app id, `rate` (the three `PRICE_USD_*` micro-USD prices), `payout` (`ACCOUNT_PAYOUT`, empty = the app's owner), `region` (`ACCOUNT_REGION`, one of the names in docs/ACCOUNT_ROUTE.md, empty = not named) and `checkin` — the account broker's last answer to this provider's check-in (`state`, `note`, `at`) and, after a failure, `error` and `failed_at`)
 - `GET /api/attestor-tls` — the attestor's TLS SPKI pins, EIP-712-signed by the provider key
   (`Cache-Control: no-store`; a cached statement costs no rate-limit token; requests that
   wait for a refresh share 20 req/s, burst 50, and beyond it get 429 when no statement is
   servable; 503 without `ATTESTOR_APP_ID` + KMS provider)
 - `GET /api/providers` — list registered providers
-- `GET /api/snapshots` — list available snapshots
+- `GET /api/snapshots` — list available snapshots, each with an `image_hash`: the digest in a sealed sandbox's certificate, found by the sealed create's own check (`proxy.SnapshotImage`) and kept for 10 minutes; empty when a sealed create of the snapshot would be refused (docs/ACCOUNT_ROUTE.md)
 - `GET /api/sandbox_list` — list all sandboxes (admin view, no auth)
 - `GET /api/registry/images` — list images in internal registry
 
@@ -494,11 +512,6 @@ The server starts on port 8080 (`PORT` env var) and exposes:
   forward runs as Daytona's admin, so only the actions listed in `passthroughActions`
   (`internal/proxy/handler.go`), in their plain spelling, reach it
 - `Any /api/toolbox/:id/*` — Daytona toolbox proxy (owner only, sealed sandboxes blocked)
-- `GET /api/volumes` — list volumes owned by caller
-- `GET /api/snapshots` `POST /api/snapshots` `DELETE /api/snapshots/:id` — snapshot mgmt
-  (`POST` is admin-only and refuses UUID-shaped names)
-- `GET /api/events` — on-chain VoucherSettled events
-- `GET /api/maintenance` — the provider's planned maintenance, if any
 
 Most management-plane routes use `withOwnerOrAdmin`: admins skip the owner
 check, non-admins still need to own the sandbox. Routes that read or run the
@@ -507,7 +520,9 @@ user's workload (`/start`, `/ssh-access`, `/toolbox/*`, the forwarded
 admins would let the operator read user code or trigger billable starts,
 violating the workload-privacy guarantee.
 
-**Admin-only (caller wallet must be in `ADMIN_ADDRESSES`):**
+**Admin-only (the app's owner, or a wallet in `ADMIN_ADDRESSES`):**
+- `POST /api/snapshots` `DELETE /api/snapshots/:id` — snapshot mgmt (`POST` refuses UUID-shaped names)
+- `GET /api/volumes` — Daytona's volumes
 - `POST /api/registry/pull` — pull image into internal registry (tags immutable: 409 on re-pointing; `daytona-*` repos and `d-*` tags reserved)
 - `POST /api/registry/gc` — garbage-collect orphan derived tags
 - `POST /api/archive-all` — archive every running sandbox + clear Redis sessions
@@ -577,12 +592,11 @@ tapp-cli -s http://<tapp-server>:50051 -k 0x<deployer-key> register-onchain \
 
 # 4. Authorize SandboxServing as an ack invalidator for this app.
 #    Required so price changes in step 5 can invalidate user acks.
-#    (No tapp-cli subcommand for this yet — call the contract directly
-#     until tapp-cli adds `authorize-invalidator-onchain`.)
-cast send 0x<tapp-registry-address> \
-  "authorizeInvalidator(string,address)" "<appId>" 0x<SETTLEMENT_CONTRACT> \
-  --rpc-url https://evmrpc-testnet.0g.ai \
-  --private-key 0x<provider-key>
+tapp-cli -k 0x<owner-key> authorize-invalidator-onchain \
+  --app-id      <appId> \
+  --rpc-url     https://evmrpc-testnet.0g.ai \
+  --contract    0x<tapp-registry-address> \
+  --invalidator 0x<SETTLEMENT_CONTRACT>
 
 # 5. Bind the node's service to the appId + set prices. Signed by the appId
 #    OWNER key; --signer is the node's TEE address (tapp-cli get-app-key, or
@@ -635,17 +649,20 @@ tapp-cli -s $TAPP_SERVER get-task-status --task-id <task-id>
 
 # 3. Authorize the SandboxServing contract to invalidate this app's acks
 #    (so a future price change in SandboxServing bumps ackVersion in TappRegistry)
-tapp-cli authorize-invalidator-onchain \
-  --app-id   $APP_ID \
-  --contract 0x<sandbox-serving-proxy>
+tapp-cli -k 0x<owner-key> authorize-invalidator-onchain \
+  --app-id      $APP_ID \
+  --rpc-url     <rpc-url> \
+  --contract    0x<tapp-registry-address> \
+  --invalidator 0x<sandbox-serving-proxy>
 
 # 4. Bind commercial terms to the appId in SandboxServing
-PROVIDER_KEY=0x<provider-key> go run ./cmd/provider/ register \
-  --api            http://<sandbox-host>:8080 \
+OWNER_KEY=0x<owner-key> go run ./cmd/provider/ register \
   --app-id         $APP_ID \
+  --signer         0x<node-tee-address> \
+  --url            https://<sandbox-host> \
   --price-per-cpu  <neuron/cpu/min> \
   --price-per-mem  <neuron/memGB/min> \
-  --create-fee     <neuron>
+  --fee            <neuron>
 ```
 
 ### Redeploy after code changes

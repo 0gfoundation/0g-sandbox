@@ -257,28 +257,37 @@ then binds commercial terms (URL, prices, createFee) to that `appId` in **Sandbo
 See [`CLI.md`](../docs/CLI.md) for full flag reference.
 
 ```bash
-# 1. Register the TEE-app trust root in TappRegistry (run with the provider wallet so it becomes the app owner)
+# 1. Start the app, then register it and its first node in TappRegistry; the key
+#    that registers it owns the app
 tapp-cli -s http://<tapp-server>:50051 start-app \
   --app-id 0g-sandbox-provider \
   -f docker-compose.yml
+tapp-cli -s http://<tapp-server>:50051 -k 0x<owner-key> register-onchain \
+  --app-id 0g-sandbox-provider \
+  --rpc-url <rpc-url> --contract 0x<tapp-registry> --stake-wei <amount>
 
 # 2. Authorize SandboxServing as an invalidator of this app's acks
 #    (so a price change in SandboxServing bumps ackVersion in TappRegistry)
-tapp-cli authorize-invalidator-onchain \
-  --app-id    0g-sandbox-provider \
-  --contract  0x<sandbox-serving-proxy>
+tapp-cli -k 0x<owner-key> authorize-invalidator-onchain \
+  --app-id       0g-sandbox-provider \
+  --rpc-url      <rpc-url> \
+  --contract     0x<tapp-registry> \
+  --invalidator  0x<sandbox-serving-proxy>
 
 # 3. Bind commercial terms to the appId in SandboxServing
-PROVIDER_KEY=0x<provider-key> go run ./cmd/provider/ register \
-  --api            http://<billing-proxy>:8080 \
+OWNER_KEY=0x<owner-key> go run ./cmd/provider/ register \
+  --contract       0x<sandbox-serving-proxy> \
   --app-id         0g-sandbox-provider \
+  --signer         0x<node-tee-address> \
+  --url            https://<sandbox-host> \
   --price-per-cpu  <neuron/cpu/min> \
   --price-per-mem  <neuron/memGB/min> \
-  --create-fee     <neuron>
+  --fee            <neuron>
 ```
 
-Then set `PROVIDER_ADDRESS` and `TAPP_REGISTRY` in `.env`, and ensure the provider
-wallet holds enough 0G to pay gas for settlement.
+The provider address (`provider_address` in the node's `/api/info`) pays the gas for
+settlement: send it some 0G. Nothing about it is configured; `.env` names only the
+contract, the registry and the appId.
 
 **KMS provider** (node runs `PROVIDER_KEY_SOURCE=kms`): step 3 reads the provider address
 and the node's endorsement from the node's `/api/info` instead of `--signer`:

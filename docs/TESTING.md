@@ -4,198 +4,129 @@
 
 ---
 
-## Test Levels Overview
+## Overview
 
-| Level | Command | External deps | Duration |
+| Level | Command | Needs | Duration |
 |---|---|---|---|
-| Unit tests | `go test ./...` | None | < 5 s |
-| Chain integration | `go test ./internal/chain/...` | `make build-contracts` first | < 5 s |
-| Component tests | `go test ./cmd/billing/` | `make build-contracts` first | < 30 s |
-| E2E tests | `go test -tags e2e ./cmd/billing/` | Live chain + Redis + Daytona | Minutes |
+| All Go tests | `go test ./...` | nothing | 4–6 min, half of it `internal/acctbroker` |
+| … against the real contracts | `go test ./internal/chain/...` | nothing | a few seconds |
+| … the deposit way in one process | `go test ./cmd/billing/ -run TestComponent` | nothing | about 10 s |
+| … the account way in one process | `go test ./internal/acctbroker/e2e` | nothing | about 1 min |
+| Solidity tests | `make test-contracts` | Docker, forge-std | seconds |
+| The account way with the real images | `go run ./test/prodmode/drive -build` | Docker | long, builds both images |
+
+`go test ./...` contains the three rows below it. It uses httptest, miniredis
+and a simulated chain, and reaches no other machine. Three tests of
+`internal/daytona` talk to a real Daytona and are skipped when there is none
+([below](#a-real-daytona)).
 
 ---
 
-## 1. Unit Tests
-
-No external dependencies. Uses httptest, miniredis, and go-ethereum simulated backend entirely in-process.
-
-```bash
-go test ./...
-```
+## Go tests by package
 
 | Package | What is tested |
 |---|---|
-| `internal/auth` | EIP-191 signature verification, nonce replay protection, expiry |
-| `internal/billing` | OnCreate/OnStart/OnStop/OnDelete handlers, voucher generation, nonce increment |
-| `internal/config` | Startup validation; `ATTESTOR_APP_ID` warnings instead of refusals; `ATTESTOR_INSTANCE` normalization and malformed-value refusal |
-| `internal/daytona` | HTTP client, auth headers, error handling |
-| `internal/proxy` | Request interception, owner label injection/filtering, balance check; sealed certificate and attestor TLS statement known-answer vectors (`testdata/*-v3.json`, shared with the attestor and sealed runtime), sealed env stripping, snapshot override refusal, `GET /api/attestor-tls` caching, 503 and 429 |
-| `internal/settler` | Settlement status handling, persistStop, DLQ |
-| `internal/voucher` | EIP-712 signing, usageHash construction |
+| `internal/auth` | EIP-191 wallet signatures: expiry, nonce replay, binding to provider, request and body |
+| `internal/appauth`, `internal/appcode` | requests signed by a tapp app; which code an app runs, read from the scan |
+| `internal/billing` | sessions, vouchers per period, reservations, nonces, the periodic generator |
+| `internal/chain` | the client against the real contracts ([below](#the-real-contracts)); reading events from endpoints that limit the block range |
+| `internal/settler` | settlement statuses, transactions in flight, held debt, stop orders, dead letters |
+| `internal/voucher` | EIP-712 signing, usage hash, queue |
+| `internal/proxy` | the provider's routes: ownership, admission by balance, ports, sealing, the account route; known-answer vectors shared with the attestor and the sealed runtime (`testdata/*-v3.json`) |
+| `internal/acctusage` | usage of account sandboxes: samples, minutes, reports to the broker, stops |
+| `internal/acctbroker` | the account broker: orders, routing, prices, charges, grants, admission; `accounthttp` and `accountfake` are its two account services |
+| `internal/broker` | the older deposit broker |
+| `internal/daytona`, `internal/registry` | the clients of Daytona and of the internal registry |
+| `internal/config`, `internal/tee`, `internal/alert`, `internal/notice`, `internal/usage` | start-up checks, keys, alerts, notices to sandbox owners, disk usage |
+| `cmd/…` | the servers' wiring, the command line tools |
+| `docker/…`, `docs` | the example settings, the registry's clean-up; the documents name only commands and flags that exist |
 
 ---
 
-## 2. Chain Integration Tests
+## The real contracts
 
-Uses the go-ethereum simulated backend (no network). Requires compiled contract artifacts.
+`internal/chain/simchain` starts go-ethereum's simulated chain behind an HTTP
+endpoint and deploys SandboxServing and TappRegistry, both behind their beacon
+proxies: an app with one node, its service registered with prices. A test gets
+the provider's own `chain.Client` and wallets with money:
 
-**Prerequisite**
-
-```bash
-make build-contracts   # Compiles Solidity via Docker, outputs to contracts/out/
+```go
+c := simchain.New(t)
+user := c.Wallet()
+c.Deposit(user, 1_000_000)
+c.Acknowledge(user)
+onchain := c.Client() // the provider's client, connected over HTTP
 ```
 
-**Run**
+The compiled code lies beside it. After a change in `contracts/src` run
+`make build-contracts`, which writes it anew; a test fails until then.
 
-```bash
-go test ./internal/chain/... -v
-```
-
-Deploys the full impl + beacon + proxy stack on a simulated chain and verifies
-`GetLastNonce`, `SettleFeesWithTEE`, `GetAccount`, and related on-chain operations.
+| Test | What has to hold |
+|---|---|
+| `TestTheContractJudgesEveryVoucherByItself` | one transaction with paid, repeated, unpaid, unacknowledged, forged and altered vouchers: each gets its own status, and balances, nonces, earnings and history agree |
+| `TestANewPriceWaitsForTheUsersWord` | after a price change nothing is settled until the user has acknowledged again |
+| `TestAKMSProviderIsBoundByAWordOfANode` | a KMS provider registers with the endorsement of an active node, and settles |
 
 ---
 
-## 3. Component Tests
+## Component tests
 
-Runs the complete billing pipeline (auth → proxy → billing → settler) in-process
-using a simulated chain + miniredis + mock Daytona httptest server. No real external services.
-
-**Prerequisite**
-
-```bash
-make build-contracts   # Component tests need contract bytecode for deployment
-```
-
-**Run**
-
-```bash
-go test ./cmd/billing/ -v -run TestComponent
-```
+`cmd/billing/integration_test.go` puts the provider together as `main` does:
+wallet signatures, proxy, billing, settler, stop handler and generator, on the
+simulated chain above. Daytona is made up, Redis is miniredis.
 
 | Test | Scenario |
 |---|---|
-| `TestComponent_HappyPath` | Create sandbox → create-fee settled → on-chain lastNonce == 1 |
-| `TestComponent_InsufficientBalance` | Zero balance → InsufficientBalance → Daytona auto-stop |
-| `TestComponent_OwnershipFiltering` | Owner label injection, list filtering, cross-user 403 |
+| `TestComponent_HappyPath` | create, stop, start, delete: the create fee and the period that begins with the create and with the start are taken on chain, to the neuron |
+| `TestComponent_InsufficientBalance` | the deposit covers three periods: the sandbox is archived when the fourth cannot be paid, and does not start again |
+| `TestComponent_CreateRefused` | without the acknowledgement or without enough money: 402, and Daytona is not asked |
+| `TestComponent_OwnershipFiltering` | owner label, filtered lists, 403 on another wallet's sandbox |
+| `TestComponent_BrokerHearsOfCreateAndDelete`, `…BrokerTopUpOnStart` | what the provider tells the deposit broker |
 
 ---
 
-## 4. End-to-End (E2E) Tests
+## The account way
 
-Connects to the real 0G Galileo testnet, real Redis, and real Daytona instance.
-Requires the `-tags e2e` build tag.
-
-### Prerequisites
-
-**1. Account setup**
-
-Before running the E2E test the provider's `appId` must be registered in TappRegistry
-and the SandboxServing service must be bound to that `appId`, and the test wallet must
-have deposited funds and acknowledged the `appId`:
-
-```
-tapp.registerApp(appId, ...)        # register the TEE-app trust root
-sandbox.addOrUpdateService(...)     # bind URL/prices to appId
-sandbox.deposit(user, provider, ...)# fund the user account (≥ 0.1 0G recommended)
-tapp.acknowledgeApp(appId)          # acknowledge under the active TEE node set
-```
-
-Run the ceremony from the CLI:
-
-```bash
-# Provider side
-PROVIDER_KEY=0x<provider-key> go run ./cmd/provider/ register \
-  --api      http://<billing-host>:8080 \
-  --app-id   <appId> \
-  --price-per-cpu <neuron/cpu/min> \
-  --price-per-mem <neuron/memGB/min> \
-  --create-fee    <neuron>
-
-# User side
-USER_KEY=0x<user-key> go run ./cmd/user/ deposit \
-  --provider 0x<provider-address> \
-  --amount   0.1
-USER_KEY=0x<user-key> go run ./cmd/user/ acknowledge \
-  --provider 0x<provider-address> \
-  --tapp     0x<tapp-registry-address>
-```
-
-**2. Local services**
-- Redis at `localhost:6379` (override with `REDIS_ADDR`)
-- Daytona at `localhost:3000` (override with `INTEGRATION_DAYTONA_URL`)
-
-### Environment Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `MOCK_TEE` | — | **Required.** Set to `true` to use mock TEE mode |
-| `MOCK_APP_PRIVATE_KEY` | — | **Required.** TEE private key (`0x` prefix optional) |
-| `INTEGRATION_RPC_URL` | `https://evmrpc-testnet.0g.ai` | Chain RPC endpoint |
-| `INTEGRATION_CONTRACT` | `0x24cD979DBd0Ae924a3f0c832a724CF4C58E5C210` | Settlement contract address |
-| `INTEGRATION_DAYTONA_URL` | `http://localhost:3000` | Daytona API endpoint |
-| `INTEGRATION_DAYTONA_KEY` | `daytona_admin_key` | Daytona admin key |
-| `REDIS_ADDR` | `localhost:6379` | Redis address |
-| `REDIS_PASSWORD` | — | Redis password (optional) |
-| `INTEGRATION_USER_KEY` | same as `MOCK_APP_PRIVATE_KEY` | User wallet key (defaults to TEE key) |
-| `INTEGRATION_VOUCHER_INTERVAL_SEC` | `5` | Voucher generation interval (seconds) |
-| `INTEGRATION_CREATE_FEE` | `1` | Create fee (neuron) |
-| `INTEGRATION_COMPUTE_PRICE` | `1` | Compute price (neuron/sec) |
-
-### Run
-
-```bash
-MOCK_TEE=true \
-MOCK_APP_PRIVATE_KEY=0xYOUR_PRIVATE_KEY_HERE \
-go test -v -tags e2e ./cmd/billing/ -run TestE2E -timeout 10m
-```
-
-Run a single test:
-
-```bash
-MOCK_TEE=true \
-MOCK_APP_PRIVATE_KEY=0xYOUR_PRIVATE_KEY_HERE \
-go test -v -tags e2e ./cmd/billing/ -run TestE2E_AutoStopInsufficientBalance -timeout 10m
-```
-
-Custom billing parameters:
-
-```bash
-MOCK_TEE=true \
-MOCK_APP_PRIVATE_KEY=0xYOUR_PRIVATE_KEY_HERE \
-INTEGRATION_VOUCHER_INTERVAL_SEC=10 \
-INTEGRATION_CREATE_FEE=100 \
-INTEGRATION_COMPUTE_PRICE=50 \
-go test -v -tags e2e ./cmd/billing/ -run TestE2E -timeout 10m
-```
-
-### E2E Test Cases
-
-| Test | Scenario | Expected |
-|---|---|---|
-| `TestE2E_CreateFeeSettled` | Create a sandbox | On-chain nonce +1 (create-fee voucher) |
-| `TestE2E_ComputeFeeSettled` | Run sandbox for 6 voucher intervals then stop | Nonce advances by ≥ 8 (create-fee + periodic compute × 6 + OnStop); exact delta depends on generator timing |
-| `TestE2E_InsufficientBalance` | Wallet with no deposit tries to create sandbox | Proxy returns HTTP 402 before Daytona is called |
-| `TestE2E_AutoStopInsufficientBalance` | Ephemeral wallet funded for exactly one compute period | `stop:sandbox:<id>` key appears then is cleaned up; sandbox stopped via Daytona |
-
-> `TestMain` starts the shared environment (settler + generator + proxy) once.
-> All `TestE2E_*` functions share it and run sequentially — no restart between tests.
->
-> **Nonce delta note:** `TestE2E_ComputeFeeSettled` uses `t.Cleanup` to stop the
-> sandbox after the test body returns. The resulting OnStop compute voucher settles
-> asynchronously and may appear within the next test's observation window. This is
-> expected — on-chain settlement is async and nonces accumulate correctly across tests.
+`internal/acctbroker/e2e` runs broker and provider in one process, in mock mode,
+over real HTTP. [`test/prodmode`](../test/prodmode/README.md) runs the two images
+in production mode, without `MOCK_TEE`, around stand-ins for tapp, the scan and
+the chain.
 
 ---
 
-## Appendix: Daytona Client Integration Tests
+## Solidity tests
 
-`internal/daytona` includes 3 real-Daytona tests that run as part of `go test ./...`.
-If Daytona is unreachable (`GET /api/health` fails), these skip automatically — safe for CI.
+`contracts/src/SandboxServing.t.sol`. forge-std is not in this repository; fetch
+it once:
 
 ```bash
-# Override Daytona address (default localhost:3000)
+git clone --depth 1 https://github.com/foundry-rs/forge-std contracts/lib/forge-std
+make test-contracts
+```
+
+---
+
+## A real Daytona
+
+Skipped when `GET /api/health` does not answer:
+
+```bash
 DAYTONA_API_URL=http://localhost:3000 \
 DAYTONA_ADMIN_KEY=daytona_admin_key \
 go test ./internal/daytona/... -v -run TestIntegration
+```
+
+## A running provider
+
+To check a deployment as a whole, use it as a customer does: [CLI.md](CLI.md)
+goes from the deposit to a stopped sandbox, and `balance` shows what was charged.
+
+---
+
+## The sealdebug build
+
+The build tag changes what a sealed sandbox lets through, so its tests run apart:
+
+```bash
+go test -tags sealdebug ./internal/proxy/
 ```

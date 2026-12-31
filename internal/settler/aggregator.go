@@ -174,7 +174,7 @@ func sweepUsersMemo(ctx context.Context, rdb *redis.Client, onchain AggregatorCh
 		// Stop sandboxes whose owner can no longer pay. persistStop dedups via
 		// SetNX, so re-holding the same sandbox next pass does not re-kill it.
 		for _, sb := range res.HeldSandboxIDs {
-			if err := persistStop(ctx, rdb, stopCh, sb, "insufficient_balance", log); err != nil {
+			if err := persistStop(ctx, rdb, stopCh, sb, "insufficient_balance", false, log); err != nil {
 				log.Error("sweep: persist stop", zap.String("sandbox", sb), zap.Error(err))
 			}
 		}

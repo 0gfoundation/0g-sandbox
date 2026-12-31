@@ -96,15 +96,10 @@ Then just describe what you want in plain language, for example:
 
 ---
 
-Claude will walk you through the rest. When asked for configuration details, the only piece
-of information you need is the hosted testnet broker:
-
-| Item | Value |
-|------|-------|
-| **Testnet broker** | `https://private-sandbox-testnet.0g.ai` |
-
-Claude (or the CLI) reads the rest — `contract_address`, `rpc_url` (`https://evmrpc-testnet.0g.ai`),
-and `chain_id` (`16602`) — from the broker's `GET /api/info`, so there's nothing else to copy by hand.
+Claude will walk you through the rest. It first asks for a broker URL. The hosted testnet broker is
+`https://private-sandbox-testnet.0g.ai`; the contract, the RPC endpoint and the chain id are read
+from its `GET /api/info`. Without a broker answer `no` and choose testnet or mainnet: the skill
+knows the contracts of both.
 
 Claude will handle onboarding, wallet setup, deposit, sandbox creation, and OpenClaw
 configuration automatically.
@@ -135,10 +130,10 @@ See [`CONTRACTS.md`](contracts/README.md) for architecture, deploy/upgrade/verif
 
 ## Running the Server
 
-Copy `docker/sandbox/.env.dev` to `.env`, fill in the required values:
+Copy `docker/sandbox/.env.example` to `.env`, fill in the required values:
 
 ```bash
-cp docker/sandbox/.env.dev .env
+cp docker/sandbox/.env.example .env
 # edit .env
 go run ./cmd/billing/
 ```
@@ -157,7 +152,7 @@ go run ./cmd/billing/
 | `REDIS_ADDR` | `redis:6379` | Redis address |
 | `COMPUTE_PRICE_PER_SEC` | `16667` | neuron/sec fallback (used only when per-resource on-chain pricing is not set) |
 | `CREATE_FEE` | `5000000` | neuron flat fee fallback (on-chain value takes priority after provider registration) |
-| `VOUCHER_INTERVAL_SEC` | `60` | voucher flush interval (seconds) |
+| `VOUCHER_INTERVAL_SEC` | `3600` | how often a running sandbox is charged (seconds); each period is charged when it begins. The compose files say `60` where `.env` says nothing |
 | `SSH_GATEWAY_HOST` | — | SSH gateway host rewritten in SSH commands (e.g. `<provider-ip>`); falls back to browser hostname if unset |
 | `PROXY_DOMAIN` | — | Domain template for sandbox service-port URLs: `http://<port>-<id>.<PROXY_DOMAIN>/<path>`. Use `<your-ip>.nip.io:4000` (nip.io) or `sandbox.yourdomain.com` (real domain with nginx). |
 | `PORT` | `8080` | HTTP server port |
@@ -246,16 +241,24 @@ same on-chain `(deposit + ack appId)` and EIP-191 sandbox API model:
   flow goes through the broker's `/proxy/:provider/*` reverse proxy. See
   [Broker: User Entry Portal](#broker-user-entry-portal) below.
 - **`cmd/user` CLI** — same operations from the terminal, useful for scripted
-  / CI flows. Documented in [`CLI.md`](CLI.md).
+  / CI flows. Documented in [`docs/CLI.md`](docs/CLI.md).
 
-**Minimum balance to create a sandbox:**
+**Minimum balance to create a sandbox:** the create fee and the first period of compute.
 ```
-minBalance = CREATE_FEE + COMPUTE_PRICE_PER_SEC × VOUCHER_INTERVAL_SEC
+create fee + (CPUs × price per CPU + memory GB × price per GB) × VOUCHER_INTERVAL_SEC
 ```
-Exact values depend on the provider's on-chain registration. Check `GET /api/info` for the live
-`create_fee`, `compute_price_per_sec`, and `min_balance` for the provider you're using.
+The prices, here per second, are those the provider has registered on chain (`GET /api/providers`);
+CPUs and memory are the snapshot's. `GET /api/balance` tells what a wallet can spend. An example:
+[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md#minimum-balance).
 
 Sandboxes are automatically stopped when the user's balance is exhausted.
+
+**Paying from a 0G account.** An *account broker* (`cmd/acctbroker`) takes a sandbox's price in
+US dollars from the user's 0G account: no deposit and no acknowledgement, and the broker chooses
+the provider within the limits the user names. `cmd/user` works against it as against a provider.
+See [`docs/ACCOUNT_BROKER.md`](docs/ACCOUNT_BROKER.md), and
+[`docs/ACCOUNT_ROUTE.md`](docs/ACCOUNT_ROUTE.md) for a provider that wants to be listed there.
+It is another program than the broker below, which spends the user's on-chain deposits.
 
 ---
 

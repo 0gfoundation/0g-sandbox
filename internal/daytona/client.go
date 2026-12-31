@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,16 @@ type Sandbox struct {
 	Memory   int               `json:"memory"` // GB
 	Disk     int               `json:"disk"`   // GiB requested; not enforced on ext4 (#148)
 	Snapshot string            `json:"snapshot,omitempty"`
+}
+
+// MayRun tells whether the sandbox may be using its CPU and memory. A state
+// this code does not know counts as running.
+func (s *Sandbox) MayRun() bool {
+	switch strings.ToLower(s.State) {
+	case "stopped", "archiving", "archived", "error", "build_failed":
+		return false
+	}
+	return true
 }
 
 // Snapshot represents a Daytona snapshot resource.
@@ -103,7 +114,13 @@ func (c *Client) GetSandbox(ctx context.Context, id string) (*Sandbox, error) {
 		return nil, fmt.Errorf("daytona GetSandbox %s: status %d", id, resp.StatusCode)
 	}
 	var s Sandbox
-	return &s, json.NewDecoder(resp.Body).Decode(&s)
+	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+		return nil, err
+	}
+	if s.ID != "" && s.ID != id {
+		return nil, fmt.Errorf("daytona GetSandbox %s: that is a name, not an id: %w", id, ErrNotFound)
+	}
+	return &s, nil
 }
 
 // ListSandboxes returns every sandbox visible to the admin key. v0.189+

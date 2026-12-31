@@ -40,10 +40,28 @@ services:
       COMPUTE_PRICE_PER_SEC:   ${COMPUTE_PRICE_PER_SEC:-16667}
       CREATE_FEE:              ${CREATE_FEE:-5000000}
       VOUCHER_INTERVAL_SEC:    ${VOUCHER_INTERVAL_SEC:-60}
+      SETTLE_INTERVAL_SEC:     ${SETTLE_INTERVAL_SEC:-}
+      # What a signed request has to name (docs/API_REFERENCE.md, "Migration").
+      AUTH_STRICT:             ${AUTH_STRICT:-false}
+      AUTH_REQUIRE_REQUEST_BINDING: ${AUTH_REQUIRE_REQUEST_BINDING:-false}
       # Provider-wide gate: reject create requests without "sealed": true.
       SEALED_ONLY:             ${SEALED_ONLY:-false}
       SSH_GATEWAY_HOST:        ${SSH_GATEWAY_HOST:-}
       BROKER_URL:              ${BROKER_URL:-}
+      ALERT_WEBHOOK_URL:       ${ALERT_WEBHOOK_URL:-}
+      # Account route (docs/ACCOUNT_ROUTE.md): off without BROKER_APP_ID.
+      BROKER_APP_ID:           ${BROKER_APP_ID:-}
+      BROKER_INSTANCE:         ${BROKER_INSTANCE:-}
+      SCAN_PUBLIC_KEY:         ${SCAN_PUBLIC_KEY:-}
+      ACCOUNT_BROKER_URL:      ${ACCOUNT_BROKER_URL:-}
+      ACCOUNT_PUBLIC_URL:      ${ACCOUNT_PUBLIC_URL:-}
+      ACCOUNT_REGION:          ${ACCOUNT_REGION:-}
+      ACCOUNT_PAYOUT:          ${ACCOUNT_PAYOUT:-}
+      ACCOUNT_MAX_STALE_SECS:  ${ACCOUNT_MAX_STALE_SECS:-}
+      IDENTITY_MAX_AGE_SECS:  ${IDENTITY_MAX_AGE_SECS:-}
+      PRICE_USD_CPU_KSEC_MICROS:     ${PRICE_USD_CPU_KSEC_MICROS:-}
+      PRICE_USD_MEM_GB_KSEC_MICROS:  ${PRICE_USD_MEM_GB_KSEC_MICROS:-}
+      PRICE_USD_DISK_GB_KMIN_MICROS: ${PRICE_USD_DISK_GB_KMIN_MICROS:-}
       PORT:                    8080
       # TEE key — fetched from tapp-daemon via gRPC
       BACKEND_TAPP_IP:         ${BACKEND_TAPP_IP:-127.0.0.1}
@@ -91,12 +109,12 @@ services:
   # Port 3000 is intentionally NOT published. All external API access must go
   # through the sandbox proxy on port 8080.
   api:
-    # 0g-daytona fork image (v0.189.0 + publicPorts). All third-party images
-    # are self-hosted under REGISTRY_PREFIX — upstream Daytona went closed
+    # 0g-daytona fork image (its CHANGELOG.md says what it changes). All third-party
+    # images are self-hosted under REGISTRY_PREFIX — upstream Daytona went closed
     # source, so Docker Hub availability is not guaranteed. Mirrors preserve
     # upstream digests (crane copy). Set REGISTRY_PREFIX per environment
     # (GCP AR default; aliyun hosts use the eliza VPC registry mirror).
-    image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/daytona-api:v0.189.0-0g.1
+    image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/daytona-api:v1.0.0
     environment:
       - OTEL_ENABLED=false
       # Snapshot used when a create request doesn't specify one. Per-env: a
@@ -104,6 +122,9 @@ services:
       # protects the default snapshot from deletion, so don't point it at one
       # you intend to delete.
       - DEFAULT_SNAPSHOT=${DEFAULT_SNAPSHOT:-daytonaio/sandbox:0.5.0-slim}
+      # true: a snapshot that nobody used for a while is switched off. false: it stays.
+      # Any other value stops the API at its start.
+      - SNAPSHOT_DEACTIVATION_ENABLED=${SNAPSHOT_DEACTIVATION_ENABLED:-true}
       - ENCRYPTION_KEY=${DAYTONA_ENCRYPTION_KEY}
       - ENCRYPTION_SALT=${DAYTONA_ENCRYPTION_SALT}
       - NODE_ENV=production
@@ -164,29 +185,32 @@ services:
       # host's actual 14GiB), so MEM/DISK overrides are effectively ignored.
       # The scheduler also does not hard-cap concurrency (it overcommits: 90×
       # 1C/1G scheduled onto a 12-core runner in testing). To actually bound
-      # concurrent sandboxes, enforce org quotas (DEFAULT_REGION_ENFORCE_QUOTAS
-      # + DEFAULT_ORG_QUOTA_TOTAL_*), not these vars.
+      # concurrent sandboxes, set DEFAULT_REGION_ENFORCE_QUOTAS=true and
+      # DEFAULT_ORG_QUOTA_TOTAL_* in .env, not these vars.
       - DEFAULT_RUNNER_CPU=${DEFAULT_RUNNER_CPU:-4}
       - DEFAULT_RUNNER_MEMORY=${DEFAULT_RUNNER_MEMORY:-8}
       - DEFAULT_RUNNER_DISK=${DEFAULT_RUNNER_DISK:-50}
       - DEFAULT_RUNNER_NAME=default
       - DEFAULT_REGION_ID=us
       - DEFAULT_REGION_NAME=us
-      - DEFAULT_REGION_ENFORCE_QUOTAS=false
-      - DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA=10000
-      - DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA=10000
-      - DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA=100000
-      - DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX=100
-      - DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX=100
-      - DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX=1000
+      # The machine-wide limit. The API reads these when it creates its database;
+      # apply-org-quota below writes them on every deployment. Every sandbox belongs
+      # to the admin's organization, so the ADMIN_* values are the same.
+      - DEFAULT_REGION_ENFORCE_QUOTAS=${DEFAULT_REGION_ENFORCE_QUOTAS:-false}
+      - DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA:-10000}
+      - DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA:-10000}
+      - DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA:-100000}
+      - DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX:-100}
+      - DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX:-100}
+      - DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX:-1000}
       - DEFAULT_ORG_QUOTA_SNAPSHOT_QUOTA=1000
       - DEFAULT_ORG_QUOTA_MAX_SNAPSHOT_SIZE=1000
-      - ADMIN_MAX_CPU_PER_SANDBOX=100
-      - ADMIN_MAX_MEMORY_PER_SANDBOX=100
-      - ADMIN_MAX_DISK_PER_SANDBOX=1000
-      - ADMIN_TOTAL_CPU_QUOTA=10000
-      - ADMIN_TOTAL_MEMORY_QUOTA=10000
-      - ADMIN_TOTAL_DISK_QUOTA=100000
+      - ADMIN_MAX_CPU_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX:-100}
+      - ADMIN_MAX_MEMORY_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX:-100}
+      - ADMIN_MAX_DISK_PER_SANDBOX=${DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX:-1000}
+      - ADMIN_TOTAL_CPU_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA:-10000}
+      - ADMIN_TOTAL_MEMORY_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA:-10000}
+      - ADMIN_TOTAL_DISK_QUOTA=${DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA:-100000}
       - ADMIN_SNAPSHOT_QUOTA=1000
       - ADMIN_VOLUME_QUOTA=10000
       - DEFAULT_ORG_QUOTA_VOLUME_QUOTA=10000
@@ -217,7 +241,7 @@ services:
     privileged: true
 
   runner:
-    image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/daytona-runner:v0.189.0-amd64
+    image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/daytona-runner:v1.0.0
     # Sysbox at the outer boundary: host dockerd starts the runner via
     # sysbox-runc so the runner (and its DinD + user sandboxes) live in a
     # user namespace. Container uid 0 maps to a non-root uid on host, so
@@ -228,10 +252,10 @@ services:
     # Set RUNNER_RUNTIME=sysbox-runc to enable (needs host kernel >=5.12 for
     # shiftfs/idmapped-mounts; on 5.10 sysbox can't write resolv.conf). Default runc.
     runtime: ${RUNNER_RUNTIME:-runc}
-    # Daemon mode: the Daytona daemon is PID 1 in each sandbox and starts the image
-    # entrypoint from a shell holding the container env. That is not safe for sealed
-    # creates (PROVIDER_KEY_SOURCE=kms): a sealed provider needs the 0g-daytona runner
-    # with USE_SNAPSHOT_ENTRYPOINT=true, and SEALED_ONLY=true. See docs/APP_IDENTITY.md.
+    # USE_SNAPSHOT_ENTRYPOINT=false: the Daytona daemon is PID 1 in each sandbox (SSH,
+    # commands, files) and starts the image entrypoint from a shell holding the container
+    # env. That is not safe for sealed creates (PROVIDER_KEY_SOURCE=kms): a sealed provider
+    # sets it to true, and SEALED_ONLY=true. See docs/APP_IDENTITY.md.
     environment:
       - ENVIRONMENT=production
       - API_PORT=3003
@@ -240,13 +264,17 @@ services:
       # Image default is true (baked into Dockerfile); must explicitly set
       # to false to enable Docker CFS/memory cgroup limits on sandbox containers.
       - RESOURCE_LIMITS_DISABLED=false
-      # Native cross-sandbox network isolation (v0.179+). Runner spawns user
-      # containers on a dedicated bridge with icc disabled; direct L3 between
-      # sandbox IPs is dropped by dockerd. Verified end-to-end on wei-tapp2:
-      # docker0 → 172.20.0.0/16 bridge, curl/TCP between sandboxes times out.
-      # Supersedes the previous `runner-firewall` sidecar that relied on the
-      # host having br_netfilter loaded (unavailable on default GCP Ubuntu).
+      - USE_SNAPSHOT_ENTRYPOINT=${USE_SNAPSHOT_ENTRYPOINT:-false}
+      # The sandboxes get a bridge of their own with icc disabled, so Docker
+      # drops traffic straight from one sandbox to another. The host needs the
+      # kernel module br_netfilter for it (modprobe br_netfilter): without the
+      # module Docker refuses to make that network and the runner does not start.
       - INTER_SANDBOX_NETWORK_ENABLED=false
+      # No sandbox opens a connection to these networks (the control plane, the host and
+      # its neighbours, the cloud's metadata) or to the runner. The runner keeps the rules
+      # itself. Fixed here, not in .env: what the app registers covers this file, not .env.
+      # See docs/sandbox-egress-isolation.md.
+      - BLOCKED_EGRESS_CIDRS=169.254.0.0/16,100.64.0.0/10,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
       - AWS_ENDPOINT_URL=http://minio:9000
       - AWS_REGION=us-east-1
       - AWS_ACCESS_KEY_ID=${MINIO_ROOT_USER}
@@ -256,6 +284,9 @@ services:
       - RUNNER_DOMAIN=${RUNNER_DOMAIN:-runner}
       - SSH_GATEWAY_ENABLE=true
       - SSH_PUBLIC_KEY=${DAYTONA_SSH_GATEWAY_PUBLIC_KEY}
+    volumes:
+      # The sandboxes themselves, and the images they were made from.
+      - runner_docker:/var/lib/docker
     networks:
       - app-net
     depends_on:
@@ -364,6 +395,50 @@ services:
       - app-net
     restart: on-failure:5
 
+  # Writes the machine-wide limit of .env into the database on every deployment: the API
+  # itself reads it only when it creates the database. Without DEFAULT_REGION_ENFORCE_QUOTAS
+  # in .env it changes nothing, so a limit set in the database by hand stays.
+  apply-org-quota:
+    image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${DAYTONA_DB_PASSWORD}
+    command:
+      - psql
+      - -h
+      - db
+      - -U
+      - ${DAYTONA_DB_USER}
+      - -d
+      - ${DAYTONA_DB_NAME}
+      - -v
+      - ON_ERROR_STOP=1
+      - -c
+      - |
+        SELECT 1 / count(*) AS admin_organization FROM organization WHERE "createdBy" = 'daytona-admin' AND personal;
+        SELECT 1 / count(*) AS region FROM region WHERE id = 'us';
+        UPDATE region SET "enforceQuotas" = ('${DEFAULT_REGION_ENFORCE_QUOTAS:-}' = 'true')
+         WHERE id = 'us' AND '${DEFAULT_REGION_ENFORCE_QUOTAS:-}' <> '';
+        INSERT INTO region_quota ("organizationId", "regionId", "sandboxClass", total_cpu_quota, total_memory_quota,
+               total_disk_quota, max_cpu_per_sandbox, max_memory_per_sandbox, max_disk_per_sandbox)
+        SELECT id, 'us', 'container',
+               ${DEFAULT_ORG_QUOTA_TOTAL_CPU_QUOTA:-10000}, ${DEFAULT_ORG_QUOTA_TOTAL_MEMORY_QUOTA:-10000},
+               ${DEFAULT_ORG_QUOTA_TOTAL_DISK_QUOTA:-100000}, ${DEFAULT_ORG_QUOTA_MAX_CPU_PER_SANDBOX:-100},
+               ${DEFAULT_ORG_QUOTA_MAX_MEMORY_PER_SANDBOX:-100}, ${DEFAULT_ORG_QUOTA_MAX_DISK_PER_SANDBOX:-1000}
+          FROM organization
+         WHERE "createdBy" = 'daytona-admin' AND personal AND '${DEFAULT_REGION_ENFORCE_QUOTAS:-}' = 'true'
+        ON CONFLICT ("organizationId", "regionId", "sandboxClass") DO UPDATE
+           SET total_cpu_quota = EXCLUDED.total_cpu_quota, total_memory_quota = EXCLUDED.total_memory_quota,
+               total_disk_quota = EXCLUDED.total_disk_quota, max_cpu_per_sandbox = EXCLUDED.max_cpu_per_sandbox,
+               max_memory_per_sandbox = EXCLUDED.max_memory_per_sandbox, max_disk_per_sandbox = EXCLUDED.max_disk_per_sandbox;
+    networks:
+      - app-net
+    restart: on-failure:5
+
   daytona-redis:
     image: ${REGISTRY_PREFIX:-us-central1-docker.pkg.dev/g-devops/zg-sandbox}/redis@sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065
     volumes:
@@ -427,3 +502,4 @@ volumes:
   minio_data:
   minio_data_dev:
   registry_data:
+  runner_docker:

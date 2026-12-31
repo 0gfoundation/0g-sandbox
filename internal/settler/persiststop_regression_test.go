@@ -19,7 +19,7 @@ func TestPersistStop_Dedup_CollapsesRepeatedKills(t *testing.T) {
 	ctx := context.Background()
 
 	for i := 0; i < 5; i++ {
-		if err := persistStop(ctx, rdb, stopCh, "sb-storm", "insufficient_balance", zap.NewNop()); err != nil {
+		if err := persistStop(ctx, rdb, stopCh, "sb-storm", "insufficient_balance", false, zap.NewNop()); err != nil {
 			t.Fatalf("persistStop call %d: unexpected error: %v", i, err)
 		}
 	}
@@ -48,7 +48,7 @@ func TestPersistStop_RedisFailure_ReturnsErrorAndDoesNotSignal(t *testing.T) {
 	mr.Close()
 
 	stopCh := make(chan StopSignal, 1)
-	err = persistStop(context.Background(), rdb, stopCh, "sbx-123", "insufficient_balance", zap.NewNop())
+	err = persistStop(context.Background(), rdb, stopCh, "sbx-123", "insufficient_balance", false, zap.NewNop())
 
 	if err == nil {
 		t.Fatalf("expected an error when Redis persist fails, got nil")

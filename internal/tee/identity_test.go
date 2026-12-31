@@ -79,3 +79,21 @@ func TestTLSOnlyStandbyDoesNotContributeServicePinsOrLease(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentityNamesEveryMachineAndTheScan(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	node := func(signer, app string) *tapp_service.ResolvedAppNodeIdentity {
+		return &tapp_service.ResolvedAppNodeIdentity{NodeSigner: signer, AppSigner: app, ImageEnv: "prod",
+			TlsSpkiSha256: strings.Repeat("11", 32), CheckedAt: now.Unix(), ExpiresAt: now.Unix() + 60}
+	}
+	registry, app := "0x"+strings.Repeat("0a", 20), "0x"+strings.Repeat("0b", 20)
+	id, err := appIdentityFromResponse(&tapp_service.ResolveAppIdentityResponse{Success: true, ChainId: 1, RegistryAddress: registry, AppId: "a", RegisteredAt: 1,
+		ScanUrl: "https://scan.example/x", ScanPublicKey: "0x" + strings.Repeat("AB", 32),
+		Nodes: []*tapp_service.ResolvedAppNodeIdentity{node("0xAA", ""), node("0xBB", app)}}, 1, registry, "a", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(id.Nodes, " ") != "0xaa 0xbb" || id.ScanURL != "https://scan.example/x" || id.ScanPin != strings.Repeat("ab", 32) {
+		t.Fatalf("%+v", id)
+	}
+}

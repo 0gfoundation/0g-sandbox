@@ -8,6 +8,7 @@
 /user
 /provider
 /checkbal
+/dist/
 test/sealed/verify
 
 # Contract build artifacts (reproducible via make build-contracts)

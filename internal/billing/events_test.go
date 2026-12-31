@@ -204,6 +204,45 @@ func TestOnStart_IdempotentIfSessionExists(t *testing.T) {
 	}
 }
 
+// The session of a sandbox that ended without a stop is still open when its
+// owner starts it again.
+func TestOnStart_OfAnOpenSessionChargesOnlyWhatIsDue(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dueIn    int64
+		vouchers int
+	}{
+		{"paid for another half minute", 30, 0},
+		{"due at this very moment", 0, 1},
+		{"due for ten seconds", -10, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := &mockSigner{}
+			h, get := newTestHandler(t, ms)
+			ctx := context.Background()
+			due := time.Now().Unix() + tc.dueIn
+			if err := CreateSession(ctx, h.rdb, Session{SandboxID: testSandbox, Owner: testOwner, Provider: testProvider, NextVoucherAt: due, PricePerSec: "9"}); err != nil {
+				t.Fatal(err)
+			}
+			h.OnStart(ctx, testSandbox, testOwner, 1, 1)
+			h.OnStart(ctx, testSandbox, testOwner, 1, 1)
+			if ms.count() != tc.vouchers {
+				t.Fatalf("%d vouchers, want %d", ms.count(), tc.vouchers)
+			}
+			want := due
+			if tc.vouchers == 1 {
+				want += testIntervalSec
+				if fee := ms.last().TotalFee.Int64(); fee != 9*testIntervalSec {
+					t.Errorf("charged %d, want %d at the rate of the session", fee, 9*testIntervalSec)
+				}
+			}
+			if s, err := get(testSandbox); err != nil || s == nil || s.NextVoucherAt != want {
+				t.Errorf("session = %+v, %v; want the clock at %d", s, err, want)
+			}
+		})
+	}
+}
+
 // ── OnStop ────────────────────────────────────────────────────────────────────
 
 func TestOnStop_NoSession_NoVoucher(t *testing.T) {

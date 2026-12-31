@@ -93,7 +93,7 @@ func sweepWhilePending(ctx context.Context, rdb *redis.Client, onchain Aggregato
 			}
 			if owner, ok := active[v.SandboxID]; ok && owner == v.User {
 				delete(active, v.SandboxID)
-				if err := persistStop(ctx, rdb, stopCh, v.SandboxID, "insufficient_balance", log); err != nil {
+				if err := persistStop(ctx, rdb, stopCh, v.SandboxID, "insufficient_balance", false, log); err != nil {
 					log.Error("pending stop check: persist stop", zap.String("sandbox", v.SandboxID), zap.Error(err))
 				}
 			}

@@ -1,0 +1,781 @@
+{
+ "app_id": "0g-agentic-id-sandbox-provider-dev",
+ "nodes": [
+  {
+   "checked_at": 1798012865,
+   "error": null,
+   "events": [
+    {
+     "digest": "227d0821b4745fcee2d9dca403ac5170eb90bd540c27e3a781ef73fc382e3ba31a5389e9b5c68055587774d56c610975",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-sandbox-provider-dev",
+      "compose_hash": "c7c9ee64ba268342895a0ac92214b2f2d0bf8a6dd57229a6a163d08230a74013fe0a0ac8daf851e94cb12a4a7f21423d",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "api": "sha256:10f9933ebc0fd47a7be9507db0ca0d45615115218cb60b88f940fb32ad5e2620",
+       "daytona-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "db": "sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f",
+       "dex": "sha256:1b4a6eee8550240b0faedad04d984ca939513650e1d9bd423502c67355e3822f",
+       "grant-admin-perms": "sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777",
+       "minio": "sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "proxy": "sha256:c078b0251c6925b426ffc45b2312eeb695f01766bc8855a2dac8fab107f1658e",
+       "registry": "sha256:bcece5dd3d4b6189e13e7ac71b2ccbc2aae649365f0c589852d687efeba6b290",
+       "runner": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "runner-firewall": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "sandbox": "sha256:2c0057e3b23f5a8749ce5d73799c074d68c58d917f6bd1d57b56b702094012fb",
+       "sandbox-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "ssh-gateway": "sha256:40beeb431efa343ca65a2afcb8cc61df4a67e128442840a6d893664707ae328c",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797578655,
+      "volumes_hash": {
+       ".env": "45987293594faf88dc19faf6a2def94f9f5f12af3205d5488d843f3b7607ad4f70a0410d9059dab4aae1ad1e79c9c4ee",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "config.yaml": "a1b9e2ab5ab35dee2c3339e57f346ff58876383f9bdd505df19b1e646a06f5cc22c919b0fd61aabb97d24baeacc4cd5b",
+       "daemon.json": "289bbd008d73538ba5e2b22ef24b07b5730d621f41e98c2eaf0d1fa121282c10de8d20b657688203f24019b96c6f5162",
+       "default.conf.template": "c063b54a5739408f42eedbee54d7daaec261366b7479ca1e566f6bfb9a9b5108ad8087b2d3b1f1380385b978c77bc9ad",
+       "fullchain.pem": "974fd2a31e6687302d52610db035d04083fc3897fd7a8eb5f958c2b2970ba10ebf9bc2479c49e0c8547d9f8288ec44ee",
+       "sandbox-seccomp.json": "fe7d3c2db66ac6aa36d62ac24665436a169f3948d1d4e98454504c35735167edc6cec3cd9b3401bc222373053f11efe3",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8",
+       "wildcard.pem": "fab4402a0e73c6a3a252536acfd47f6ee2e4e9bdee9d72cc32413118f7f473f0efe251b75c60ef3f3c719d64064fda70"
+      }
+     }
+    },
+    {
+     "digest": "315ebba9649c6207579de18a580e621853d772c94d4ac752ebfb002ed1bc3f93047371ff1c59d4e5cd38f54ca2413f58",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:85be97e6c873431caff4d28cf1d7941d53ae01275784ee923f196f5e9ae9e228",
+       "attestor-indexer": "sha256:85be97e6c873431caff4d28cf1d7941d53ae01275784ee923f196f5e9ae9e228",
+       "attestor-worker": "sha256:85be97e6c873431caff4d28cf1d7941d53ae01275784ee923f196f5e9ae9e228",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797578754,
+      "volumes_hash": {
+       ".env": "a46eec44474b593d2682272badeb0675398d8de568233aceaa44a14aeda12a14b6ad8a01a56fd5630171ba70b516028d",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "c1f4bc12014edcbdf6828323a25fa4e95d78d6fe0d679007fd71f624c9f788f47efb0d43d4bc0b8e32afa7ae27e0413a",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "claude-disk-probe",
+      "compose_hash": "cb798032784555ac8aaf21b0d94905a24327c15e69fb76ba25da22fc304b28fd979278630467e4d1bd0b542123b4f2af",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "disk-probe": "sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797578802,
+      "volumes_hash": {
+       "probe.sh": "71b276cb36afe5949988fbf8767f94faa3b9f31977017061292c174b7e2842793efa64ce0b2c4adb19e74c94f4294a98"
+      }
+     }
+    },
+    {
+     "digest": "5fb7a105e6f707d4deddd5f2a61dd6cf010617a65911c622769810089d79dc2d414ab457428203c883c8458d9ec0d00f",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "claude-disk-probe",
+      "compose_hash": "cb798032784555ac8aaf21b0d94905a24327c15e69fb76ba25da22fc304b28fd979278630467e4d1bd0b542123b4f2af",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "disk-probe": "sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797579269,
+      "volumes_hash": {
+       "probe.sh": "71a38f19e84d047eb89d5beb88b78bb7432bdf0074f176d66d5637f343fc4bc5de4cd6ae925de3a7ecef4901fcddf825"
+      }
+     }
+    },
+    {
+     "digest": "1e09e0a443c89e40ea91e1395f0af07c0e06707e8fd5dd90c00d8897c393a5387a3540e6665848e30fff8182a46d503b",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-sandbox-provider-dev",
+      "compose_hash": "af9cb6e81d5ba715e92b08fca116c9bb6ec8c50059375b8e136eb367ae9445dad786da9ad41a9296247f0d2cd611d956",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "api": "sha256:10f9933ebc0fd47a7be9507db0ca0d45615115218cb60b88f940fb32ad5e2620",
+       "daytona-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "db": "sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f",
+       "dex": "sha256:1b4a6eee8550240b0faedad04d984ca939513650e1d9bd423502c67355e3822f",
+       "grant-admin-perms": "sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777",
+       "minio": "sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "proxy": "sha256:c078b0251c6925b426ffc45b2312eeb695f01766bc8855a2dac8fab107f1658e",
+       "registry": "sha256:bcece5dd3d4b6189e13e7ac71b2ccbc2aae649365f0c589852d687efeba6b290",
+       "runner": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "runner-firewall": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "sandbox": "sha256:9a4a4fff93d042be84d1c0f487d81f437c9c50407b26bbf21baeacef28257857",
+       "sandbox-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "ssh-gateway": "sha256:40beeb431efa343ca65a2afcb8cc61df4a67e128442840a6d893664707ae328c",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797579282,
+      "volumes_hash": {
+       ".env": "a86f05031a8c8d722632861f70b374b9110da914aeed93040b60da47c9333d750642340cd11789c202d4651fcfc1364a",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "config.yaml": "a1b9e2ab5ab35dee2c3339e57f346ff58876383f9bdd505df19b1e646a06f5cc22c919b0fd61aabb97d24baeacc4cd5b",
+       "default.conf.template": "c063b54a5739408f42eedbee54d7daaec261366b7479ca1e566f6bfb9a9b5108ad8087b2d3b1f1380385b978c77bc9ad",
+       "fullchain.pem": "974fd2a31e6687302d52610db035d04083fc3897fd7a8eb5f958c2b2970ba10ebf9bc2479c49e0c8547d9f8288ec44ee",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8",
+       "wildcard.pem": "fab4402a0e73c6a3a252536acfd47f6ee2e4e9bdee9d72cc32413118f7f473f0efe251b75c60ef3f3c719d64064fda70"
+      }
+     }
+    },
+    {
+     "digest": "f14f84c0178c72e90680e419085f8c6a87367b33695874ceb3a86652b8577406afb109877dba0c27abc4e8eac483c759",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:05e7b75cfd01e0fb1fd499a649d3a6b70db2d6877189f31799e7d667ce575195",
+       "attestor-indexer": "sha256:05e7b75cfd01e0fb1fd499a649d3a6b70db2d6877189f31799e7d667ce575195",
+       "attestor-worker": "sha256:05e7b75cfd01e0fb1fd499a649d3a6b70db2d6877189f31799e7d667ce575195",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797580334,
+      "volumes_hash": {
+       ".env": "d61a77e3627be10fccf5e390946da4443dd1216c9b9a2ee603cce223b31bf108580576c197241a081db44fef9c348029",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "3cb9a437c5f7290ac8b754e6d2961113f3a1e70cf080fa17f8acd9cc8269e8127b17db0b125e0133005407db0fc7231f",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:1701cd24c50b270d42def20ad8edeafbb3b33e8621fedb804c1426f458ef952c",
+       "attestor-indexer": "sha256:1701cd24c50b270d42def20ad8edeafbb3b33e8621fedb804c1426f458ef952c",
+       "attestor-worker": "sha256:1701cd24c50b270d42def20ad8edeafbb3b33e8621fedb804c1426f458ef952c",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797599610,
+      "volumes_hash": {
+       ".env": "3e557bf6e00034f2b18f1d85043bf1dff2357318138a5e0bdca17411470023edd19e48cd0b38e62e8e26cdbe394cb519",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "9cc0e637cfc6b7015b05d35431b0a5b070561312202f77e7b1a863eb64c8c864953a2aa7c9e0804f7efcc54cfa4beb92",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:6e4b8f243b9b7748120a0e33e0828d4b43a3f9ba3fe72b8aa76cf52760c21955",
+       "attestor-indexer": "sha256:6e4b8f243b9b7748120a0e33e0828d4b43a3f9ba3fe72b8aa76cf52760c21955",
+       "attestor-worker": "sha256:6e4b8f243b9b7748120a0e33e0828d4b43a3f9ba3fe72b8aa76cf52760c21955",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797614279,
+      "volumes_hash": {
+       ".env": "7de99429ac9533d538459436eb71cd6318f0b23fb6ba9f0e0bde4d9ed4ab75f56f8ac1b4184c4770ed9ff4ca55c0240e",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "cd9d7c333ca4257310730bd23b8c2a66f581835253a628c6dba16986fe5d36d9bf68fb00339aa49f839b6d4b7baaa7fa",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:3369789b0fe6da9a312380c042dc04647d2d152e7384614a7ca41701752011ad",
+       "attestor-indexer": "sha256:3369789b0fe6da9a312380c042dc04647d2d152e7384614a7ca41701752011ad",
+       "attestor-worker": "sha256:3369789b0fe6da9a312380c042dc04647d2d152e7384614a7ca41701752011ad",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797647563,
+      "volumes_hash": {
+       ".env": "ef43fe88b9138979fe31d090d9655d832972d9ba0e82630f15759fbc90b2787965e256fb71158284ea29b386269b8eaa",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "b494db0d7ade27dd9dd464393acb31056f98a5e40bf86b7ee53b85c37d5cd9b83cc7523eae573a9ae7c06e71af1e8b13",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:119916011e6ac90d23573e4a11214489c0a7fca6f956a564ebf519c49c42bc41",
+       "attestor-indexer": "sha256:119916011e6ac90d23573e4a11214489c0a7fca6f956a564ebf519c49c42bc41",
+       "attestor-worker": "sha256:119916011e6ac90d23573e4a11214489c0a7fca6f956a564ebf519c49c42bc41",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797727872,
+      "volumes_hash": {
+       ".env": "41cfce6420be50ea12ea64cf278988fa3caff158aa7047306cd7cf1f42813e27fd9e799bfbf7940c20beb0824f92136b",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "f1ac0a8e6cedc45a225a0cf47d56dbfc4eab0ad18119f81cbe0a0cdcb86efd885b6774bd2637fd3d15b7230748d34488",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:4817b6d8986fe54461ba590c31b64b0d0ff1f36457c7435868d2f5387b5c2b12",
+       "attestor-indexer": "sha256:4817b6d8986fe54461ba590c31b64b0d0ff1f36457c7435868d2f5387b5c2b12",
+       "attestor-worker": "sha256:4817b6d8986fe54461ba590c31b64b0d0ff1f36457c7435868d2f5387b5c2b12",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797764460,
+      "volumes_hash": {
+       ".env": "10a38c13f817538e91f0636bccc006669df3140646d0d4d0f07cb8ebad1ae44f66a07fb7d6e18da73059671d908326f5",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "c83f51fd6013ecfc06aa4a7dbb523f2696c05ebb84543580d6187e6bce3dd82fe5517820c7d7f8b02e4db1898afd2c4d",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:9098e082a4d942ccf795355355b4d00ec32044d1188493b29bd6aec90269357e",
+       "attestor-indexer": "sha256:9098e082a4d942ccf795355355b4d00ec32044d1188493b29bd6aec90269357e",
+       "attestor-worker": "sha256:9098e082a4d942ccf795355355b4d00ec32044d1188493b29bd6aec90269357e",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797773314,
+      "volumes_hash": {
+       ".env": "59868505b259d35ca991f3659e1ddb973951bdd752fad5b5678d48d1db40db65f47bd57b348629ff79e8f8d689446d91",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "dec9e572cf85417de20b7803cd4d54938615334b75c9ccbc4be648e0d66f7da689c6921434877717704c879223a76483",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:18118075eaa569ab8ab107ffe75b726cf08426d593d7cd33b5a51bdd407cefe5",
+       "attestor-indexer": "sha256:18118075eaa569ab8ab107ffe75b726cf08426d593d7cd33b5a51bdd407cefe5",
+       "attestor-worker": "sha256:18118075eaa569ab8ab107ffe75b726cf08426d593d7cd33b5a51bdd407cefe5",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797784521,
+      "volumes_hash": {
+       ".env": "3615cd8583afa4c1091cb0fd2a6f4f1b797844e7d9c0a81432b35dd1e337d90c2c36ec6c16cf587d5213e9f7a0beeb53",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "80f1fcc03eb379c7420578a8352f1b6ef3594ccf616530d967b97872f7a5a30ef31ecba86ae461400db03af54a445452",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "attestor-indexer": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "attestor-worker": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797830158,
+      "volumes_hash": {
+       ".env": "eb3e1266b1c21c970133ff23b1b442d4fa1c405b3dcd7c3e12f1ecc74fbaa1f7c74f9d65ac5fbf0eaa7aff900a00e82f",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "f731ab770528d277442ed95b75d41feda14e9bd562776552c59c5cf8d2852b8e3092999339eb4a5b1549a085ad09ac41",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:81d1320335a06bd242bef37a94c0addce0d6e358135ac980620b54e8216a3f16",
+       "attestor-indexer": "sha256:81d1320335a06bd242bef37a94c0addce0d6e358135ac980620b54e8216a3f16",
+       "attestor-worker": "sha256:81d1320335a06bd242bef37a94c0addce0d6e358135ac980620b54e8216a3f16",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797929032,
+      "volumes_hash": {
+       ".env": "55f4892e8d422557be0b616c9f07f7365969b454fefab3d168f9c143b5d8ae8e1f66f3b2b20aadca412374e749ee7666",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "e8c37db923cac21c67c5fe54f90f5994a56e1bf0eae09e2cfe8c2582fbfde55d59f60da21315d83b085f9b08e34efece",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "attestor-indexer": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "attestor-worker": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "nginx": "sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797929327,
+      "volumes_hash": {
+       ".env": "eb3e1266b1c21c970133ff23b1b442d4fa1c405b3dcd7c3e12f1ecc74fbaa1f7c74f9d65ac5fbf0eaa7aff900a00e82f",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "d5ea621f9ddcd6b8e6385ca6b35b365a78e118bd15552f1f297a7949c62ba0c53c139cfd421d84cb072dc70de2b7af39",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-sandbox-provider-dev",
+      "compose_hash": "c7c9ee64ba268342895a0ac92214b2f2d0bf8a6dd57229a6a163d08230a74013fe0a0ac8daf851e94cb12a4a7f21423d",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "api": "sha256:10f9933ebc0fd47a7be9507db0ca0d45615115218cb60b88f940fb32ad5e2620",
+       "daytona-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "db": "sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f",
+       "dex": "sha256:1b4a6eee8550240b0faedad04d984ca939513650e1d9bd423502c67355e3822f",
+       "grant-admin-perms": "sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777",
+       "minio": "sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e",
+       "nginx": "sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5",
+       "proxy": "sha256:c078b0251c6925b426ffc45b2312eeb695f01766bc8855a2dac8fab107f1658e",
+       "registry": "sha256:bcece5dd3d4b6189e13e7ac71b2ccbc2aae649365f0c589852d687efeba6b290",
+       "runner": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "runner-firewall": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "sandbox": "sha256:9a4a4fff93d042be84d1c0f487d81f437c9c50407b26bbf21baeacef28257857",
+       "sandbox-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "ssh-gateway": "sha256:40beeb431efa343ca65a2afcb8cc61df4a67e128442840a6d893664707ae328c",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797932287,
+      "volumes_hash": {
+       ".env": "4b0876207258da29c61d1ef641ccdceb5a3ef8bc1f0fbe1baec2687eb582845b33a7591565500042c4324f9b7d823136",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "config.yaml": "a1b9e2ab5ab35dee2c3339e57f346ff58876383f9bdd505df19b1e646a06f5cc22c919b0fd61aabb97d24baeacc4cd5b",
+       "daemon.json": "289bbd008d73538ba5e2b22ef24b07b5730d621f41e98c2eaf0d1fa121282c10de8d20b657688203f24019b96c6f5162",
+       "default.conf.template": "c063b54a5739408f42eedbee54d7daaec261366b7479ca1e566f6bfb9a9b5108ad8087b2d3b1f1380385b978c77bc9ad",
+       "fullchain.pem": "974fd2a31e6687302d52610db035d04083fc3897fd7a8eb5f958c2b2970ba10ebf9bc2479c49e0c8547d9f8288ec44ee",
+       "sandbox-seccomp.json": "fe7d3c2db66ac6aa36d62ac24665436a169f3948d1d4e98454504c35735167edc6cec3cd9b3401bc222373053f11efe3",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8",
+       "wildcard.pem": "fab4402a0e73c6a3a252536acfd47f6ee2e4e9bdee9d72cc32413118f7f473f0efe251b75c60ef3f3c719d64064fda70"
+      }
+     }
+    },
+    {
+     "digest": "fbcbd93d7fe13609da318a58cad65c3441cb8fc31f380856eab30d595a99710127ac25da1daaf8c74f01147dd5244410",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-dev",
+      "compose_hash": "96ce108d57236f0ba662794838723bf0ef27ee4143fa87be57541f999671e84cb1255e8ad2b07a6915c95bc39b73256b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "attestor-api": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "attestor-indexer": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "attestor-worker": "sha256:26f2469bda03bc7565d4b70f37aef3b9dc572ef4cf964c1e1556b0d30eddb0d1",
+       "nginx": "sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5",
+       "postgres": "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797932368,
+      "volumes_hash": {
+       ".env": "6dbfb8ff933a9f1003f4eff1bbdd9fe655642a74ad83f69e387b06b6e978027e069223f20ce90cfff79d2f03b38a93d6",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "default.conf.template": "494eea2c2669a65ca888f2a83d64c9e5b38d3257d2e3e9bcb268a2c9ab9e0c6a163b78d5669d8e9c3bc90b6381eae050",
+       "fullchain.pem": "0679cb99cc44e1a83a392295caf0bb17e57e7b6b212d09257d2246d43a3d231f5acabc4c9c6b05612edcc11c3419c6d5",
+       "releases.json": "ee7c4d1d5b6fe805f4c519623aaca5b6484bede104f903d5a9b3e7580dbd8364ac0328e819881251251ad06e2b07be2e",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8"
+      }
+     }
+    },
+    {
+     "digest": "6cc04c18fc1a37018c18cf56078fe562d7551e87051a14b61ea7f518e493d7578fa0ef993273e442c73221411ec7df3f",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-sandbox-account-broker-dev",
+      "compose_hash": "0d887f1970392170827a53dd3426f4973657f7ab63de2505d3ae0a363d89dc542a2ab238db1cf2fc56228c459790a89b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "broker": "sha256:d2e4f7b38c1636dc5111b013c991639c7ee7c01ff609e423d3100e8f1c68597f"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797936737,
+      "volumes_hash": {
+       ".env": "fe67ef6f61746f0df9e47a4f60068ac466ae6c89ee4075b40fe275a056db7c6c589e43cb810b1c074a96fe5273d6373d",
+       "fake.json": "204c6dde42a4c0f1a5078d67d3fb54a9605d6d7cfa64145920a93b81532e5563d924289856e56106ccce43bc498849c0"
+      }
+     }
+    },
+    {
+     "digest": "084c561dae6b65cdf383a1e53989f2460ac9320862c7b52f1c1a0673f20e374b9d4bfa81e30e6e9a65010748f0ee2a97",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-sandbox-provider-dev",
+      "compose_hash": "ca08ffe01a2b5b07b2907359c4cba87b057bcfac26f11a4303a546b3e16f51cb0e03b18d9c301d3b0ceeb5c4a1f788f6",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "api": "sha256:10f9933ebc0fd47a7be9507db0ca0d45615115218cb60b88f940fb32ad5e2620",
+       "daytona-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "db": "sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f",
+       "dex": "sha256:1b4a6eee8550240b0faedad04d984ca939513650e1d9bd423502c67355e3822f",
+       "grant-admin-perms": "sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777",
+       "minio": "sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e",
+       "nginx": "sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5",
+       "proxy": "sha256:c078b0251c6925b426ffc45b2312eeb695f01766bc8855a2dac8fab107f1658e",
+       "registry": "sha256:bcece5dd3d4b6189e13e7ac71b2ccbc2aae649365f0c589852d687efeba6b290",
+       "runner": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "runner-firewall": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "sandbox": "sha256:b249e9257bd9ddbc7ff70c5ed6eb285fe846d53e298478413f81c9b95332686f",
+       "sandbox-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "ssh-gateway": "sha256:40beeb431efa343ca65a2afcb8cc61df4a67e128442840a6d893664707ae328c",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797937338,
+      "volumes_hash": {
+       ".env": "2ee661562e75614b909def81bade9d2a9fdfdd0620b84765864f3adb6b6d9061a86c54df09533a2a17d502e21468c71c",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "config.yaml": "a1b9e2ab5ab35dee2c3339e57f346ff58876383f9bdd505df19b1e646a06f5cc22c919b0fd61aabb97d24baeacc4cd5b",
+       "daemon.json": "289bbd008d73538ba5e2b22ef24b07b5730d621f41e98c2eaf0d1fa121282c10de8d20b657688203f24019b96c6f5162",
+       "default.conf.template": "c063b54a5739408f42eedbee54d7daaec261366b7479ca1e566f6bfb9a9b5108ad8087b2d3b1f1380385b978c77bc9ad",
+       "fullchain.pem": "974fd2a31e6687302d52610db035d04083fc3897fd7a8eb5f958c2b2970ba10ebf9bc2479c49e0c8547d9f8288ec44ee",
+       "sandbox-seccomp.json": "fe7d3c2db66ac6aa36d62ac24665436a169f3948d1d4e98454504c35735167edc6cec3cd9b3401bc222373053f11efe3",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8",
+       "wildcard.pem": "fab4402a0e73c6a3a252536acfd47f6ee2e4e9bdee9d72cc32413118f7f473f0efe251b75c60ef3f3c719d64064fda70"
+      }
+     }
+    },
+    {
+     "digest": "658830f68f172b8b40313c8a99f97985829fb62e0485eb52979002fca3c8db9cf8d98c2971413c5acf4f0dc38d8dec5d",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-sandbox-account-broker-dev",
+      "compose_hash": "0d887f1970392170827a53dd3426f4973657f7ab63de2505d3ae0a363d89dc542a2ab238db1cf2fc56228c459790a89b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "broker": "sha256:d2e4f7b38c1636dc5111b013c991639c7ee7c01ff609e423d3100e8f1c68597f"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797938429,
+      "volumes_hash": {
+       ".env": "fe67ef6f61746f0df9e47a4f60068ac466ae6c89ee4075b40fe275a056db7c6c589e43cb810b1c074a96fe5273d6373d",
+       "fake.json": "ac6c8ad7f66d00d71e2ded9ed188432507a8759062957728fa3393d0838ae27d58009c419a385f309f907364752ada80"
+      }
+     }
+    },
+    {
+     "digest": "f804d7d659b7ba8b09b221daa54ffff5278a94cba60a1f0867e210288b5eb3f6348d906bd1538772efe284ddd7a8b473",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-sandbox-account-broker-dev",
+      "compose_hash": "0d887f1970392170827a53dd3426f4973657f7ab63de2505d3ae0a363d89dc542a2ab238db1cf2fc56228c459790a89b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "broker": "sha256:9d729d72bae82f0b267e178a8f76663f62c2e9bad369fa80c0373c39c0e71fb0"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797939569,
+      "volumes_hash": {
+       ".env": "3513ecf5109ce7e7320107d5a15d9b6dad8eb058bd530fc985cc4abcc3eb97bbb9469b92c473a6b7cde84158dc8da2f9",
+       "fake.json": "204c6dde42a4c0f1a5078d67d3fb54a9605d6d7cfa64145920a93b81532e5563d924289856e56106ccce43bc498849c0"
+      }
+     }
+    },
+    {
+     "digest": "876451e926d48f6cb0a9c767665c1ba4c6ecd2a435577f02ce1480dabcdc96383e3f061ebb4106110c6af9bfa6488b9b",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-agentic-id-sandbox-provider-dev",
+      "compose_hash": "ca08ffe01a2b5b07b2907359c4cba87b057bcfac26f11a4303a546b3e16f51cb0e03b18d9c301d3b0ceeb5c4a1f788f6",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "api": "sha256:10f9933ebc0fd47a7be9507db0ca0d45615115218cb60b88f940fb32ad5e2620",
+       "daytona-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "db": "sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f",
+       "dex": "sha256:1b4a6eee8550240b0faedad04d984ca939513650e1d9bd423502c67355e3822f",
+       "grant-admin-perms": "sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777",
+       "minio": "sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e",
+       "nginx": "sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5",
+       "proxy": "sha256:c078b0251c6925b426ffc45b2312eeb695f01766bc8855a2dac8fab107f1658e",
+       "registry": "sha256:bcece5dd3d4b6189e13e7ac71b2ccbc2aae649365f0c589852d687efeba6b290",
+       "runner": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "runner-firewall": "sha256:b06ddd0b1df17e4f41146633d379319eb86ae80fd15e987724352de4561c85f6",
+       "sandbox": "sha256:b249e9257bd9ddbc7ff70c5ed6eb285fe846d53e298478413f81c9b95332686f",
+       "sandbox-redis": "sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065",
+       "ssh-gateway": "sha256:40beeb431efa343ca65a2afcb8cc61df4a67e128442840a6d893664707ae328c",
+       "tls-init": "sha256:2e27c68dc551c342bd9d52b207e5d5193377750d02cc6241207936ab8033f666"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797940894,
+      "volumes_hash": {
+       ".env": "2ee661562e75614b909def81bade9d2a9fdfdd0620b84765864f3adb6b6d9061a86c54df09533a2a17d502e21468c71c",
+       ".gitkeep": "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+       "config.yaml": "a1b9e2ab5ab35dee2c3339e57f346ff58876383f9bdd505df19b1e646a06f5cc22c919b0fd61aabb97d24baeacc4cd5b",
+       "daemon.json": "289bbd008d73538ba5e2b22ef24b07b5730d621f41e98c2eaf0d1fa121282c10de8d20b657688203f24019b96c6f5162",
+       "default.conf.template": "c063b54a5739408f42eedbee54d7daaec261366b7479ca1e566f6bfb9a9b5108ad8087b2d3b1f1380385b978c77bc9ad",
+       "fullchain.pem": "974fd2a31e6687302d52610db035d04083fc3897fd7a8eb5f958c2b2970ba10ebf9bc2479c49e0c8547d9f8288ec44ee",
+       "sandbox-seccomp.json": "fe7d3c2db66ac6aa36d62ac24665436a169f3948d1d4e98454504c35735167edc6cec3cd9b3401bc222373053f11efe3",
+       "tls-select.sh": "e6a868a12ea7ff6a1cf57b39abbcd522d82e637692fbf463f506861ab8c449e7c169a9437d388279c5812d5262db13b8",
+       "wildcard.pem": "fab4402a0e73c6a3a252536acfd47f6ee2e4e9bdee9d72cc32413118f7f473f0efe251b75c60ef3f3c719d64064fda70"
+      }
+     }
+    },
+    {
+     "digest": "9ce4d20c6b01c03df73729b03c30fdb5a2bff252d340cece778ad384cf4cf145d4ce676f45a38df668c76745a2624e79",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-sandbox-account-broker-dev",
+      "compose_hash": "0d887f1970392170827a53dd3426f4973657f7ab63de2505d3ae0a363d89dc542a2ab238db1cf2fc56228c459790a89b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "broker": "sha256:ed5d20fa490658e57d2c0bda2812ec641edd0fb4ecfc7fe639788da2db9e4e25"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797941262,
+      "volumes_hash": {
+       ".env": "85a28491811955dd262b89b3e3e3f154b827a586f0700eb06a68dd8415968909672e7242859f3dfae3fd4182e4c5a018",
+       "fake.json": "204c6dde42a4c0f1a5078d67d3fb54a9605d6d7cfa64145920a93b81532e5563d924289856e56106ccce43bc498849c0"
+      }
+     }
+    },
+    {
+     "digest": "21c38c89a56821b451e184d3961599a0d27c9c591acdc974dc2c32359f11253b8723b00105ddd48ab7a2c4508a9dc2a7",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-sandbox-account-broker-dev",
+      "compose_hash": "0d887f1970392170827a53dd3426f4973657f7ab63de2505d3ae0a363d89dc542a2ab238db1cf2fc56228c459790a89b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "broker": "sha256:7186931d4e5d9195cc71f5597b46d9e633cc6e70d5d7219b629abdd221364483"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797948221,
+      "volumes_hash": {
+       ".env": "395fcf86ce61d57d85e3449c28a877ca1fceb68da69c42e907cdda16d2bca60210c3be4dbe546788a4a346f757a67f71",
+       "fake.json": "204c6dde42a4c0f1a5078d67d3fb54a9605d6d7cfa64145920a93b81532e5563d924289856e56106ccce43bc498849c0"
+      }
+     }
+    },
+    {
+     "digest": "cd3ca2228539095b8c81a97b434c6f92a3a09c6e070ef967ad76b72ba1dc1eabf4e3cede57dbd78f4ca3384f964a8380",
+     "digest_matches": true,
+     "operation": "start_app",
+     "payload": {
+      "app_id": "0g-sandbox-account-broker-dev",
+      "compose_hash": "0d887f1970392170827a53dd3426f4973657f7ab63de2505d3ae0a363d89dc542a2ab238db1cf2fc56228c459790a89b",
+      "deployer": "0x2ab7f05ba6560ef2b21aa1b52fcc96db51cfa0b3",
+      "error": null,
+      "image_hash": {
+       "broker": "sha256:b2466a6be22a944d1f548ddcf999959b5f03a0fc7e26e54552e9b78bd8989063"
+      },
+      "operation": "start_app",
+      "result": "success",
+      "timestamp": 1797958672,
+      "volumes_hash": {
+       ".env": "a4d2aa4e94bc9fbcd406a1aeac4dee6b4eed5e0b4e64e1c5050ec54c4e8a904352ff54a91ceafd73835a8d82ad9131c3",
+       "fake.json": "204c6dde42a4c0f1a5078d67d3fb54a9605d6d7cfa64145920a93b81532e5563d924289856e56106ccce43bc498849c0"
+      }
+     }
+    }
+   ],
+   "in_scope": 26,
+   "returned": 26,
+   "signer": "0x8d8ad3993a75e2f7b7cb35483e62213a19a119f0",
+   "trace_total": 147
+  }
+ ],
+ "now": 1798013063,
+ "scope": "all"
+}

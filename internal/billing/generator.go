@@ -2,7 +2,6 @@ package billing
 
 import (
 	"context"
-	"math/big"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -13,8 +12,8 @@ import (
 // session cannot outlive what it bills for. One call covers every session in
 // a tick, rather than a lookup per session.
 type BillableSandboxes interface {
-	// BillableSandboxIDs returns the set of sandbox ids that exist and are not
-	// in a terminal state. An error means "unknown", not "none".
+	// BillableSandboxIDs returns every sandbox id that exists: true when it may
+	// be running, false when it is not. An error means "unknown", not "none".
 	BillableSandboxIDs(ctx context.Context) (map[string]bool, error)
 	// ConfirmGone reports whether the runtime definitively has no such
 	// sandbox — a 404, not a lookup that failed. Anything short of proof must
@@ -86,13 +85,15 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 	// A failed lookup bills as before rather than skipping. Sandboxes run on
 	// the runners, so the control plane being unreachable does not stop the
 	// compute the user is getting — declining to bill through an outage would
-	// give it away. Unknown must not be read as gone.
+	// give it away. Unknown must not be read as gone. A backlog does wait for
+	// the list: it is mostly the time a restart took, when nothing ran.
 	var live map[string]bool
+	unknown := false
 	if billable != nil {
 		live, err = billable.BillableSandboxIDs(ctx)
 		if err != nil {
-			log.Warn("generator: sandbox list unavailable; billing every session this tick", zap.Error(err))
-			live = nil
+			log.Warn("generator: sandbox list unavailable; billing every session one period this tick", zap.Error(err))
+			live, unknown = nil, true
 		}
 	}
 
@@ -109,7 +110,16 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 		if now < s.NextVoucherAt {
 			continue
 		}
-		if live != nil && !live[s.SandboxID] {
+		runs, exists := live[s.SandboxID]
+		if exists && !runs {
+			// This time is not owed later either, whoever brings it back.
+			if err := SkipUntil(ctx, rdb, s.SandboxID, now); err != nil {
+				log.Error("generator: move the clock of a sandbox that does not run", zap.String("sandbox", s.SandboxID), zap.Error(err))
+			}
+			delete(skips, s.SandboxID)
+			continue
+		}
+		if live != nil && !exists {
 			// The runtime has no such sandbox. Not billing has to happen now;
 			// closing the session does not, because one listing that raced a
 			// create is not proof of deletion.
@@ -132,14 +142,6 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 		}
 		delete(skips, s.SandboxID)
 
-		// Use per-sandbox rate stored in session; fall back to global flat rate.
-		price := h.computePricePerSec
-		if s.PricePerSec != "" {
-			if p, ok := new(big.Int).SetString(s.PricePerSec, 10); ok && p.Sign() > 0 {
-				price = p
-			}
-		}
-
 		// Catch-up: after downtime NextVoucherAt lags by many periods, and
 		// "one period per tick" can never close the gap (the tick interval
 		// equals the billing interval) — the missed compute would simply
@@ -150,20 +152,22 @@ func runGeneration(ctx context.Context, rdb *redis.Client, h *EventHandler, bill
 		// only part of the backlog. Steady state is exactly one one-period
 		// voucher, same as before.
 		overdue := (now-s.NextVoucherAt)/h.voucherIntervalSec + 1
+		if unknown {
+			overdue = 1
+		}
 		periodStart := s.NextVoucherAt
 		for emitted := 0; overdue > 0 && emitted < catchupMaxVouchersPerTick; emitted++ {
 			chunk := overdue
 			if chunk > catchupChunkIntervals {
 				chunk = catchupChunkIntervals
 			}
-			nextVoucherAt, err := h.emitPeriodVoucher(ctx, s.SandboxID, s.Owner, price, periodStart, chunk)
+			nextVoucherAt, err := h.chargeSession(ctx, s, periodStart, chunk)
 			if err != nil {
 				log.Error("generator: emit period voucher", zap.String("sandbox", s.SandboxID), zap.Error(err))
 				break
 			}
-			if err := UpdateNextVoucherAt(ctx, rdb, s.SandboxID, nextVoucherAt); err != nil {
-				log.Error("generator: update next_voucher_at", zap.String("sandbox", s.SandboxID), zap.Error(err))
-				break
+			if nextVoucherAt == periodStart {
+				break // started, stopped or deleted since this tick read it
 			}
 			if chunk > 1 {
 				log.Info("generator: backlog catch-up voucher",

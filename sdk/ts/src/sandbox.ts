@@ -42,11 +42,11 @@ export interface CreateOptions {
    */
   snapshot: string;
   env?: Record<string, string>;
-  /** Sealed sandbox: TEE attestation injected, SSH/toolbox blocked. Requires publicPorts to include 8080. */
+  /** Sealed sandbox: TEE attestation injected, SSH/toolbox blocked. publicPorts, when given, must include 8080. */
   sealed?: boolean;
   /** Caller-chosen seal_id (64 hex chars); random if unset. */
   sealId?: string;
-  /** Only these ports are publicly reachable (≤16, no system ports). Omit = all ports public. */
+  /** Only these ports are publicly reachable (≤16, no system ports). Omit = none, of a sealed sandbox only 8080. */
   publicPorts?: number[];
 }
 

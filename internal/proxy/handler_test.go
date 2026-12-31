@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,6 +129,11 @@ func mockDaytona(t *testing.T, sandboxes []daytona.Sandbox) (*httptest.Server, *
 		mu.Lock()
 		*captured = append(*captured, buf.Bytes())
 		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/ssh-access") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, sshAccessBody)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 
@@ -769,24 +775,36 @@ func TestRewriteImage_PinsForwardedRef(t *testing.T) {
 
 // ── GET /api/events default window ───────────────────────────────────────────
 
-type capturingEventFetcher struct{ gotSince uint64 }
+type capturingEventFetcher struct {
+	gotSince uint64
+	gotSize  int
+	read     func(ctx context.Context)
+}
 
-func (f *capturingEventFetcher) GetVoucherEvents(_ context.Context, sinceTimestamp uint64, _, _ int) ([]chain.VoucherEvent, int, uint64, error) {
-	f.gotSince = sinceTimestamp
+func (f *capturingEventFetcher) GetVoucherEvents(ctx context.Context, sinceTimestamp uint64, _, pageSize int) ([]chain.VoucherEvent, int, uint64, error) {
+	if f.read != nil {
+		f.read(ctx)
+		return nil, 0, 0, ctx.Err()
+	}
+	f.gotSince, f.gotSize = sinceTimestamp, pageSize
 	return nil, 0, 0, nil
 }
 
-// An omitted/zero since must NOT mean "all history": on any contract with real
-// history an unbounded event query blows past RPC response limits and 502s
-// every time (observed live at nonce 514k). The default is a 7-day window.
-func TestEvents_DefaultSinceIsBounded(t *testing.T) {
-	fetcher := &capturingEventFetcher{}
+func eventsRouter(t *testing.T, fetcher EventFetcher) *gin.Engine {
 	srv, _ := mockDaytona(t, nil)
 	dtona := daytona.NewClient(srv.URL, "test-key")
 	r := gin.New()
 	api := r.Group("/api", func(c *gin.Context) { c.Set("wallet_address", "0xWALLET"); c.Next() })
 	NewHandler(dtona, &mockBilling{}, nil, nil, fetcher, nil, nil, nil, nil, "",
 		nil, "", nil, zap.NewNop(), "", nil, nil, 0).RegisterPublic(api)
+	return r
+}
+
+// An omitted/zero since must NOT mean "all history": every call reads the chain
+// anew. The default is a 7-day window, and nobody gets more than a month.
+func TestEvents_DefaultSinceIsBounded(t *testing.T) {
+	fetcher := &capturingEventFetcher{}
+	r := eventsRouter(t, fetcher)
 
 	for _, q := range []string{"", "?since=0"} {
 		w := httptest.NewRecorder()
@@ -800,11 +818,58 @@ func TestEvents_DefaultSinceIsBounded(t *testing.T) {
 		}
 	}
 
-	// Explicit since is honored untouched.
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/events?since=1700000000", nil))
-	if fetcher.gotSince != 1700000000 {
-		t.Errorf("explicit since not honored: %d", fetcher.gotSince)
+	now := uint64(time.Now().Unix())
+	const day, month = 24 * 3600, 31 * 24 * 3600
+	for _, c := range []struct {
+		query       string
+		since       uint64
+		size, slack int
+	}{
+		{fmt.Sprintf("since=%d", now-30*day), now - 30*day, 50, 0},
+		{"since=1700000000", now - month, 50, 60},
+		{fmt.Sprintf("since=%d&page_size=20", now-day), now - day, 20, 0},
+		{fmt.Sprintf("since=%d&page_size=0", now-day), now - day, 500, 0},
+		{fmt.Sprintf("since=%d&page_size=501", now-day), now - day, 500, 0},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/events?"+c.query, nil))
+		var told struct {
+			Since uint64 `json:"since"`
+			Size  int    `json:"page_size"`
+		}
+		json.Unmarshal(w.Body.Bytes(), &told) //nolint:errcheck
+		if off := int(fetcher.gotSince) - int(c.since); off < 0 || off > c.slack || fetcher.gotSize != c.size || told.Since != fetcher.gotSince || told.Size != c.size {
+			t.Errorf("%s: read since %d, %d on a page, told %+v; want %d and %d", c.query, fetcher.gotSince, fetcher.gotSize, told, c.since, c.size)
+		}
+	}
+}
+
+func TestEvents_TheChainIsReadForOneCallerAtATime(t *testing.T) {
+	limit := eventsLimit
+	t.Cleanup(func() { eventsLimit = limit })
+	eventsLimit = 300 * time.Millisecond
+	var reading, most atomic.Int32
+	r := eventsRouter(t, &capturingEventFetcher{read: func(ctx context.Context) {
+		if n := reading.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+		<-ctx.Done()
+		reading.Add(-1)
+	}})
+	var wg sync.WaitGroup
+	codes := make([]int, 6)
+	began := time.Now()
+	for i := range codes {
+		wg.Go(func() {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/events", nil))
+			codes[i] = w.Code
+		})
+	}
+	wg.Wait()
+	slices.Sort(codes)
+	if took := time.Since(began); most.Load() != 1 || codes[0] != http.StatusBadGateway || codes[5] != http.StatusServiceUnavailable || took > 5*time.Second {
+		t.Errorf("%d readings at once, answers %v after %s", most.Load(), codes, took)
 	}
 }
 
@@ -969,7 +1034,7 @@ func TestStartGate_OpenSession_NoReservationTaken(t *testing.T) {
 		SandboxID: "sb-open", Owner: "0xW", Provider: "0xPROV", PricePerSec: "100",
 	})
 
-	srv, _ := mockDaytona(t, []daytona.Sandbox{{ID: "sb-open", CPU: 2, Memory: 4, State: "stopped", Labels: map[string]string{"daytona-owner": "0xW"}}})
+	srv, _ := mockDaytona(t, []daytona.Sandbox{{ID: "sb-open", CPU: 2, Memory: 4, State: "started", Labels: map[string]string{"daytona-owner": "0xW"}}})
 	dtona := daytona.NewClient(srv.URL, "test-key")
 	r := gin.New()
 	api := r.Group("/api", func(c *gin.Context) { c.Set("wallet_address", "0xW"); c.Next() })
@@ -983,6 +1048,50 @@ func TestStartGate_OpenSession_NoReservationTaken(t *testing.T) {
 
 	if got := billing.GetReserved(context.Background(), rdb, "0xW", "0xPROV"); got.Sign() != 0 {
 		t.Fatalf("start on an open session must take no reservation, got %s", got)
+	}
+}
+
+// A machine restart archives what ran and leaves its session open, with a clock
+// that stands still. Starting such a sandbox again must not owe the time it did
+// not run; one that ran all along (only billing was away) still owes it.
+func TestStart_TimeASandboxDidNotRunIsNotOwed(t *testing.T) {
+	for state, owed := range map[string]bool{"archived": false, "archiving": false, "stopped": false, "error": false, "started": true} {
+		t.Run(state, func(t *testing.T) {
+			rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+			ctx := context.Background()
+			behind := time.Now().Unix() - 3600
+			if err := billing.CreateSession(ctx, rdb, billing.Session{
+				SandboxID: "sb-1", Owner: "0xW", Provider: "0xPROV", NextVoucherAt: behind, PricePerSec: "100",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			srv, _ := mockDaytona(t, []daytona.Sandbox{{ID: "sb-1", CPU: 2, Memory: 4, State: state, Labels: map[string]string{"daytona-owner": "0xW"}}})
+			r := gin.New()
+			api := r.Group("/api", func(c *gin.Context) { c.Set("wallet_address", "0xW"); c.Next() })
+			NewHandler(daytona.NewClient(srv.URL, "test-key"), &mockBilling{}, &mockBalChecker{bal: big.NewInt(1000)}, nil, nil,
+				big.NewInt(100), big.NewInt(1), new(big.Int), new(big.Int), "0xPROV",
+				nil, "", rdb, zap.NewNop(), "", nil, nil, 60).Register(api)
+
+			before := time.Now().Unix()
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-1/start", nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("start: %d %s", w.Code, w.Body.String())
+			}
+			s, err := billing.GetSession(ctx, rdb, "sb-1")
+			if err != nil || s == nil {
+				t.Fatalf("session after the start: %v, %v", s, err)
+			}
+			if owed && s.NextVoucherAt != behind {
+				t.Errorf("clock moved from %d to %d; the time it ran while billing was away is given away", behind, s.NextVoucherAt)
+			}
+			if !owed && (s.NextVoucherAt < before || s.NextVoucherAt > time.Now().Unix()) {
+				t.Errorf("clock is %d s behind the start; the next tick charges the time it lay %s", before-s.NextVoucherAt, state)
+			}
+			if s.Owner != "0xW" || s.PricePerSec != "100" {
+				t.Errorf("session changed: %+v", s)
+			}
+		})
 	}
 }
 
@@ -1033,5 +1142,131 @@ func TestSnapshotCreate_BillsSnapshotSpec(t *testing.T) {
 	}
 	if cpu != 4 || mem != 8 {
 		t.Fatalf("OnCreate billed spec = %dc/%dg, want the snapshot's 4c/8g", cpu, mem)
+	}
+}
+
+// A container can end without a stop, and then its session is still open. Its
+// next start is checked like any other once the period that was paid is over.
+func TestStart_ASandboxAsleepWithAnOpenSessionIsChecked(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   string
+		dueIn   int64
+		balance int64
+		want    int
+	}{
+		{"stopped, its period over, an empty deposit", "stopped", -5, 0, http.StatusPaymentRequired},
+		{"stopped, its period over, enough on deposit", "stopped", -5, 1_000_000, http.StatusOK},
+		{"stopped, its period not over, an empty deposit", "stopped", 30, 0, http.StatusOK},
+		{"archived, its period over, an empty deposit", "archived", -5, 0, http.StatusPaymentRequired},
+		{"on its way to the archive, an empty deposit", "archiving", -5, 0, http.StatusPaymentRequired},
+		{"broken, its period over, an empty deposit", "error", -5, 0, http.StatusPaymentRequired},
+		{"running, its period due, an empty deposit", "started", -5, 0, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+			ctx := context.Background()
+			if err := billing.CreateSession(ctx, rdb, billing.Session{
+				SandboxID: "sb-1", Owner: "0xW", Provider: "0xPROV", NextVoucherAt: time.Now().Unix() + tc.dueIn, PricePerSec: "100",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			srv, forwarded := mockDaytona(t, []daytona.Sandbox{{ID: "sb-1", CPU: 2, Memory: 4, State: tc.state, Labels: map[string]string{"daytona-owner": "0xW"}}})
+			hooks := &mockBilling{}
+			r := gin.New()
+			api := r.Group("/api", func(c *gin.Context) { c.Set("wallet_address", "0xW"); c.Next() })
+			NewHandler(daytona.NewClient(srv.URL, "test-key"), hooks, &mockBalChecker{bal: big.NewInt(tc.balance)}, nil, nil,
+				big.NewInt(100), big.NewInt(1), new(big.Int), new(big.Int), "0xPROV",
+				nil, "", rdb, zap.NewNop(), "", nil, nil, 60).Register(api)
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-1/start", nil))
+			if w.Code != tc.want {
+				t.Fatalf("start: %d %s, want %d", w.Code, w.Body.String(), tc.want)
+			}
+			if reached := len(*forwarded) == 1; reached != (tc.want == http.StatusOK) {
+				t.Errorf("the runtime was asked to start it %d times", len(*forwarded))
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for tc.want == http.StatusOK && time.Now().Before(deadline) {
+				hooks.mu.Lock()
+				told := len(hooks.starts)
+				hooks.mu.Unlock()
+				if told == 1 && billing.GetReserved(ctx, rdb, "0xW", "0xPROV").Sign() == 0 {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			hooks.mu.Lock()
+			told := len(hooks.starts)
+			hooks.mu.Unlock()
+			if want := map[bool]int{true: 1, false: 0}[tc.want == http.StatusOK]; told != want {
+				t.Errorf("billing was told of %d starts, want %d", told, want)
+			}
+			if left := billing.GetReserved(ctx, rdb, "0xW", "0xPROV"); left.Sign() != 0 {
+				t.Errorf("%s stays reserved", left)
+			}
+			if s, err := billing.GetSession(ctx, rdb, "sb-1"); err != nil || s == nil {
+				t.Errorf("the session is gone: %v, %v", s, err)
+			}
+		})
+	}
+}
+
+type keepingSigner struct {
+	mu   sync.Mutex
+	fees []*big.Int
+}
+
+func (k *keepingSigner) Enqueue(_ context.Context, v *voucher.SandboxVoucher) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.fees = append(k.fees, v.TotalFee)
+	return nil
+}
+
+func (k *keepingSigner) kept() []*big.Int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]*big.Int(nil), k.fees...)
+}
+
+// The same with the real billing behind it: whoever starts a sandbox that went
+// to sleep by itself pays one period for every start, and nothing for the hours
+// in between.
+func TestStart_EachStartOfASandboxAsleepBeginsAPaidPeriod(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	ctx := context.Background()
+	signer := &keepingSigner{}
+	hooks := billing.NewEventHandler(rdb, "0xPROV", big.NewInt(100), new(big.Int), new(big.Int), new(big.Int), 60, signer, zap.NewNop())
+	srv, _ := mockDaytona(t, []daytona.Sandbox{{ID: "sb-1", CPU: 2, Memory: 4, State: "stopped", Labels: map[string]string{"daytona-owner": "0xW"}}})
+	r := gin.New()
+	api := r.Group("/api", func(c *gin.Context) { c.Set("wallet_address", "0xW"); c.Next() })
+	NewHandler(daytona.NewClient(srv.URL, "test-key"), hooks, &mockBalChecker{bal: big.NewInt(1_000_000)}, nil, nil,
+		big.NewInt(100), big.NewInt(1), new(big.Int), new(big.Int), "0xPROV",
+		nil, "", rdb, zap.NewNop(), "", nil, nil, 60).Register(api)
+
+	for start := 1; start <= 3; start++ {
+		if err := billing.CreateSession(ctx, rdb, billing.Session{
+			SandboxID: "sb-1", Owner: "0xW", Provider: "0xPROV", NextVoucherAt: time.Now().Unix() - 3600, PricePerSec: "100",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		before := time.Now().Unix()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sandbox/sb-1/start", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("start %d: %d %s", start, w.Code, w.Body.String())
+		}
+		for deadline := time.Now().Add(2 * time.Second); len(signer.kept()) < start && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		fees := signer.kept()
+		if len(fees) != start || fees[start-1].Int64() != 60*100 {
+			t.Fatalf("after start %d the vouchers are %v, want one of %d for each", start, fees, 60*100)
+		}
+		if s, err := billing.GetSession(ctx, rdb, "sb-1"); err != nil || s == nil || s.NextVoucherAt < before+60 || s.NextVoucherAt > time.Now().Unix()+60 {
+			t.Fatalf("after start %d: %+v, %v; want it paid for one period from the start", start, s, err)
+		}
 	}
 }

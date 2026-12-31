@@ -100,6 +100,11 @@ body{font-family:var(--sans);font-size:14px;line-height:1.6;color:var(--text);ba
 .iv.purple{color:var(--pd);font-weight:600}
 .iv.green{color:var(--green);font-weight:500}
 .iv.big{font-size:22px;font-weight:700;font-family:var(--sans);color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+#acctStatus{text-align:right}
+#acctPrices{white-space:pre-line;word-break:normal;line-height:1.8}
+.acct-note,.acct-error{font-size:12px;margin-top:6px;overflow-wrap:anywhere}
+.acct-note{color:var(--text2)}
+.acct-error{color:var(--red)}
 
 /* ─ Badges ─ */
 .badge{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;padding:2px 8px;border-radius:9999px;border:1px solid transparent;letter-spacing:.06em;text-transform:uppercase;font-family:var(--sans)}
@@ -248,6 +253,18 @@ tbody tr:hover td{background:var(--surf2)}
         </div>
       </div>
 
+      <!-- ── 0G Account: how the account broker sees this provider ── -->
+      <div class="card" id="accountCard" style="display:none">
+        <div class="card-head"><span class="card-title">0G Account</span></div>
+        <div class="card-body">
+          <div class="info-row"><span class="ik">Broker</span><span class="iv" id="acctBroker">—</span></div>
+          <div class="info-row"><span class="ik">Status</span><span id="acctStatus">—</span></div>
+          <div class="info-row"><span class="ik">Prices</span><span class="iv" id="acctPrices">—</span></div>
+          <div class="info-row"><span class="ik">Region</span><span class="iv" id="acctRegion">—</span></div>
+          <div class="info-row"><span class="ik">Paid to</span><span class="iv" id="acctPayout">—</span></div>
+        </div>
+      </div>
+
       <!-- Contract -->
       <div class="card">
         <div class="card-head"><span class="card-title">Contract</span></div>
@@ -319,7 +336,7 @@ tbody tr:hover td{background:var(--surf2)}
             <option value="3600">~Last 1h</option>
             <option value="86400" selected>~Last 24h</option>
             <option value="604800">~Last 7d</option>
-            <option value="0">All history</option>
+            <option value="2592000">~Last 30d</option>
           </select>
           <button class="btn btn-sm btn-ghost" onclick="loadEvents()">Load</button>
           <span id="evtMeta" style="font-size:11px;color:var(--muted)"></span>
@@ -455,11 +472,91 @@ const ABI = [
 window.addEventListener('eip6963:announceProvider', e => eip6963Providers.set(e.detail.info.uuid, e.detail));
 window.dispatchEvent(new Event('eip6963:requestProvider'));
 
+/*ACCOUNT-CARD-START*/
+function accountPriceLines(rate) {
+  if (!rate) return '—';
+  const usd = (micros) => '$' + (micros / 1e6).toFixed(4);
+  const cpu = usd((rate.cpu_ksec_micros || 0) * 3.6);
+  const mem = usd((rate.mem_gb_ksec_micros || 0) * 3.6);
+  const disk = usd((rate.disk_gb_kmin_micros || 0) * 0.06 * 730);
+  return [cpu + ' per vCPU and hour', mem + ' per GB memory and hour', disk + ' per GB disk and month'].join('\n');
+}
+function accountBadge(state) {
+  switch (state) {
+    case 'listed': return { text: 'Listed', cls: 'badge green' };
+    case 'pending': return { text: "Waiting for the broker's admin", cls: 'badge orange' };
+    case 'suspended': return { text: 'Paused', cls: 'badge red' };
+    case 'stopped': return { text: 'Stopped by the broker', cls: 'badge red' };
+    default: return { text: 'Not checked in yet', cls: 'badge gray' };
+  }
+}
+function accountAgo(at, now) {
+  const s = Math.max(0, Math.floor(now / 1000) - at);
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  return Math.floor(s / 3600) + ' h ago';
+}
+function accountAsOf(at, now) {
+  return at ? 'as of ' + accountAgo(at, now) : '';
+}
+// Without a new info the card keeps the last one, lets it grow old and says so.
+function renderAccountCard(card, fresh, now) {
+  if (fresh) card.accountInfo = fresh;
+  const info = card.accountInfo;
+  const acct = info && info.account;
+  if (!acct) { if (card.style.display !== 'none') card.style.display = 'none'; return; }
+  card.style.display = '';
+  card.querySelector('#acctBroker').textContent = acct.broker_app_id || '—';
+  const statusCell = card.querySelector('#acctStatus');
+  statusCell.replaceChildren();
+  const badge = document.createElement('span');
+  const b = accountBadge(acct.checkin ? acct.checkin.state : '');
+  badge.className = b.cls;
+  badge.textContent = b.text;
+  statusCell.appendChild(badge);
+  const noteAndTime = document.createElement('div');
+  noteAndTime.className = 'acct-note';
+  const behind = [];
+  const note = (acct.checkin && acct.checkin.note) || '';
+  const asOf = acct.checkin ? accountAsOf(acct.checkin.at, now) : '';
+  if (note) behind.push(note);
+  if (asOf) behind.push(asOf);
+  noteAndTime.textContent = behind.join(' · ');
+  statusCell.appendChild(noteAndTime);
+  const problems = [];
+  if (acct.checkin && acct.checkin.error) {
+    const when = acct.checkin.failed_at ? ' ' + accountAgo(acct.checkin.failed_at, now) : '';
+    problems.push('The last check-in failed' + when + ': ' + acct.checkin.error);
+  }
+  if (!fresh) problems.push('This provider does not answer the page now. This is what it said last.');
+  for (const text of problems) {
+    const err = document.createElement('div');
+    err.className = 'acct-error';
+    err.textContent = text;
+    statusCell.appendChild(err);
+  }
+  card.querySelector('#acctPrices').textContent = accountPriceLines(acct.rate);
+  card.querySelector('#acctRegion').textContent = acct.region || 'not named';
+  const payout = card.querySelector('#acctPayout');
+  payout.textContent = acct.payout ? shortAddr(acct.payout) : "the app's owner";
+  payout.title = acct.payout || '';
+}
+async function refreshAccountCard(card, now) {
+  let fresh = null;
+  try {
+    const resp = await fetch('/api/info');
+    if (resp.ok) fresh = await resp.json();
+  } catch (_) {}
+  renderAccountCard(card, fresh, now);
+}
+/*ACCOUNT-CARD-END*/
+
 window.onload = async () => {
   // Load server info from the billing server itself (same origin)
   info = await fetch('/api/info').then(r => r.json()).catch(() => null);
   if (info) {
     document.getElementById('chainTag').innerHTML = `<div class="dot"></div>Chain ${info.chain_id}`;
+    renderAccountCard(document.getElementById('accountCard'), info, Date.now());
     const cEl = document.getElementById('infoContract'); cEl.textContent = shortAddr(info.contract_address||'') || '—'; cEl.title = info.contract_address || '';
     document.getElementById('infoChain').textContent = info.chain_id || '—';
     const pEl = document.getElementById('infoProvider'); pEl.textContent = shortAddr(info.provider_address||'') || '—'; pEl.title = info.provider_address || '';
@@ -550,7 +647,7 @@ async function initWallet(addr, prov) {
   if (_activeProvider && _activeProvider !== prov) try { _activeProvider.removeListener('accountsChanged', _onAccountsChanged); } catch (_) {}
   if (_activeProvider !== prov) { prov.on('accountsChanged', _onAccountsChanged); _activeProvider = prov; }
   if (_refreshTimer) clearInterval(_refreshTimer);
-  _refreshTimer = setInterval(() => { if (walletAddr) loadProviderData(); }, 30000);
+  _refreshTimer = setInterval(() => { if (walletAddr) loadProviderData(); refreshAccountCard(document.getElementById('accountCard'), Date.now()); }, 30000);
 
   try {
     const nativeBal = await provider.getBalance(addr);
@@ -558,12 +655,15 @@ async function initWallet(addr, prov) {
   } catch (_) {}
 }
 
+const network = () => info && info.chain_id === 16661
+  ? { name: '0G Mainnet', rpc: 'https://evmrpc.0g.ai', explorer: 'https://chainscan.0g.ai' }
+  : { name: '0G Galileo Testnet', rpc: 'https://evmrpc-testnet.0g.ai', explorer: 'https://chainscan-galileo.0g.ai' };
 async function ensureChain(prov) {
   if (!info) return;
   const hex = '0x' + info.chain_id.toString(16);
   try { await prov.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] }); }
   catch (e) {
-    if (e.code === 4902) await prov.request({ method: 'wallet_addEthereumChain', params: [{ chainId: hex, chainName: '0G Galileo Testnet', nativeCurrency: { name: '0G', symbol: '0G', decimals: 18 }, rpcUrls: [info.rpc_url || 'https://evmrpc-testnet.0g.ai'], blockExplorerUrls: ['https://chainscan-galileo.0g.ai'] }] });
+    if (e.code === 4902) await prov.request({ method: 'wallet_addEthereumChain', params: [{ chainId: hex, chainName: network().name, nativeCurrency: { name: '0G', symbol: '0G', decimals: 18 }, rpcUrls: [info.rpc_url || network().rpc], blockExplorerUrls: [network().explorer] }] });
   }
 }
 
@@ -822,7 +922,7 @@ async function loadEvents(page) {
   pager.style.display = 'none';
   try {
     const duration = parseInt(document.getElementById('evtRange').value);
-    const since = duration > 0 ? Math.floor(Date.now() / 1000) - duration : 0;
+    const since = Math.floor(Date.now() / 1000) - duration;
     const url = `/api/events?since=${since}&page=${page}&page_size=${EVT_PAGE_SIZE}`;
     // No wallet signature required — chain data is publicly queryable.
     const resp = await fetch(url);
@@ -831,9 +931,9 @@ async function loadEvents(page) {
     const evts = data.events || [];
     const total = data.total || 0;
     const totalPages = Math.max(1, Math.ceil(total / EVT_PAGE_SIZE));
-    meta.textContent = `block ${data.from_block} → ${data.current_block}`;
+    meta.textContent = `up to block ${data.current_block}`;
     if (!evts.length) { el.innerHTML = '<div class="empty"><div class="empty-icon">📋</div>No events in this range.</div>'; return; }
-    const exp = 'https://chainscan-galileo.0g.ai/tx/', byUser = {};
+    const exp = network().explorer + '/tx/', byUser = {};
     evts.forEach(e => { (byUser[e.user] = byUser[e.user] || []).push(e); });
     el.innerHTML = `<table><thead><tr><th>Time</th><th>User</th><th>Fee</th><th>Nonce</th><th>Status</th><th>Tx</th></tr></thead><tbody>${
       Object.entries(byUser).map(([user, ues]) =>
@@ -903,7 +1003,7 @@ function updateToast(el, msg, type, hash, autoRemove) {
   el.className = 'toast' + (type && type !== 'info' ? ' ' + type : '');
   if (hash) {
     el.innerHTML = ''; const s = document.createElement('span'); s.textContent = msg; el.appendChild(s);
-    const a = document.createElement('a'); a.href = 'https://chainscan-galileo.0g.ai/tx/' + hash; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '↗ View tx'; el.appendChild(a);
+    const a = document.createElement('a'); a.href = network().explorer + '/tx/' + hash; a.target = '_blank'; a.rel = 'noopener'; a.textContent = '↗ View tx'; el.appendChild(a);
   } else { el.textContent = msg; }
   if (autoRemove) setTimeout(() => el.remove(), type === 'error' ? 8000 : 6000);
 }

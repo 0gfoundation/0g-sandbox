@@ -4,195 +4,123 @@
 
 ---
 
-## 层级概览
+## 概览
 
-| 层级 | 命令 | 外部依赖 | 耗时 |
+| 层级 | 命令 | 需要 | 耗时 |
 |---|---|---|---|
-| 单元测试 | `go test ./...` | 无 | < 5s |
-| 链集成测试 | `go test ./internal/chain/...` | 需先 `make build-contracts` | < 5s |
-| 组件测试 | `go test ./cmd/billing/` | 需先 `make build-contracts` | < 30s |
-| 端到端测试 | `go test -tags e2e ./cmd/billing/` | 真实链 + Redis + Daytona | 数分钟 |
+| 全部 Go 测试 | `go test ./...` | 无 | 4–6 分钟，一半在 `internal/acctbroker` |
+| 其中：真合约 | `go test ./internal/chain/...` | 无 | 几秒 |
+| 其中：预存方式的完整流程（同一进程） | `go test ./cmd/billing/ -run TestComponent` | 无 | 约 10 秒 |
+| 其中：0G 账户方式的完整流程（同一进程） | `go test ./internal/acctbroker/e2e` | 无 | 约 1 分钟 |
+| Solidity 测试 | `make test-contracts` | Docker、forge-std | 几秒 |
+| 用真实镜像跑 0G 账户方式 | `go run ./test/prodmode/drive -build` | Docker | 较长，会先构建两个镜像 |
+
+`go test ./...` 已经包含它下面的三行。它用 httptest、miniredis 和模拟链，不访问其他机器。
+`internal/daytona` 有三个测试会连真实的 Daytona，连不上就自动跳过（[见下](#真实的-daytona)）。
 
 ---
 
-## 一、单元测试
-
-无任何外部依赖，全部使用 httptest / miniredis / go-ethereum 模拟后端在内存中运行。
-
-```bash
-go test ./...
-```
+## 各个包的 Go 测试
 
 | 包 | 测试内容 |
 |---|---|
-| `internal/auth` | EIP-191 签名验证、nonce 防重放、过期检查 |
-| `internal/billing` | OnCreate/OnStart/OnStop/OnDelete、voucher 生成、nonce 递增 |
-| `internal/config` | 启动校验；`ATTESTOR_APP_ID` 配置不全时告警而不拒绝启动；`ATTESTOR_INSTANCE` 规范化及格式错误时拒绝启动 |
-| `internal/daytona` | HTTP 客户端、认证头、错误处理 |
-| `internal/proxy` | 路由拦截、owner 注入/过滤、余额检查；sealed 证书与 attestor TLS 声明的 known-answer 向量（`testdata/*-v3.json`，与 attestor 和 sealed runtime 共享）、sealed env 剥除、snapshot 覆盖拒绝、`GET /api/attestor-tls` 的缓存、503 与 429 |
-| `internal/settler` | 结算状态处理、persistStop、DLQ |
-| `internal/voucher` | EIP-712 签名、usageHash 构造 |
+| `internal/auth` | EIP-191 钱包签名：过期、nonce 防重放、与 provider、请求、请求体的绑定 |
+| `internal/appauth`、`internal/appcode` | 由 tapp 应用签名的请求；从 scan 读出一个应用跑的是什么代码 |
+| `internal/billing` | 计费会话、按周期出 voucher、余额预留、nonce、周期生成器 |
+| `internal/chain` | 用真合约测链客户端（[见下](#真合约)）；从限制区块范围的节点读事件 |
+| `internal/settler` | 结算状态、在途交易、挂起的欠款、停机指令、死信队列 |
+| `internal/voucher` | EIP-712 签名、usage hash、队列 |
+| `internal/proxy` | provider 的各个路由：归属、按余额准入、端口、密封、账户方式；与 attestor 和 sealed runtime 共享的 known-answer 向量（`testdata/*-v3.json`） |
+| `internal/acctusage` | 账户方式沙盒的用量：采样、按分钟汇总、上报 broker、停机 |
+| `internal/acctbroker` | 账户 broker：订单、路由、价格、扣费、授权、准入；`accounthttp` 和 `accountfake` 是它的两种账户服务 |
+| `internal/broker` | 旧的预存 broker |
+| `internal/daytona`、`internal/registry` | Daytona 与内部镜像仓库的客户端 |
+| `internal/config`、`internal/tee`、`internal/alert`、`internal/notice`、`internal/usage` | 启动校验、密钥、告警、给沙盒主人的通知、磁盘用量 |
+| `cmd/…` | 各服务的组装、命令行工具 |
+| `docker/…`、`docs` | 示例配置、镜像仓库的清理；文档里只出现真实存在的命令和参数 |
 
 ---
 
-## 二、链集成测试
+## 真合约
 
-使用 go-ethereum 模拟后端（无网络），需要编译好的合约产物。
+`internal/chain/simchain` 启动 go-ethereum 的模拟链，提供一个 HTTP 节点，并部署
+SandboxServing 和 TappRegistry（都在各自的 beacon proxy 之后）：一个有一个节点的应用，
+服务和价格都已登记。测试直接拿到 provider 自己的 `chain.Client` 和有钱的钱包：
 
-**前置条件**
-
-```bash
-make build-contracts   # Docker 编译 Solidity，输出到 contracts/out/
+```go
+c := simchain.New(t)
+user := c.Wallet()
+c.Deposit(user, 1_000_000)
+c.Acknowledge(user)
+onchain := c.Client() // provider 的链客户端，走 HTTP
 ```
 
-**运行**
+编译好的合约代码就放在旁边。改了 `contracts/src` 之后要运行 `make build-contracts` 重新生成，
+在那之前会有一个测试失败。
 
-```bash
-go test ./internal/chain/... -v
-```
-
-在模拟链上部署完整的 impl + beacon + proxy 三件套，验证
-`GetLastNonce`、`SettleFeesWithTEE`、`GetAccount` 等链上操作。
+| 测试 | 必须成立 |
+|---|---|
+| `TestTheContractJudgesEveryVoucherByItself` | 一笔交易里有能付的、重复的、钱不够的、没确认过的、伪造的、改过的 voucher：各得各的状态，余额、nonce、收入和历史都对得上 |
+| `TestANewPriceWaitsForTheUsersWord` | 改价之后，用户重新确认之前一笔都不结算 |
+| `TestAKMSProviderIsBoundByAWordOfANode` | KMS provider 凭在线节点的背书登记，并能结算 |
 
 ---
 
-## 三、组件测试
+## 组件测试
 
-在内存中运行完整计费管道（auth → proxy → billing → settler），
-使用模拟链 + miniredis + mock Daytona httptest，不访问任何外部服务。
-
-**前置条件**
-
-```bash
-make build-contracts   # 组件测试需要合约字节码来部署
-```
-
-**运行**
-
-```bash
-go test ./cmd/billing/ -v -run TestComponent
-```
+`cmd/billing/integration_test.go` 按 `main` 的方式组装 provider：钱包签名、代理、计费、
+结算、停机处理和周期生成器，跑在上面的模拟链上。Daytona 是假的，Redis 用 miniredis。
 
 | 测试 | 场景 |
 |---|---|
-| `TestComponent_HappyPath` | 创建 sandbox → create-fee 结算 → 链上 lastNonce == 1 |
-| `TestComponent_InsufficientBalance` | 余额为 0 → InsufficientBalance → Daytona 自动停止 |
-| `TestComponent_OwnershipFiltering` | owner 标签注入、列表过滤、跨用户 403 |
+| `TestComponent_HappyPath` | 创建、停止、启动、删除：创建费，以及创建和启动时开始的那个周期，在链上一个 neuron 不差地扣掉 |
+| `TestComponent_InsufficientBalance` | 预存够三个周期：第四个付不起时沙盒被归档，之后也启动不了 |
+| `TestComponent_CreateRefused` | 没有确认过，或者钱不够：返回 402，Daytona 不会收到请求 |
+| `TestComponent_OwnershipFiltering` | 归属标签、列表过滤、别人的沙盒返回 403 |
+| `TestComponent_BrokerHearsOfCreateAndDelete`、`…BrokerTopUpOnStart` | provider 告诉预存 broker 什么 |
 
 ---
 
-## 四、端到端测试（E2E）
+## 0G 账户方式
 
-连接真实 0G Galileo 测试网、真实 Redis 和真实 Daytona 实例。
-需要 `-tags e2e` 编译标签才会编译。
-
-### 前置条件
-
-**1. 账户准备**
-
-E2E 测试运行前需要 provider 的 `appId` 已在 TappRegistry 中注册、SandboxServing
-中已绑定该 `appId`，并且测试钱包已充值并 acknowledge：
-
-```
-tapp.registerApp(appId, ...)        # 注册 TEE-app trust root
-sandbox.addOrUpdateService(...)     # 把 URL/价格/createFee 绑定到 appId
-sandbox.deposit(user, provider, ...)# 用户账户充值（建议 ≥ 0.1 0G）
-tapp.acknowledgeApp(appId)          # 用户在当前 TEE 节点集合下 acknowledge
-```
-
-通过 CLI 走完这套流程：
-
-```bash
-# Provider 侧
-PROVIDER_KEY=0x<provider-key> go run ./cmd/provider/ register \
-  --api      http://<billing-host>:8080 \
-  --app-id   <appId> \
-  --price-per-cpu <neuron/cpu/min> \
-  --price-per-mem <neuron/memGB/min> \
-  --create-fee    <neuron>
-
-# 用户侧
-USER_KEY=0x<user-key> go run ./cmd/user/ deposit \
-  --provider 0x<provider-address> \
-  --amount   0.1
-USER_KEY=0x<user-key> go run ./cmd/user/ acknowledge \
-  --provider 0x<provider-address> \
-  --tapp     0x<tapp-registry-address>
-```
-
-**2. 本地服务**
-- Redis 在 `localhost:6379`（或通过 `REDIS_ADDR` 指定）
-- Daytona 在 `localhost:3000`（或通过 `INTEGRATION_DAYTONA_URL` 指定）
-
-### 环境变量
-
-| 变量 | 默认值 | 说明 |
-|---|---|---|
-| `MOCK_TEE` | — | **必填**，设为 `true` 启用 mock TEE 模式 |
-| `MOCK_APP_PRIVATE_KEY` | — | **必填**，TEE 私钥（`0x` 前缀可选） |
-| `INTEGRATION_RPC_URL` | `https://evmrpc-testnet.0g.ai` | 链 RPC |
-| `INTEGRATION_CONTRACT` | `0x24cD979DBd0Ae924a3f0c832a724CF4C58E5C210` | 合约地址 |
-| `INTEGRATION_DAYTONA_URL` | `http://localhost:3000` | Daytona API 地址 |
-| `INTEGRATION_DAYTONA_KEY` | `daytona_admin_key` | Daytona admin key |
-| `REDIS_ADDR` | `localhost:6379` | Redis 地址 |
-| `REDIS_PASSWORD` | — | Redis 密码（可选） |
-| `INTEGRATION_USER_KEY` | 同 `MOCK_APP_PRIVATE_KEY` | 用户私钥（默认与 TEE 共用） |
-| `INTEGRATION_VOUCHER_INTERVAL_SEC` | `5` | voucher 生成周期（秒） |
-| `INTEGRATION_CREATE_FEE` | `1` | 创建费（neuron） |
-| `INTEGRATION_COMPUTE_PRICE` | `1` | 计算费单价（neuron/sec） |
-
-### 运行
-
-```bash
-MOCK_TEE=true \
-MOCK_APP_PRIVATE_KEY=0xYOUR_PRIVATE_KEY_HERE \
-go test -v -tags e2e ./cmd/billing/ -run TestE2E -timeout 10m
-```
-
-运行单个测试：
-
-```bash
-MOCK_TEE=true \
-MOCK_APP_PRIVATE_KEY=0xYOUR_PRIVATE_KEY_HERE \
-go test -v -tags e2e ./cmd/billing/ -run TestE2E_AutoStopInsufficientBalance -timeout 10m
-```
-
-自定义计费参数：
-
-```bash
-MOCK_TEE=true \
-MOCK_APP_PRIVATE_KEY=0xYOUR_PRIVATE_KEY_HERE \
-INTEGRATION_VOUCHER_INTERVAL_SEC=10 \
-INTEGRATION_CREATE_FEE=100 \
-INTEGRATION_COMPUTE_PRICE=50 \
-go test -v -tags e2e ./cmd/billing/ -run TestE2E -timeout 10m
-```
-
-### 端到端测试用例
-
-| 测试 | 场景 | 预期结果 |
-|---|---|---|
-| `TestE2E_CreateFeeSettled` | 创建 sandbox | 链上 nonce +1（create-fee voucher） |
-| `TestE2E_ComputeFeeSettled` | 运行 6 个计费周期后停止 | nonce 至少 +8（create-fee + 周期 compute × 6 + OnStop）；实际 delta 受 generator 对齐影响 |
-| `TestE2E_InsufficientBalance` | 余额为 0 的账号创建 sandbox | 代理返回 HTTP 402，Daytona 不会收到请求 |
-| `TestE2E_AutoStopInsufficientBalance` | 临时账号充值恰好够一个计费周期 | `stop:sandbox:<id>` 出现后被清理，sandbox 被 Daytona 停止 |
-
-> `TestMain` 负责启动共享环境（settler + generator + proxy server），
-> 所有 `TestE2E_*` 共用同一环境顺序执行，无需重复启动。
->
-> **nonce delta 说明：** `TestE2E_ComputeFeeSettled` 使用 `t.Cleanup` 停止 sandbox，
-> 该 OnStop voucher 在后台异步结算，可能在下一个测试的观测窗口内完成，属于正常的异步时序。
+`internal/acctbroker/e2e` 在同一进程里以 mock 模式运行 broker 和 provider，两者之间走真实的 HTTP。
+[`test/prodmode`](../test/prodmode/README.md) 以生产模式（没有 `MOCK_TEE`）运行两个镜像，
+tapp、scan 和链用替身。
 
 ---
 
-## 附：Daytona 客户端集成测试
+## Solidity 测试
 
-`internal/daytona` 包含 3 个真实 Daytona 测试，在 `go test ./...` 时自动运行。
-若 Daytona 不可达（`GET /api/health` 失败），这 3 个测试会自动 skip，不影响 CI。
+`contracts/src/SandboxServing.t.sol`。forge-std 不在本仓库里，先取一次：
 
 ```bash
-# 覆盖 Daytona 地址（默认 localhost:3000）
+git clone --depth 1 https://github.com/foundry-rs/forge-std contracts/lib/forge-std
+make test-contracts
+```
+
+---
+
+## 真实的 Daytona
+
+`GET /api/health` 没有回答时自动跳过：
+
+```bash
 DAYTONA_API_URL=http://localhost:3000 \
 DAYTONA_ADMIN_KEY=daytona_admin_key \
 go test ./internal/daytona/... -v -run TestIntegration
+```
+
+## 跑着的 provider
+
+要验证整个部署，就像用户那样用一遍：[CLI.md](CLI.md) 从预存一直讲到停掉沙盒，
+`balance` 能看到扣了多少。
+
+---
+
+## sealdebug 构建
+
+这个编译标签会改变密封沙盒放行的内容，它的测试要单独跑：
+
+```bash
+go test -tags sealdebug ./internal/proxy/
 ```

@@ -2,12 +2,29 @@ package config
 
 import (
 	"fmt"
+	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
+	"github.com/0gfoundation/0g-sandbox/internal/appauth"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/spf13/viper"
 )
+
+type AccountConfig struct {
+	BrokerAppID           string `mapstructure:"broker_app_id"`
+	BrokerURL             string `mapstructure:"broker_url"`
+	BrokerInstance        string `mapstructure:"broker_instance"`
+	MaxStaleSecs          int64  `mapstructure:"max_stale_secs"`
+	IdentityMaxAgeSecs    int64  `mapstructure:"identity_max_age_secs"`
+	PriceCPUKSecMicros    int64  `mapstructure:"price_usd_cpu_ksec_micros"`
+	PriceMemGBKSecMicros  int64  `mapstructure:"price_usd_mem_gb_ksec_micros"`
+	PriceDiskGBKMinMicros int64  `mapstructure:"price_usd_disk_gb_kmin_micros"`
+	PublicURL             string `mapstructure:"public_url"`
+	Region                string `mapstructure:"region"`
+	Payout                string `mapstructure:"payout"`
+}
 
 type Config struct {
 	Daytona DaytonaConfig
@@ -18,6 +35,7 @@ type Config struct {
 	Broker  BrokerConfig
 	Alert   AlertConfig
 	Usage   UsageConfig
+	Account AccountConfig
 }
 
 type BrokerConfig struct {
@@ -90,6 +108,7 @@ type ChainConfig struct {
 	// verified lookup; Load normalizes it to the stored form. Empty keeps the
 	// stored instance.
 	AttestorInstance string `mapstructure:"attestor_instance"`
+	ScanPublicKey    string `mapstructure:"scan_public_key"`
 	ChainID          int64  `mapstructure:"chain_id"`
 }
 
@@ -193,6 +212,7 @@ func Load() (*Config, error) {
 	v.SetDefault("usage.cpu_pinned_hours", 6)
 	v.SetDefault("usage.notices", true)
 	v.SetDefault("usage.balance_notice_min", 60)
+	v.SetDefault("account.max_stale_secs", 600)
 
 	// Config file (optional)
 	v.SetConfigName("config")
@@ -223,6 +243,7 @@ func Load() (*Config, error) {
 		"chain.admin_addresses":            "ADMIN_ADDRESSES",
 		"chain.attestor_app_id":            "ATTESTOR_APP_ID",
 		"chain.attestor_instance":          "ATTESTOR_INSTANCE",
+		"chain.scan_public_key":            "SCAN_PUBLIC_KEY",
 		"chain.chain_id":                   "CHAIN_ID",
 		"chain.provider_key_source":        "PROVIDER_KEY_SOURCE",
 		"server.port":                      "PORT",
@@ -249,6 +270,13 @@ func Load() (*Config, error) {
 		"usage.cpu_pinned_hours":           "CPU_PINNED_ALERT_HOURS",
 		"usage.notices":                    "SANDBOX_NOTICES",
 		"usage.balance_notice_min":         "BALANCE_NOTICE_MIN",
+		"account.broker_app_id":            "BROKER_APP_ID",
+		"account.broker_url":               "ACCOUNT_BROKER_URL",
+		"account.broker_instance":          "BROKER_INSTANCE",
+		"account.max_stale_secs":           "ACCOUNT_MAX_STALE_SECS",
+		"account.public_url":               "ACCOUNT_PUBLIC_URL",
+		"account.region":                   "ACCOUNT_REGION",
+		"account.payout":                   "ACCOUNT_PAYOUT",
 	}
 	for key, env := range bindings {
 		if err := v.BindEnv(key, env); err != nil {
@@ -259,6 +287,40 @@ func Load() (*Config, error) {
 	cfg := &Config{}
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
+	}
+
+	for i, dst := range []*int64{&cfg.Account.PriceCPUKSecMicros, &cfg.Account.PriceMemGBKSecMicros, &cfg.Account.PriceDiskGBKMinMicros} {
+		env := priceSettings[i]
+		raw := strings.TrimSpace(os.Getenv(env))
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s must be an integer, got %q", env, raw)
+		}
+		if n < 0 {
+			return nil, fmt.Errorf("%s must not be negative, got %d", env, n)
+		}
+		*dst = n
+	}
+	if raw := strings.TrimSpace(os.Getenv("ACCOUNT_MAX_STALE_SECS")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("ACCOUNT_MAX_STALE_SECS must be an integer, got %q", raw)
+		}
+		if n < 0 {
+			return nil, fmt.Errorf("ACCOUNT_MAX_STALE_SECS must not be negative, got %d", n)
+		}
+		cfg.Account.MaxStaleSecs = n
+	}
+	cfg.Account.IdentityMaxAgeSecs = 86400
+	if raw := strings.TrimSpace(os.Getenv("IDENTITY_MAX_AGE_SECS")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 0 || n > 604800 {
+			return nil, fmt.Errorf("IDENTITY_MAX_AGE_SECS must be an integer between 0 and 604800, got %q", raw)
+		}
+		cfg.Account.IdentityMaxAgeSecs = n
 	}
 
 	return cfg, cfg.validate()
@@ -329,6 +391,8 @@ func LoadBroker() (*Config, error) {
 	return cfg, nil
 }
 
+var priceSettings = [3]string{"PRICE_USD_CPU_KSEC_MICROS", "PRICE_USD_MEM_GB_KSEC_MICROS", "PRICE_USD_DISK_GB_KMIN_MICROS"}
+
 func (c *Config) validate() error {
 	type req struct {
 		val  string
@@ -368,8 +432,65 @@ func (c *Config) validate() error {
 	if c.Usage.BalanceNoticeMin < 0 {
 		return fmt.Errorf("BALANCE_NOTICE_MIN must not be negative, got %d", c.Usage.BalanceNoticeMin)
 	}
+	if c.Account.BrokerAppID != "" && c.Account.BrokerURL == "" {
+		return fmt.Errorf("ACCOUNT_BROKER_URL is required when BROKER_APP_ID is set")
+	}
+	publicURL := strings.TrimRight(strings.TrimSpace(c.Account.PublicURL), "/")
+	if publicURL != "" {
+		if err := checkPublicURL(publicURL); err != nil {
+			return fmt.Errorf("ACCOUNT_PUBLIC_URL %q does not work: %w", c.Account.PublicURL, err)
+		}
+		c.Account.PublicURL = publicURL
+	}
+	if c.Account.BrokerAppID != "" && publicURL == "" {
+		return fmt.Errorf("ACCOUNT_PUBLIC_URL is required when BROKER_APP_ID is set")
+	}
+	if c.Account.Region != "" && !appauth.KnownRegion(c.Account.Region) {
+		return fmt.Errorf("ACCOUNT_REGION must be one of %s, got %q", strings.Join(appauth.Regions, ", "), c.Account.Region)
+	}
+	if c.Account.Payout != "" {
+		given := strings.TrimSpace(c.Account.Payout)
+		payout := strings.ToLower(given)
+		if !strings.HasPrefix(payout, "0x") || !common.IsHexAddress(payout) || common.HexToAddress(payout) == (common.Address{}) {
+			return fmt.Errorf("ACCOUNT_PAYOUT must be an address that starts with 0x, got %q", c.Account.Payout)
+		}
+		if digits := given[2:]; digits != strings.ToLower(digits) && digits != strings.ToUpper(digits) && digits != common.HexToAddress(given).Hex()[2:] {
+			return fmt.Errorf("ACCOUNT_PAYOUT %q has a mistyped character: its upper and lower case letters are the checksum of another address", c.Account.Payout)
+		}
+		c.Account.Payout = payout
+	}
+	for _, env := range priceSettings {
+		if c.Account.BrokerAppID != "" && strings.TrimSpace(os.Getenv(env)) == "" {
+			return fmt.Errorf("%s is required when BROKER_APP_ID is set; write 0 to give it away for nothing", env)
+		}
+	}
+	if c.Account.BrokerAppID != "" && os.Getenv("MOCK_TEE") != "true" {
+		if c.Chain.ProviderKeySource != "kms" {
+			return fmt.Errorf("PROVIDER_KEY_SOURCE must be \"kms\" when BROKER_APP_ID is set, got %q", c.Chain.ProviderKeySource)
+		}
+		if !c.Server.TLSEnabled {
+			return fmt.Errorf("TLS_ENABLED=true is required when BROKER_APP_ID is set")
+		}
+		if os.Getenv("BACKEND_TAPP_SOCKET") == "" {
+			return fmt.Errorf("BACKEND_TAPP_SOCKET is required when BROKER_APP_ID is set")
+		}
+		if strings.TrimSpace(c.Chain.ScanPublicKey) == "" {
+			return fmt.Errorf("SCAN_PUBLIC_KEY is required when BROKER_APP_ID is set: it names the scan that may say who the broker is")
+		}
+	}
+	if c.Account.BrokerURL != "" && os.Getenv("MOCK_TEE") != "true" &&
+		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.Account.BrokerURL)), "https://") {
+		return fmt.Errorf("ACCOUNT_BROKER_URL must be https outside mock mode, got %q", c.Account.BrokerURL)
+	}
 	if c.Chain.ProviderKeySource != "local" && c.Chain.ProviderKeySource != "kms" {
 		return fmt.Errorf("PROVIDER_KEY_SOURCE must be \"local\" or \"kms\", got %q", c.Chain.ProviderKeySource)
+	}
+	if c.Chain.ScanPublicKey != "" {
+		pin := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(c.Chain.ScanPublicKey), "0x"))
+		if len(pin) != 64 || !isHex64(pin) {
+			return fmt.Errorf("SCAN_PUBLIC_KEY must be the 64 hex characters of the scan's TLS key sha256, with or without 0x, got %q", c.Chain.ScanPublicKey)
+		}
+		c.Chain.ScanPublicKey = pin
 	}
 	if c.Chain.AttestorInstance != "" {
 		instance, err := NormalizeAttestorInstance(c.Chain.AttestorInstance)
@@ -377,6 +498,30 @@ func (c *Config) validate() error {
 			return err
 		}
 		c.Chain.AttestorInstance = instance
+	}
+	return nil
+}
+
+func isHex64(s string) bool {
+	for _, c := range s {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// checkPublicURL lets a local broker and provider meet over http in mock mode.
+func checkPublicURL(raw string) error {
+	u, err := url.Parse(raw)
+	if os.Getenv("MOCK_TEE") != "true" {
+		if err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "localhost") {
+			return appauth.ErrPublicURL
+		}
+		return appauth.CheckPublicURL(raw)
+	}
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return appauth.ErrPublicURL
 	}
 	return nil
 }
