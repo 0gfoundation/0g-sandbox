@@ -12,7 +12,7 @@ tagged. For 0.3.0 and earlier, see the tags.
   and which reason is named first, is as before. An issuer read that fails is
   tried again up to three times within five seconds.
 
-## 0.4.0 (unreleased)
+## 0.4.0
 
 Private sandboxes can be paid from a 0G account, by the minute and without a deposit at a provider.
 
