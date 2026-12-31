@@ -11,12 +11,6 @@ tagged. For 0.3.0 and earlier, see the tags.
   are asked for at the same time instead of one after the other. What is refused,
   and which reason is named first, is as before. An issuer read that fails is
   tried again up to three times within five seconds.
-- **A create or a start takes the place of a sandbox that is stopping** (provider,
-  both payment ways). On a full machine it was refused while the same owner's other
-  sandbox was still stopping, as in a reset of an AgentDNA agent. The provider now
-  waits for that place, 12 seconds at the most.
-- **A start is carried through to its end** (provider). Once it is with the runtime,
-  the provider waits for the result and keeps the books, for two minutes at the most.
 
 ## 0.4.0 (unreleased)
 
@@ -125,6 +119,9 @@ Released together with AgentDNA 0.7.0, which needs it:
 - **A full machine answers 503** (#190) to a create and a start, on both payment
   ways, and says that there is no room, instead of a 400 in the runtime's own
   words. The account broker asks the next provider.
+- **A create or a start waits for the place of a sandbox that is stopping** (#190):
+  when the machine is full and another sandbox of the same owner is stopping, the
+  provider waits for it, 12 seconds at the most, instead of refusing at once.
 
 ### What to do
 
