@@ -111,6 +111,9 @@ Released together with AgentDNA 0.7.0, which needs it:
 - **A full machine answers 503** (#190) to a create and a start, on both payment
   ways, and says that there is no room, instead of a 400 in the runtime's own
   words. The account broker asks the next provider.
+- **A create or a start waits for the place of a sandbox that is stopping** (#190):
+  when the machine is full and another sandbox of the same owner is stopping, the
+  provider waits for it, 12 seconds at the most, instead of refusing at once.
 
 ### What to do
 
