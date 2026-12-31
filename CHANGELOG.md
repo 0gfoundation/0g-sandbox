@@ -4,7 +4,7 @@ One section per version, newest first. A change is written here in the pull
 request that brings it, and the heading loses `(unreleased)` when the version is
 tagged. For 0.3.0 and earlier, see the tags.
 
-## 0.4.0 (unreleased)
+## 0.4.0
 
 Private sandboxes can be paid from a 0G account, by the minute and without a deposit at a provider.
 
